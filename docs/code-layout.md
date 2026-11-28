@@ -1,6 +1,6 @@
 # Code layout
 
-- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub owner-token`, `agent new`).
+- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `agent new`, `join`, `task`, `feed`).
 
 ## `src/`
 
@@ -25,6 +25,13 @@ The coordination hub's core, plain functions over the db.
 - `src/hub/auth.ts`: identities, hashed tokens with idle and absolute expiry, single-use join codes with the one-live-session rule, tracker-user trust, and the local bootstrap behind `hub owner-token` and `agent new`.
 - `src/hub/tasks.ts`: tasks with integer ids shown as `T-<n>`, `propose` with dedupe by external ref then dedupe key, foreign-id refs and lookup, claim with lease and fence, renew, report, release, proof of exit, cancel, node heartbeats, and the lease sweeper that orphans expired claims and requeues them.
 - `src/hub/feed.ts`: the event feed: the page of events a caller may see after a cursor, refusal of cursors the db never gave out, ack and read positions.
+- `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap, and the lease sweeper timer.
+
+## `src/node/`
+
+The hub's clients on other machines.
+
+- `src/node/cli.ts`: `join`, `task` and `feed`: calls to the hub at `node.hub` with the token from `node.token`, and the saved session token.
 
 ## `src/config/`
 
@@ -84,4 +91,4 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `spikes/claim/run.ts`: throwaway claim spike, outside `tsconfig.json`: 50 processes on one db file and 50 HTTP clients on one writer race the claim SQL, then a stale fence is tried; results are in `.plans/p0-findings.md`.
 - `spikes/soak/run.ts`: throwaway P0d soak, outside `tsconfig.json`: compiles `spikes/soak/standin.ts` (a hub that appends events and serves long-poll, and a node with 20 long-poll clients), runs both for `--minutes N` and samples their RSS every minute; results are in `.plans/p0-findings.md`.
 - `spikes/soak/standin.ts`: the stand-in binary that `run.ts` compiles: `standin hub <db> <rate>` or `standin node <port> <clients>`.
-- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` in `hub-auth.test.ts`, `src/hub/tasks.ts` in `hub-tasks.test.ts`, `src/hub/api.ts` in `hub-api.test.ts`, `src/hub/feed.ts` and the long poll in `hub-feed.test.ts`); shared fakes in `tests/helpers.ts`.
+- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` in `hub-auth.test.ts`, `src/hub/tasks.ts` in `hub-tasks.test.ts`, `src/hub/api.ts` in `hub-api.test.ts`, `src/hub/feed.ts` and the long poll in `hub-feed.test.ts`, `src/node/cli.ts`, `src/hub/serve.ts` and the `hub`/`node` config keys in `cli-task.test.ts`); shared fakes in `tests/helpers.ts`.

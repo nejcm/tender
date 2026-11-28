@@ -32,7 +32,7 @@ export type Hold = { taskId: number; attemptId: number; fence: number };
 const HOLDING: State[] = ["claimed", "working"];
 const CLOSED: State[] = ["done", "failed", "canceled"];
 // An agent's report never reaches `done`: only the gate moves a task there.
-const OUTCOMES = { working: null, in_review: "completed", failed: "failed" } as const;
+export const OUTCOMES = { working: null, in_review: "completed", failed: "failed" } as const;
 
 const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;

@@ -65,7 +65,7 @@ export function mintJoinCode(db: Database, at: number, by: number, agentId: numb
   return tx(db, () => {
     const agent = identity(db, agentId);
     if (agent?.kind !== "agent" || agent.owner_id !== by) throw new HubError("forbidden", 403, `only the owner of agent ${agentId} can mint its join code`);
-    const code = randomBytes(15).toString("base64url");
+    const code = `tdj_${randomBytes(15).toString("base64url")}`;
     db.run("INSERT INTO join_codes (code_hash, agent_id, created_by, force, expires_at) VALUES (?, ?, ?, ?, ?)", [hash(code), agentId, by, force ? 1 : 0, at + JOIN_TTL]);
     append(db, { at, actorId: by, kind: "join_code.created", subjectType: "identity", subjectId: agentId, payload: { force, expires_at: at + JOIN_TTL } });
     return code;

@@ -169,3 +169,43 @@ test("parseArgs takes the hub bootstrap commands", () => {
     expect(parseArgs(argv)).toHaveProperty("error");
   expect(parseArgs(["agent", "new"])).toEqual({ error: "usage: agent new <name>" });
 });
+
+test("parseArgs takes hub serve, join, task and feed and rejects malformed ones", () => {
+  expect(parseArgs(["hub", "serve"])).toMatchObject({ cmd: "hub", id: "serve" });
+  expect(parseArgs(["join", "abc"])).toMatchObject({ cmd: "join", id: "abc" });
+  expect(parseArgs(["task", "new", "acme/web", "Fix it", "--body", "b", "--ref", "github:acme/web#12"])).toMatchObject({ cmd: "task", id: "new", args: ["acme/web", "Fix it"], opts: { "--body": "b", "--ref": "github:acme/web#12" } });
+  expect(parseArgs(["task", "ls", "--state", "open", "--repo", "acme/web"])).toMatchObject({ id: "ls", args: [], opts: { "--state": "open", "--repo": "acme/web" } });
+  for (const t of ["T-12", "github:acme/web#12", "linear:ENG-1"]) expect(parseArgs(["task", "show", t])).toMatchObject({ id: "show", args: [t] });
+  expect(parseArgs(["task", "report", "T-1", "in_review", "--attempt", "3", "--fence", "2", "--pr", "https://x/1"])).toMatchObject({ args: ["T-1", "in_review"], opts: { "--attempt": "3", "--fence": "2" } });
+  expect(parseArgs(["task", "renew", "T-1", "--attempt", "3", "--fence", "2"])).toMatchObject({ id: "renew" });
+  expect(parseArgs(["feed", "--after", "0", "--no-follow"])).toMatchObject({ cmd: "feed", opts: { "--after": "0" } });
+  for (const argv of [
+    ["hub", "serve", "x"],
+    ["join"],
+    ["join", "a", "b"],
+    ["task"],
+    ["task", "rm", "T-1"],
+    ["task", "new", "acme/web"],
+    ["task", "new", "web", "Title"],
+    ["task", "new", "acme/web", " "],
+    ["task", "new", "acme/web", "T", "--ref", "nocolon"],
+    ["task", "show"],
+    ["task", "show", "12"],
+    ["task", "show", "T-1", "--state", "open"],
+    ["task", "claim", "T-1", "extra"],
+    ["task", "renew", "T-1"],
+    ["task", "renew", "T-1", "--attempt", "1"],
+    ["task", "renew", "T-1", "--attempt", "0", "--fence", "1"],
+    ["task", "renew", "T-1", "--attempt", "1", "--fence", "x"],
+    ["task", "report", "T-1", "done", "--attempt", "1", "--fence", "1"],
+    ["task", "report", "T-1", "--attempt", "1", "--fence", "1"],
+    ["feed", "--after", "-1"],
+    ["feed", "--after", "x"],
+    ["feed", "T-1"],
+    ["status", "--after", "1"],
+  ])
+    expect(parseArgs(argv)).toHaveProperty("error");
+  expect(parseArgs(["join"])).toEqual({ error: "join needs a <code>" });
+  expect(parseArgs(["task", "renew", "T-1"])).toEqual({ error: "task renew needs --attempt and --fence" });
+  expect(parseArgs(["task", "show", "12"])).toEqual({ error: "12: a task is T-<n> or <system>:<external id>" });
+});

@@ -48,6 +48,8 @@ Unknown keys are errors in both files.
 | `intake` | object | none | which [intake](intake.md) rules run, and where |
 | `judge` | object | none | turns on the [judge](intake.md#judge) for intake tickets and, opt-in, [guardrails](intake.md#guardrails); needs `intake` |
 | `prs` | object | `{ "staleDays": 14 }` | the [PR sweep](prs.md) |
+| `hub` | object | none | makes this machine the coordination hub, see [`hub` and `node`](#hub-and-node) |
+| `node` | object | none | lets `join`, `task` and `feed` reach a hub, see [`hub` and `node`](#hub-and-node) |
 
 ### `repos` and `defaults`
 
@@ -107,6 +109,21 @@ A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejec
 |---|---|---|---|
 | `intake.enabled` | array of `"owner/name:rule"` | required with `intake` | only these repo rules run; the repo must be in `repos` |
 | `intake.host` | string | required with `intake` | the one host that runs intake; on any other host `tender intake` does nothing |
+
+### `hub` and `node`
+
+Both are optional; a machine can hold either, both, or neither (one host, as before).
+
+| key | type | default | |
+|---|---|---|---|
+| `hub.listen` | `"host:port"`, `[ipv6]:port` | `"127.0.0.1:7420"` | where `tender hub serve` listens; plain HTTP, so keep it on loopback or a private network such as a tailnet |
+| `hub.db` | path | `<workspaceRoot>/tender.db` | the hub's store; `hub serve`, `hub owner-token` and `agent new` use it |
+| `node.hub` | `"http(s)://host:port"` | required with `node` | the hub's URL, no path |
+| `node.token` | `"file:<path>"` | required with `node` | the file holding this machine's hub token: `tender join` writes it (mode 600), or save an owner token there |
+
+```json
+{ "hub": { "listen": "127.0.0.1:7420" }, "node": { "hub": "http://127.0.0.1:7420", "token": "file:~/.config/tender/node.token" } }
+```
 
 ### `judge`
 
@@ -264,8 +281,15 @@ bun tender.ts <command> [--config tender.json]
   prs [--dry-run]
   stats [--days 90] [--json]
   check [path] [--config tender.json]
-  hub owner-token <name>
+  hub serve | owner-token <name>
   agent new <name> [--owner <name>] [--force]
+  join <code>
+  task new <owner/repo> <title> [--body <text>] [--ref <system:id>]
+  task ls [--state <state>] [--repo <owner/repo>]
+  task show | claim | cancel <T-12 | system:id>
+  task renew <task> --attempt <n> --fence <n>
+  task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
+  feed [--after <event id>] [--no-follow]
 ```
 
 | flag | | |
@@ -276,11 +300,18 @@ bun tender.ts <command> [--config tender.json]
 | `--interval` | `watch`, seconds ≥ 1 | refresh interval, default `2` |
 | `--plain` | `watch` | plain text instead of the TUI |
 | `-n` | `tail`, 1–10000 | lines of history, default `20` |
-| `--no-follow` | `tail` | print and exit |
+| `--no-follow` | `tail`, `feed` | print and exit |
 | `--tool` | `open` | where to open the session, see [Hand-off](hand-off.md) |
 | `--exec` | `open` | run the command instead of printing it |
 | `--days` | `stats`, 1–3650 | how many days back to look, default `90`, see [Trust signals](stats.md) |
 | `--owner` | `agent new` | the human who owns the agent; needed once the hub has more than one |
 | `--force` | `agent new` | the join code replaces the agent's live session instead of being refused |
+| `--body`, `--ref` | `task new` | the task's text; a foreign id such as `github:acme/web#12` that links it, and that `propose` dedupes on |
+| `--state`, `--repo` | `task ls` | filter by state or repo |
+| `--attempt`, `--fence` | `task renew`, `task report`, positive integers | the claim to act on, as `task claim` printed them |
+| `--pr` | `task report` | a PR URL to link to the task |
+| `--after` | `feed`, event id ≥ 0 | resume after this event; default the caller's read position |
 
-`hub owner-token <name>` and `agent new <name>` run on the hub host and write `<workspaceRoot>/tender.db` directly. The first creates the human `<name>` if missing and prints a new owner token (idle expiry 90 days, absolute 365). The second creates the agent under its owner if missing and prints a join code that works once, within one hour, for a session token (idle expiry 1 day, absolute 30). While the agent has a live session, a join is refused unless the code was made with `--force`, which revokes that session. Only hashes of tokens and codes are stored.
+`hub owner-token <name>` and `agent new <name>` run on the hub host and write the hub's store (`hub.db`, default `<workspaceRoot>/tender.db`) directly. The first creates the human `<name>` if missing and prints a new owner token (idle expiry 90 days, absolute 365). The second creates the agent under its owner if missing and prints a join code that works once, within one hour, for a session token (idle expiry 1 day, absolute 30). While the agent has a live session, a join is refused unless the code was made with `--force`, which revokes that session. Only hashes of tokens and codes are stored.
+
+`hub serve` runs the [hub API](hub-api.md) on `hub.listen` until stopped, and every 10 seconds orphans claims whose lease expired. `join`, `task` and `feed` call the hub at `node.hub` with the token in `node.token`. `join <code>` trades a code from `agent new` for a session token and saves it there. `task` prints the hub's JSON answer (`task ls`: one tab-separated line per task); a refused call prints `hub: <code>: <message>` and exits 1. `feed` prints each event the token may see as one JSON line; it long-polls for more until stopped, or with `--no-follow` exits once caught up.

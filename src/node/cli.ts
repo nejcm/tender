@@ -1,0 +1,70 @@
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { Config, Io } from "../types";
+
+type Node = NonNullable<Config["node"]>;
+type Opts = Record<string, string>;
+type Wire = Record<string, any>;
+
+export const FEED_WAIT = 25;
+
+function token(node: Node) {
+  try {
+    return readFileSync(node.tokenFile, "utf8").trim();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    throw new Error(`no hub token at ${node.tokenFile}; run \`tender join <code>\`, or save an owner token there`);
+  }
+}
+
+async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node)): Promise<Wire> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (bearer) headers.authorization = `Bearer ${bearer}`;
+  if (method === "POST") headers["idempotency-key"] = crypto.randomUUID();
+  const res = await io.fetch(new Request(node.hub + path, { method, headers, body: body && JSON.stringify(body) }));
+  const json = (await res.json().catch(() => ({}))) as Wire;
+  if (!res.ok) throw new Error(`hub: ${json.error ?? res.status}: ${json.message ?? res.statusText}`);
+  return json;
+}
+
+const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
+const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });
+const show = (r: Wire) => JSON.stringify(r, null, 2);
+
+/** Trades a join code for a session token and saves it to `node.tokenFile`; returns the agent id. */
+export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string) {
+  const r = await call(io, node, "POST", "/v1/join", { code }, "");
+  mkdirSync(dirname(node.tokenFile), { recursive: true, mode: 0o700 });
+  writeFileSync(node.tokenFile, `${r.token}\n`, { mode: 0o600 });
+  chmodSync(node.tokenFile, 0o600);
+  return r.agent_id as number;
+}
+
+/** Runs `tender task <sub> <args>` against the hub and returns what to print. */
+export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts) {
+  const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
+  const [id = "", arg] = args;
+  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: opts["--body"], refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined }));
+  if (sub === "ls") {
+    const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"] }).filter((e): e is [string, string] => e[1] !== undefined));
+    const r = await call(io, node, "GET", `/v1/tasks?${q}`);
+    return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}\t${t.repo}\t${t.title}`).join("\n");
+  }
+  if (sub === "show") return show(await call(io, node, "GET", at(id)));
+  if (sub === "claim" || sub === "cancel") return show(await call(io, node, "POST", `${at(id)}/${sub}`));
+  if (sub === "renew") return show(await call(io, node, "POST", `${at(id)}/renew`, hold));
+  if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
+  throw new Error(`unknown task command ${sub}`);
+}
+
+/** Prints the caller's feed as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. */
+export async function feed(io: Pick<Io, "fetch">, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log) {
+  const bearer = token(node);
+  for (let cursor = after; ; ) {
+    const q = new URLSearchParams({ wait: String(follow ? FEED_WAIT : 0), ...(cursor !== undefined && { after: String(cursor) }) });
+    const page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, bearer);
+    for (const e of page.events) print(JSON.stringify(e));
+    cursor = page.next as number;
+    if (!follow && !page.events.length) return cursor;
+  }
+}
