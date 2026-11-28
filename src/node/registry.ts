@@ -1,6 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { originRepo, validRepo } from "../config/config";
+import type { Config, Io } from "../types";
+import { call } from "./cli";
+import { DEAD_MS } from "./client";
 
 export type Cli = "claude" | "codex";
 export interface Session {
@@ -64,6 +67,18 @@ export function reap(db: Database, now: number, isAlive = alive) {
   for (const s of db.query<Session, []>("SELECT * FROM sessions WHERE dead_at IS NULL AND pid IS NOT NULL").all())
     if (!isAlive({ pid: s.pid!, start: s.proc_start ?? "" })) db.run("UPDATE sessions SET dead_at = ? WHERE cli = ? AND id = ? AND pid = ? AND proc_start IS ? AND dead_at IS NULL", [now, s.cli, s.id, s.pid, s.proc_start]);
 }
+
+/** This node's live sessions for `POST /v1/presence`: working mid-turn, else idle. */
+export const presence = (db: Database) => db.query<{ session_ref: string; state: string }, []>("SELECT cli || ':' || id AS session_ref, iif(busy, 'working', 'idle') AS state FROM sessions WHERE dead_at IS NULL ORDER BY registered_at, cli, id").all();
+
+/** Sends the hub this node's sessions, replacing its last report; `tender node` sends one every minute. */
+export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database) => call(io, node, "POST", "/v1/presence", { sessions: presence(db) }, undefined, AbortSignal.timeout(DEAD_MS));
+
+/** The task messages queued for a worker ticket's session, oldest first, and their removal once delivered. */
+export const ticketInbox = (db: Database, repo: string, ticket: string) => ({
+  list: () => db.query<{ seq: number; text: string }, [string, string]>("SELECT seq, text FROM ticket_inbox WHERE repo = ? AND ticket = ? ORDER BY seq").all(repo, ticket),
+  drop: (through: number) => void db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ? AND seq <= ?", [repo, ticket, through]),
+});
 
 export const enqueue = (db: Database, cli: Cli, session: string, text: string) => db.run("INSERT INTO inbox (cli, session, text) VALUES (?, ?, ?)", [cli, session, text]);
 

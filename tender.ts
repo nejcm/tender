@@ -15,7 +15,7 @@ import { feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { claudeSocket, codexQueue, deliverEvent } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
-import { type Cli, hook, reap } from "./src/node/registry";
+import { type Cli, hook, reap, reportPresence } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { nodeHooks } from "./src/session/agents";
 import { handoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
@@ -111,15 +111,16 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other
   agent new <name> [--owner <name>] [--force] [--interactive]
   join <code>
-  task new <owner/repo> <title> [--body <text>] [--ref <system:id>] [--for me]
+  task new <owner/repo> <title> [--body <text>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me]
-  task show | claim | cancel | reopen <T-12 | system:id>
+  task show | cancel | reopen <T-12 | system:id>
+  task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
   feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
   node
   hook claude | codex [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
   once: ["--dry-run"],
@@ -136,7 +137,8 @@ const CMD_FLAGS: Record<string, string[]> = {
   agent: ["--owner", "--force", "--interactive"],
   join: [],
   task: [],
-  "task new": ["--body", "--ref", "--for"],
+  "task new": ["--body", "--ref", "--for", "--areas", "--paths"],
+  "task claim": ["--areas", "--paths"],
   "task ls": ["--state", "--repo", "--for"],
   "task renew": ["--attempt", "--fence"],
   "task report": ["--attempt", "--fence", "--pr"],
@@ -341,9 +343,10 @@ async function main(argv: string[]) {
           }
         }, REAP_MS);
         const look = () =>
-          reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, db)
-            .catch((e) => console.error(`observed areas not sent: ${(e as Error).message}`))
-            .finally(() => setTimeout(look, OBSERVE_MS));
+          Promise.all([
+            reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, db).catch((e) => console.error(`observed areas not sent: ${(e as Error).message}`)),
+            reportPresence({ fetch }, node, db).catch((e) => console.error(`presence not sent: ${(e as Error).message}`)),
+          ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
         const native = { claude: claudeSocket, codex: codexQueue({ run: spawnRun }) };
         return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error)));

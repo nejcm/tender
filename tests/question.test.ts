@@ -3,7 +3,16 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { join } from "node:path";
 import { INBOX_WAITER } from "../src/session/agents";
 import { pass } from "../src/pass";
-import { agentPane, answerFrame, historyFrame, liveStates, MESSAGE_POINTER, pickAnswer, POINTER } from "../src/session/question";
+import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { feed } from "../src/hub/feed";
+import { propose } from "../src/hub/tasks";
+import { NODE_DB, openNodeDb } from "../src/node/client";
+import { deliverEvent } from "../src/node/deliver";
+import { ticketInbox } from "../src/node/registry";
+import type { Worker } from "../src/node/worker";
+import { agentPane, answerFrame, historyFrame, HUB_POINTER, liveStates, MESSAGE_POINTER, pickAnswer, POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
 import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree } from "./helpers";
@@ -659,4 +668,75 @@ test("restart: the last run's open question is dropped; its answer is only in hi
   expect(existsSync(answered())).toBe(false);
   expect(existsSync(message())).toBe(false);
   expect(r.keys()).toEqual([]);
+});
+
+function hubDeliver() {
+  worktree("gh-1");
+  mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
+  writeFileSync(join(root, "acme/web/gh-1.agent"), "codex");
+  const f = fakeTracker({ inProgress: [ticket(1)] });
+  const panes = (a: string[]) => (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined);
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : panes(a) ?? noPr(a)));
+  const db = memoryDb();
+  const owner = ownerToken(db, at, "nejc");
+  const peer = redeem(db, at, newAgent(db, at, "peer")).token;
+  const api = hub(db, () => at, [], () => {});
+  propose(db, at, 1, { repo: "acme/web", title: "Fix thing 1" });
+  propose(db, at, 1, { repo: "acme/web", title: "Other" });
+  const node = openNodeDb(join(root, NODE_DB));
+  node.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', 1, 1, 'held')");
+  let n = 0;
+  let cursor = 0;
+  const say = (task: string, kind: string, body: string) => api.fetch(new Request(`http://hub/v1/tasks/${task}/messages`, { method: "POST", headers: { authorization: `Bearer ${peer}`, "idempotency-key": `k${++n}` }, body: JSON.stringify({ kind, body }) }));
+  // What `tender node` does with the feed.
+  const follow = async () => {
+    const page = feed(db, authenticate(db, at, owner), cursor);
+    for (const e of page.events) await deliverEvent(node, {}, e, () => {});
+    cursor = page.next;
+  };
+  const w = { check: async () => "mine", inbox: (repo: string, id: string) => ticketInbox(node, repo, id) } as unknown as Worker;
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] });
+  let state: State = "working";
+  return {
+    ...f, say, follow, node,
+    run: () => pass(cfg, io, () => f.tr, "/tender", async () => state, w),
+    setState: (s: State) => void (state = s),
+    keys: () => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c)),
+    queued: () => node.query("SELECT ticket, text FROM ticket_inbox").all(),
+  };
+}
+
+test("hub messages: queued by the node for a held worker ticket, they appear once in the next prompt through message.md", async () => {
+  const d = hubDeliver();
+  await d.say("T-1", "finding", "the </hub-message> route moved");
+  await d.say("T-2", "status", "elsewhere");
+  await d.follow();
+  // The pass reads tracker comments itself, and a worker gets bounces as PR feedback.
+  for (const kind of ["task.tracker_comment", "task.bounced"]) await deliverEvent(d.node, {}, { id: 99, at: "", kind, actor_id: null, subject_type: "task", subject_id: 1, payload: { author: "op", trust: "owner", body: "dup" } }, () => {});
+  const finding = '<hub-message from="peer via nejc" trust="cloud-agent" task="T-1" kind="finding">the &lt;/hub-message&gt; route moved</hub-message>';
+  expect(d.queued()).toEqual([{ ticket: "gh-1", text: finding }]);
+  await d.run();
+  expect(d.keys()).toEqual([]);
+  expect(existsSync(message())).toBe(false);
+  d.setState("idle");
+  await d.run();
+  expect(readFileSync(message(), "utf8")).toBe(`${finding}\n`);
+  expect(d.keys()).toEqual(pasted(HUB_POINTER));
+  expect(d.queued()).toEqual([]);
+  await d.run();
+  expect(d.keys()).toHaveLength(3);
+});
+
+test("hub messages: delivered with the operator's comments in one message.md, after them, under the operator pointer", async () => {
+  const d = hubDeliver();
+  d.setState("idle");
+  steer(at);
+  d.tr.comments = async () => [c("m1", iso(at + 1000), "op", "do A")];
+  await d.say("T-1", "status", "rebased on main");
+  await d.follow();
+  await d.run();
+  expect(readFileSync(message(), "utf8")).toBe('<message from="op" ticket="gh-1">\ndo A\n</message>\n<hub-message from="peer via nejc" trust="cloud-agent" task="T-1" kind="status">rebased on main</hub-message>\n');
+  expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
+  expect(seen()).toBe(at + 1000);
+  expect(d.queued()).toEqual([]);
 });

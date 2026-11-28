@@ -15,7 +15,7 @@ An agent that is blocked asks on the ticket instead of only in its tmux session.
 - The answer goes to `.tender/run/answer.md` (truncated to 8000 chars + `[truncated]`), wrapped as `<answer from="<author>" ticket="<ID>">…</answer>`. The session gets one line, via `.tender/run/inbox` (Claude) or pasted to the `%id` of the pane in window `@N` whose start command is the ticket's launcher script (Codex; a window started this pass has no `@N` yet and waits): `Your question was answered by the operator: read .tender/run/answer.md`. Answer text never goes through keystrokes.
 - Order: `answerId` into the sidecar → write `.tender/run/answer.md` → inbox or paste → remove `.tender/run/question.md` if its hash still matches. A crash loses a paste, never repeats one.
 - `tender status` / `tender watch` show `question` while a posted question is unanswered, the session is `idle` and there is no PR (`working`, `waiting` and `unknown` stay visible).
-- Operator messages: other `feedbackAuthors` comments after the `<ID>.steer` cursor (written at a fresh start) and, while a question is open, up to its `postedAt`, go to `.tender/run/message.md` the same way, until the PR exists. `postedAt` is at least the cursor, so a message is never re-picked as an answer.
+- Operator messages: other `feedbackAuthors` comments after the `<ID>.steer` cursor (written at a fresh start) and, while a question is open, up to its `postedAt`, go to `.tender/run/message.md` the same way, until the PR exists. `postedAt` is at least the cursor, so a message is never re-picked as an answer. On a worker host the hub's task messages for the ticket, queued in `node.db` by `tender node`, go into the same file once.
 - Storage stays sidecar files (no SQLite).
 
 Out of scope: a fresh session sees earlier Q&A only as `.tender/run/history.md` (docs/lifecycle.md "Restarts"), never as a live answer; several answer comments are never merged; PR review feedback (built separately: docs/lifecycle.md "PR feedback", `src/session/feedback.ts`).
@@ -63,7 +63,7 @@ Done when: existing tests pass with the renamed `readRun` and the new comment te
 
 ### 6. Operator messages
 
-- `src/session/question.ts`: `deliverMessages`: cursor `<ID>.steer` → question window → `idle` → filter and sort → pane → record cursor → `writeRun(message.md)` → nudge. `syncQuestion` carries `answeredAt` into a new round and floors `postedAt` with the cursor. `src/pass.ts` runs it before `deliverAnswer`, sharing one comments read; an answer waits a pass behind a message. `src/session/launcher.ts` writes the cursor at a fresh start and drops a stale `message.md`.
+- `src/session/question.ts`: `deliverMessages`: cursor `<ID>.steer` → question window → `idle` → filter and sort → pane → record cursor and drop the queued hub messages → `writeRun(message.md)` → nudge. `syncQuestion` carries `answeredAt` into a new round and floors `postedAt` with the cursor. `src/pass.ts` runs it before `deliverAnswer`, sharing one comments read; an answer waits a pass behind a message. `src/session/launcher.ts` writes the cursor at a fresh start and drops a stale `message.md`.
 - `prompts/protocol.md`: the message file paragraph.
 - Tests: batching, cursor, author filter, question split, lagging clock, at most once, parked, PR, dry run, copy mode, fresh start.
 

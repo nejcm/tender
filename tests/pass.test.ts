@@ -6,7 +6,7 @@ import { canonCache } from "../src/github";
 import { github } from "../src/trackers/github";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, launcher, refreshCodexCopy, render, resume, scopeUnit, socketWarning, sweepScopes, seedClaude, seedCodex } from "../src/session/launcher";
 import { events, openDb, recorder } from "../src/db";
-import { endedNotice, pass } from "../src/pass";
+import { endedNotice, pass, RESUME } from "../src/pass";
 import { liveStates, pickAnswer } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { AgentName, Config, Io, Ticket, TicketComment, Tracker } from "../src/types";
@@ -1493,6 +1493,34 @@ test("stall: also checked while in review, and feedback stops in the same poll",
   await d.run();
   expect(d.calls.filter((c) => /^(park|comment)/.test(c)).map((c) => c.slice(0, 33))).toEqual(["park gh-1", "comment gh-1 session working with"]);
   expect(d.cmds.filter((c) => c.startsWith("gh pr view"))).toEqual([]);
+});
+
+test("stall: half way a quiet working session gets exactly one resume prompt, then the park as before; it stops working, and the next stall gets one again", async () => {
+  const d = stall();
+  const half = new Date(Date.now() - 16 * 60_000);
+  utimesSync(d.tx, half, half);
+  const keys = () => d.cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c));
+  const resume = [`tmux set-buffer -b tender-gh-1 -- ${RESUME}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"];
+  await d.run();
+  expect(keys()).toEqual(resume);
+  expect(d.calls).toEqual([]);
+  // The paste can itself write the transcript; still one prompt while the session keeps working.
+  const echo = new Date(Date.now() - 15.5 * 60_000);
+  utimesSync(d.tx, echo, echo);
+  await d.run();
+  expect(keys()).toEqual(resume);
+  utimesSync(d.tx, d.old, d.old);
+  await d.run();
+  expect(keys()).toEqual(resume);
+  expect(d.calls.map((c) => c.slice(0, 33))).toEqual(["park gh-1", "comment gh-1 session working with"]);
+  d.t.labels = [];
+  d.setState("idle");
+  await d.run();
+  expect(existsSync(join(root, "acme/web/gh-1.resumed"))).toBe(false);
+  d.setState("working");
+  utimesSync(d.tx, half, half);
+  await d.run();
+  expect(keys()).toEqual([...resume, ...resume]);
 });
 
 test("liveStates raw keeps a stale working that the resolved state reports as unknown", async () => {

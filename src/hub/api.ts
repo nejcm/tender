@@ -10,6 +10,7 @@ import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, type Post, post } from "./messages";
 import { type Op, trackerWrite } from "./outbox";
+import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
@@ -117,6 +118,15 @@ const area = (c: Ctx): Area | undefined => {
   const all = [...new Set([...names.flatMap((n) => c.named![n as string]!), ...(paths as string[])])];
   if (all.length > MAX_AREA_PATHS) throw bad(`an area is at most ${MAX_AREA_PATHS} globs`);
   return all.length ? { paths: all, mode } : undefined;
+};
+const SESSION_REF = /^[\w.:-]{1,160}$/;
+const reported = (v: unknown): Reported => {
+  const s = obj(v, "a session");
+  const ref = str(s, "session_ref");
+  const state = str(s, "state");
+  if (!SESSION_REF.test(ref)) throw bad("session_ref must be 1-160 letters, digits, '_', '.', ':' or '-'");
+  if (state !== "working" && state !== "idle") throw bad("state must be working or idle");
+  return { ref, state };
 };
 const changedPaths = (v: unknown) => {
   const s = obj(v, "a session");
@@ -308,6 +318,17 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         observe(db, c.at, c.caller.identityId, known);
       },
     },
+    {
+      method: "POST",
+      path: "/v1/presence",
+      action: "presence:write",
+      run: (c) => {
+        const seen = list(c.body, "sessions");
+        if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
+        reportPresence(db, c.at, c.caller.identityId, seen.map(reported));
+      },
+    },
+    { method: "GET", path: "/v1/presence", action: "presence:read", run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId) }) },
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
     { method: "POST", path: "/v1/tasks/:id/artifacts", action: "tasks:claim", run: (c) => attach(db, c.at, c.caller.identityId, { ...hold(c), ...artifact(c.body) }) },

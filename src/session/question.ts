@@ -14,6 +14,7 @@ const MAX_HISTORY_CHARS = 32_000;
 const OWN = /^\s*(aw|tender):\s*/i;
 export const POINTER = "Your question was answered by the operator: read .tender/run/answer.md";
 export const MESSAGE_POINTER = "The operator commented on the ticket: read .tender/run/message.md";
+export const HUB_POINTER = "New messages on this task: read .tender/run/message.md";
 
 export interface QuestionSidecar {
   hash: string;
@@ -166,29 +167,36 @@ export async function deliverAnswer(r: Repo, t: Ticket, comments: (since: number
   if (!io.dry && text && hashOf(text) === q.hash) removeRun(wt, "question.md");
 }
 
-/** Operator comments after `<ID>.steer`'s cursor, up to an open question (its answer is deliverAnswer's); true when a delivery was attempted. */
-export async function deliverMessages(r: Repo, t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: (since: number) => Promise<TicketComment[]>) {
+/** Hub task messages waiting for a session's next prompt, as `<hub-message>` envelopes. */
+export type Pending = { list(): { seq: number; text: string }[]; drop(through: number): void };
+
+/** Operator comments after `<ID>.steer`'s cursor, up to an open question (its answer is deliverAnswer's), and the `hub` messages pending; true when a delivery was attempted. */
+export async function deliverMessages(r: Repo, t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: (since: number) => Promise<TicketComment[]>, hub?: Pending) {
   const file = join(dir, `${t.id}.steer`);
-  if (!r.feedbackAuthors.length || !/^@\d+$/.test(win) || !existsSync(file)) return false;
-  const seenAt = readSteer(file)!;
+  const queued = hub?.list() ?? [];
+  const steering = r.feedbackAuthors.length > 0 && existsSync(file);
+  if ((!steering && !queued.length) || !/^@\d+$/.test(win)) return false;
+  const seenAt = steering ? readSteer(file)! : 0;
   const q = readQuestionSidecar(join(dir, `${t.id}.question`));
   const from = Math.max(seenAt, q?.answeredAt ?? 0);
   const until = q && q.answerId === undefined ? q.postedAt : Infinity;
-  if (from >= until || (await state()) !== "idle") return false;
+  const reading = steering && from < until;
+  if ((!reading && !queued.length) || (await state()) !== "idle") return false;
   const ok = byOperator(r.feedbackAuthors);
-  const due = (await comments(from))
-    .filter((c) => Date.parse(c.createdAt) > from && Date.parse(c.createdAt) <= until && ok(c))
-    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  if (!due.length) return false;
+  const due = reading
+    ? (await comments(from)).filter((c) => Date.parse(c.createdAt) > from && Date.parse(c.createdAt) <= until && ok(c)).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    : [];
+  if (!due.length && !queued.length) return false;
   const pane = await deliveryPane(io, agentOf(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
   if (pane === undefined) return false;
   // Cursor first, as answerId: a failure after it loses the delivery, never repeats it.
-  put(io, file, JSON.stringify({ seenAt: Date.parse(due.at(-1)!.createdAt) }));
+  if (due.length) put(io, file, JSON.stringify({ seenAt: Date.parse(due.at(-1)!.createdAt) }));
+  if (queued.length && !io.dry) hub!.drop(queued.at(-1)!.seq);
   const wt = join(dir, t.id);
-  io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author))].join(", ")} to ${wt}/.tender/run/message.md`);
+  io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author)), ...(queued.length ? ["the hub"] : [])].join(", ")} to ${wt}/.tender/run/message.md`);
   try {
-    if (!io.dry) writeRun(wt, "message.md", due.map((c) => answerFrame(c, t.id, "message")).join(""));
-    await nudge(io, t.id, wt, pane, MESSAGE_POINTER);
+    if (!io.dry) writeRun(wt, "message.md", due.map((c) => answerFrame(c, t.id, "message")).join("") + queued.map((m) => `${m.text}\n`).join(""));
+    await nudge(io, t.id, wt, pane, due.length ? MESSAGE_POINTER : HUB_POINTER);
   } catch (e) {
     io.log(`message ${t.id} not delivered: ${(e as Error).message}`);
   }

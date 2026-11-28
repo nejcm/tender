@@ -6,6 +6,7 @@ import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
 import { serve } from "../src/hub/serve";
 import { feed, joinHub, task } from "../src/node/cli";
+import { parseArgs } from "../tender";
 import { config, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -51,6 +52,17 @@ test("each task subcommand round-trips against an in-process hub", async () => {
   expect(await run("cancel", ["T-2"])).toEqual({ ok: true });
   await expect(run("cancel", ["T-2"])).rejects.toThrow("hub: task_closed");
   expect(await run("ls", [], { "--state": "canceled" })).toBe("T-2\tcanceled\tacme/api\tOther");
+});
+
+test("task new and task claim declare an area with --paths; a claim that overlaps another's is refused", async () => {
+  const { run } = setup();
+  expect(parseArgs(["task", "claim", "T-1", "--paths", "src/api/**,docs/*.md", "--areas", "api"])).toMatchObject({ id: "claim", args: ["T-1"], opts: { "--paths": "src/api/**,docs/*.md", "--areas": "api" } });
+  expect(parseArgs(["task", "show", "T-1", "--paths", "x"])).toEqual({ error: "task show does not take --paths" });
+  expect((await run("new", ["acme/web", "Split the api"], { "--paths": "src/api/**" })).task.paths).toBe(JSON.stringify(["src/api/**"]));
+  await run("new", ["acme/web", "Other"]);
+  expect((await run("claim", ["T-1"], { "--paths": "src/api/**,docs/*.md" })).area).toEqual({ paths: ["src/api/**", "docs/*.md"], mode: "exclusive" });
+  await expect(run("claim", ["T-2"], { "--paths": "src/api/x.ts" })).rejects.toThrow("hub: scope_conflict");
+  await expect(run("claim", ["T-2"], { "--areas": "api" })).rejects.toThrow("hub: bad_request");
 });
 
 test("join saves a private session token that works; a used code is refused", async () => {

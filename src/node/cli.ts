@@ -47,14 +47,16 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string) {
 export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts) {
   const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
   const [id = "", arg] = args;
-  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: opts["--body"], refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"] }));
+  const area = { areas: opts["--areas"]?.split(","), paths: opts["--paths"]?.split(",") };
+  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: opts["--body"], refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }));
   if (sub === "ls") {
     const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"] }).filter((e): e is [string, string] => e[1] !== undefined));
     const r = await call(io, node, "GET", `/v1/tasks?${q}`);
     return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}\t${t.repo}\t${t.title}`).join("\n");
   }
   if (sub === "show") return show(await call(io, node, "GET", at(id)));
-  if (sub === "claim" || sub === "cancel" || sub === "reopen") return show(await call(io, node, "POST", `${at(id)}/${sub}`));
+  if (sub === "claim") return show(await call(io, node, "POST", `${at(id)}/claim`, area));
+  if (sub === "cancel" || sub === "reopen") return show(await call(io, node, "POST", `${at(id)}/${sub}`));
   if (sub === "renew") return show(await call(io, node, "POST", `${at(id)}/renew`, hold));
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
   throw new Error(`unknown task command ${sub}`);

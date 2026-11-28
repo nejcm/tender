@@ -10,7 +10,7 @@ import { autoMerge } from "./hub/gate";
 import { checkState, MAX_MERGE_BYTES, offPossible, policyBlocked, PR_FIELDS, prFiles, prMode, prReady, viewPr } from "./review/merge";
 import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
-import { agentPane, deliverAnswer, deliverMessages, liveStates, syncQuestion } from "./session/question";
+import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
 import { combine, loadSession, parseRepoConfig } from "./config/repo-config";
 import { lastSay, transcript } from "./ui/tail";
 import { type Adapter, TRACKERS } from "./trackers";
@@ -159,18 +159,32 @@ export function quoted(head: string, label: string, text: string | undefined) {
 
 export const endedNotice = (say: string | undefined) => quoted("session ended without a PR", "Last message", say);
 
+export const RESUME = "No activity in this session for a while. If a command or tool call is hanging, stop it and go on with the task; if you are blocked, ask in .tender/run/question.md.";
+
 // Transcript writes, not tmux activity: the agent's spinner redraws the pane while it is busy, even when stuck.
-// `<ID>.stall` holds the activity stamp already reported, so one stall gets one comment; a failed comment retries once unparked.
+// One resume prompt half way (`<ID>.resumed`, kept until it stops working); `<ID>.stall` holds the stamp reported, so one stall gets one comment.
 async function checkStall(cfg: Config, s: Source, t: Ticket, tr: Tracker, io: Io, dir: string, win: string, state: ReturnType<typeof liveStates>) {
   const now = Date.now();
   const wt = join(dir, t.id);
   const started = mtime(`${wt}.sh`) ?? mtime(wt) ?? now;
-  const quiet = (since: number) => now - since >= cfg.repos[t.repo!]!.stallMinutes * 60_000;
-  if (!quiet(started) || (await state(dir, t.id, now, true)) !== "working") return;
+  const limit = cfg.repos[t.repo!]!.stallMinutes * 60_000;
+  const quiet = (since: number, ms = limit) => now - since >= ms;
+  const resumed = join(dir, `${t.id}.resumed`);
+  if (!quiet(started, limit / 2)) return;
+  if ((await state(dir, t.id, now, true)) !== "working") return remove(io, resumed);
   const tx = transcript(wt, agentOf(dir, t.id), io.home, started);
   const at = Math.max(started, (tx ? mtime(tx) : undefined) ?? 0);
+  if (!/^@\d+$/.test(win)) return;
+  if (!quiet(at)) {
+    if (!quiet(at, limit / 2) || existsSync(resumed)) return;
+    const pane = await deliveryPane(io, agentOf(dir, t.id), win, `${wt}.sh`, scopeUnit(cfg, t.repo!, t.id)).catch(() => undefined);
+    if (pane === undefined) return;
+    put(io, resumed, String(now));
+    io.log(`resume ${t.id}: no activity for ${Math.floor((now - at) / 60_000)} min`);
+    return nudge(io, t.id, wt, pane, RESUME);
+  }
   const file = join(dir, `${t.id}.stall`);
-  if (!quiet(at) || (existsSync(file) && readFileSync(file, "utf8").trim() === String(at)) || !/^@\d+$/.test(win)) return;
+  if (existsSync(file) && readFileSync(file, "utf8").trim() === String(at)) return;
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const lines = pane ? await read(io, ["tmux", "capture-pane", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
@@ -248,7 +262,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           let got: Promise<TicketComment[]> | undefined;
           const comments = (since: number) => (got ??= tr.comments(w, since));
           let sent = false;
-          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(r, w, io, dir, win, unit, () => state(dir, t.id), comments)));
+          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(r, w, io, dir, win, unit, () => state(dir, t.id), comments, worker?.inbox(key, t.id))));
           // The inbox holds one line: an answer waits a pass behind a message.
           if (sent) return;
           return step(io, `answer ${t.id}`, () => deliverAnswer(r, w, comments, io, dir, win, unit, () => state(dir, t.id)));

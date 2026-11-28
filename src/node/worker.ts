@@ -5,6 +5,7 @@ import { LEASE } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket } from "../types";
 import { call, token } from "./cli";
+import { ticketInbox } from "./registry";
 
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
 type HubTask = { attempt_id: number | null; fence: number; state: string; requeue_ok: number };
@@ -148,7 +149,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     /** Whether a session is this node's and not lost; false for one started without a claim. */
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
     /** Forgets the claim of a closed ticket; the hub follows the tracker's close itself. */
-    drop: (repo: string, ticket: string) => void db.run("DELETE FROM attempts WHERE repo = ? AND ticket = ?", [repo, ticket]),
+    drop: (repo: string, ticket: string) => void (db.run("DELETE FROM attempts WHERE repo = ? AND ticket = ?", [repo, ticket]), db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ?", [repo, ticket])),
+    /** The task messages `tender node` queued for the ticket's session. */
+    inbox: (repo: string, ticket: string) => ticketInbox(db, repo, ticket),
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),
     /** Sends a reported session's merge file again when it changed, so the gate judges its later heads on the current one. */
