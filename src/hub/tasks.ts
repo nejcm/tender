@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
+import { type Area, conflicts, freeAreas, holdArea } from "./areas";
 import { HubError } from "./auth";
 
 export const LEASE = 5 * 60_000;
@@ -81,11 +82,13 @@ function requeue(db: Database, at: number, actor: number | null, t: Task, cause:
   if (before + 1 < MAX_ORPHANED) {
     db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1, updated_at = ? WHERE id = ?", [at, t.id]);
     event(db, at, actor, "task.requeued", t.id, { attempt_id: t.attempt_id, fence: t.fence, cause });
+    freeAreas(db, at, t.id);
     return true;
   }
   const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause: "orphaned_twice", orphaned_by: cause };
   db.run("UPDATE tasks SET state = 'blocked', requeue_ok = 0, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
   event(db, at, actor, "task.blocked", t.id, { by: "hub", ...blocked });
+  freeAreas(db, at, t.id);
   const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(t.claimed_by)?.id;
   if (owner !== undefined) append(db, { at, actorId: null, kind: "alert.orphaned_twice", subjectType: "identity", subjectId: owner, payload: { task: `T-${t.id}`, ...blocked } });
   return false;
@@ -133,8 +136,8 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done; a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false) {
+/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done; a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released. */
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area) {
   // SQLite's busy wait backs off to 100 ms sleeps, so 50 racing processes queue for seconds under BEGIN IMMEDIATE: losers that can
   // already see the claim refuse without the write lock, and a deferred transaction whose first statement is the CAS waits less.
   const seen = must(db, taskId);
@@ -142,7 +145,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
   if (seen.reserved_for === null && reservedOnly) throw new HubError("not_reserved", 409, `T-${taskId} is not reserved; this token claims only tasks reserved for its owner`);
   if (seen.reserved_for !== null && (who?.owner !== seen.reserved_for || (who.kind !== "human" && !reservedOnly))) throw new HubError("reserved", 409, `T-${taskId} is reserved for ${who?.owner === seen.reserved_for ? "its owner's interactive sessions" : "another owner"}`);
-  return db.transaction(() => {
+  const out = db.transaction(() => {
     const won = db
       .query<{ fence: number }, [number, number, number, number]>(
         "UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND (state = 'open' OR (state = 'orphaned' AND requeue_ok)) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ?4 AND d.state <> 'done') RETURNING fence",
@@ -153,11 +156,21 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
       if (claimable(t)) throw new HubError("needs_open", 409, `T-${taskId} needs a task that is not done`);
       throw new HubError("not_claimable", 409, `T-${taskId} is ${t.state}`);
     }
+    // Checked under the write lock the CAS took, so of two racing overlapping claims the second sees the first's area.
+    const held = area?.mode === "exclusive" ? conflicts(db, at, seen.repo_id, taskId, area.paths) : [];
+    if (held.length) {
+      db.run("UPDATE tasks SET state = 'blocked', claimed_by = NULL, fence = fence - 1, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
+      event(db, at, actor, "task.blocked", taskId, { by: "hub", cause: "scope", paths: area!.paths, held_by: held });
+      return held;
+    }
     const attemptId = Number(db.run("INSERT INTO attempts (task_id, fence, agent_id, started_at) VALUES (?, ?, ?, ?)", [taskId, won.fence, actor, at]).lastInsertRowid);
     db.run("UPDATE tasks SET attempt_id = ? WHERE id = ?", [attemptId, taskId]);
-    event(db, at, actor, "task.claimed", taskId, { attempt_id: attemptId, fence: won.fence, lease_expires_at: at + LEASE });
+    if (area) holdArea(db, seen.repo_id, taskId, attemptId, won.fence, area);
+    event(db, at, actor, "task.claimed", taskId, { attempt_id: attemptId, fence: won.fence, lease_expires_at: at + LEASE, ...(area && { area }) });
     return { task: get(db, taskId)!, attemptId, fence: won.fence };
   })();
+  if (Array.isArray(out)) throw new HubError("scope_conflict", 409, `T-${taskId} is blocked: its area overlaps one held by ${out.map((id) => `T-${id}`).join(", ")}`);
+  return out;
 }
 
 /** Extends the holder's lease to `at + LEASE`. */
@@ -186,6 +199,7 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
     if (ends) endAttempt(db, at, h.attemptId, ends);
     event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }) });
+    if (h.outcome === "failed") freeAreas(db, at, h.taskId);
   });
 }
 
@@ -196,6 +210,7 @@ export function release(db: Database, at: number, actor: number, h: Hold & { rea
     db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, h.taskId]);
     endAttempt(db, at, h.attemptId, "released");
     event(db, at, actor, "task.released", h.taskId, { attempt_id: h.attemptId, fence: h.fence, reason: h.reason });
+    freeAreas(db, at, h.taskId);
   });
 }
 
@@ -216,6 +231,7 @@ export function cancel(db: Database, at: number, actor: number, taskId: number) 
     db.run("UPDATE tasks SET state = 'canceled', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
     endAttempt(db, at, t.attempt_id, "canceled");
     event(db, at, actor, "task.canceled", taskId, { attempt_id: t.attempt_id, fence: t.fence });
+    freeAreas(db, at, taskId);
   });
 }
 
@@ -242,6 +258,7 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
     db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
     endAttempt(db, at, t.attempt_id, to === "canceled" ? "canceled" : "released");
     event(db, at, actor, to === "open" ? "task.reopened" : `task.${to}`, taskId, { by: "tracker", seen, attempt_id: t.attempt_id, fence: t.fence });
+    freeAreas(db, at, taskId);
     return true;
   });
 }

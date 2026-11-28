@@ -7,7 +7,8 @@ import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Sessi
 import { GIT, read, TENDER_DIR, write } from "../util";
 
 const MAX_FILE = 64 * 1024;
-const KEYS = ["agent", "autoMerge", "feedback", "criticalPaths", "testPaths", "trust", "escapeHatches", "types", "tracker", "intake"];
+const KEYS = ["agent", "autoMerge", "feedback", "criticalPaths", "testPaths", "trust", "escapeHatches", "types", "tracker", "intake", "scopes"];
+const AREA_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const MAX_HATCHES = 20;
 const MAX_HATCH_CHARS = 200;
 
@@ -61,11 +62,13 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
     tracker: raw.tracker,
     intake: parseIntake(raw.intake, check),
     feedbackRounds: obj(fb) ? fb.maxRounds : undefined,
+    areas: raw.scopes,
   };
   const modes = AUTO_MERGE.map((m) => `"${m}"`).join(" | ");
   check(c.autoMerge === undefined || AUTO_MERGE.includes(c.autoMerge), `autoMerge: ${modes}`);
   for (const k of ["criticalPaths", "testPaths"] as const) check(Array.isArray(c[k]) && c[k].every(validGlob), `${k}: list of non-empty glob strings (${GLOB_RULES})`);
   check(Array.isArray(c.trust) && c.trust.every((t) => obj(t) && Object.keys(t).every((k) => ["paths", "autoMerge"].includes(k)) && Array.isArray(t.paths) && t.paths.length > 0 && t.paths.every(validGlob) && AUTO_MERGE.includes(t.autoMerge)), `trust: list of { paths: [glob, …], autoMerge: ${modes} } (${GLOB_RULES})`);
+  check(c.areas === undefined || (obj(c.areas) && Object.entries(c.areas).every(([k, v]) => AREA_NAME.test(k) && Array.isArray(v) && v.length > 0 && v.every(validGlob))), `scopes: mapping of area names ([a-z0-9-], ≤ 32 chars) to non-empty lists of globs (${GLOB_RULES})`);
   const regex = (p: unknown) => {
     try {
       return str(p) && p.length <= MAX_HATCH_CHARS && !!new RegExp(p);

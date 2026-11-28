@@ -184,6 +184,9 @@ tracker:
   linear:
     project: Web app
     team: ENG
+scopes:
+  api: ["src/api/**", "docs/api.md"]
+  web: ["web/**"]
 intake:
   - name: sentry-web
     run: .tender/intake/sentry.ts
@@ -206,6 +209,7 @@ intake:
 | `tracker.linear.project` | Linear project name | none | the project whose tickets come here when they name no repo themselves, see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to) |
 | `tracker.linear.team` | team key `[A-Z0-9]+` | none | only checked: a ticket routed here from another team's source is logged once |
 | `intake` | list of rules, ≤ 20 | `[]` | see below |
+| `scopes` | mapping of area names (`[a-z][a-z0-9-]`, ≤ 32 chars) to non-empty lists of globs | `{}` | named work areas a hub claim may declare instead of globs, see [Hub API](hub-api.md#routes) |
 
 ### Intake rules
 

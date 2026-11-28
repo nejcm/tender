@@ -63,6 +63,8 @@ export interface RepoConfig {
   tracker?: { linear?: { project: string; team?: string } };
   intake: IntakeRule[];
   feedbackRounds?: number;
+  /** The `scopes:` key: named areas, each a list of globs, that a claim may declare by name. */
+  areas?: Record<string, string[]>;
 }
 
 /** One `intake` entry of a repo's `.tender/config.yaml`; durations are `<n>m|h|d`. */

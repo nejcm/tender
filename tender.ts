@@ -26,7 +26,7 @@ import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { makeTracker, pass } from "./src/pass";
 import { defaultProfile } from "./src/config/profile";
-import { dirEntries, parseRepoConfig } from "./src/config/repo-config";
+import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { refRouter, TRACKERS, watches } from "./src/trackers";
@@ -175,7 +175,8 @@ export function check(dir: string, print = console.log, fail = console.error, pr
     fail(`${join(dir, ".tender")}: invalid:\n  ${(e as Error).message}`);
     return false;
   }
-  print(JSON.stringify({ ...c, tracker: c.tracker ?? null, autoMerge: c.autoMerge ? `${c.autoMerge} (capped by the host's autoMerge)` : "unset (the host's autoMerge)", criticalPaths: [...CRITICAL_PATHS, ...c.criticalPaths], testPaths: [...TEST_PATHS, ...c.testPaths], profile: profile.dir }, null, 2));
+  const { areas, ...rest } = c;
+  print(JSON.stringify({ ...rest, scopes: areas ?? {}, tracker: c.tracker ?? null, autoMerge: c.autoMerge ? `${c.autoMerge} (capped by the host's autoMerge)` : "unset (the host's autoMerge)", criticalPaths: [...CRITICAL_PATHS, ...c.criticalPaths], testPaths: [...TEST_PATHS, ...c.testPaths], profile: profile.dir }, null, 2));
   const needs = c.types.flatMap((x) => x.needs ?? []);
   const files = [...new Set(needs.flatMap((n) => n.compose ?? []))];
   const problems = [
@@ -290,7 +291,13 @@ async function main(argv: string[]) {
     const db = openHubDb(hubDb);
     const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir(), event: hubEvents(db, cfg.host, console.error) };
     const route = refRouter(cfg, io);
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs).url}, store ${hubDb}`);
+    const areasOf = async (slug: string) => {
+      const r = cfg.repos[slug];
+      if (!r || !(await cloned(cfg, io, r))) return;
+      const ses = await loadSession(io, r);
+      return ses && (ses.areas ?? {});
+    };
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf).url}, store ${hubDb}`);
   }
   if (cmd === "hub" || cmd === "agent") {
     let user = rest[2];

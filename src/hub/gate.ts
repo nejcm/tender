@@ -9,6 +9,7 @@ import { type Assessment, checkState, MAX_MERGE_BYTES, mergeDecision, offPossibl
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { GIT, put, read, readRun, remove, write } from "../util";
+import { freeAreas } from "./areas";
 import { ticketRef, type Route } from "./outbox";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, and the state moves, false once the task left the gate. */
@@ -178,6 +179,7 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
     const dup = once !== undefined && !!db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once);
     const told = !dup && (moves || (step === "bounced" && state === to));
     if (told) append(db, { at, actorId: null, kind, subjectType: "task", subjectId: taskId, payload, once });
+    if (moves && (to === "done" || to === "canceled")) freeAreas(db, at, taskId);
     return { ok: moves || state === to, told };
   });
 }

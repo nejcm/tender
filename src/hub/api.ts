@@ -1,8 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { GLOB_RULES, validGlob } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { EVENT_KINDS, type EventKind } from "../types";
+import type { Area } from "./areas";
 import { authenticate, type Caller, HubError, join } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
@@ -14,6 +16,7 @@ import { webhook } from "./webhook";
 export const WRITES_PER_MINUTE = 120;
 export const OPEN_CLAIMS = 8;
 export const MAX_WAIT = 30;
+export const MAX_AREA_PATHS = 100;
 
 const MINUTE = 60_000;
 const KEEP_KEYS = 24 * 60 * MINUTE;
@@ -26,7 +29,7 @@ const MAX_NOTE = 60_000;
 const MAX_EVENT_DATA = 4096;
 
 type Body = Record<string, unknown>;
-type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; signal: AbortSignal };
+type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; signal: AbortSignal; named?: Record<string, string[]> };
 type Route = { method: "GET" | "POST"; path: string; action?: string; run: (c: Ctx) => unknown };
 type Waiter = { caller: Caller; after: number; done: (p: Page) => void };
 
@@ -110,6 +113,18 @@ const since = (q: URLSearchParams) => {
   if (Number.isNaN(at)) throw bad("since must be epoch milliseconds or an ISO date");
   return at;
 };
+// `areas` names the repo's `.tender/` scopes, `paths` adds globs; exclusive unless `mode` says shared.
+const area = (c: Ctx): Area | undefined => {
+  const names = list(c.body, "areas");
+  const paths = list(c.body, "paths");
+  const mode = optStr(c.body, "mode") ?? "exclusive";
+  if (mode !== "exclusive" && mode !== "shared") throw bad("mode must be exclusive or shared");
+  for (const n of names) if (typeof n !== "string" || !c.named || !Object.hasOwn(c.named, n)) throw bad(c.named ? `no area ${JSON.stringify(n)} in the repo's .tender/ scopes` : "the repo's named areas could not be read; declare paths");
+  if (!paths.every(validGlob)) throw bad(`paths must be globs (${GLOB_RULES})`);
+  const all = [...new Set([...names.flatMap((n) => c.named![n as string]!), ...(paths as string[])])];
+  if (all.length > MAX_AREA_PATHS) throw bad(`an area is at most ${MAX_AREA_PATHS} globs`);
+  return all.length ? { paths: all, mode } : undefined;
+};
 const hold = (c: Ctx) => ({ taskId: c.task.id, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
 const decode = (s: string) => {
   try {
@@ -121,8 +136,8 @@ const decode = (s: string) => {
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them and a repo's named areas from `areasOf`; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined) {
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
@@ -220,8 +235,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const open = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ('claimed', 'working')").get(c.caller.identityId)!.n;
         if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
-        const r = claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved");
-        return { task: wire(r.task), attempt_id: r.attemptId, fence: r.fence };
+        try {
+          const r = claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", area(c));
+          return { task: wire(r.task), attempt_id: r.attemptId, fence: r.fence };
+        } catch (e) {
+          if (e instanceof HubError && e.code === "scope_conflict") return e;
+          throw e;
+        }
       },
     },
     { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
@@ -277,7 +297,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       let status = 200;
       let body: string;
       try {
-        body = JSON.stringify(db.transaction(run)() ?? { ok: true });
+        const out = db.transaction(run)();
+        // A refusal returned, not thrown, keeps its writes: a claim refused for its area leaves the task blocked.
+        if (out instanceof HubError) (status = out.status), (body = failure(out));
+        else body = JSON.stringify(out ?? { ok: true });
       } catch (e) {
         if (!(e instanceof HubError) || e instanceof Limited || e.status >= 500) throw e;
         status = e.status;
@@ -325,7 +348,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const task = m.id === undefined ? undefined : findTask(db, m.id);
     if (m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
     if (task) inScope(caller, slug(task.repo_id));
-    const c: Ctx = { caller, at, body: body(), query: url.searchParams, task: task!, signal: req.signal };
+    const b = body();
+    const named = task && m.route.path === "/v1/tasks/:id/claim" && Array.isArray(b.areas) && b.areas.length ? await areasOf(slug(task.repo_id)).catch((e) => void log(`areas of ${slug(task.repo_id)} unread: ${(e as Error).message}`)) : undefined;
+    const c: Ctx = { caller, at, body: b, query: url.searchParams, task: task!, signal: req.signal, named };
     if (req.method === "GET") {
       const out = await m.route.run(c);
       return out instanceof Response ? out : Response.json(out);
