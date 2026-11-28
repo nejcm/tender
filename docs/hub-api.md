@@ -4,11 +4,11 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 
 ## Requests
 
-- **Auth:** `Authorization: Bearer <token>` on every route except `GET /v1/health` and `POST /v1/join`. A missing, unknown, revoked or expired token is `401 token_invalid`. Each use restarts the token's idle window.
+- **Auth:** `Authorization: Bearer <token>` on every route except `GET /v1/health`, `POST /v1/join` and the [webhooks](#webhooks), which carry the tracker's signature instead. A missing, unknown, revoked or expired token is `401 token_invalid`. Each use restarts the token's idle window.
 - **Scopes:** a token holds `{"repos": [...], "actions": [...]}`, where `"*"` grants all. A route needs its action, and a route on a task (or a proposal) needs the task's repo; otherwise `403 scope_denied`. Lists and the feed leave out what the token's repos do not cover. Actions: `feed:read`, `tasks:read`, `tasks:propose`, `tasks:link`, `tasks:claim`, `tasks:cancel`, `tasks:tracker`.
-- **Idempotency:** every `POST` except `/v1/join` needs `Idempotency-Key: <1-200 printable characters>`, or it is `400 idempotency_key_required`. Keys are per identity and kept for 24 hours. The same key with the same method, path and body bytes replays the first answer, status included, without running again. The same key with anything else is `409 idempotency_conflict`. A `429` or `5xx` answer is not stored, so a retry under the same key runs again. `/v1/join` is exempt: its answer holds a session token the db must not keep, and a join code works once anyway.
+- **Idempotency:** every `POST` except `/v1/join` and the webhooks needs `Idempotency-Key: <1-200 printable characters>`, or it is `400 idempotency_key_required`. Keys are per identity and kept for 24 hours. The same key with the same method, path and body bytes replays the first answer, status included, without running again. The same key with anything else is `409 idempotency_conflict`. A `429` or `5xx` answer is not stored, so a retry under the same key runs again. `/v1/join` is exempt: its answer holds a session token the db must not keep, and a join code works once anyway.
 - **Limits, per identity:** 120 writes a minute (a replay does not count), and 8 open claims (`claimed` or `working`). Over either: `429 rate_limited` with `Retry-After` in seconds (the rest of the minute, or 60 for claims). A busy store is `503 busy` with `Retry-After: 1`.
-- **Errors:** `{"error": "<code>", "message": "<text>"}` with the HTTP status. Codes: `bad_request`, `bad_outcome`, `bad_task`, `cursor_unknown`, `idempotency_key_required` (400); `token_invalid`, `join_code_invalid` (401); `scope_denied`, `forbidden` (403); `not_found` (404); `idempotency_conflict`, `fence_stale`, `not_claimable`, `needs_open`, `ref_taken`, `task_closed`, `session_live`, `no_tracker` (409); `rate_limited` (429); `internal` (500); `busy` (503).
+- **Errors:** `{"error": "<code>", "message": "<text>"}` with the HTTP status. Codes: `bad_request`, `bad_outcome`, `bad_task`, `cursor_unknown`, `idempotency_key_required` (400); `token_invalid`, `join_code_invalid`, `signature_invalid` (401); `scope_denied`, `forbidden` (403); `not_found` (404); `idempotency_conflict`, `fence_stale`, `not_claimable`, `needs_open`, `ref_taken`, `task_closed`, `session_live`, `no_tracker` (409); `rate_limited` (429); `internal` (500); `busy` (503).
 
 ## Routes
 
@@ -27,6 +27,7 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 | `POST /v1/tasks/:id/report` | `tasks:claim` | `{attempt_id, fence, outcome: "working" \| "in_review" \| "failed", pr?}` | `{ok: true}` |
 | `POST /v1/tasks/:id/release` | `tasks:claim` | `{attempt_id, fence, reason}` | `{ok: true}` |
 | `POST /v1/tasks/:id/cancel` | `tasks:cancel` (a human) | `{}` | `{ok: true}` |
+| `POST /v1/hooks/:system` | none (the signature) | the tracker's webhook body | `{result: "applied", changed}` \| `{result: "replayed"}` |
 | `POST /v1/tasks/:id/tracker` | `tasks:tracker` | `{attempt_id, fence, op: "comment", body}` \| `{..., op: "park"}` \| `{..., op: "to_review", note}` \| `{..., op: "link_pr", url}` | `{outbox_id}` |
 
 - `Ref`: `{system, external_id, kind?: "ticket" | "error" | "pr" | "other", url?}`; `system` is lowercase letters, digits, `_` or `-`.
@@ -50,8 +51,16 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
   - Closed: the task is `canceled`, unless it is already `done`, `failed` or `canceled`.
   - Assigned to someone else: an `open`, `claimed`, `working` or `orphaned` task is `blocked` and its claim ends, so the holder's next write is `409 fence_stale`.
   - Ready again: a task the tracker canceled or blocked, and nothing else since, is `open` again. A human's cancel, the gate's `done` and every other state stay as they are.
-- Each new comment on a ticket with a task is added once as `task.tracker_comment` `{comment_id, author, body, created_at}`. A comment with the hub's marker line is the hub's own and is never added.
+- Each new comment on a ticket with a task is added once as `task.tracker_comment` `{comment_id, author, trust, body, created_at}`. A comment with the hub's marker line is the hub's own and is never added.
+- `trust` is the author's entry in `external_identities` (set with [`hub link`](config.md#cli)), looked up by the tracker's immutable user id, never the login: `owner`, `allowlisted`, or `other` for anyone unmapped. The hub sets it; nothing in the comment or the webhook body (such as GitHub's `author_association`) changes it. Only `owner` and `allowlisted` comments may count as instructions or answers; an `other` comment is data, and the hub acts on none.
 - Events, with `by: "tracker"`: `task.canceled`, `task.blocked`, `task.reopened`.
+
+## Webhooks
+
+- `POST /v1/hooks/github` takes GitHub's `issues` and `issue_comment` webhooks (content type `application/json`) for the repos in `repos`. They are off by default: without `GITHUB_WEBHOOK_SECRET` on the hub host every delivery is refused, and the poll alone keeps the hub current. The poll keeps running when they are on.
+- A missing or wrong `X-Hub-Signature-256` is `401 signature_invalid`, checked before the body is parsed; nothing is written. A `:system` with no webhook support is `404 not_found`; a signed body that is not JSON, or a missing `X-GitHub-Delivery`, is `400 bad_request`.
+- A signed delivery names one issue. The hub reads that issue fresh from GitHub and applies it exactly as a poll would, for every GitHub source; a source's reads and applies, polls included, run one at a time, so a delivery that arrives late cannot roll a task back. A read that answers with another issue (GitHub follows a transferred issue to its new repo) changes nothing. A `created` comment in an `issue_comment` delivery is added as a poll adds it. Pull request comments, other events and repos outside `repos` change nothing.
+- Each delivery id is applied once per source and recorded as `hook.delivered` on the source's adapter identity; a replayed delivery answers `{result: "replayed"}` without reading the tracker or writing anything.
 
 ## Feed
 

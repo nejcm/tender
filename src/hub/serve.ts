@@ -7,9 +7,9 @@ import { sweep } from "./tasks";
 export const SWEEP_MS = 10_000;
 export const MAX_BODY = 1 << 20;
 
-/** Serves the hub API on `hostname:port`; every `SWEEP_MS` it sweeps expired leases and sends due outbox rows through `route`, every `POLL_MS` it polls `watches`, and it wakes feed waiters on a change. */
+/** Serves the hub API on `hostname:port`, with webhooks for `watches`; every `SWEEP_MS` it sweeps expired leases and sends due outbox rows through `route`, every `POLL_MS` it polls `watches`, and it wakes feed waiters on a change. */
 export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, route: Route = () => undefined, watches: Watch[] = []) {
-  const api = hub(db);
+  const api = hub(db, Date.now, watches, log);
   let draining = false;
   const tick = () => {
     if (!draining) {

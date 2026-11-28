@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { memoryDb, openHubDb } from "../src/db";
-import { authenticate, createIdentity, HubError, join, JOIN_TTL, linkExternal, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
+import { authenticate, createIdentity, HubError, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
+import { parseArgs } from "../tender";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -139,4 +140,17 @@ test("a tracker user's trust is other until mapped", () => {
   linkExternal(db, T0, nejc, nejc, "github", "ana", "other");
   expect(refusal(() => linkExternal(db, T0, nejc, 999, "github", "bob", "owner"))).toBe("404 not_found");
   expect([trustOf(db, "github", "nejcm"), trustOf(db, "linear", "nejcm"), trustOf(db, "github", "ana")]).toEqual(["owner", "other", "other"]);
+});
+
+test("hub link maps a tracker user to a human, created if missing, case-insensitively", () => {
+  const db = memoryDb();
+  linkHuman(db, T0, "nejc", "github", "NejcM", "owner");
+  linkHuman(db, T0, "nejc", "linear", "Nejc@Example.com", "owner");
+  linkHuman(db, T0, "ana", "github", "ana", "allowlisted");
+  expect(db.query("SELECT kind, name FROM identities ORDER BY id").all()).toEqual([{ kind: "human", name: "nejc" }, { kind: "human", name: "ana" }]);
+  expect([trustOf(db, "github", "nejcm"), trustOf(db, "github", "NEJCM"), trustOf(db, "linear", "nejc@example.com"), trustOf(db, "github", "Ana"), trustOf(db, "github", "bob")]).toEqual(["owner", "owner", "owner", "allowlisted", "other"]);
+  expect(parseArgs(["hub", "link", "nejc", "github", "nejcm", "owner"])).toMatchObject({ cmd: "hub", id: "link", name: "nejc", args: ["nejc", "github", "nejcm", "owner"] });
+  expect(parseArgs(["hub", "link", "nejc", "jira", "nejcm", "owner"])).toEqual({ error: "tracker must be one of github, linear" });
+  expect(parseArgs(["hub", "link", "nejc", "github", "nejcm", "admin"])).toEqual({ error: "trust must be one of owner, allowlisted, other" });
+  expect(parseArgs(["hub", "link", "nejc", "github", "nejcm"])).toHaveProperty("error");
 });

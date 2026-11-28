@@ -1,5 +1,5 @@
 import { canonical, sameRepo } from "../github";
-import type { Check, GitHubSource, Io, Seen, Ticket, TicketComment, Tracker } from "../types";
+import type { Changes, Check, GitHubSource, Io, Seen, Ticket, Tracker } from "../types";
 import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, signed, write } from "../util";
 
 export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
@@ -12,8 +12,9 @@ export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
 const LIST_CAP = 1000;
 // A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
 const OVERLAP = 60_000;
-const ISSUE = ".[] | select(.pull_request == null) | {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}";
-const COMMENT = ".[] | {id, body, created_at, updated_at, issue_url, user: .user.login}";
+const FIELDS = "{number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}";
+const ISSUE = `.[] | select(.pull_request == null) | ${FIELDS}`;
+const COMMENT = ".[] | {id, body, created_at, updated_at, issue_url, user: .user.login, user_id: .user.id}";
 const jsonLines = (out: string): any[] => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 // Undefined when unreadable: only an absent field means none, so a truncated or malformed list never starts a ticket.
@@ -34,6 +35,13 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
   const blockedBy = new WeakMap<Ticket, string[] | undefined>();
   // GitHub allows several assignees: a ticket is someone else's only while the tender user is not among them.
   const otherAssignee = async (logins: string[]) => (logins.length && !logins.map((x) => x.toLowerCase()).includes(await viewer()) ? logins.join(", ") : undefined);
+  const seen = async (repo: string, i: any): Promise<Seen> => {
+    const labels: string[] = i.labels ?? [];
+    const t = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.html_url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(i.assignees ?? []) };
+    const ready = i.state === "open" && hasLabel(labels, l.readyLabel) && !hasLabel(labels, l.needsHumanLabel) && !t.otherAssignee;
+    return { ...t, state: i.state !== "open" ? "closed" : ready ? "ready" : "open" };
+  };
+  const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
   const listMine = (labels: string[], search?: string, complete = false) =>
     defaultHost ? list(labels, search, complete).then((r) => r.filter((t) => ours(t, host, true))) : list([...labels, hostLabel], search, complete);
   // A failed repo is left out; nothing treats a missing ticket as gone (cleanup asks `closed`, limits count windows).
@@ -164,8 +172,7 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       write(io, status === "done" ? ["gh", "issue", "close", ref, "--repo", parent.repo!] : ["gh", "issue", "edit", ref, "--repo", parent.repo!, "--add-label", l.inProgressLabel]).then(() => {}),
     async changes(cursor) {
       const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
-      const tickets: Seen[] = [];
-      const comments: (TicketComment & { externalId: string })[] = [];
+      const { tickets, comments }: Changes = { tickets: [], comments: [] };
       for (const repo of repos) {
         const name = await canonical(io, repo);
         if (!name || !sameRepo(name, repo)) continue;
@@ -175,15 +182,10 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
         try {
           const issues = await page(`issues?${from ? `state=all&since=${from}` : "state=open"}`, ISSUE);
           const notes = from ? await page(`issues/comments?since=${from}`, COMMENT) : [];
-          for (const i of issues) {
-            const labels: string[] = i.labels ?? [];
-            const t = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.html_url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(i.assignees ?? []) };
-            const ready = i.state === "open" && hasLabel(labels, l.readyLabel) && !hasLabel(labels, l.needsHumanLabel) && !t.otherAssignee;
-            tickets.push({ ...t, state: i.state !== "open" ? "closed" : ready ? "ready" : "open" });
-          }
+          for (const i of issues) tickets.push(await seen(repo, i));
           for (const c of notes) {
             const n = /\/issues\/(\d+)$/.exec(c.issue_url ?? "")?.[1];
-            if (n) comments.push({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, externalId: `${repo}#${n}` });
+            if (n) comments.push(note(repo, n, c));
           }
           const last = [...issues, ...notes].map((x) => String(x.updated_at ?? "")).sort().at(-1);
           if (last && !(since[repo]! >= last)) since[repo] = last;
@@ -194,5 +196,28 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       return { tickets, comments, cursor: JSON.stringify(since) };
     },
     verifyWebhook: async (req) => signed(process.env.GITHUB_WEBHOOK_SECRET, await req.clone().text(), /^sha256=(.*)$/.exec(req.headers.get("x-hub-signature-256") ?? "")?.[1]),
+    async webhook(req) {
+      const event = req.headers.get("x-github-event");
+      const p = await req.json();
+      const repo = repos.find((r) => sameRepo(r, String(p?.repository?.full_name ?? "")));
+      const n = p?.issue?.number;
+      const c = event === "issue_comment" && p.action === "created" ? p.comment : undefined;
+      const changes = async (): Promise<Changes> => {
+        if (!repo || (event !== "issues" && event !== "issue_comment") || !Number.isSafeInteger(n) || p.issue.pull_request) return { tickets: [], comments: [] };
+        // The ticket is read fresh, so a delivery that arrives late cannot roll it back to an older state.
+        const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
+        // REST follows a transferred issue's 301 to the issue in its new repo, which is not this ticket.
+        if (i.number !== n || !String(i.html_url ?? "").toLowerCase().endsWith(`/${repo}/issues/${n}`.toLowerCase())) return { tickets: [], comments: [] };
+        return { tickets: [await seen(repo, i)], comments: c ? [note(repo, String(n), { ...c, user: c.user?.login, user_id: c.user?.id })] : [] };
+      };
+      return { delivery: req.headers.get("x-github-delivery") ?? "", changes };
+    },
   };
+}
+
+/** The immutable numeric id of GitHub user `login`, which trust is keyed on since a login can be renamed and taken. */
+export async function githubUserId(io: Io, login: string) {
+  const id = (await read(io, ["gh", "api", `users/${encodeURIComponent(login)}`, "--jq", ".id"])).trim();
+  if (!/^\d+$/.test(id)) throw new Error(`gh api users/${login}: no user id`);
+  return id;
 }

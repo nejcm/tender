@@ -164,7 +164,7 @@ test("a comment carrying the hub marker is never ingested as a human comment", a
   // The overlap sees the same comments again; each is added once.
   expect(await tick(db, w, 4)).toBe(0);
   const rows = db.query<{ actor_id: number; data: string }, [number]>("SELECT actor_id, data FROM events WHERE kind = 'task.tracker_comment' AND subject_id = ?").all(id);
-  expect(rows.map((r) => JSON.parse(r.data))).toEqual([{ comment_id: "2", author: "nejc", body: "Please also fix the footer.", created_at: iso(2) }]);
+  expect(rows.map((r) => JSON.parse(r.data))).toEqual([{ comment_id: "2", author: "nejc", trust: "other", body: "Please also fix the footer.", created_at: iso(2) }]);
 });
 
 test("hub serve polls the configured GitHub source on start", async () => {

@@ -6,7 +6,7 @@ import { hostLogin } from "./src/session/claude-auth";
 import { checkProfile, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { DB_FILE, events, openHubDb } from "./src/db";
-import { newAgent, ownerToken } from "./src/hub/auth";
+import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { feed, joinHub, task } from "./src/node/cli";
@@ -22,7 +22,8 @@ import { defaultProfile } from "./src/config/profile";
 import { dirEntries, parseRepoConfig } from "./src/config/repo-config";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
-import { refRouter, watches } from "./src/trackers";
+import { refRouter, TRACKERS, watches } from "./src/trackers";
+import { githubUserId } from "./src/trackers/github";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { passLocked, TENDER_DIR } from "./src/util";
 
@@ -98,7 +99,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   prs [--dry-run]
   stats [--days 90] [--json]
   check [path] [--config tender.json]
-  hub serve | owner-token <name>
+  hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other
   agent new <name> [--owner <name>] [--force]
   join <code>
   task new <owner/repo> <title> [--body <text>] [--ref <system:id>]
@@ -132,12 +133,13 @@ const CMD_FLAGS: Record<string, string[]> = {
 };
 const TASK = ["<task>"];
 const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
-  hub: { serve: [], "owner-token": ["<name>"] },
+  hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"] },
   agent: { new: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, renew: TASK, report: [...TASK, "<outcome>"] },
 };
 const FLAGS = ["--config", ...Object.values(CMD_FLAGS).flat()];
 const TARGETED: Record<string, string> = { tail: "an <ID>", open: "an <ID>", resume: "an <ID>", join: "a <code>" };
+const TRUSTS = ["owner", "allowlisted", "other"];
 const TASK_REF = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:.+)$/;
 const count = (v: string | undefined, min: number) => v === undefined || (/^\d+$/.test(v) && Number.isSafeInteger(Number(v)) && Number(v) >= min);
 
@@ -206,6 +208,11 @@ export function parseArgs(argv: string[]) {
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
     if (!count(vals.get("--attempt"), 1) || !count(vals.get("--fence"), 1)) return fail("--attempt and --fence must be positive integers");
   }
+  if (cmd === "hub" && id === "link") {
+    const [, tracker, , trust] = extra;
+    if (!Object.hasOwn(TRACKERS, tracker!)) return fail(`tracker must be one of ${Object.keys(TRACKERS).join(", ")}`);
+    if (!TRUSTS.includes(trust!)) return fail(`trust must be one of ${TRUSTS.join(", ")}`);
+  }
   if (!count(vals.get("--after"), 0)) return fail("--after must be an event id, 0 or more");
   const tool = vals.get("--tool");
   if (tool !== undefined && !TOOLS.includes(tool as Tool)) return fail(`--tool must be one of ${TOOLS.join(", ")}`);
@@ -247,11 +254,14 @@ async function main(argv: string[]) {
     return console.error(`hub on ${serve(openHubDb(hubDb), cfg.hub.hostname, cfg.hub.port, io.log, refRouter(cfg, io), watches(cfg, io)).url}, store ${hubDb}`);
   }
   if (cmd === "hub" || cmd === "agent") {
+    let user = rest[2];
     try {
+      if (id === "link" && rest[1] === "github") user = await githubUserId({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, user!);
       mkdirSync(dirname(hubDb), { recursive: true });
       const db = openHubDb(hubDb);
       try {
-        console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force")));
+        if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
+        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force")));
       } finally {
         db.close();
       }
@@ -259,7 +269,7 @@ async function main(argv: string[]) {
       console.error((e as Error).message);
       process.exit(1);
     }
-    return console.error(cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
+    return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
   if (cmd === "join" || cmd === "task" || cmd === "feed") {
     const node = cfg.node;

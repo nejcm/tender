@@ -3,8 +3,10 @@ import { createHash } from "node:crypto";
 import { tx } from "../db";
 import { authenticate, type Caller, HubError, join } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
+import type { Watch } from "./intake";
 import { type Op, trackerWrite } from "./outbox";
 import { cancel, claim, findTask, linkRef, propose, type Ref, release, renew, report, type Task } from "./tasks";
+import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
 export const OPEN_CLAIMS = 8;
@@ -92,8 +94,8 @@ const decode = (s: string) => {
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
 
-/** The hub's HTTP API as one `fetch` handler over `db`; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error) {
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
@@ -239,6 +241,14 @@ export function hub(db: Database, now: () => number = Date.now) {
     const at = now();
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/v1/health") return Response.json({ ok: true });
+    const system = req.method === "POST" ? /^\/v1\/hooks\/([^/]+)$/.exec(url.pathname)?.[1] : undefined;
+    if (system !== undefined) {
+      const ws = watches.filter((x) => x.system === system && x.tracker.webhook);
+      if (!ws.length) throw new HubError("not_found", 404, `no webhook for ${system}`);
+      const res = await webhook(db, now, ws, req, log);
+      notify();
+      return Response.json(res);
+    }
     const text = req.method === "POST" ? await req.text() : "";
     const body = () => {
       try {

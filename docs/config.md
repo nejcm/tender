@@ -263,7 +263,7 @@ A session's prompt is tender's `prompts/header.md` (the ticket and the rules tha
 | variable | where | |
 |---|---|---|
 | `LINEAR_API_KEY` | `.env` in tender's working directory | required with a Linear source, see [Auth](auth.md) |
-| `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET` | `.env` on the hub host | the webhook signing secrets the trackers check; without one, every webhook from that tracker is refused |
+| `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET` | `.env` on the hub host | the webhook signing secrets the trackers check; without one, every webhook from that tracker is refused, so [webhooks](hub-api.md#webhooks) are off until it is set |
 | intake `secrets` (e.g. `SENTRY_TOKEN`, `PG_INTAKE_URL`) | `.env` | passed only to the rules that declare them |
 
 GitHub uses `gh`'s own login; see [Auth](auth.md).
@@ -282,7 +282,7 @@ bun tender.ts <command> [--config tender.json]
   prs [--dry-run]
   stats [--days 90] [--json]
   check [path] [--config tender.json]
-  hub serve | owner-token <name>
+  hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other
   agent new <name> [--owner <name>] [--force]
   join <code>
   task new <owner/repo> <title> [--body <text>] [--ref <system:id>]
@@ -314,5 +314,7 @@ bun tender.ts <command> [--config tender.json]
 | `--after` | `feed`, event id ≥ 0 | resume after this event; default the caller's read position |
 
 `hub owner-token <name>` and `agent new <name>` run on the hub host and write the hub's store (`hub.db`, default `<workspaceRoot>/tender.db`) directly. The first creates the human `<name>` if missing and prints a new owner token (idle expiry 90 days, absolute 365). The second creates the agent under its owner if missing and prints a join code that works once, within one hour, for a session token (idle expiry 1 day, absolute 30). While the agent has a live session, a join is refused unless the code was made with `--force`, which revokes that session. Only hashes of tokens and codes are stored.
+
+`hub link <name> <tracker> <user> <trust>` maps a tracker user (a GitHub login, stored as its numeric user id looked up with `gh api users/<login>` so a renamed login keeps no trust; or a Linear email, case-insensitive) to the human `<name>`, created if missing, with the trust its ticket comments carry in the hub: `owner`, `allowlisted` or `other`. An unmapped user is `other`. Linking the same user again replaces the trust. See [Tracker intake](hub-api.md#tracker-intake).
 
 `hub serve` runs the [hub API](hub-api.md) on `hub.listen` until stopped, and every 10 seconds orphans claims whose lease expired and sends queued [tracker writes](hub-api.md#tracker-writes) through the `sources` in `tender.json`; on start and every 20 seconds it polls the GitHub source for [new and changed tickets](hub-api.md#tracker-intake). `join`, `task` and `feed` call the hub at `node.hub` with the token in `node.token`. `join <code>` trades a code from `agent new` for a session token and saves it there. `task` prints the hub's JSON answer (`task ls`: one tab-separated line per task); a refused call prints `hub: <code>: <message>` and exits 1. `feed` prints each event the token may see as one JSON line; it long-polls for more until stopped, or with `--no-follow` exits once caught up.

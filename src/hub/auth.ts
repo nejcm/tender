@@ -122,8 +122,9 @@ export function revokeToken(db: Database, at: number, by: number, tokenId: numbe
   });
 }
 
-/** Maps a tracker user to an identity with the trust its comments carry. */
-export function linkExternal(db: Database, at: number, by: number, identityId: number, tracker: string, externalUserId: string, trust: Trust) {
+/** Maps a tracker user (case-insensitive, as GitHub logins and emails are) to an identity with the trust its comments carry. */
+export function linkExternal(db: Database, at: number, by: number, identityId: number, tracker: string, user: string, trust: Trust) {
+  const externalUserId = user.toLowerCase();
   tx(db, () => {
     if (!identity(db, identityId)) throw new HubError("not_found", 404, `no identity ${identityId}`);
     db.run("INSERT OR REPLACE INTO external_identities (identity_id, tracker, external_user_id, trust) VALUES (?, ?, ?, ?)", [identityId, tracker, externalUserId, trust]);
@@ -133,4 +134,11 @@ export function linkExternal(db: Database, at: number, by: number, identityId: n
 
 /** The trust of a tracker user's comments: `other` unless mapped. */
 export const trustOf = (db: Database, tracker: string, externalUserId: string): Trust =>
-  db.query<{ trust: Trust }, [string, string]>("SELECT trust FROM external_identities WHERE tracker = ? AND external_user_id = ?").get(tracker, externalUserId)?.trust ?? "other";
+  db.query<{ trust: Trust }, [string, string]>("SELECT trust FROM external_identities WHERE tracker = ? AND external_user_id = ?").get(tracker, externalUserId.toLowerCase())?.trust ?? "other";
+
+/** Local bootstrap on the hub host: maps tracker user `user` to the human `name`, created if missing. */
+export const linkHuman = (db: Database, at: number, name: string, tracker: string, user: string, trust: Trust) =>
+  tx(db, () => {
+    const id = named(db, "human", name, null) ?? createIdentity(db, at, "human", name);
+    linkExternal(db, at, id, id, tracker, user, trust);
+  });
