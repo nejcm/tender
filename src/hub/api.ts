@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { tx } from "../db";
 import { authenticate, type Caller, HubError, join } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
+import { type Op, trackerWrite } from "./outbox";
 import { cancel, claim, findTask, linkRef, propose, type Ref, release, renew, report, type Task } from "./tasks";
 
 export const WRITES_PER_MINUTE = 120;
@@ -15,6 +16,8 @@ const KEY = /^[\x21-\x7e]{1,200}$/;
 const SYSTEM = /^[a-z][a-z0-9_-]{0,31}$/;
 const REF_KINDS = ["ticket", "error", "pr", "other"];
 const JSON_TYPE = { "content-type": "application/json" };
+// GitHub caps a comment at 65,536 characters; the marker and prefix need the rest.
+const MAX_NOTE = 60_000;
 
 type Body = Record<string, unknown>;
 type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; signal: AbortSignal };
@@ -62,6 +65,21 @@ const ref = (v: unknown): Ref => {
   if (!SYSTEM.test(system)) throw bad(`system ${JSON.stringify(system)} must be lowercase letters, digits, '_' or '-'`);
   if (kind !== undefined && !REF_KINDS.includes(kind)) throw bad(`kind must be one of ${REF_KINDS.join(", ")}`);
   return { system, externalId: str(r, "external_id"), kind: kind as Ref["kind"], url: optStr(r, "url") };
+};
+const note = (b: Body, k: string) => {
+  const v = str(b, k);
+  if (!v.trim() || v.length > MAX_NOTE) throw bad(`${k} must be 1-${MAX_NOTE} characters`);
+  return v;
+};
+const trackerOp = (b: Body): Op => {
+  const op = str(b, "op");
+  if (op === "park") return { op };
+  if (op === "comment") return { op, body: note(b, "body") };
+  if (op === "to_review") return { op, note: note(b, "note") };
+  if (op !== "link_pr") throw bad("op must be one of comment, park, to_review, link_pr");
+  const url = str(b, "url");
+  if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
+  return { op, url };
 };
 const hold = (c: Ctx) => ({ taskId: c.task.id, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
 const decode = (s: string) => {
@@ -181,6 +199,7 @@ export function hub(db: Database, now: () => number = Date.now) {
     { method: "POST", path: "/v1/tasks/:id/report", action: "tasks:claim", run: (c) => report(db, c.at, c.caller.identityId, { ...hold(c), outcome: str(c.body, "outcome"), pr: optStr(c.body, "pr") }) },
     { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },
     { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },
+    { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
   ];
 
   const match = (method: string, path: string) => {

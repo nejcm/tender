@@ -55,7 +55,7 @@ function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" |
 }
 
 // An expired lease no longer holds the task, except for proof of exit (`expired`).
-function held(db: Database, at: number, actor: number, h: Hold, expired = false) {
+export function held(db: Database, at: number, actor: number, h: Hold, expired = false) {
   const t = must(db, h.taskId);
   const holds = expired ? [...HOLDING, "orphaned"].includes(t.state) : HOLDING.includes(t.state) && t.lease_expires_at! > at;
   if (t.attempt_id !== h.attemptId || t.fence !== h.fence || !holds) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);

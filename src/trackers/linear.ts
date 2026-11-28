@@ -1,5 +1,5 @@
 import type { Check, Io, LinearSource, Ticket, Tracker } from "../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours } from "../util";
+import { hasLabel, hasMarker, Kept, nonEmpty, ours, signed } from "../util";
 
 export function parseLinear(r: Record<string, any>, at: string, check: Check) {
   const s = { team: r.team, todo: r.todo ?? "Todo", inProgress: r.inProgress ?? "In Progress", inReview: r.inReview ?? "In Review", readyToMerge: r.readyToMerge, done: r.done ?? ["Done"] };
@@ -58,7 +58,7 @@ const isOpen = (i: any) => !i.trashed && !["completed", "canceled", "duplicate"]
 export function linearTicket(i: any): Ticket {
   const labels = labelNames(i.labels);
   const priority = [1, 2, 3, 4].includes(i.priority) ? i.priority : undefined;
-  return { id: i.identifier, ref: i.id, title: i.title ?? "", body: i.description ?? "", url: i.url ?? "", labels, repo: linearRepo(labels, i.description), priority };
+  return { id: i.identifier, ref: i.id, externalId: i.identifier, title: i.title ?? "", body: i.description ?? "", url: i.url ?? "", labels, repo: linearRepo(labels, i.description), priority };
 }
 
 export function linear(l: LinearSource, host: string, io: Io, defaultHost = false, _repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): Tracker {
@@ -262,5 +262,11 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     listPhases: async (parent) =>
       (await gql(`query($id: String!) { issue(id: $id) { children(first: 100) { nodes { id title description } } } }`, { id: parent.ref })).issue.children.nodes.map((i: any) => ({ ref: i.id, title: i.title, body: String(i.description ?? "") })),
     setPhase: (_parent, ref, status) => move(ref, status === "done" ? l.done[0]! : l.inProgress),
+    verifyWebhook: async (req) => signed(process.env.LINEAR_WEBHOOK_SECRET, await req.clone().text(), req.headers.get("linear-signature")),
+    // Linear keys attachments by issue and URL, so a repeat updates the first.
+    async linkPr(t, url) {
+      const d = await gql(`mutation($i: AttachmentCreateInput!) { attachmentCreate(input: $i) { success } }`, { i: { issueId: t.ref, url, title: "Pull request" } }, true);
+      if (!io.dry && !d.attachmentCreate?.success) throw new Error(`linear attachmentCreate: not successful for ${t.id}`);
+    },
   };
 }

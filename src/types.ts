@@ -153,6 +153,8 @@ export interface Ticket {
   title: string;
   body: string;
   url: string;
+  /** The id hub refs use, set by every adapter's listings: GitHub `owner/name#<n>`, Linear the identifier. */
+  externalId?: string;
   labels?: string[];
   /** GitHub: the allowlisted repo it was listed from. Linear: the untrusted resolved string, if any. */
   repo?: string;
@@ -214,6 +216,10 @@ export interface Tracker {
   addLabels(t: Ticket, labels: string[]): Promise<void>;
   listPhases(parent: Ticket): Promise<{ ref: string; title: string; body: string }[]>;
   setPhase(parent: Ticket, ref: string, status: "in-progress" | "done"): Promise<void>;
+  /** Whether a webhook request carries this tracker's signature; it reads a clone, so the body stays unread. */
+  verifyWebhook?(req: Request): Promise<boolean>;
+  /** Links a PR in the tracker's own field, where it has one; linking the same URL again changes nothing. */
+  linkPr?(t: Ticket, url: string): Promise<void>;
 }
 
 export type Target = { repo: string; project?: string };

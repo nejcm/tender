@@ -22,6 +22,7 @@ import { defaultProfile } from "./src/config/profile";
 import { dirEntries, parseRepoConfig } from "./src/config/repo-config";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
+import { refRouter } from "./src/trackers";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { passLocked, TENDER_DIR } from "./src/util";
 
@@ -242,7 +243,8 @@ async function main(argv: string[]) {
       process.exit(1);
     }
     mkdirSync(dirname(hubDb), { recursive: true });
-    return console.error(`hub on ${serve(openHubDb(hubDb), cfg.hub.hostname, cfg.hub.port).url}, store ${hubDb}`);
+    const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
+    return console.error(`hub on ${serve(openHubDb(hubDb), cfg.hub.hostname, cfg.hub.port, io.log, refRouter(cfg, io)).url}, store ${hubDb}`);
   }
   if (cmd === "hub" || cmd === "agent") {
     try {

@@ -39,6 +39,7 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/:id/report": { attempt_id: 1, fence: 1, outcome: "working" },
   "POST /v1/tasks/:id/release": { attempt_id: 1, fence: 1, reason: "done for now" },
   "POST /v1/tasks/:id/cancel": {},
+  "POST /v1/tasks/:id/tracker": { attempt_id: 1, fence: 1, op: "park" },
 };
 
 test("every route refuses a missing, revoked or under-scoped token and accepts a full one", async () => {

@@ -5,10 +5,10 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 ## Requests
 
 - **Auth:** `Authorization: Bearer <token>` on every route except `GET /v1/health` and `POST /v1/join`. A missing, unknown, revoked or expired token is `401 token_invalid`. Each use restarts the token's idle window.
-- **Scopes:** a token holds `{"repos": [...], "actions": [...]}`, where `"*"` grants all. A route needs its action, and a route on a task (or a proposal) needs the task's repo; otherwise `403 scope_denied`. Lists and the feed leave out what the token's repos do not cover. Actions: `feed:read`, `tasks:read`, `tasks:propose`, `tasks:link`, `tasks:claim`, `tasks:cancel`.
+- **Scopes:** a token holds `{"repos": [...], "actions": [...]}`, where `"*"` grants all. A route needs its action, and a route on a task (or a proposal) needs the task's repo; otherwise `403 scope_denied`. Lists and the feed leave out what the token's repos do not cover. Actions: `feed:read`, `tasks:read`, `tasks:propose`, `tasks:link`, `tasks:claim`, `tasks:cancel`, `tasks:tracker`.
 - **Idempotency:** every `POST` except `/v1/join` needs `Idempotency-Key: <1-200 printable characters>`, or it is `400 idempotency_key_required`. Keys are per identity and kept for 24 hours. The same key with the same method, path and body bytes replays the first answer, status included, without running again. The same key with anything else is `409 idempotency_conflict`. A `429` or `5xx` answer is not stored, so a retry under the same key runs again. `/v1/join` is exempt: its answer holds a session token the db must not keep, and a join code works once anyway.
 - **Limits, per identity:** 120 writes a minute (a replay does not count), and 8 open claims (`claimed` or `working`). Over either: `429 rate_limited` with `Retry-After` in seconds (the rest of the minute, or 60 for claims). A busy store is `503 busy` with `Retry-After: 1`.
-- **Errors:** `{"error": "<code>", "message": "<text>"}` with the HTTP status. Codes: `bad_request`, `bad_outcome`, `bad_task`, `cursor_unknown`, `idempotency_key_required` (400); `token_invalid`, `join_code_invalid` (401); `scope_denied`, `forbidden` (403); `not_found` (404); `idempotency_conflict`, `fence_stale`, `not_claimable`, `needs_open`, `ref_taken`, `task_closed`, `session_live` (409); `rate_limited` (429); `internal` (500); `busy` (503).
+- **Errors:** `{"error": "<code>", "message": "<text>"}` with the HTTP status. Codes: `bad_request`, `bad_outcome`, `bad_task`, `cursor_unknown`, `idempotency_key_required` (400); `token_invalid`, `join_code_invalid` (401); `scope_denied`, `forbidden` (403); `not_found` (404); `idempotency_conflict`, `fence_stale`, `not_claimable`, `needs_open`, `ref_taken`, `task_closed`, `session_live`, `no_tracker` (409); `rate_limited` (429); `internal` (500); `busy` (503).
 
 ## Routes
 
@@ -27,11 +27,20 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 | `POST /v1/tasks/:id/report` | `tasks:claim` | `{attempt_id, fence, outcome: "working" \| "in_review" \| "failed", pr?}` | `{ok: true}` |
 | `POST /v1/tasks/:id/release` | `tasks:claim` | `{attempt_id, fence, reason}` | `{ok: true}` |
 | `POST /v1/tasks/:id/cancel` | `tasks:cancel` (a human) | `{}` | `{ok: true}` |
+| `POST /v1/tasks/:id/tracker` | `tasks:tracker` | `{attempt_id, fence, op: "comment", body}` \| `{..., op: "park"}` \| `{..., op: "to_review", note}` \| `{..., op: "link_pr", url}` | `{outbox_id}` |
 
 - `Ref`: `{system, external_id, kind?: "ticket" | "error" | "pr" | "other", url?}`; `system` is lowercase letters, digits, `_` or `-`.
 - `Task`: the `tasks` row (`src/db.ts`) with `id` as `T-<n>` and `repo` as the repo slug.
 - `Event`: `{id, at, kind, actor_id, subject_type: "task" | "identity", subject_id, payload}`.
 - A write with a stale `attempt_id` or `fence`, or after the lease ended, is `409 fence_stale`; the session must stop.
+
+## Tracker writes
+
+- `POST /v1/tasks/:id/tracker` is the holder's only way to write to its task's tracker ticket: the first `ticket` ref of the task, `origin` first. A task with none is `409 no_tracker`. `body` and `note` are 1-60,000 characters; `url` is `https://`.
+- The write is queued in `outbox` and sent by the hub every 10 s, also after a restart. `comment` posts `body`; `park` adds the needs-human label; `to_review` moves the ticket to In Review with `note`; `link_pr` links the PR in the tracker's own field (Linear), else posts it as a comment.
+- Every comment the hub posts ends with the line `tender-hub: T-<n> <key>`, unique per write; the same text in the sender's body is broken. Before a retry the hub looks for that line, so a write that landed while its answer was lost is not posted twice.
+- A failed try waits 30 s, doubling to at most 1 hour, and is retried until it is sent. The 5th failure appends `task.sync_failed` to the task and `alert.sync_failed` to the owner of the identity that queued it, once each. Events: `task.tracker_queued`, `task.tracker_sent`.
+- The hub sends only to a GitHub repo in `repos` that is the task's repo, or to a Linear team in `sources`.
 
 ## Feed
 

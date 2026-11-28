@@ -1,4 +1,5 @@
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { Config, Io, Ticket } from "./types";
 
@@ -26,6 +27,12 @@ export const GIT = ["git", ...["core.hooksPath=/dev/null", "core.fsmonitor=false
 
 /** Whether `body` has `marker` as a whole line, so a marker for key `a` never matches one for `abc`. */
 export const hasMarker = (body: string, marker: string) => body.split("\n").some((l) => l.trim() === marker);
+
+/** Whether `sig` is the hex HMAC-SHA256 of `body` under `secret`; never without a secret. */
+export function signed(secret: string | undefined, body: string, sig: string | null | undefined) {
+  if (!secret || !sig || !/^[0-9a-f]{64}$/i.test(sig)) return false;
+  return timingSafeEqual(Buffer.from(sig, "hex"), createHmac("sha256", secret).update(body).digest());
+}
 
 export const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 

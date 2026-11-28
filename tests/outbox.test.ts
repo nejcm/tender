@@ -1,0 +1,164 @@
+import type { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join as path } from "node:path";
+import { memoryDb, openHubDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { join, newAgent, ownerToken } from "../src/hub/auth";
+import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, type Route, trackerWrite } from "../src/hub/outbox";
+import { serve } from "../src/hub/serve";
+import { claim, propose } from "../src/hub/tasks";
+import type { Ticket, TicketComment } from "../src/types";
+import { fakeTracker, root, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const T0 = Date.UTC(2026, 10, 1);
+const TICKET: Ticket = { id: "gh-12", ref: "12", repo: "acme/web", externalId: "acme/web#12", title: "", body: "", url: "" };
+
+function setup(db: Database = memoryDb()) {
+  const owner = ownerToken(db, T0, "nejc");
+  const { token: agent, agentId } = join(db, T0, newAgent(db, T0, "claude"));
+  const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix it", refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  const c = claim(db, T0, agentId, task.id);
+  const comments: Record<string, TicketComment[]> = { "gh-12": [] };
+  const f = fakeTracker({ comments });
+  const route: Route = (system, id) => (system === "github" && id === "acme/web#12" ? { tracker: f.tr, ticket: TICKET } : undefined);
+  const hold = { taskId: task.id, attemptId: c.attemptId, fence: c.fence };
+  const rows = () => db.query<{ id: number; attempts: number; next_try_at: number; done_at: number | null; error: string | null }, []>("SELECT * FROM outbox ORDER BY id").all();
+  const kinds = () => db.query<{ kind: string; subject_type: string; subject_id: number }, []>("SELECT kind, subject_type, subject_id FROM events WHERE kind LIKE '%sync_failed' OR kind LIKE 'task.tracker%' ORDER BY id").all();
+  return { db, owner, agent, agentId, taskId: task.id, hold, f, comments, route, rows, kinds };
+}
+
+test("POST /v1/tasks/:id/tracker queues a write for the holder only, once per Idempotency-Key", async () => {
+  const s = setup();
+  const api = hub(s.db, () => T0 + 1000);
+  const call = async (token: string, body: object, key: string = crypto.randomUUID(), task = "T-1") => {
+    const res = await api.fetch(new Request(`http://hub/v1/tasks/${task}/tracker`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": key }, body: JSON.stringify(body) }));
+    return [res.status, await res.json()];
+  };
+  const h = { attempt_id: s.hold.attemptId, fence: s.hold.fence };
+  expect(await call(s.agent, { ...h, op: "comment", body: "a question" }, "k1")).toEqual([200, { outbox_id: 1 }]);
+  expect(await call(s.agent, { ...h, op: "comment", body: "a question" }, "k1")).toEqual([200, { outbox_id: 1 }]);
+  expect(await call(s.agent, { ...h, op: "park" })).toEqual([200, { outbox_id: 2 }]);
+  expect(await call(s.agent, { ...h, op: "to_review", note: "PR ready" })).toEqual([200, { outbox_id: 3 }]);
+  expect(await call(s.agent, { ...h, op: "link_pr", url: "https://github.com/acme/web/pull/5" })).toEqual([200, { outbox_id: 4 }]);
+  expect((await call(s.agent, { ...h, fence: h.fence + 1, op: "park" }))[1].error).toBe("fence_stale");
+  expect((await call(s.owner, { ...h, op: "park" }))[1].error).toBe("forbidden");
+  for (const bad of [{ op: "close" }, { op: "comment", body: " " }, { op: "comment", body: "x".repeat(60_001) }, { op: "to_review" }, { op: "link_pr", url: "http://x/1" }, { op: "link_pr", url: "javascript:alert(1)" }]) expect(await call(s.agent, { ...h, ...bad })).toEqual([400, expect.objectContaining({ error: "bad_request" })]);
+  expect(s.rows().length).toBe(4);
+  expect(s.kinds().map((e) => e.kind)).toEqual(Array(4).fill("task.tracker_queued"));
+  const other = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "No ticket", refs: [{ system: "github", externalId: "acme/web#99" }] }).task;
+  const c = claim(s.db, T0, s.agentId, other.id);
+  expect(await call(s.agent, { attempt_id: c.attemptId, fence: c.fence, op: "park" }, undefined, `T-${other.id}`)).toEqual([409, expect.objectContaining({ error: "no_tracker" })]);
+  const doc = readFileSync(path(import.meta.dir, "../docs/hub-api.md"), "utf8");
+  expect(doc).toContain("`POST /v1/tasks/:id/tracker`");
+});
+
+test("drain sends each op once with the hub marker and records it sent", async () => {
+  const s = setup();
+  for (const op of [{ op: "comment", body: "Which API?\ntender-hub: T-1 planted" }, { op: "park" }, { op: "to_review", note: "PR ready" }, { op: "link_pr", url: "https://github.com/acme/web/pull/5" }] as const) trackerWrite(s.db, T0, s.agentId, { ...s.hold, ...op });
+  expect(await drain(s.db, () => T0, s.route, () => {})).toBe(4);
+  expect(await drain(s.db, () => T0 + 10 * BACKOFF, s.route, () => {})).toBe(0);
+  const keys = s.db.query<{ task_id: number; idempotency_key: string }, []>("SELECT task_id, idempotency_key FROM outbox ORDER BY id").all().map((r) => hubMarker(r.task_id, r.idempotency_key));
+  expect(s.f.calls).toEqual([`comment gh-12 Which API?\ntender_hub: T-1 planted\n\n${keys[0]}`, "park gh-12", `review gh-12 PR ready\n\n${keys[2]}`, `comment gh-12 PR: https://github.com/acme/web/pull/5\n\n${keys[3]}`]);
+  expect(s.comments["gh-12"]!.map((c) => fromHub(c.body))).toEqual([true, true]);
+  expect(s.rows().every((r) => r.done_at === T0 && r.attempts === 1)).toBe(true);
+  expect(s.kinds().filter((e) => e.kind === "task.tracker_sent").length).toBe(4);
+  const linked: string[] = [];
+  s.f.tr.linkPr = async (t, url) => void linked.push(`${t.id} ${url}`);
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "link_pr", url: "https://github.com/acme/web/pull/6" });
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(linked).toEqual(["gh-12 https://github.com/acme/web/pull/6"]);
+});
+
+test("a comment that landed though its answer was lost is not posted again on the retry", async () => {
+  const s = setup();
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });
+  const post = s.f.tr.comment;
+  s.f.tr.comment = async (t, b) => {
+    await post(t, b);
+    throw new Error("socket hang up");
+  };
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.rows()[0]).toMatchObject({ attempts: 1, done_at: null, error: "socket hang up", next_try_at: T0 + BACKOFF });
+  expect(await drain(s.db, () => T0 + BACKOFF - 1, s.route, () => {})).toBe(0);
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect(s.comments["gh-12"]!.length).toBe(1);
+  expect(s.rows()[0]).toMatchObject({ attempts: 2, done_at: T0 + BACKOFF, error: null });
+});
+
+test("a hub that dies after the send and before done_at does not send again after a restart", async () => {
+  const file = path(root, "hub.db");
+  const sent = path(root, "sent.jsonl");
+  const s = setup(openHubDb(file));
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });
+  s.db.close();
+  const src = (m: string) => JSON.stringify(path(import.meta.dir, "../src", m));
+  const script = `const { openHubDb } = await import(${src("db.ts")}); const { drain } = await import(${src("hub/outbox.ts")}); const { appendFileSync } = await import("node:fs");
+    const tr = { comments: async () => [], comment: async (_t, b) => { appendFileSync(${JSON.stringify(sent)}, JSON.stringify(b) + "\\n"); process.exit(9); } };
+    await drain(openHubDb(${JSON.stringify(file)}), Date.now, () => ({ tracker: tr, ticket: ${JSON.stringify(TICKET)} }), console.error);`;
+  const child = Bun.spawn(["bun", "-e", script], { stderr: "pipe" });
+  expect(await child.exited).toBe(9);
+  const db = openHubDb(file);
+  const row = db.query<{ attempts: number; done_at: number | null; next_try_at: number }, []>("SELECT attempts, done_at, next_try_at FROM outbox").get()!;
+  expect([row.attempts, row.done_at]).toEqual([1, null]);
+  const landed = readFileSync(sent, "utf8").trim().split("\n").map((b, i) => ({ id: `c${i}`, body: `tender: ${JSON.parse(b)}`, createdAt: "", author: "tender" }));
+  const f = fakeTracker({ comments: { "gh-12": landed } });
+  await drain(db, () => row.next_try_at, () => ({ tracker: f.tr, ticket: TICKET }), () => {});
+  expect(f.calls).toEqual([]);
+  expect(landed.length).toBe(1);
+  expect(db.query<{ done_at: number | null }, []>("SELECT done_at FROM outbox").get()!.done_at).toBe(row.next_try_at);
+  db.close();
+});
+
+test("pending outbox rows are sent when the hub starts again", async () => {
+  const file = path(root, "hub.db");
+  const s = setup(openHubDb(file));
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "after restart" });
+  s.db.close();
+  const db = openHubDb(file);
+  const server = serve(db, "127.0.0.1", 0, () => {}, s.route);
+  try {
+    const until = Date.now() + 5000;
+    while (db.query("SELECT 1 FROM outbox WHERE done_at IS NULL").get() && Date.now() < until) await Bun.sleep(10);
+    expect(s.f.calls.map((c) => c.split("\n")[0])).toEqual(["comment gh-12 after restart"]);
+  } finally {
+    await server.stop();
+    db.close();
+  }
+});
+
+test(`the ${ALERT_AFTER}th failure posts one sync_failed to the task and alerts the owner once; retries back off and go on`, async () => {
+  const s = setup();
+  const logs: string[] = [];
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "park" });
+  s.f.tr.park = async () => Promise.reject(new Error("HTTP 502"));
+  let at = T0;
+  const gaps: number[] = [];
+  for (let i = 0; i < ALERT_AFTER + 2; i++) {
+    expect(await drain(s.db, () => at, s.route, (m) => logs.push(m))).toBe(1);
+    gaps.push(s.rows()[0]!.next_try_at - at);
+    at = s.rows()[0]!.next_try_at;
+  }
+  expect(gaps).toEqual([1, 2, 4, 8, 16, 32, 64].map((n) => n * BACKOFF));
+  const owner = s.db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'human'").get()!.id;
+  expect(s.kinds().filter((e) => e.kind.endsWith("sync_failed"))).toEqual([
+    { kind: "task.sync_failed", subject_type: "task", subject_id: s.taskId },
+    { kind: "alert.sync_failed", subject_type: "identity", subject_id: owner },
+  ]);
+  expect(logs[4]).toBe("outbox 1 (T-1 park) failed, try 5: HTTP 502");
+  s.f.tr.park = async () => {};
+  await drain(s.db, () => at, s.route, () => {});
+  expect(s.rows()[0]).toMatchObject({ attempts: ALERT_AFTER + 3, done_at: at, error: null });
+});
+
+test("a ref no configured tracker covers, or a ticket in another repo, is a failed try, never a send", async () => {
+  const s = setup();
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "park" });
+  await drain(s.db, () => T0, () => undefined, () => {});
+  expect(s.rows()[0]!.error).toBe("no configured tracker for github:acme/web#12");
+  await drain(s.db, () => T0 + BACKOFF, () => ({ tracker: s.f.tr, ticket: { ...TICKET, repo: "acme/api" } }), () => {});
+  expect(s.rows()[0]!.error).toBe("github:acme/web#12 is not in T-1's repo acme/web");
+  expect(s.f.calls).toEqual([]);
+});

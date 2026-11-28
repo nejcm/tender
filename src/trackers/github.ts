@@ -1,6 +1,6 @@
 import { canonical, sameRepo } from "../github";
 import type { Check, GitHubSource, Io, Ticket, Tracker } from "../types";
-import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, write } from "../util";
+import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, signed, write } from "../util";
 
 export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
   const s = { inProgressLabel: r.inProgressLabel ?? "in-progress", inReviewLabel: r.inReviewLabel ?? "in-review", readyToMergeLabel: r.readyToMergeLabel ?? "ready-to-merge" };
@@ -60,7 +60,7 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
           const type = i.issueType?.name && `type:${String(i.issueType.name).toLowerCase()}`;
           if (type && !hasLabel(labels, type)) labels.push(type);
           const assignees = (i.assignees ?? []).map((x: any) => String(x.login));
-          const t: Ticket = { id: `gh-${i.number}`, ref: String(i.number), title: i.title ?? "", body: i.body ?? "", url: i.url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(assignees) };
+          const t: Ticket = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(assignees) };
           blockedBy.set(t, openBlockers(i.blockedBy));
           all.push(t);
         }
@@ -157,5 +157,6 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     setPhase: (parent, ref, status) =>
       write(io, status === "done" ? ["gh", "issue", "close", ref, "--repo", parent.repo!] : ["gh", "issue", "edit", ref, "--repo", parent.repo!, "--add-label", l.inProgressLabel]).then(() => {}),
+    verifyWebhook: async (req) => signed(process.env.GITHUB_WEBHOOK_SECRET, await req.clone().text(), /^sha256=(.*)$/.exec(req.headers.get("x-hub-signature-256") ?? "")?.[1]),
   };
 }
