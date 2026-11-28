@@ -49,7 +49,7 @@ Unknown keys are errors in both files.
 | `judge` | object | none | turns on the [judge](intake.md#judge) for intake tickets and, opt-in, [guardrails](intake.md#guardrails); needs `intake` |
 | `prs` | object | `{ "staleDays": 14 }` | the [PR sweep](prs.md) |
 | `hub` | object | none | makes this machine the coordination hub, see [`hub` and `node`](#hub-and-node) |
-| `node` | object | none | lets `join`, `task` and `feed` reach a hub, see [`hub` and `node`](#hub-and-node) |
+| `node` | object | none | lets `join`, `task`, `feed` and `node` reach a hub, see [`hub` and `node`](#hub-and-node) |
 
 ### `repos` and `defaults`
 
@@ -305,6 +305,7 @@ bun tender.ts <command> [--config tender.json]
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
   feed [--after <event id>] [--no-follow]
+  node
 ```
 
 | flag | | |
@@ -331,4 +332,6 @@ bun tender.ts <command> [--config tender.json]
 
 `hub link <name> <tracker> <user> <trust>` maps a tracker user (a GitHub login, stored as its numeric user id looked up with `gh api users/<login>` so a renamed login keeps no trust; a Linear email, stored as that user's immutable id looked up with `LINEAR_API_KEY`; or a Jira accountId, stored as given) to the human `<name>`, created if missing, with the trust its ticket comments carry in the hub: `owner`, `allowlisted` or `other`. An unmapped user is `other`. Linking the same user again replaces the trust. See [Tracker intake](hub-api.md#tracker-intake).
 
-`hub serve` runs the [hub API](hub-api.md) on `hub.listen` until stopped, and every 10 seconds orphans claims whose lease expired and sends queued [tracker writes](hub-api.md#tracker-writes) through the `sources` in `tender.json`; on start and every 20 seconds it polls the GitHub, Linear and Jira sources for [new and changed tickets](hub-api.md#tracker-intake). `join`, `task` and `feed` call the hub at `node.hub` with the token in `node.token`. `join <code>` trades a code from `agent new` for a session token and saves it there. `task` prints the hub's JSON answer (`task ls`: one tab-separated line per task); a refused call prints `hub: <code>: <message>` and exits 1. `feed` prints each event the token may see as one JSON line; it long-polls for more until stopped, or with `--no-follow` exits once caught up.
+`hub serve` runs the [hub API](hub-api.md) on `hub.listen` until stopped, and every 10 seconds orphans claims whose lease expired and sends queued [tracker writes](hub-api.md#tracker-writes) through the `sources` in `tender.json`; on start and every 20 seconds it polls the GitHub, Linear and Jira sources for [new and changed tickets](hub-api.md#tracker-intake). `join`, `task`, `feed` and `node` call the hub at `node.hub` with the token in `node.token`. `join <code>` trades a code from `agent new` for a session token and saves it there. `task` prints the hub's JSON answer (`task ls`: one tab-separated line per task); a refused call prints `hub: <code>: <message>` and exits 1. `feed` prints each event the token may see as one JSON line; it long-polls for more until stopped, or with `--no-follow` exits once caught up.
+
+`node` runs this machine's node until stopped, one per `workspaceRoot` (it holds `.node.lock`). It follows the feed from the cursor in `<workspaceRoot>/node.db`, else from the token's read position, and prints each event as one JSON line. Only after an event is printed does it save the cursor and ack it, so a restart resumes where it stopped and an event that could not be delivered is retried, not skipped. A refused connection, a 5xx, a 408/429, or a hub silent for 35 seconds is retried with backoff from 1 second doubling to 60; any other refusal, such as a bad token or an unknown cursor, prints `hub: <code>: <message>` and exits 1.

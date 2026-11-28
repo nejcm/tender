@@ -1,0 +1,148 @@
+import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { ownerToken } from "../src/hub/auth";
+import { type FeedEvent, position } from "../src/hub/feed";
+import { propose } from "../src/hub/tasks";
+import { cursor, DEAD_MS, follow, NODE_DB, openNodeDb, type Sleep } from "../src/node/client";
+import { root, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const MIN = 60_000;
+type Mode = "up" | "refuse" | "stall";
+
+const setup = () => {
+  const db = memoryDb();
+  const api = hub(db);
+  const node = { hub: "http://hub.test", tokenFile: join(root, "node.token") };
+  writeFileSync(node.tokenFile, `${ownerToken(db, Date.now(), "nejc")}\n`);
+  const s = {
+    db,
+    node,
+    mode: "up" as Mode,
+    clock: 0,
+    outageAt: undefined as number | undefined,
+    sent: [] as { mode: Mode; path: string; body?: Record<string, number> }[],
+    backoffs: [] as number[],
+    logs: [] as string[],
+    file: join(root, NODE_DB),
+    last: () => db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id,
+    all: () => db.query<{ id: number }, []>("SELECT id FROM events ORDER BY id").all().map((r) => r.id),
+    task: (title: string) => propose(db, Date.now(), 1, { repo: "acme/web", title }),
+  };
+  const io = {
+    log: (m: string) => s.logs.push(m),
+    fetch: (async (r: Request) => {
+      const url = new URL(r.url);
+      s.sent.push({ mode: s.mode, path: url.pathname + url.search, body: r.method === "POST" ? await r.clone().json() : undefined });
+      if (s.mode === "refuse") throw new TypeError("connection refused");
+      if (s.mode === "stall") return new Promise((_, fail) => (r.signal.aborted ? fail(r.signal.reason) : r.signal.addEventListener("abort", () => fail(r.signal.reason))));
+      return api.fetch(r);
+    }) as typeof fetch,
+  };
+  // The dead-connection timer fires only while the hub is silent; every other sleep advances the clock at once.
+  const wait: Sleep = async (ms, signal) => {
+    if (ms === DEAD_MS && s.mode !== "stall") return new Promise((done) => signal!.addEventListener("abort", () => done(), { once: true }));
+    s.clock += ms;
+    if (ms !== DEAD_MS) s.backoffs.push(ms);
+    if (s.outageAt !== undefined) s.mode = s.clock - s.outageAt >= 10 * MIN ? "up" : s.clock - s.outageAt >= 5 * MIN ? "stall" : "refuse";
+  };
+  const run = (deliver: (e: FeedEvent, stop: () => void) => unknown) => {
+    const stop = new AbortController();
+    const nodeDb = openNodeDb(s.file);
+    return follow(io, node, nodeDb, (e) => deliver(e, () => stop.abort()), stop.signal, wait).finally(() => nodeDb.close());
+  };
+  return { s, run };
+};
+
+test("after the hub is gone for 10 simulated minutes the node resumes from its cursor with no gap and no duplicate", async () => {
+  const { s, run } = setup();
+  s.task("Before");
+  const got: number[] = [];
+  let before = 0;
+  let last = Infinity;
+  await run((e, stop) => {
+    got.push(e.id);
+    if (e.kind === "task.created" && s.outageAt === undefined) {
+      before = e.id;
+      s.outageAt = s.clock;
+      s.mode = "refuse";
+      for (const t of ["During 1", "During 2", "During 3"]) s.task(t);
+      last = s.last();
+    }
+    if (e.id === last) stop();
+  });
+
+  expect(got).toEqual(s.all());
+  expect(s.clock - s.outageAt!).toBeGreaterThanOrEqual(10 * MIN);
+  expect(s.logs.some((l) => l.includes("connection refused"))).toBe(true);
+  expect(s.logs.some((l) => l.includes(`no answer from the hub in ${DEAD_MS / 1000}s`))).toBe(true);
+  expect(s.backoffs[0]).toBe(1000);
+  expect(Math.max(...s.backoffs)).toBe(MIN);
+  const back = s.sent.findIndex((r, i) => r.mode === "up" && i > 0 && s.sent[i - 1]!.mode !== "up");
+  expect(s.sent.slice(back, back + 2)).toEqual([
+    { mode: "up", path: "/v1/ack", body: { event_id: before } },
+    { mode: "up", path: `/v1/feed?wait=25&after=${before}`, body: undefined },
+  ]);
+  const nodeDb = openNodeDb(s.file);
+  expect(cursor(nodeDb)).toBe(last);
+  nodeDb.close();
+});
+
+test("an event whose delivery fails is not acked and is retried, in order", async () => {
+  const { s, run } = setup();
+  s.task("One");
+  s.task("Two");
+  const [one, two] = s.all().slice(-2) as [number, number];
+  const got: number[] = [];
+  let fails = 0;
+  await run((e, stop) => {
+    if (e.id === two && fails++ < 2) {
+      const nodeDb = openNodeDb(s.file);
+      const saved = cursor(nodeDb);
+      nodeDb.close();
+      expect(saved).toBe(one);
+      if (fails === 2) expect(position(s.db, 1)).toBe(one);
+      throw new Error("session gone");
+    }
+    got.push(e.id);
+    if (e.id === two) stop();
+  });
+  expect(got).toEqual(s.all());
+  expect(s.logs.filter((l) => l.includes("session gone"))).toHaveLength(2);
+  expect(s.sent.filter((r) => r.path === "/v1/ack").map((r) => r.body!.event_id)).toEqual([one]);
+});
+
+test("a restarted node reads its cursor from node.db, not the hub's read position", async () => {
+  const { s, run } = setup();
+  s.task("One");
+  const first = s.last();
+  await run((e, stop) => void (e.id === first && stop()));
+  expect(position(s.db, 1)).toBe(0);
+
+  s.task("Two");
+  s.sent.length = 0;
+  const got: number[] = [];
+  await run((e, stop) => {
+    got.push(e.id);
+    if (e.id === s.last()) stop();
+  });
+  expect(got).toEqual(s.all().filter((id) => id > first));
+  expect(s.sent.slice(0, 2).map((r) => r.path)).toEqual(["/v1/ack", `/v1/feed?wait=25&after=${first}`]);
+  expect(position(s.db, 1)).toBe(first);
+});
+
+test("an unknown cursor or a refused token stops the node instead of retrying", async () => {
+  const { s, run } = setup();
+  const nodeDb = openNodeDb(s.file);
+  nodeDb.run("INSERT INTO feed_cursor VALUES (1, 999)");
+  nodeDb.close();
+  await expect(run(() => {})).rejects.toThrow("hub: cursor_unknown");
+
+  writeFileSync(s.node.tokenFile, "tdr_bogus\n");
+  await expect(run(() => {})).rejects.toThrow("hub: token_invalid");
+  expect(s.logs).toEqual([]);
+});

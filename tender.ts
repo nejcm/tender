@@ -10,6 +10,7 @@ import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { feed, joinHub, task } from "./src/node/cli";
+import { follow, NODE_DB, openNodeDb } from "./src/node/client";
 import { handoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
 import { prs } from "./src/prs";
@@ -108,7 +109,8 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   task show | claim | cancel <T-12 | system:id>
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
-  feed [--after <event id>] [--no-follow]`;
+  feed [--after <event id>] [--no-follow]
+  node`;
 const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
@@ -131,6 +133,7 @@ const CMD_FLAGS: Record<string, string[]> = {
   "task renew": ["--attempt", "--fence"],
   "task report": ["--attempt", "--fence", "--pr"],
   feed: ["--after", "--no-follow"],
+  node: [],
 };
 const TASK = ["<task>"];
 const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
@@ -275,7 +278,7 @@ async function main(argv: string[]) {
     }
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
-  if (cmd === "join" || cmd === "task" || cmd === "feed") {
+  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node") {
     const node = cfg.node;
     if (!node) {
       console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file`);
@@ -283,6 +286,11 @@ async function main(argv: string[]) {
     }
     try {
       if (cmd === "join") return console.error(`joined as agent ${await joinHub({ fetch }, node, id!)}; token saved to ${node.tokenFile}`);
+      if (cmd === "node") {
+        const held = join(cfg.workspaceRoot, ".node.lock");
+        if (!holdLock(held)) throw new Error(`another tender node holds ${held}`);
+        return await follow({ fetch, log: console.error }, node, openNodeDb(join(cfg.workspaceRoot, NODE_DB)), (e) => console.log(JSON.stringify(e)));
+      }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow")));
       const out = await task({ fetch }, node, id!, rest, opts);
       return out && console.log(out);

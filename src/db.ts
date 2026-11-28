@@ -39,8 +39,8 @@ function walMode(db: Database) {
   }
 }
 
-/** Opens `file` in WAL mode and migrates it to the current schema. */
-export function openDb(file: string, busyMs = BUSY_MS) {
+/** Opens `file` in WAL mode and migrates it to the current schema of `migrations`. */
+export function openDb(file: string, busyMs = BUSY_MS, migrations = MIGRATIONS) {
   const db = new Database(file, { create: true });
   try {
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
@@ -49,8 +49,8 @@ export function openDb(file: string, busyMs = BUSY_MS) {
     db.transaction(() => {
       db.run("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
       const v = schemaVersion(db);
-      for (const sql of MIGRATIONS.slice(v)) db.run(sql);
-      if (v < MIGRATIONS.length) db.run("INSERT INTO schema_version VALUES (?)", [MIGRATIONS.length]);
+      for (const sql of migrations.slice(v)) db.run(sql);
+      if (v < migrations.length) db.run("INSERT INTO schema_version VALUES (?)", [migrations.length]);
     }).immediate();
     return db;
   } catch (e) {

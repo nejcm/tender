@@ -8,7 +8,7 @@ type Wire = Record<string, any>;
 
 export const FEED_WAIT = 25;
 
-function token(node: Node) {
+export function token(node: Node) {
   try {
     return readFileSync(node.tokenFile, "utf8").trim();
   } catch (e) {
@@ -17,13 +17,14 @@ function token(node: Node) {
   }
 }
 
-async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node)): Promise<Wire> {
+/** One hub call; a refusal throws an error that carries the HTTP `status`. */
+export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node), signal?: AbortSignal): Promise<Wire> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (bearer) headers.authorization = `Bearer ${bearer}`;
   if (method === "POST") headers["idempotency-key"] = crypto.randomUUID();
-  const res = await io.fetch(new Request(node.hub + path, { method, headers, body: body && JSON.stringify(body) }));
+  const res = await io.fetch(new Request(node.hub + path, { method, headers, body: body && JSON.stringify(body), signal }));
   const json = (await res.json().catch(() => ({}))) as Wire;
-  if (!res.ok) throw new Error(`hub: ${json.error ?? res.status}: ${json.message ?? res.statusText}`);
+  if (!res.ok) throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${json.message ?? res.statusText}`), { status: res.status });
   return json;
 }
 
