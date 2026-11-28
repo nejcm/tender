@@ -11,10 +11,13 @@ export const MIGRATIONS = [
   "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, PRIMARY KEY (rule, key))",
   "ALTER TABLE intake_seen ADD COLUMN facts TEXT; ALTER TABLE intake_seen ADD COLUMN commented_at TEXT; ALTER TABLE intake_seen ADD COLUMN done_at TEXT; CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL)",
   "ALTER TABLE intake_runs ADD COLUMN error TEXT",
+  "ALTER TABLE events ADD COLUMN actor_id INTEGER; ALTER TABLE events ADD COLUMN subject_type TEXT; ALTER TABLE events ADD COLUMN subject_id INTEGER",
 ];
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
 const BUSY_MS = 250;
+// The hub must not drop a write: three times the longest lock wait measured with 50 writer processes on one file.
+const HUB_BUSY_MS = 5000;
 
 export const schemaVersion = (db: Database) => db.query<{ v: number | null }, []>("SELECT max(version) AS v FROM schema_version").get()?.v ?? 0;
 
@@ -33,10 +36,10 @@ function walMode(db: Database) {
 }
 
 /** Opens `file` in WAL mode and migrates it to the current schema. */
-export function openDb(file: string) {
+export function openDb(file: string, busyMs = BUSY_MS) {
   const db = new Database(file, { create: true });
   try {
-    db.run(`PRAGMA busy_timeout = ${BUSY_MS}`);
+    db.run(`PRAGMA busy_timeout = ${busyMs}`);
     walMode(db);
     // IMMEDIATE: a second process migrating at the same time waits, then finds nothing left to run.
     db.transaction(() => {
@@ -50,6 +53,21 @@ export function openDb(file: string) {
     db.close();
     throw e;
   }
+}
+
+/** `openDb` for the hub: a write waits for another process's lock instead of failing after `BUSY_MS`. */
+export const openHubDb = (file: string) => openDb(file, HUB_BUSY_MS);
+
+/** Runs the synchronous `fn` in one `BEGIN IMMEDIATE` transaction: its writes all commit, or none do when it throws. */
+export const tx = <T>(db: Database, fn: () => T): T => db.transaction(fn).immediate();
+
+export type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object };
+
+/** Appends a hub event inside a `tx` and returns its id, the feed cursor; unlike `recorder` it throws on any failure. */
+export function append(db: Database, e: HubEvent) {
+  if (!db.inTransaction) throw new Error(`event ${e.kind} appended outside a transaction`);
+  const row = db.run("INSERT INTO events (at, host, repo, ticket, kind, data, actor_id, subject_type, subject_id) VALUES (?, '', '', '', ?, ?, ?, ?, ?)", [new Date(e.at).toISOString(), e.kind, e.payload ? JSON.stringify(e.payload) : null, e.actorId, e.subjectType, e.subjectId]);
+  return Number(row.lastInsertRowid);
 }
 
 /** An empty in-memory db at the current schema, for a dry run that must not touch `tender.db` or its sidecars. */
