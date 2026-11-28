@@ -13,6 +13,7 @@ import { feed, joinHub, task } from "./src/node/cli";
 import { follow, NODE_DB, openNodeDb } from "./src/node/client";
 import { claudeSocket, codexQueue, deliverEvent } from "./src/node/deliver";
 import { type Cli, hook, reap } from "./src/node/registry";
+import { RENEW_MS, worker } from "./src/node/worker";
 import { nodeHooks } from "./src/session/agents";
 import { handoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
@@ -109,7 +110,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   join <code>
   task new <owner/repo> <title> [--body <text>] [--ref <system:id>]
   task ls [--state <state>] [--repo <owner/repo>]
-  task show | claim | cancel <T-12 | system:id>
+  task show | claim | cancel | reopen <T-12 | system:id>
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
   feed [--after <event id>] [--no-follow]
@@ -144,7 +145,7 @@ const TASK = ["<task>"];
 const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"] },
   agent: { new: ["<name>"] },
-  task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, renew: TASK, report: [...TASK, "<outcome>"] },
+  task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, renew: TASK, report: [...TASK, "<outcome>"] },
   hook: { claude: [], codex: [] },
 };
 const FLAGS = ["--config", ...Object.values(CMD_FLAGS).flat()];
@@ -398,6 +399,10 @@ async function main(argv: string[]) {
     }
     return console.log(await prs(cfg, io));
   }
+  if (cmd === "once" && cfg.node && !io.dry) {
+    console.error("once on a node host would start sessions that nothing renews once it exits; use run");
+    process.exit(1);
+  }
   // Dry runs change nothing, so the preflight in scripts/run.sh still works while the service runs.
   const lock = join(cfg.workspaceRoot, ".lock");
   if (!io.dry && !holdLock(lock)) {
@@ -411,10 +416,16 @@ async function main(argv: string[]) {
       })
     : undefined;
   await cloneAll(cfg, io);
-  const poll = () => (io.dry ? pass(cfg, io) : passLocked(cfg, io.log, () => pass(cfg, io)));
+  if (cfg.node && !io.dry) mkdirSync(cfg.workspaceRoot, { recursive: true });
+  const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
+  // Renewing first finds a claim lost while tender was down before reconcile writes anything for it.
+  const tick = () => node?.tick().catch((e) => io.log(`renew failed: ${e.message}`));
+  const poll = async () => (io.dry ? pass(cfg, io) : (await tick(), passLocked(cfg, io.log, () => pass(cfg, io, makeTracker, TENDER_DIR, undefined, node))));
   if (cmd === "once") return poll();
   // Its own timer: a pass can block for minutes, longer than Claude's 5-minute refresh window.
   if (refresh) setInterval(refresh, 60_000);
+  // Off the pass for the same reason: a lease is 5 minutes.
+  if (node) setInterval(tick, RENEW_MS);
   for (;;) {
     await poll();
     await Bun.sleep(cfg.pollIntervalMs);

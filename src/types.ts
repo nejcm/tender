@@ -158,7 +158,7 @@ export interface Config {
   prs: { staleDays: number; digestIssue?: string };
   /** Set on the hub host: `tender hub serve` listens on `hostname:port` and keeps the hub in `db`. */
   hub?: { hostname: string; port: number; db: string };
-  /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token. */
+  /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
   node?: { hub: string; tokenFile: string };
 }
 
@@ -207,6 +207,7 @@ export interface Tracker {
   listInReview(complete?: boolean): Promise<Ticket[]>;
   /** Done or deleted (cleanup), canceled (stop, keep data) or still open. */
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
+  /** The "picked up" write-back after a session starts; on a node host the hub lease, not this, is the claim. */
   claim(t: Ticket): Promise<void>;
   /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort. */
   toReview(t: Ticket, note: string): Promise<void>;

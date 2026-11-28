@@ -3,6 +3,8 @@ import { append, tx } from "../db";
 import { HubError } from "./auth";
 
 export const LEASE = 5 * 60_000;
+/** The orphaning that blocks a task instead of requeueing it, counted since the owner last reopened it. */
+export const MAX_ORPHANED = 2;
 
 export type State = "open" | "claimed" | "working" | "in_review" | "verifying" | "done" | "blocked" | "failed" | "canceled" | "orphaned";
 export type Task = {
@@ -65,10 +67,27 @@ export function held(db: Database, at: number, actor: number, h: Hold, expired =
   return t;
 }
 
+function mustHuman(db: Database, actor: number, what: string) {
+  if (db.query<{ kind: string }, [number]>("SELECT kind FROM identities WHERE id = ?").get(actor)?.kind !== "human") throw new HubError("forbidden", 403, `only a human can ${what} a task`);
+}
+
+// False when this orphaning is the MAX_ORPHANED-th: the task is blocked and the holder's owner alerted.
 function requeue(db: Database, at: number, actor: number | null, t: Task, cause: string) {
-  db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1, updated_at = ? WHERE id = ?", [at, t.id]);
   endAttempt(db, at, t.attempt_id, "orphaned");
-  event(db, at, actor, "task.requeued", t.id, { attempt_id: t.attempt_id, fence: t.fence, cause });
+  const before = db
+    .query<{ n: number }, [number]>("SELECT count(*) AS n FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.requeued' AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.reopened'), 0)")
+    .get(t.id)!.n;
+  if (before + 1 < MAX_ORPHANED) {
+    db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1, updated_at = ? WHERE id = ?", [at, t.id]);
+    event(db, at, actor, "task.requeued", t.id, { attempt_id: t.attempt_id, fence: t.fence, cause });
+    return true;
+  }
+  const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause: "orphaned_twice", orphaned_by: cause };
+  db.run("UPDATE tasks SET state = 'blocked', requeue_ok = 0, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
+  event(db, at, actor, "task.blocked", t.id, { by: "hub", ...blocked });
+  const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(t.claimed_by)?.id;
+  if (owner !== undefined) append(db, { at, actorId: null, kind: "alert.orphaned_twice", subjectType: "identity", subjectId: owner, payload: { task: `T-${t.id}`, ...blocked } });
+  return false;
 }
 
 /** The task behind `T-<n>` or `<system>:<external id>`, e.g. `github:acme/web#12`. */
@@ -181,12 +200,23 @@ export function exited(db: Database, at: number, actor: number, h: Hold) {
 /** Cancels a task that is not closed yet; only a human may. */
 export function cancel(db: Database, at: number, actor: number, taskId: number) {
   tx(db, () => {
-    if (db.query<{ kind: string }, [number]>("SELECT kind FROM identities WHERE id = ?").get(actor)?.kind !== "human") throw new HubError("forbidden", 403, "only a human can cancel a task");
+    mustHuman(db, actor, "cancel");
     const t = must(db, taskId);
     if (CLOSED.includes(t.state)) throw new HubError("task_closed", 409, `T-${taskId} is already ${t.state}`);
     db.run("UPDATE tasks SET state = 'canceled', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
     endAttempt(db, at, t.attempt_id, "canceled");
     event(db, at, actor, "task.canceled", taskId, { attempt_id: t.attempt_id, fence: t.fence });
+  });
+}
+
+/** Opens a blocked task again, e.g. one orphaned twice, which resets its orphan count; only a human may. */
+export function reopen(db: Database, at: number, actor: number, taskId: number) {
+  tx(db, () => {
+    mustHuman(db, actor, "reopen");
+    const t = must(db, taskId);
+    if (t.state !== "blocked") throw new HubError("not_blocked", 409, `T-${taskId} is ${t.state}, not blocked`);
+    db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, requeue_ok = 0, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
+    event(db, at, actor, "task.reopened", taskId, { by: "owner" });
   });
 }
 
@@ -208,7 +238,7 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
 /** A node heartbeat: while its identity keeps beating, an orphaned task it held waits for proof of exit. */
 export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ? WHERE id = ?", [at, actor]);
 
-/** Orphans every claim whose lease expired by `at`, and requeues an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
+/** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
 export function sweep(db: Database, at: number) {
   return tx(db, () => {
     const orphaned = db.query<Task, [number]>("UPDATE tasks SET state = 'orphaned', updated_at = ?1 WHERE state IN ('claimed', 'working') AND lease_expires_at <= ?1 RETURNING *").all(at);
@@ -216,7 +246,9 @@ export function sweep(db: Database, at: number) {
     const due = db
       .query<Task, [number, number]>("SELECT * FROM tasks WHERE state = 'orphaned' AND requeue_ok = 0 AND ?1 >= max(lease_expires_at, ifnull((SELECT last_seen_at FROM identities WHERE id = claimed_by), 0)) + ?2")
       .all(at, 2 * LEASE);
-    for (const t of due) requeue(db, at, null, t, "no_heartbeat");
-    return { orphaned: orphaned.map((t) => t.id), requeued: due.map((t) => t.id) };
+    const requeued: number[] = [];
+    const blocked: number[] = [];
+    for (const t of due) (requeue(db, at, null, t, "no_heartbeat") ? requeued : blocked).push(t.id);
+    return { orphaned: orphaned.map((t) => t.id), requeued, blocked };
   });
 }

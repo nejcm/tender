@@ -26,7 +26,9 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 | `POST /v1/tasks/:id/renew` | `tasks:claim` | `{attempt_id, fence}` | `{lease_expires_at}` |
 | `POST /v1/tasks/:id/report` | `tasks:claim` | `{attempt_id, fence, outcome: "working" \| "in_review" \| "failed", pr?}` | `{ok: true}` |
 | `POST /v1/tasks/:id/release` | `tasks:claim` | `{attempt_id, fence, reason}` | `{ok: true}` |
+| `POST /v1/tasks/:id/exited` | `tasks:claim` | `{attempt_id, fence}` | `{ok: true}` |
 | `POST /v1/tasks/:id/cancel` | `tasks:cancel` (a human) | `{}` | `{ok: true}` |
+| `POST /v1/tasks/:id/reopen` | `tasks:cancel` (a human) | `{}` | `{ok: true}`; `409 not_blocked` unless the task is `blocked` |
 | `POST /v1/hooks/:system` | none (the signature) | the tracker's webhook body | `{result: "applied", changed}` \| `{result: "replayed"}` |
 | `POST /v1/tasks/:id/tracker` | `tasks:tracker` | `{attempt_id, fence, op: "comment", body}` \| `{..., op: "park"}` \| `{..., op: "to_review", note}` \| `{..., op: "link_pr", url}` | `{outbox_id}` |
 
@@ -35,6 +37,8 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 - `Event`: `{id, at, kind, actor_id, subject_type: "task" | "identity", subject_id, payload}`.
 - `propose` returns the task an exact ref links, else the repo's task with that `dedupe_key`, else creates one. A ref hit in the same repo with no `dedupe_key` takes the proposal's.
 - A write with a stale `attempt_id` or `fence`, or after the lease ended, is `409 fence_stale`; the session must stop.
+- `exited` is the holder's proof that the attempt's session is gone: the task is requeued at once, even after its lease expired (`orphaned`). Without it, an orphaned task is requeued 10 minutes (2 leases) after its lease expired.
+- A task is requeued once (`task.requeued`, `cause: "session_dead"` or `"no_heartbeat"`). Its second orphaning blocks it instead (`task.blocked` with `cause: "orphaned_twice"`) and alerts the last holder's owner (`alert.orphaned_twice`). `reopen` makes it `open` again and resets the count.
 
 ## Tracker writes
 

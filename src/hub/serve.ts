@@ -20,7 +20,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
     }
     try {
       const r = sweep(db, Date.now());
-      if (r.orphaned.length || r.requeued.length) api.notify();
+      if (r.orphaned.length || r.requeued.length || r.blocked.length) api.notify();
     } catch (e) {
       log(`sweep failed: ${(e as Error).message}`);
     }

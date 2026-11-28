@@ -14,6 +14,7 @@ import { combine, loadSession, parseRepoConfig } from "./config/repo-config";
 import { lastSay, transcript } from "./ui/tail";
 import { type Adapter, TRACKERS } from "./trackers";
 import type { ProjectClaim } from "./trackers/linear";
+import type { Worker } from "./node/worker";
 import type { Config, Io, Repo, Session, Source, Ticket, TicketComment, Tracker } from "./types";
 import { TENDER_DIR, byPriority, Kept, diskRepos, GIT, hasLabel, mtime, put, read, remove, SAFE_ID, SLOW_SECS, strip, subdirs, SYSTEMD, write } from "./util";
 
@@ -89,7 +90,7 @@ const startedElsewhere = (cfg: Config, key: string, id: string, wins: Map<string
   [...wins.keys()].find((n) => n.endsWith(`/${id}`) && n !== winName(key, id))?.slice(0, -id.length - 1) ??
   diskRepos(cfg).find((k) => k !== key && hasTrace(cfg, k, id));
 
-async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket, wins: Map<string, string>, running: (key: string) => number, reviewing: Map<string, number>, tenderDir: string) {
+async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket, wins: Map<string, string>, running: (key: string) => number, reviewing: Map<string, number>, tenderDir: string, worker?: Worker) {
   if (!SAFE_ID.test(t.id)) return;
   // GitHub tickets always carry an allowlisted repo, so only Linear tickets are ever rejected.
   const key = allowedRepo(cfg, t.repo);
@@ -114,8 +115,15 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
     return;
   }
   await step(io, `start ${t.id}`, async () => {
-    if (!(await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir))) return;
-    wins.set(winName(key, t.id), "new");
+    if (worker && !(await worker.lease(s.tracker, { ...t, repo: key }))) return;
+    let started = false;
+    try {
+      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir);
+    } finally {
+      worker?.started(key, t.id);
+      if (!started) await worker?.release(key, t.id, "session not started").catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
+    }
+    if (started) wins.set(winName(key, t.id), "new");
   });
 }
 
@@ -185,12 +193,17 @@ async function stopReassigned(cfg: Config, tr: Tracker, io: Io, t: Ticket & { re
   }
 }
 
-async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, sessions: Map<string, Promise<Session | undefined>>, room: (key: string) => boolean, tenderDir: string) {
+// Returns the in-progress tickets whose hub task waits for a node, to start like ready ones.
+async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, sessions: Map<string, Promise<Session | undefined>>, room: (key: string) => boolean, tenderDir: string, worker?: Worker) {
+  const free: Ticket[] = [];
   await step(io, "list in-progress", async () => {
     for (const t of await tr.listInProgress())
       await step(io, `check ${t.id}`, async () => {
         const key = SAFE_ID.test(t.id) && workRepo(cfg, s, tr, t);
         if (!key) return;
+        const held = await worker?.check(s.tracker, { ...t, repo: key });
+        if (held === "free" && !hasLabel(t.labels, s.needsHumanLabel) && !assignedElsewhere(io, t)) free.push(t);
+        if (worker && held !== "mine") return;
         const w = { ...t, repo: key };
         if (t.otherAssignee) return stopReassigned(cfg, tr, io, w, wins);
         const dir = repoDir(cfg, key);
@@ -209,6 +222,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           });
         await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, !!pr));
         if (pr) {
+          if (worker && !(await worker.report(key, t.id, pr))) return;
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir));
           await tr.toReview(w, `PR: ${pr}`);
           return io.event?.("review", key, t.id, { pr });
@@ -237,7 +251,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           warned.add(seen);
           return io.log(`${key}/${t.id}: session ended, ticket still in progress; ${tr.restartHint()} to start it again`);
         }
-        if (await tr.closed(t.id, key)) return;
+        if ((await tr.closed(t.id, key)) || (worker && !(await worker.exited(key, t.id)))) return;
         await tr.comment(w, endedNotice(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`))));
         put(io, ended, new Date().toISOString());
       });
@@ -247,7 +261,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
   await step(io, "list in-review", async () => {
     for (const t of await tr.listInReview()) {
       const key = SAFE_ID.test(t.id) && workRepo(cfg, s, tr, t);
-      if (!key) continue;
+      if (!key || (worker && (await worker.check(s.tracker, { ...t, repo: key })) !== "mine")) continue;
       const w = { ...t, repo: key };
       if (t.otherAssignee) {
         await step(io, `reassigned ${t.id}`, () => stopReassigned(cfg, tr, io, w, wins));
@@ -306,6 +320,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       if (pr && tr.toReadyToMerge) await step(io, `ready ${t.id}`, () => syncReady(w, tr, io, dir, pr, clear, done, promote));
     }
   });
+  return free;
 }
 
 /** `<ID>.ready`: the head tender moved the ticket to Ready to merge at, or a move in flight, or a human's move back held at that head. */
@@ -442,7 +457,8 @@ async function countInReview(cfg: Config, io: Io, srcs: Map<string, { s: Source;
   return counts;
 }
 
-export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir = TENDER_DIR, state = liveStates()) {
+/** One poll; with `worker` (a node host) a ticket starts only under the hub lease it claims first. */
+export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir = TENDER_DIR, state = liveStates(), worker?: Worker) {
   if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession]).catch((e) => io.log(`tmux: ${e.message}`));
@@ -494,12 +510,13 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
       await step(x.io, `cleanup ${r.key}/${id}`, async () => {
         const end = await x.tr.closed(id, r.key);
         const pending = join(dir, `${id}.claim`);
-        if (!end && (wins.has(winName(r.key, id)) || handedOff(dir, id)) && existsSync(pending)) {
+        if (!end && (wins.has(winName(r.key, id)) || handedOff(dir, id)) && existsSync(pending) && (!worker || worker.mine(r.key, id))) {
           // Only a ticket still ready is claimed, so a newer move by a human wins.
           const t = (await listReady(x)).find((k) => k.id === id && allowedRepo(cfg, k.repo) === r.key);
           if (t) await claim(x.io, x.tr, pending, { ...t, repo: r.key }).catch((e) => Promise.reject(new Kept(e.message, `${r.key}/${id}: claim: ${e.message}`)));
         }
         if (!end) return;
+        worker?.drop(r.key, id);
         if (end === "done") {
           const pr = existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "";
           // Keyed like merge's: a cleanup retried every poll, or after tender's own done, records it once.
@@ -560,22 +577,22 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
   // A dry pass may run on an unknown window list, where every session would read as dead.
   const room = (key: string) => wins.listed && running() < cfg.maxConcurrent && running(key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
   // Before new starts, so a session relaunched for PR feedback gets a slot ahead of new work.
-  for (const { s, io: sio, tr } of srcs.values()) {
+  const ready: { s: Source; io: Io; tr: Tracker; t: Ticket }[] = [];
+  for (const x of srcs.values()) {
     try {
-      await reconcileSource(cfg, s, tr, sio, wins, state, sessions, room, tenderDir);
+      for (const t of await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, worker)) ready.push({ ...x, t });
     } catch (e) {
-      sio.log(`source failed: ${(e as Error).message}`);
+      x.io.log(`source failed: ${(e as Error).message}`);
     }
   }
   const reviewing = await countInReview(cfg, io, srcs);
   if (reviewing && running() < cfg.maxConcurrent && [...reviewing.values()].reduce((a, b) => a + b, 0) < (cfg.maxInReview ?? Infinity)) {
-    const ready: { s: Source; io: Io; tr: Tracker; t: Ticket }[] = [];
     for (const x of srcs.values()) await step(x.io, "list ready", async () => void ready.push(...(await listReady(x)).map((t) => ({ ...x, t }))));
     // Stable sort: equal priorities keep source order, then tracker order.
     ready.sort((a, b) => byPriority(a.t, b.t));
     for (const { s, io: sio, tr, t } of ready) {
       if (running() >= cfg.maxConcurrent) break;
-      await step(sio, `ready ${t.id}`, () => startReady(cfg, s, tr, sio, t, wins, running, reviewing, tenderDir));
+      await step(sio, `ready ${t.id}`, () => startReady(cfg, s, tr, sio, t, wins, running, reviewing, tenderDir, worker));
     }
   }
 }

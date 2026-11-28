@@ -49,7 +49,8 @@ export function parseConfig(raw: any, base: string): Config {
   raw = obj(raw) ? raw : {};
   for (const k of Object.keys(raw)) check(TOP_KEYS.includes(k), `${k}: unknown key`);
   check(str(raw.host) && /^[A-Za-z0-9._-]+$/.test(raw.host), "host: required, [A-Za-z0-9._-]");
-  const defaultHost = raw.defaultHost ?? false;
+  check(raw.defaultHost === undefined || raw.node === undefined, "defaultHost: removed on a node host; the hub lease decides who starts a ticket and host:<host> labels only route it, so delete the key");
+  const defaultHost = raw.defaultHost ?? obj(raw.node);
   check(typeof defaultHost === "boolean", "defaultHost: boolean");
   const pollIntervalMs = raw.pollIntervalMs ?? 60000;
   check(Number.isInteger(pollIntervalMs) && pollIntervalMs >= 5000, "pollIntervalMs: integer >= 5000");

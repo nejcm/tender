@@ -17,14 +17,14 @@ export function token(node: Node) {
   }
 }
 
-/** One hub call; a refusal throws an error that carries the HTTP `status`. */
-export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node), signal?: AbortSignal): Promise<Wire> {
+/** One hub call; a refusal throws an error that carries the HTTP `status` and the hub's error `code`. */
+export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node), signal?: AbortSignal, key: string = crypto.randomUUID()): Promise<Wire> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (bearer) headers.authorization = `Bearer ${bearer}`;
-  if (method === "POST") headers["idempotency-key"] = crypto.randomUUID();
+  if (method === "POST") headers["idempotency-key"] = key;
   const res = await io.fetch(new Request(node.hub + path, { method, headers, body: body && JSON.stringify(body), signal }));
   const json = (await res.json().catch(() => ({}))) as Wire;
-  if (!res.ok) throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${json.message ?? res.statusText}`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${json.message ?? res.statusText}`), { status: res.status, code: json.error });
   return json;
 }
 
@@ -52,7 +52,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
     return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}\t${t.repo}\t${t.title}`).join("\n");
   }
   if (sub === "show") return show(await call(io, node, "GET", at(id)));
-  if (sub === "claim" || sub === "cancel") return show(await call(io, node, "POST", `${at(id)}/${sub}`));
+  if (sub === "claim" || sub === "cancel" || sub === "reopen") return show(await call(io, node, "POST", `${at(id)}/${sub}`));
   if (sub === "renew") return show(await call(io, node, "POST", `${at(id)}/renew`, hold));
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
   throw new Error(`unknown task command ${sub}`);
