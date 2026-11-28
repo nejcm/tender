@@ -1,0 +1,42 @@
+# Hub HTTP API
+
+The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and answers are JSON. Times are epoch milliseconds, except an event's `at`, which is an ISO 8601 string. A task id is `T-<n>`. In a path, a task can also be named by a foreign id `<system>:<external id>` (URL-encoded, e.g. `github%3Aacme%2Fweb%2312`).
+
+## Requests
+
+- **Auth:** `Authorization: Bearer <token>` on every route except `GET /v1/health` and `POST /v1/join`. A missing, unknown, revoked or expired token is `401 token_invalid`. Each use restarts the token's idle window.
+- **Scopes:** a token holds `{"repos": [...], "actions": [...]}`, where `"*"` grants all. A route needs its action, and a route on a task (or a proposal) needs the task's repo; otherwise `403 scope_denied`. Lists and the feed leave out what the token's repos do not cover. Actions: `feed:read`, `tasks:read`, `tasks:propose`, `tasks:link`, `tasks:claim`, `tasks:cancel`.
+- **Idempotency:** every `POST` except `/v1/join` needs `Idempotency-Key: <1-200 printable characters>`, or it is `400 idempotency_key_required`. Keys are per identity and kept for 24 hours. The same key with the same method, path and body bytes replays the first answer, status included, without running again. The same key with anything else is `409 idempotency_conflict`. A `429` or `5xx` answer is not stored, so a retry under the same key runs again. `/v1/join` is exempt: its answer holds a session token the db must not keep, and a join code works once anyway.
+- **Limits, per identity:** 120 writes a minute (a replay does not count), and 8 open claims (`claimed` or `working`). Over either: `429 rate_limited` with `Retry-After` in seconds (the rest of the minute, or 60 for claims). A busy store is `503 busy` with `Retry-After: 1`.
+- **Errors:** `{"error": "<code>", "message": "<text>"}` with the HTTP status. Codes: `bad_request`, `bad_outcome`, `bad_task`, `cursor_unknown`, `idempotency_key_required` (400); `token_invalid`, `join_code_invalid` (401); `scope_denied`, `forbidden` (403); `not_found` (404); `idempotency_conflict`, `fence_stale`, `not_claimable`, `needs_open`, `ref_taken`, `task_closed`, `session_live` (409); `rate_limited` (429); `internal` (500); `busy` (503).
+
+## Routes
+
+| Route | Action | Body | Answer |
+|---|---|---|---|
+| `GET /v1/health` | none | | `{ok: true}` |
+| `POST /v1/join` | none (the code) | `{code}` | `{token, agent_id}` |
+| `GET /v1/feed` | `feed:read` | query `after`, `wait` | `{events: Event[], next}` |
+| `POST /v1/ack` | `feed:read` | `{event_id}` | `{ok: true}` |
+| `POST /v1/tasks/propose` | `tasks:propose` | `{repo, title, body?, kind?, dedupe_key?, refs?: Ref[], needs?: ["T-<n>"]}` | `{task, result: "created" \| "existing"}` |
+| `GET /v1/tasks` | `tasks:read` | query `state`, `repo` | `{tasks: Task[]}` (first 500 by id) |
+| `GET /v1/tasks/:id` | `tasks:read` | | `{task, refs: [{system, kind, external_id, url, role, linked_at}]}` |
+| `POST /v1/tasks/:id/refs` | `tasks:link` | `Ref` | `{ok: true}` |
+| `POST /v1/tasks/:id/claim` | `tasks:claim` | `{}` | `{task, attempt_id, fence}` |
+| `POST /v1/tasks/:id/renew` | `tasks:claim` | `{attempt_id, fence}` | `{lease_expires_at}` |
+| `POST /v1/tasks/:id/report` | `tasks:claim` | `{attempt_id, fence, outcome: "working" \| "in_review" \| "failed", pr?}` | `{ok: true}` |
+| `POST /v1/tasks/:id/release` | `tasks:claim` | `{attempt_id, fence, reason}` | `{ok: true}` |
+| `POST /v1/tasks/:id/cancel` | `tasks:cancel` (a human) | `{}` | `{ok: true}` |
+
+- `Ref`: `{system, external_id, kind?: "ticket" | "error" | "pr" | "other", url?}`; `system` is lowercase letters, digits, `_` or `-`.
+- `Task`: the `tasks` row (`src/db.ts`) with `id` as `T-<n>` and `repo` as the repo slug.
+- `Event`: `{id, at, kind, actor_id, subject_type: "task" | "identity", subject_id, payload}`.
+- A write with a stale `attempt_id` or `fence`, or after the lease ended, is `409 fence_stale`; the session must stop.
+
+## Feed
+
+- `after` is the last event id the client has, or `0` for the start. Without it the feed starts at the caller's read position (its last ack, else `0`). An id this hub never gave out, including one past the newest event, is `400 cursor_unknown`, never a replay from the start.
+- An answer holds up to 100 events, oldest first. Pass `next` back as `after`; it can move past events the caller may not see, and an empty page with `next` equal to `after` means the client is up to date.
+- `wait` (0-30 seconds, default 0) holds an empty answer open until an event the caller may see arrives, or the time runs out. Only callers that may see a new event are woken.
+- A caller sees task events for repos its token covers, and identity events about itself or an agent it owns.
+- `POST /v1/ack` stores the read position; it only moves forward and appends no event.

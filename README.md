@@ -90,6 +90,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 - [Factory](docs/factory.md): what only tender does, the session environment rungs, what is left to skills, and the research behind it
 - [Intake](docs/intake.md): scripts that file tickets from signals
 - [PR sweep](docs/prs.md): `tender prs`, orphan agent PRs and the weekly report
+- [Hub API](docs/hub-api.md): the coordination hub's HTTP routes, auth, idempotency, limits and feed
 - [Trust signals](docs/stats.md): `tender stats`, per-path merge, revert and shadow numbers and recommendations
 - [Code layout](docs/code-layout.md)
 - Design notes: [agent questions](docs/agent-questions.md)

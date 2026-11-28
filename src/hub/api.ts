@@ -1,0 +1,266 @@
+import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { tx } from "../db";
+import { authenticate, type Caller, HubError, join } from "./auth";
+import { ack, feed, type Page, position } from "./feed";
+import { cancel, claim, findTask, linkRef, propose, type Ref, release, renew, report, type Task } from "./tasks";
+
+export const WRITES_PER_MINUTE = 120;
+export const OPEN_CLAIMS = 8;
+export const MAX_WAIT = 30;
+
+const MINUTE = 60_000;
+const KEEP_KEYS = 24 * 60 * MINUTE;
+const KEY = /^[\x21-\x7e]{1,200}$/;
+const SYSTEM = /^[a-z][a-z0-9_-]{0,31}$/;
+const REF_KINDS = ["ticket", "error", "pr", "other"];
+const JSON_TYPE = { "content-type": "application/json" };
+
+type Body = Record<string, unknown>;
+type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; signal: AbortSignal };
+type Route = { method: "GET" | "POST"; path: string; action?: string; run: (c: Ctx) => unknown };
+type Waiter = { caller: Caller; after: number; done: (p: Page) => void };
+
+class Limited extends HubError {
+  constructor(
+    readonly retryAfter: number,
+    message: string,
+  ) {
+    super("rate_limited", 429, message);
+  }
+}
+
+const bad = (message: string) => new HubError("bad_request", 400, message);
+const str = (b: Body, k: string) => {
+  const v = b[k];
+  if (typeof v !== "string") throw bad(`${k} must be a string`);
+  return v;
+};
+const optStr = (b: Body, k: string) => (b[k] === undefined ? undefined : str(b, k));
+const int = (b: Body, k: string) => {
+  const v = b[k];
+  if (typeof v !== "number" || !Number.isSafeInteger(v)) throw bad(`${k} must be an integer`);
+  return v;
+};
+const obj = (v: unknown, what: string) => {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad(`${what} must be a JSON object`);
+  return v as Body;
+};
+const list = (b: Body, k: string) => {
+  if (b[k] !== undefined && !Array.isArray(b[k])) throw bad(`${k} must be an array`);
+  return (b[k] ?? []) as unknown[];
+};
+const taskId = (v: unknown) => {
+  const n = typeof v === "string" ? /^T-(\d+)$/.exec(v)?.[1] : undefined;
+  if (!n) throw bad(`${JSON.stringify(v)} is not a task id like T-12`);
+  return Number(n);
+};
+const ref = (v: unknown): Ref => {
+  const r = obj(v, "a ref");
+  const system = str(r, "system");
+  const kind = optStr(r, "kind");
+  if (!SYSTEM.test(system)) throw bad(`system ${JSON.stringify(system)} must be lowercase letters, digits, '_' or '-'`);
+  if (kind !== undefined && !REF_KINDS.includes(kind)) throw bad(`kind must be one of ${REF_KINDS.join(", ")}`);
+  return { system, externalId: str(r, "external_id"), kind: kind as Ref["kind"], url: optStr(r, "url") };
+};
+const hold = (c: Ctx) => ({ taskId: c.task.id, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
+const decode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
+const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
+
+/** The hub's HTTP API as one `fetch` handler over `db`; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now) {
+  const waiters = new Set<Waiter>();
+  const writes = new Map<number, { window: number; n: number }>();
+  const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
+  const wire = (t: Task) => ({ ...t, id: `T-${t.id}`, repo: slug(t.repo_id) });
+  const inScope = (c: Caller, repo: string) => {
+    if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
+  };
+
+  const notify = () => {
+    for (const w of waiters) {
+      try {
+        const page = feed(db, w.caller, w.after);
+        if (page.events.length) w.done(page);
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  };
+
+  const limit = (identityId: number, at: number) => {
+    const window = Math.floor(at / MINUTE);
+    const w = writes.get(identityId);
+    const n = w?.window === window ? w.n + 1 : 1;
+    writes.set(identityId, { window, n });
+    if (n > WRITES_PER_MINUTE) throw new Limited(Math.ceil(((window + 1) * MINUTE - at) / 1000), `more than ${WRITES_PER_MINUTE} writes a minute`);
+  };
+
+  const poll = (c: Ctx) => {
+    const raw = c.query.get("after");
+    if (raw !== null && !/^\d+$/.test(raw)) throw new HubError("cursor_unknown", 400, `after must be an event id, got ${JSON.stringify(raw)}`);
+    const wait = Number(c.query.get("wait") ?? 0);
+    if (!(wait >= 0 && wait <= MAX_WAIT)) throw bad(`wait must be 0 to ${MAX_WAIT} seconds`);
+    const after = raw === null ? position(db, c.caller.identityId) : Number(raw);
+    const page = feed(db, c.caller, after);
+    if (page.events.length || wait === 0 || c.signal.aborted) return page;
+    return new Promise<Page>((resolve) => {
+      const abort = () => w.done(page);
+      const w: Waiter = {
+        caller: c.caller,
+        after,
+        done: (p) => {
+          clearTimeout(timer);
+          c.signal.removeEventListener("abort", abort);
+          waiters.delete(w);
+          resolve(p);
+        },
+      };
+      const timer = setTimeout(abort, wait * 1000);
+      c.signal.addEventListener("abort", abort, { once: true });
+      waiters.add(w);
+    });
+  };
+
+  const routes: Route[] = [
+    { method: "GET", path: "/v1/feed", action: "feed:read", run: poll },
+    { method: "POST", path: "/v1/ack", action: "feed:read", run: (c) => ack(db, c.caller, int(c.body, "event_id")) },
+    {
+      method: "POST",
+      path: "/v1/tasks/propose",
+      action: "tasks:propose",
+      run: (c) => {
+        const repo = str(c.body, "repo");
+        inScope(c.caller, repo);
+        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: list(c.body, "refs").map(ref), needs: list(c.body, "needs").map(taskId) };
+        const { task, result } = propose(db, c.at, c.caller.identityId, p);
+        inScope(c.caller, slug(task.repo_id));
+        return { task: wire(task), result };
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/tasks",
+      action: "tasks:read",
+      run: (c) => {
+        const repos = c.caller.scopes.repos;
+        const rows = db
+          .query<Task, [string | null, string | null, number, string]>(
+            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) ORDER BY t.id LIMIT 500",
+          )
+          .all(c.query.get("state"), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos));
+        return { tasks: rows.map(wire) };
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/tasks/:id",
+      action: "tasks:read",
+      run: (c) => ({ task: wire(c.task), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id) }),
+    },
+    { method: "POST", path: "/v1/tasks/:id/refs", action: "tasks:link", run: (c) => linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body)) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/claim",
+      action: "tasks:claim",
+      run: (c) => {
+        const open = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ('claimed', 'working')").get(c.caller.identityId)!.n;
+        if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
+        const r = claim(db, c.at, c.caller.identityId, c.task.id);
+        return { task: wire(r.task), attempt_id: r.attemptId, fence: r.fence };
+      },
+    },
+    { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
+    { method: "POST", path: "/v1/tasks/:id/report", action: "tasks:claim", run: (c) => report(db, c.at, c.caller.identityId, { ...hold(c), outcome: str(c.body, "outcome"), pr: optStr(c.body, "pr") }) },
+    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },
+    { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },
+  ];
+
+  const match = (method: string, path: string) => {
+    const parts = path.split("/");
+    for (const r of routes) {
+      const want = r.path.split("/");
+      if (r.method !== method || want.length !== parts.length) continue;
+      if (want.every((w, i) => w === ":id" || w === parts[i])) return { route: r, id: want.includes(":id") ? decode(parts[want.indexOf(":id")]!) : undefined };
+    }
+  };
+
+  // Every write runs once per (identity, Idempotency-Key): a retry replays the stored answer; a 429 or 5xx is not stored.
+  const write = (c: Ctx, key: string, request: string, run: () => unknown) => {
+    const res = tx(db, () => {
+      db.run("DELETE FROM idempotency WHERE created_at < ?", [c.at - KEEP_KEYS]);
+      const prior = db.query<{ request_hash: string; status: number; body: string }, [number, string]>("SELECT request_hash, status, body FROM idempotency WHERE identity_id = ? AND key = ?").get(c.caller.identityId, key);
+      if (prior && prior.request_hash !== request) throw new HubError("idempotency_conflict", 409, `Idempotency-Key ${key} was used for a different request`);
+      if (prior) return prior;
+      limit(c.caller.identityId, c.at);
+      let status = 200;
+      let body: string;
+      try {
+        body = JSON.stringify(db.transaction(run)() ?? { ok: true });
+      } catch (e) {
+        if (!(e instanceof HubError) || e instanceof Limited || e.status >= 500) throw e;
+        status = e.status;
+        body = failure(e);
+      }
+      db.run("INSERT INTO idempotency (identity_id, key, request_hash, status, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", [c.caller.identityId, key, request, status, body, c.at]);
+      return { status, body };
+    });
+    notify();
+    return new Response(res.body, { status: res.status, headers: JSON_TYPE });
+  };
+
+  const handle = async (req: Request) => {
+    const at = now();
+    const url = new URL(req.url);
+    if (req.method === "GET" && url.pathname === "/v1/health") return Response.json({ ok: true });
+    const text = req.method === "POST" ? await req.text() : "";
+    const body = () => {
+      try {
+        return obj(text ? JSON.parse(text) : {}, "the body");
+      } catch (e) {
+        throw e instanceof HubError ? e : bad("the body is not JSON");
+      }
+    };
+    if (req.method === "POST" && url.pathname === "/v1/join") {
+      // Exempt from Idempotency-Key: a stored replay would keep the session token in clear, and the code works once anyway.
+      const joined = join(db, at, str(body(), "code"));
+      notify();
+      return Response.json({ token: joined.token, agent_id: joined.agentId });
+    }
+    const m = match(req.method, url.pathname);
+    if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);
+    const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+    if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
+    const caller = authenticate(db, at, bearer);
+    if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
+    const task = m.id === undefined ? undefined : findTask(db, m.id);
+    if (m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
+    if (task) inScope(caller, slug(task.repo_id));
+    const c: Ctx = { caller, at, body: body(), query: url.searchParams, task: task!, signal: req.signal };
+    if (req.method === "GET") return Response.json(await m.route.run(c));
+    const key = req.headers.get("idempotency-key");
+    if (!key || !KEY.test(key)) throw new HubError("idempotency_key_required", 400, "a write needs an Idempotency-Key header of 1-200 printable characters");
+    return write(c, key, createHash("sha256").update(`${req.method} ${url.pathname}\n${text}`).digest("hex"), () => m.route.run(c));
+  };
+
+  const fetch = async (req: Request) => {
+    try {
+      return await handle(req);
+    } catch (e) {
+      if (e instanceof Limited) return new Response(failure(e), { status: 429, headers: { ...JSON_TYPE, "retry-after": String(e.retryAfter) } });
+      if (e instanceof HubError) return new Response(failure(e), { status: e.status, headers: JSON_TYPE });
+      if ((e as { code?: string }).code?.startsWith("SQLITE_BUSY")) return Response.json({ error: "busy", message: "the store is busy; retry" }, { status: 503, headers: { "retry-after": "1" } });
+      console.error(e);
+      return Response.json({ error: "internal", message: "internal error" }, { status: 500 });
+    }
+  };
+
+  return { fetch, notify, routes: routes.map(({ method, path, action }) => ({ method, path, action: action! })) };
+}
