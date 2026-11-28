@@ -6,6 +6,7 @@ import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
 import { apply } from "../src/hub/intake";
+import { ALERT_AFTER, drain, notifyOwners } from "../src/hub/outbox";
 import { follow, LEASE, propose, sweep } from "../src/hub/tasks";
 import { asks } from "../src/node/cli";
 import { NODE_DB, openNodeDb } from "../src/node/client";
@@ -297,6 +298,39 @@ test("holds: each feed event is its own ask, an envelope of a full escaped messa
   const logs: string[] = [];
   for (const e of feed(h.db, authenticate(h.db, h.now(), h.laptop), 0).events) await deliverEvent(ndb, {}, e, (l) => logs.push(l));
   expect(logs).toEqual(["node: ask 1 released for claude:s1, which is no longer registered: dropped"]);
+});
+
+test("each owner alert queues one tracker comment that mentions the owner, never twice for the same cause, and a failed one alerts nothing", async () => {
+  const h = setup();
+  const count = (kind: string) => h.db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(kind)!.n;
+  h.db.run("UPDATE external_refs SET kind = 'ticket'");
+  const first = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  const hold = { attempt_id: first.attempt_id, fence: first.fence };
+  for (const quiet of [42, 50]) expect((await h.call(h.agent, "/v1/events", { kind: "stall", repo: "acme/web", ticket: "gh-1", task: "T-1", data: { quietMinutes: quiet } })).status).toBe(200);
+  expect((await h.call(h.agent, "/v1/tasks/T-1/tracker", { ...hold, op: "comment", body: "hi" })).status).toBe(200);
+  expect((await h.call(h.agent, "/v1/tasks/T-1/exited", hold)).status).toBe(200);
+  const second = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.call(h.agent, "/v1/tasks/T-1/exited", { attempt_id: second.attempt_id, fence: second.fence })).status).toBe(200);
+  expect(h.task().state).toBe("blocked");
+  const down = () => undefined;
+  for (let i = 0; i < ALERT_AFTER; i++) await drain(h.db, () => T0 + i * 3_600_000, down, () => {});
+  expect(["alert.stall", "alert.session_dead", "alert.orphaned_twice", "alert.sync_failed"].map(count)).toEqual([1, 1, 1, 1]);
+  expect(h.db.query("SELECT DISTINCT subject_type, subject_id FROM events WHERE kind LIKE 'alert.%'").all()).toEqual([{ subject_type: "identity", subject_id: 1 }]);
+
+  expect(notifyOwners(h.db, T0, { github: "@nejc" })).toBe(4);
+  expect(notifyOwners(h.db, T0, { github: "@nejc" })).toBe(0);
+  for (let i = ALERT_AFTER; i < 2 * ALERT_AFTER + 1; i++) await drain(h.db, () => T0 + i * 3_600_000, down, () => {});
+  expect([count("alert.sync_failed"), notifyOwners(h.db, T0)]).toEqual([1, 0]);
+
+  const tr = fakeTracker({});
+  await drain(h.db, () => T0 + 100 * 3_600_000, () => ({ tracker: tr.tr, ticket: t1() }), () => {});
+  const said = tr.calls.filter((c) => c.startsWith("comment gh-1 @nejc ")).map((c) => c.split("\n")[0]);
+  expect(said).toEqual([
+    "comment gh-1 @nejc T-1: its session had no activity for 42 minutes and was parked",
+    "comment gh-1 @nejc T-1: its session ended without a PR or a report; it was requeued for one more try",
+    "comment gh-1 @nejc T-1: its session was lost a second time (session_dead), so it stays blocked until `tender task reopen T-1`",
+    "comment gh-1 @nejc T-1: a tracker write (comment) failed 5 times and is still retried: no configured tracker for github:acme/web#1",
+  ]);
 });
 
 test("parseArgs: asks lists bare, answers and releases by a numeric id", () => {

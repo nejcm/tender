@@ -178,11 +178,16 @@ test("hub and node config keys are validated; neither section leaves the config 
   expect(config({ hub: {} }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db") });
   expect(config({ hub: { listen: "[::1]:8080", db: "/x/hub.db" } }).hub).toEqual({ hostname: "::1", port: 8080, db: "/x/hub.db" });
   expect(config({ hub: { limits: { hopLimit: 2 } } }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), hopLimit: 2 });
+  expect(config({ hub: { mention: { github: "@nejc", jira: "[~accountid:5b10]" } } }).hub?.mention).toEqual({ github: "@nejc", jira: "[~accountid:5b10]" });
   expect(config({ node: { hub: "https://hub.tailnet:7420/", token: "file:/t/node.token" } }).node).toEqual({ hub: "https://hub.tailnet:7420", tokenFile: "/t/node.token" });
   for (const [over, msg] of [
     [{ hub: { listen: "7420" } }, "hub.listen"],
     [{ hub: { listen: "a:70000" } }, "hub.listen"],
-    [{ hub: { lease: {} } }, "hub: object with listen, db and limits"],
+    [{ hub: { lease: {} } }, "hub: object with listen, db, limits and mention"],
+    [{ hub: { mention: { gitlab: "@me" } } }, "hub.mention"],
+    [{ hub: { mention: { github: "@me\nhi" } } }, "hub.mention"],
+    [{ hub: { mention: { github: "" } } }, "hub.mention"],
+    [{ hub: { mention: [] } }, "hub.mention"],
     [{ hub: { limits: { hopLimit: 0 } } }, "hub.limits"],
     [{ hub: { limits: { writesPerMin: 1 } } }, "hub.limits"],
     [{ hub: { limits: [] } }, "hub.limits"],

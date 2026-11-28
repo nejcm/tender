@@ -11,6 +11,7 @@ import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { ticketRef, type Route } from "./outbox";
+import { alert } from "./tasks";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
 export type HubGate = { url: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string };
@@ -178,7 +179,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
 function move(db: Database, at: number, taskId: number, attemptId: number, step: keyof typeof NEXT, payload: { pr: string; reason: string; by?: "tracker" }, once?: string) {
   return tx(db, () => {
     const { from, to } = NEXT[step];
-    const t = db.query<{ state: string; attempt_id: number | null }, [number]>("SELECT state, attempt_id FROM tasks WHERE id = ?").get(taskId);
+    const t = db.query<{ state: string; attempt_id: number | null; claimed_by: number | null }, [number]>("SELECT state, attempt_id, claimed_by FROM tasks WHERE id = ?").get(taskId);
     const state = t?.attempt_id === attemptId ? t.state : "";
     const kind = step === "back" ? "task.bounced" : `task.${step}`;
     const moves = (from as readonly string[]).includes(state);
@@ -186,6 +187,7 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
     const dup = once !== undefined && !!db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once);
     const told = !dup && (moves || (step === "bounced" && state === to));
     if (told) append(db, { at, actorId: null, kind, subjectType: "task", subjectId: taskId, payload, once });
+    if (told && kind === "task.bounced") alert(db, at, t!.claimed_by, taskId, "gate_failed", { attempt_id: attemptId, pr: payload.pr, reason: payload.reason }, `T-${taskId}@${attemptId}`);
     if (moves && (to === "done" || to === "canceled")) freeAreas(db, at, taskId);
     return { ok: moves || state === to, told };
   });

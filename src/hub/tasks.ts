@@ -44,7 +44,7 @@ export const OUTCOMES = { working: null, in_review: "completed", failed: "failed
 const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const refTask = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
-const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload });
+const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
 function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
   db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
   db.run("UPDATE asks SET state = 'dismissed' WHERE attempt_id = ? AND kind = 'question' AND state = 'open'", [attemptId]);
@@ -102,6 +102,15 @@ function mustHuman(db: Database, actor: number, what: string) {
   if (db.query<{ kind: string }, [number]>("SELECT kind FROM identities WHERE id = ?").get(actor)?.kind !== "human") throw new HubError("forbidden", 403, `only a human can ${what} a task`);
 }
 
+const told = (db: Database, kind: string, once: string) => db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once) !== null;
+
+/** Appends `alert.<cause>` about the task for the owner of `who` (or `who` itself, with no owner), once per `once` key. */
+export function alert(db: Database, at: number, who: number | null, taskId: number, cause: string, payload: object, once: string) {
+  const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(who)?.id;
+  const kind = `alert.${cause}`;
+  if (owner !== undefined && !told(db, kind, once)) append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { task: `T-${taskId}`, ...payload }, once });
+}
+
 // False when this orphaning is the MAX_ORPHANED-th: the task is blocked and the holder's owner alerted.
 function requeue(db: Database, at: number, actor: number | null, t: Task, cause: string) {
   endAttempt(db, at, t.attempt_id, "orphaned");
@@ -118,8 +127,7 @@ function requeue(db: Database, at: number, actor: number | null, t: Task, cause:
   db.run("UPDATE tasks SET state = 'blocked', requeue_ok = 0, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
   event(db, at, actor, "task.blocked", t.id, { by: "hub", ...blocked });
   freeAreas(db, at, t.id);
-  const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(t.claimed_by)?.id;
-  if (owner !== undefined) append(db, { at, actorId: null, kind: "alert.orphaned_twice", subjectType: "identity", subjectId: owner, payload: { task: `T-${t.id}`, ...blocked } });
+  alert(db, at, t.claimed_by, t.id, "orphaned_twice", blocked, `T-${t.id}@${t.attempt_id}`);
   return false;
 }
 
@@ -248,11 +256,17 @@ export function release(db: Database, at: number, actor: number, h: Hold & { rea
   });
 }
 
-/** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired. */
+/** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired, and its owner alerted; on a task canceled under that attempt it acks the stop (`task.stopped`). */
 export function exited(db: Database, at: number, actor: number, h: Hold) {
   tx(db, () => {
+    const c = must(db, h.taskId);
+    const once = `T-${h.taskId}@${h.attemptId}`;
+    if (c.state === "canceled" && c.attempt_id === h.attemptId && c.fence === h.fence && c.claimed_by === actor) {
+      if (!told(db, "task.stopped", once)) event(db, at, actor, "task.stopped", h.taskId, { attempt_id: h.attemptId, fence: h.fence }, once);
+      return;
+    }
     const t = held(db, at, actor, h, true);
-    if (!t.requeue_ok) requeue(db, at, actor, t, "session_dead");
+    if (!t.requeue_ok && requeue(db, at, actor, t, "session_dead")) alert(db, at, actor, t.id, "session_dead", { attempt_id: t.attempt_id, fence: t.fence }, once);
   });
 }
 

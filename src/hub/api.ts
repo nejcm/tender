@@ -13,7 +13,7 @@ import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE
 import { type Op, trackerWrite } from "./outbox";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
-import { awaiting, cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { alert, awaiting, cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -312,6 +312,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo ? t.id : undefined;
         const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
         record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId });
+        if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null }, `T-${taskId}@${t!.attempt_id}`);
       },
     },
     { method: "GET", path: "/v1/runs", action: "runs:read", run: (c) => new Response(runs(db, since(c.query), c.caller.scopes.repos).map((r) => `${JSON.stringify(r)}\n`).join(""), { headers: { "content-type": "application/x-ndjson" } }) },

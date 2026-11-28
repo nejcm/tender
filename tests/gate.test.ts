@@ -120,6 +120,7 @@ test("a rebase that keeps the PR's patch-id keeps its decision; a changed patch-
   await h.round();
   expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"], ["task.bounced", "1 check(s) failed"]]);
   expect(h.f.calls).toHaveLength(2);
+  expect(h.db.query("SELECT subject_id, json_extract(data, '$.task') AS task, json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'alert.gate_failed'").all()).toEqual([{ subject_id: 1, task: "T-1", reason: "1 check(s) failed" }]);
   const ranges = h.cmds.filter((c) => c.includes("patch-id")).map((c) => c.split(" ").find((w) => w.includes("/compare/")));
   expect(ranges).toEqual([`repos/acme/web/compare/${"f".repeat(40)}...${"a".repeat(40)}`, ...["b", "c"].map((x) => `repos/acme/web/compare/${"e".repeat(40)}...${x.repeat(40)}`)]);
 });

@@ -1,9 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
+import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
-import { hasMarker } from "../util";
+import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { held, type Hold } from "./tasks";
+import { alert, held, type Hold } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -73,8 +74,39 @@ function failed(db: Database, at: number, r: Row, error: string) {
     if (r.attempts + 1 !== ALERT_AFTER) return;
     const info = { outbox_id: r.id, op: r.op, attempts: ALERT_AFTER, error };
     append(db, { at, actorId: null, kind: "task.sync_failed", subjectType: "task", subjectId: r.task_id, payload: info });
-    const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(r.requested_by)?.id;
-    if (owner !== undefined) append(db, { at, actorId: null, kind: "alert.sync_failed", subjectType: "identity", subjectId: owner, payload: { task: `T-${r.task_id}`, ...info } });
+    alert(db, at, r.requested_by, r.task_id, "sync_failed", info, `outbox:${r.id}`);
+  });
+}
+
+type Alert = { task: string; [k: string]: unknown };
+const ALERTS: Record<string, (p: Alert) => string> = {
+  stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked`,
+  gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
+  orphaned_twice: (p) => `its session was lost a second time (${p.orphaned_by}), so it stays blocked until \`tender task reopen ${p.task}\``,
+  session_dead: () => "its session ended without a PR or a report; it was requeued for one more try",
+  sync_failed: (p) => `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`,
+};
+// Identity 0 is the hub itself: its read position is the last event `notifyOwners` looked at.
+const NOTIFIER = 0;
+
+/** Queues one comment on its task's ticket for each owner alert (`alert.*`) appended since the last call, starting with `mention[tracker]` when set; returns how many. */
+export function notifyOwners(db: Database, at: number, mention: Record<string, string> = {}) {
+  return tx(db, () => {
+    const from = db.query<{ event_id: number }, [number]>("SELECT event_id FROM read_positions WHERE identity_id = ? AND scope = 'alerts'").get(NOTIFIER)?.event_id ?? 0;
+    const alerts = db.query<{ id: number; kind: string; data: string }, [number]>("SELECT id, kind, data FROM events WHERE id > ? AND kind LIKE 'alert.%' ORDER BY id").all(from);
+    let queued = 0;
+    for (const e of alerts) {
+      const p = JSON.parse(e.data) as Alert;
+      const taskId = Number(/^T-(\d+)$/.exec(p.task)?.[1]);
+      const ref = ticketRef(db, taskId);
+      if (!ref) continue;
+      const say = clean(ALERTS[e.kind.slice("alert.".length)]?.(p) ?? e.kind, 600);
+      enqueue(db, at, null, taskId, { op: "comment", body: `${mention[ref.system] ? `${mention[ref.system]} ` : ""}${p.task}: ${unmention(say)}` }, `alert:${e.id}`);
+      queued++;
+    }
+    const head = db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
+    db.run("INSERT INTO read_positions (identity_id, scope, event_id) VALUES (?, 'alerts', ?) ON CONFLICT DO UPDATE SET event_id = excluded.event_id", [NOTIFIER, head]);
+    return queued;
   });
 }
 

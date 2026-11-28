@@ -261,6 +261,27 @@ test("a renew refused with fence_stale stops the session on that tick; a dead wi
   expect(tr.calls).toEqual([]);
 });
 
+test("an owner cancel stops a working session and its node acks the stop once, within one renew interval", async () => {
+  const h = setup();
+  const [a, b] = [h.node("a"), h.node("b")];
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const canceledAt = h.step(1000);
+  expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+  h.step(RENEW_MS);
+  await a.w.tick();
+  expect(a.cmds).toContain("tmux kill-window -t @0");
+  expect(a.hold().state).toBe("lost");
+  const acks = () => h.db.query<{ at: string; actor_id: number; data: string }, []>("SELECT at, actor_id, data FROM events WHERE kind = 'task.stopped'").all();
+  expect(acks()).toHaveLength(1);
+  expect(Date.parse(acks()[0]!.at) - canceledAt).toBeLessThanOrEqual(RENEW_MS);
+  expect(JSON.parse(acks()[0]!.data)).toEqual({ attempt_id: 1, fence: 1 });
+  const hold = { attempt_id: 1, fence: 1 };
+  expect((await h.send(a.token, "/v1/tasks/T-1/exited", hold)).status).toBe(200);
+  expect((await h.send(b.token, "/v1/tasks/T-1/exited", hold)).body.error).toBe("fence_stale");
+  expect([acks().length, h.state()]).toEqual([1, "canceled"]);
+});
+
 test("a ticket starts on a node host only under a hub claim; a start that fails gives the claim back", async () => {
   const h = setup();
   const a = h.node("a");
