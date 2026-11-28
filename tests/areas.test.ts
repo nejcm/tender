@@ -3,8 +3,8 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb, openHubDb } from "../src/db";
-import { hub } from "../src/hub/api";
-import { type Area, overlaps } from "../src/hub/areas";
+import { hub, MAX_AREA_PATHS } from "../src/hub/api";
+import { type Area, OBSERVED_MS, observe, overlaps } from "../src/hub/areas";
 import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { cancel, claim, exited, findTask, follow, LEASE, propose, release, report, sweep } from "../src/hub/tasks";
@@ -193,4 +193,50 @@ test("scopes: in .tender/config.yaml names areas of globs; bad names, empty list
   expect(cfg('scopes:\n  api: ["src/api/**"]\n  web-app: [web/**, "*.css"]\n').areas).toEqual({ api: ["src/api/**"], "web-app": ["web/**", "*.css"] });
   expect(cfg("agent: claude\n").areas).toBeUndefined();
   for (const bad of ["scopes: [src/**]", "scopes:\n  Api: [src/**]", "scopes:\n  api: []", 'scopes:\n  api: ["../x"]', "scopes:\n  api: src/**"]) expect(() => cfg(bad)).toThrow("scopes: mapping of area names");
+});
+
+test("a node's observed changes refuse an overlapping exclusive claim of an unreserved task, which stays open, until a newer report or OBSERVED_MS clears them", () => {
+  const h = setup();
+  const node = createIdentity(h.db, T0, "agent", "laptop", h.owner);
+  const [api, docs, lib, mine] = ["api", "docs", "lib", "mine"].map(h.task) as [number, number, number, number];
+  const repoId = findTask(h.db, `T-${api}`)!.repo_id;
+  const reserved = propose(h.db, T0, h.owner, { repo: "acme/web", title: "mine too", reservedFor: h.owner }).task.id;
+  observe(h.db, T0, node, [{ repoId, paths: ["src/api/x.ts", "README.md", "new/"] }]);
+  expect(refusal(() => claim(h.db, T0, h.agent, api, false, ex("src/api/**")))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0, h.agent, api, false, ex("new/a/b.ts")))).toBe("409 scope_conflict");
+  expect(state(h.db, api)).toBe("open");
+  expect(refusal(() => claim(h.db, T0, h.agent, docs, false, ex("docs/README.md")))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.agent, mine, false, { paths: ["src/**"], mode: "shared" }))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.owner, reserved, false, ex("new/**")))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0 + OBSERVED_MS - 1, h.agent, api, false, ex("src/api/**")))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0 + OBSERVED_MS, h.agent, api, false, ex("src/api/**")))).toBe("accepted");
+
+  observe(h.db, T0, node, [{ repoId, paths: ["lib/a.ts"] }]);
+  expect(refusal(() => claim(h.db, T0, h.agent, lib, false, ex("lib/**")))).toBe("409 scope_conflict");
+  observe(h.db, T0, node, []);
+  expect(refusal(() => claim(h.db, T0, h.agent, lib, false, ex("lib/**")))).toBe("accepted");
+  expect(h.db.query("SELECT count(*) AS n FROM areas WHERE source = 'observed'").get()).toEqual({ n: 0 });
+});
+
+test("the observed route replaces the caller's report and refuses bad paths and repos outside its token", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const node = redeem(db, T0, newAgent(db, T0, "laptop")).token;
+  propose(db, T0, 1, { repo: "acme/web", title: "a" });
+  db.run("UPDATE tokens SET scopes = ? WHERE id = (SELECT max(id) FROM tokens)", [JSON.stringify({ repos: ["acme/web"], actions: ["*"] })]);
+  const api = hub(db, () => T0);
+  const send = async (sessions: unknown, token = node) => {
+    const res = await api.fetch(new Request("http://hub/v1/scopes/observed", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sessions }) }));
+    return [res.status, ((await res.json()) as { error?: string }).error ?? "ok"];
+  };
+  const rows = () => db.query<{ paths: string }, []>("SELECT paths FROM areas ORDER BY id").all().map((r) => r.paths);
+  expect(await send([{ repo: "acme/web", paths: ["src/a.ts"] }, { repo: "acme/web", paths: [] }])).toEqual([200, "ok"]);
+  expect(await send([{ repo: "acme/web", paths: ["lib/b.ts"] }], owner)).toEqual([200, "ok"]);
+  expect(rows()).toEqual(['["/src/a.ts"]', '["/lib/b.ts"]']);
+  expect(await send([{ repo: "acme/web", paths: ["/etc/x"] }])).toEqual([400, "bad_request"]);
+  expect(await send([{ repo: "acme/web", paths: Array.from({ length: MAX_AREA_PATHS + 1 }, (_, i) => `f${i}`) }])).toEqual([400, "bad_request"]);
+  expect(await send([{ repo: "acme/api", paths: ["x"] }])).toEqual([403, "scope_denied"]);
+  expect(rows()).toEqual(['["/src/a.ts"]', '["/lib/b.ts"]']);
+  expect(await send([{ repo: "acme/web", paths: ["src/c.ts"] }])).toEqual([200, "ok"]);
+  expect(rows()).toEqual(['["/lib/b.ts"]', '["/src/c.ts"]']);
 });

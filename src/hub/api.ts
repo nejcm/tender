@@ -4,7 +4,7 @@ import { GLOB_RULES, validGlob } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { EVENT_KINDS, type EventKind } from "../types";
-import type { Area } from "./areas";
+import { type Area, observe } from "./areas";
 import { authenticate, type Caller, HubError, join } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
@@ -17,6 +17,7 @@ export const WRITES_PER_MINUTE = 120;
 export const OPEN_CLAIMS = 8;
 export const MAX_WAIT = 30;
 export const MAX_AREA_PATHS = 100;
+export const MAX_OBSERVED_SESSIONS = 100;
 
 const MINUTE = 60_000;
 const KEEP_KEYS = 24 * 60 * MINUTE;
@@ -124,6 +125,12 @@ const area = (c: Ctx): Area | undefined => {
   const all = [...new Set([...names.flatMap((n) => c.named![n as string]!), ...(paths as string[])])];
   if (all.length > MAX_AREA_PATHS) throw bad(`an area is at most ${MAX_AREA_PATHS} globs`);
   return all.length ? { paths: all, mode } : undefined;
+};
+const changedPaths = (v: unknown) => {
+  const s = obj(v, "a session");
+  const paths = list(s, "paths");
+  if (paths.length > MAX_AREA_PATHS || !paths.every((p) => typeof p === "string" && /^[^/\0][^\0]{0,1023}$/.test(p))) throw bad(`paths must be at most ${MAX_AREA_PATHS} repo-relative paths`);
+  return { repo: str(s, "repo"), paths: paths as string[] };
 };
 const hold = (c: Ctx) => ({ taskId: c.task.id, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
 const decode = (s: string) => {
@@ -274,6 +281,21 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       },
     },
     { method: "GET", path: "/v1/runs", action: "runs:read", run: (c) => new Response(runs(db, since(c.query), c.caller.scopes.repos).map((r) => `${JSON.stringify(r)}\n`).join(""), { headers: { "content-type": "application/x-ndjson" } }) },
+    {
+      method: "POST",
+      path: "/v1/scopes/observed",
+      action: "scopes:observe",
+      run: (c) => {
+        const seen = list(c.body, "sessions");
+        if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
+        const known = seen.map(changedPaths).flatMap(({ repo, paths }) => {
+          inScope(c.caller, repo);
+          const id = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(repo)?.id;
+          return id === undefined || !paths.length ? [] : [{ repoId: id, paths }];
+        });
+        observe(db, c.at, c.caller.identityId, known);
+      },
+    },
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
   ];
 

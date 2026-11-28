@@ -25,6 +25,21 @@ export function conflicts(db: Database, at: number, repoId: number, taskId: numb
   return [...new Set(rows.filter((r) => (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p)))).map((r) => r.task_id))];
 }
 
+/** How long a node's report of its sessions' changed paths holds without a newer one. */
+export const OBSERVED_MS = 3 * 60_000;
+
+/** Replaces the node's observed areas with each session's changed paths, anchored at the repo root. */
+export function observe(db: Database, at: number, nodeId: number, seen: { repoId: number; paths: string[] }[]) {
+  db.run("DELETE FROM areas WHERE source = 'observed' AND holder_id = ?", [nodeId]);
+  for (const s of seen) db.run("INSERT INTO areas (repo_id, holder_type, holder_id, paths, mode, source, expires_at) VALUES (?, 'session', ?, ?, 'exclusive', 'observed', ?)", [s.repoId, nodeId, JSON.stringify(s.paths.map((p) => `/${p}`)), at + OBSERVED_MS]);
+}
+
+/** The nodes whose unexpired observed areas in the repo overlap `paths`. */
+export function observedBy(db: Database, at: number, repoId: number, paths: string[]) {
+  const rows = db.query<{ name: string; paths: string }, [number, number]>("SELECT i.name, a.paths FROM areas a JOIN identities i ON i.id = a.holder_id WHERE a.repo_id = ? AND a.source = 'observed' AND a.expires_at > ? ORDER BY a.id").all(repoId, at);
+  return [...new Set(rows.filter((r) => (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p)))).map((r) => r.name))];
+}
+
 export const holdArea = (db: Database, repoId: number, taskId: number, attemptId: number, fence: number, a: Area) =>
   void db.run("INSERT INTO areas (repo_id, holder_type, holder_id, task_id, paths, mode, source, fence) VALUES (?, 'attempt', ?, ?, ?, ?, 'declared', ?)", [repoId, attemptId, taskId, JSON.stringify(a.paths), a.mode, fence]);
 

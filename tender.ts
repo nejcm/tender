@@ -14,6 +14,7 @@ import { OUTCOMES } from "./src/hub/tasks";
 import { feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { claudeSocket, codexQueue, deliverEvent } from "./src/node/deliver";
+import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { type Cli, hook, reap } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { nodeHooks } from "./src/session/agents";
@@ -339,6 +340,11 @@ async function main(argv: string[]) {
             console.error(`reap failed: ${(e as Error).message}`);
           }
         }, REAP_MS);
+        const look = () =>
+          reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, db)
+            .catch((e) => console.error(`observed areas not sent: ${(e as Error).message}`))
+            .finally(() => setTimeout(look, OBSERVE_MS));
+        void look();
         const native = { claude: claudeSocket, codex: codexQueue({ run: spawnRun }) };
         return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error)));
       }

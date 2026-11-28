@@ -22,6 +22,7 @@ type Proc = { pid: number; start: string };
 const MAX_CONTEXT = 10_000;
 const SHELL = /^(ba|da|z)?sh$/;
 const ID = /^[\w.:-]{1,128}$/;
+const ABSOLUTE = /^\/.{0,4095}$/;
 
 const stat = (pid: number) => {
   const s = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -49,10 +50,10 @@ const alive = ({ pid, start }: Proc) => {
 
 export const sessions = (db: Database) => db.query<Session, []>("SELECT * FROM sessions ORDER BY registered_at, cli, id").all();
 
-export function register(db: Database, now: number, s: Pick<Session, "cli" | "id" | "address" | "repo" | "mode">, proc?: Proc) {
+export function register(db: Database, now: number, s: Pick<Session, "cli" | "id" | "address" | "repo" | "mode"> & { cwd?: string | null }, proc?: Proc) {
   db.run(
-    "INSERT INTO sessions (cli, id, address, repo, mode, pid, proc_start, registered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET address = excluded.address, repo = excluded.repo, mode = excluded.mode, pid = excluded.pid, proc_start = excluded.proc_start, dead_at = NULL",
-    [s.cli, s.id, s.address, s.repo, s.mode, proc?.pid ?? null, proc?.start ?? null, now],
+    "INSERT INTO sessions (cli, id, address, repo, mode, pid, proc_start, registered_at, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET address = excluded.address, repo = excluded.repo, mode = excluded.mode, pid = excluded.pid, proc_start = excluded.proc_start, cwd = excluded.cwd, dead_at = NULL",
+    [s.cli, s.id, s.address, s.repo, s.mode, proc?.pid ?? null, proc?.start ?? null, now, s.cwd ?? null],
   );
 }
 
@@ -91,8 +92,8 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   if (!id) return "";
   if (event === "SessionEnd") return void unregister(db, cli, id), "";
   const repo = typeof input.cwd === "string" ? repoOf(input.cwd) : undefined;
-  const address = cli === "claude" ? str(env.CLAUDE_CODE_MESSAGING_SOCKET, /^\/.{0,4095}$/) : id;
-  register(db, now, { cli, id, address, repo: validRepo(repo) ? repo! : null, mode: str(input.permission_mode, /^[\w-]{1,32}$/) }, proc);
+  const address = cli === "claude" ? str(env.CLAUDE_CODE_MESSAGING_SOCKET, ABSOLUTE) : id;
+  register(db, now, { cli, id, address, repo: validRepo(repo) ? repo! : null, mode: str(input.permission_mode, /^[\w-]{1,32}$/), cwd: str(input.cwd, ABSOLUTE) }, proc);
   const busy = event === "UserPromptSubmit" ? 1 : event === "Stop" || event === "SessionStart" ? 0 : undefined;
   if (busy !== undefined) db.run("UPDATE sessions SET busy = ? WHERE cli = ? AND id = ?", [busy, cli, id]);
   if (event !== "Stop" && event !== "UserPromptSubmit") return "";

@@ -44,6 +44,7 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/:id/reopen": {},
   "POST /v1/events": { kind: "start", repo: "acme/web", ticket: "gh-1" },
   "GET /v1/runs": undefined,
+  "POST /v1/scopes/observed": { sessions: [] },
   "POST /v1/tasks/:id/tracker": { attempt_id: 1, fence: 1, op: "park" },
 };
 

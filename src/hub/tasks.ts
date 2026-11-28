@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
-import { type Area, conflicts, freeAreas, holdArea } from "./areas";
+import { type Area, conflicts, freeAreas, holdArea, observedBy } from "./areas";
 import { HubError } from "./auth";
 
 export const LEASE = 5 * 60_000;
@@ -136,7 +136,7 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done; a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released. */
+/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done; a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. */
 export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area) {
   // SQLite's busy wait backs off to 100 ms sleeps, so 50 racing processes queue for seconds under BEGIN IMMEDIATE: losers that can
   // already see the claim refuse without the write lock, and a deferred transaction whose first statement is the CAS waits less.
@@ -163,6 +163,9 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
       event(db, at, actor, "task.blocked", taskId, { by: "hub", cause: "scope", paths: area!.paths, held_by: held });
       return held;
     }
+    // A session's edits come and go with no release to wait on, so the task stays open for a later claim.
+    const seenBy = area?.mode === "exclusive" && seen.reserved_for === null ? observedBy(db, at, seen.repo_id, area.paths) : [];
+    if (seenBy.length) throw new HubError("scope_conflict", 409, `T-${taskId}: its area overlaps changes in a session on ${seenBy.join(", ")}`);
     const attemptId = Number(db.run("INSERT INTO attempts (task_id, fence, agent_id, started_at) VALUES (?, ?, ?, ?)", [taskId, won.fence, actor, at]).lastInsertRowid);
     db.run("UPDATE tasks SET attempt_id = ? WHERE id = ?", [attemptId, taskId]);
     if (area) holdArea(db, seen.repo_id, taskId, attemptId, won.fence, area);

@@ -14,6 +14,7 @@ const NODE_MIGRATIONS = [
   "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, PRIMARY KEY (cli, id)); CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq)",
   "ALTER TABLE sessions ADD COLUMN busy INTEGER NOT NULL DEFAULT 0; ALTER TABLE sessions ADD COLUMN task TEXT; CREATE TABLE held (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL)",
   "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), PRIMARY KEY (repo, ticket))",
+  "ALTER TABLE sessions ADD COLUMN cwd TEXT",
 ];
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;

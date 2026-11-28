@@ -1,15 +1,24 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { OBSERVED_MS } from "../src/hub/areas";
+import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
+import { observe, reportObserved } from "../src/node/observe";
 import { enqueue, hook, pull, reap, register, sessionProcess, sessions } from "../src/node/registry";
 import { nodeHooks } from "../src/session/agents";
-import { TENDER_DIR } from "../src/util";
-import { raw, root, useTempRoot } from "./helpers";
+import type { Config } from "../src/types";
+import { GIT, TENDER_DIR } from "../src/util";
+import { spawnRun } from "../tender";
+import { config, fakeIo, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
 const NOW = 1_000_000;
+const T0 = Date.UTC(2026, 10, 1);
 const SID = "0b9c1d6e-4f3a-4e2b-9a51-7d2c8e6f1a30";
 const db = () => openNodeDb(join(root, NODE_DB));
 const self = sessionProcess(process.pid)!;
@@ -134,4 +143,77 @@ test("codex-hooks.sh with the printed node hook adds it at session start and end
   expect(hooks.PostToolUse).toHaveLength(1);
   expect(Bun.spawnSync(["bash", join(TENDER_DIR, "scripts/codex-hooks.sh"), file]).exitCode).toBe(0);
   expect(readFileSync(file, "utf8")).not.toContain("hook codex");
+});
+
+test("a registered interactive session's uncommitted changes refuse an overlapping cloud claim until the node stops reporting them", async () => {
+  let clock = T0;
+  const hubDb = memoryDb();
+  ownerToken(hubDb, T0, "nejc");
+  const laptop = redeem(hubDb, T0, newAgent(hubDb, T0, "laptop")).token;
+  const cloud = redeem(hubDb, T0, newAgent(hubDb, T0, "cloud")).token;
+  for (const title of ["api", "web"]) propose(hubDb, T0, 1, { repo: "acme/web", title });
+  const api = hub(hubDb, () => clock);
+  writeFileSync(join(root, "token"), laptop);
+  const cfg = config({ node: { hub: "http://hub", token: `file:${join(root, "token")}` } });
+  const project = join(root, "web");
+  mkdirSync(join(project, "src", "api"), { recursive: true });
+  writeFileSync(join(project, "src", "api", "x.ts"), "a\n");
+  for (const a of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]]) expect(Bun.spawnSync(["git", "-C", project, ...a]).exitCode).toBe(0);
+  writeFileSync(join(project, "src", "api", "x.ts"), "b\n");
+  const d = db();
+  hook(d, NOW, "claude", event("SessionStart", { cwd: join(project, "src") }), self, {}, () => "acme/web");
+  const logs: string[] = [];
+  const io = { run: spawnRun, fetch: api.fetch as typeof fetch, dry: false, log: (m: string) => void logs.push(m), home: root };
+  const claim = async (task: string, paths: string[]) => {
+    const res = await api.fetch(new Request(`http://hub/v1/tasks/${task}/claim`, { method: "POST", headers: { authorization: `Bearer ${cloud}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ paths }) }));
+    const body = (await res.json()) as { error?: string; message?: string };
+    return [res.status, body.error ?? "ok", body.message];
+  };
+
+  await reportObserved(cfg as Config & { node: NonNullable<Config["node"]> }, io, d);
+  expect(hubDb.query("SELECT holder_type, source, mode, paths FROM areas").all()).toEqual([{ holder_type: "session", source: "observed", mode: "exclusive", paths: '["/src/api/x.ts"]' }]);
+  expect(await claim("T-1", ["src/api/**"])).toEqual([409, "scope_conflict", "T-1: its area overlaps changes in a session on laptop"]);
+  expect(findTask(hubDb, "T-1")!.state).toBe("open");
+  expect(await claim("T-2", ["src/web/**"])).toEqual([200, "ok", undefined]);
+  clock += OBSERVED_MS - 1;
+  expect((await claim("T-1", ["src/api/**"]))[1]).toBe("scope_conflict");
+  clock += 1;
+  expect(await claim("T-1", ["src/api/**"])).toEqual([200, "ok", undefined]);
+  expect(logs).toEqual([]);
+});
+
+test("observed paths: a held worker clone is read under the tender-check profile on nono lanes, plain on others; over the cap a session reports directories, then the repo", async () => {
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }] });
+  const d = db();
+  for (const [repo, ticket] of [["acme/web", "gh-1"], ["acme/api", "gh-2"], ["acme/web", "gh-3"]]) {
+    mkdirSync(join(root, repo!, ticket!, ".git"), { recursive: true });
+    d.run("INSERT INTO attempts VALUES (?, ?, ?, 1, 1, ?)", [repo!, ticket!, "T-1", ticket === "gh-3" ? "ended" : "held"]);
+  }
+  register(d, NOW, { cli: "codex", id: "big", address: null, repo: "acme/web", mode: null, cwd: "/w/big" });
+  register(d, NOW, { cli: "codex", id: "huge", address: null, repo: "acme/web", mode: null, cwd: "/w/huge" });
+  register(d, NOW, { cli: "codex", id: "dead", address: null, repo: "acme/web", mode: null, cwd: "/w/dead" });
+  d.run("UPDATE sessions SET dead_at = 1 WHERE id = 'dead'");
+  const files = (n: number, dir: (i: number) => string) => Array.from({ length: n }, (_, i) => ` M ${dir(i)}/f${i}.ts\0`).join("");
+  const f = fakeIo((argv) => {
+    const at = argv.join(" ");
+    if (at.includes("diff --name-only")) return at.includes("/w/big") ? { out: "lib/c.ts\0" } : { code: 128 };
+    if (at.includes("/w/big")) return { out: files(150, (i) => (i % 2 ? "a" : "b")) };
+    if (at.includes("/w/huge")) return { out: files(150, (i) => `d${i}`) };
+    return { out: at.includes("gh-1") ? " M src/x.ts\0?? new/\0" : "M  y.md\0" };
+  });
+  const seen = await observe(cfg, f.io, d);
+  expect(seen).toEqual([
+    { repo: "acme/web", paths: ["b/", "a/", "lib/"] },
+    { repo: "acme/web", paths: ["**"] },
+    { repo: "acme/web", paths: ["src/x.ts", "new/"] },
+    { repo: "acme/api", paths: ["y.md"] },
+  ]);
+  const wt = join(root, "acme/web", "gh-1");
+  const status = "status --porcelain -z --no-renames --untracked-files=normal";
+  expect(f.cmds.filter((c) => c.includes("gh-"))).toEqual([
+    `nono run --no-rollback-prompt --profile ${join(TENDER_DIR, "nono", "tender-check.json")} --read ${wt} --read ${join(root, "src-web", ".git", "objects")} -- ${[...GIT, "--no-optional-locks", "-c", "core.commitGraph=false", `--git-dir=${wt}/.git`, `--work-tree=${wt}`, "-C", wt].join(" ")} ${status}`,
+    `git --no-optional-locks -c core.commitGraph=false --git-dir=${join(root, "acme/api", "gh-2")}/.git --work-tree=${join(root, "acme/api", "gh-2")} -C ${join(root, "acme/api", "gh-2")} ${status}`,
+  ]);
+  expect(f.cmds).toContain(`git --no-optional-locks -C /w/big ${status}`);
+  expect(f.cmds.some((c) => c.includes("/w/dead"))).toBe(false);
 });
