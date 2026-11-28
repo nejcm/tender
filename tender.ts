@@ -11,6 +11,7 @@ import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { feed, joinHub, task } from "./src/node/cli";
 import { follow, NODE_DB, openNodeDb } from "./src/node/client";
+import { claudeSocket, codexQueue, deliverEvent } from "./src/node/deliver";
 import { type Cli, hook, reap } from "./src/node/registry";
 import { nodeHooks } from "./src/session/agents";
 import { handoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
@@ -324,7 +325,8 @@ async function main(argv: string[]) {
             console.error(`reap failed: ${(e as Error).message}`);
           }
         }, REAP_MS);
-        return await follow({ fetch, log: console.error }, node, db, (e) => console.log(JSON.stringify(e)));
+        const native = { claude: claudeSocket, codex: codexQueue({ run: spawnRun }) };
+        return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error)));
       }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow")));
       const out = await task({ fetch }, node, id!, rest, opts);

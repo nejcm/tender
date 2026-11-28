@@ -13,6 +13,8 @@ export interface Session {
   proc_start: string | null;
   registered_at: number;
   dead_at: number | null;
+  busy: number;
+  task: string | null;
 }
 type Proc = { pid: number; start: string };
 
@@ -91,6 +93,8 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   const repo = typeof input.cwd === "string" ? repoOf(input.cwd) : undefined;
   const address = cli === "claude" ? str(env.CLAUDE_CODE_MESSAGING_SOCKET, /^\/.{0,4095}$/) : id;
   register(db, now, { cli, id, address, repo: validRepo(repo) ? repo! : null, mode: str(input.permission_mode, /^[\w-]{1,32}$/) }, proc);
+  const busy = event === "UserPromptSubmit" ? 1 : event === "Stop" || event === "SessionStart" ? 0 : undefined;
+  if (busy !== undefined) db.run("UPDATE sessions SET busy = ? WHERE cli = ? AND id = ?", [busy, cli, id]);
   if (event !== "Stop" && event !== "UserPromptSubmit") return "";
   const text = pull(db, cli, id).join("\n\n");
   if (!text) return "";

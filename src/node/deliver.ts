@@ -1,0 +1,86 @@
+import type { Database } from "bun:sqlite";
+import { createConnection } from "node:net";
+import { tx } from "../db";
+import type { FeedEvent } from "../hub/feed";
+import type { Io } from "../types";
+import { type Cli, enqueue, type Session, sessions } from "./registry";
+
+export type Trust = "owner" | "allowlisted-human" | "local-agent" | "cloud-agent" | "external";
+export type Message = { from: string; trust: Trust; task: string; kind: string; body: string };
+/** A CLI's native last hop: `inject` into a busy session's turn, or `wake` an idle one. */
+export type Deliverer = { inject(s: Session, text: string): Promise<void>; wake(s: Session, text: string): Promise<void> };
+export type Deliverers = Partial<Record<Cli, Deliverer>>;
+
+const SOCKET_MS = 5000;
+const QUEUE_SECS = 30;
+const ENTITY: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+const TRACKER_TRUST: Record<string, Trust> = { owner: "owner", allowlisted: "allowlisted-human" };
+
+const attr = (v: string) => v.replace(/[\x00-\x1f\x7f]/g, " ").replace(/[&<>"]/g, (c) => ENTITY[c]!);
+
+/** The message as the agent sees it; nothing in a field or the body can close or rewrite the tag. */
+export const envelope = (m: Message) => `<hub-message from="${attr(m.from)}" trust="${attr(m.trust)}" task="${attr(m.task)}" kind="${attr(m.kind)}">${m.body.replace(/[&<>]/g, (c) => ENTITY[c]!)}</hub-message>`;
+
+// A session whose mode never reached a hook is treated as bypassing.
+const bypasses = (s: Session) => s.mode === null || s.mode === "bypassPermissions";
+
+/** `now` may interrupt a turn, `turn` waits for the turn boundary, `hold` keeps it from the session for the owner. */
+export function policy(m: Message, s: Session): "now" | "turn" | "hold" {
+  if (m.trust === "cloud-agent" && bypasses(s)) return "hold";
+  return (m.trust === "owner" && (m.kind === "status" || m.kind === "system")) || m.task === s.task ? "now" : "turn";
+}
+
+/** Delivers `m` to `s` by policy: natively when it may go now or the session is idle, else, or when the native hop fails, through the session's hook pull. */
+export async function deliver(db: Database, native: Deliverers, s: Session, m: Message, log: (line: string) => void) {
+  const text = envelope(m);
+  const how = policy(m, s);
+  if (how === "hold") return void db.run("INSERT INTO held (cli, session, text) VALUES (?, ?, ?)", [s.cli, s.id, text]);
+  const hop = s.address ? native[s.cli] : undefined;
+  if (!hop) return void enqueue(db, s.cli, s.id, text);
+  // The busy check and the insert share a transaction, so a Stop hook that lands in between still pulls the message.
+  const busy = () => (db.query<{ busy: number }, [string, string]>("SELECT busy FROM sessions WHERE cli = ? AND id = ?").get(s.cli, s.id) ?? s).busy;
+  if (how === "turn" && tx(db, () => busy() && (enqueue(db, s.cli, s.id, text), true))) return;
+  try {
+    return await (how === "now" && busy() ? hop.inject(s, text) : hop.wake(s, text));
+  } catch (e) {
+    log(`node: ${s.cli} ${s.id}: native delivery failed, left for its hook: ${(e as Error).message}`);
+  }
+  enqueue(db, s.cli, s.id, text);
+}
+
+/** The message a feed event carries for sessions, if any. */
+export function message(e: FeedEvent): Message | undefined {
+  if (e.kind !== "task.tracker_comment" || e.subject_type !== "task") return;
+  const p = (e.payload ?? {}) as { author?: string | null; trust?: string; body?: string };
+  return { from: p.author ?? "unknown", trust: TRACKER_TRUST[p.trust ?? ""] ?? "external", task: `T-${e.subject_id}`, kind: "tracker", body: String(p.body ?? "") };
+}
+
+/** Delivers a feed event's message to every live session holding its task. */
+export async function deliverEvent(db: Database, native: Deliverers, e: FeedEvent, log: (line: string) => void) {
+  const m = message(e);
+  if (!m) return;
+  for (const s of sessions(db)) if (s.dead_at === null && s.task === m.task) await deliver(db, native, s, m, log);
+}
+
+const post = (path: string, line: string) =>
+  new Promise<void>((done, fail) => {
+    const sock = createConnection(path, () => sock.end(line, (e?: Error | null) => (e ? fail(e) : done())));
+    // A wall-clock limit: an idle timeout never fires while a write to a peer that does not read is stalled.
+    const timer = setTimeout(() => sock.destroy(new Error(`no answer from ${path} in ${SOCKET_MS / 1000}s`)), SOCKET_MS);
+    sock.on("close", () => clearTimeout(timer));
+    sock.on("error", fail);
+  });
+
+// shortcut: unverified line format (the docs name only the auth line); confirm against a live session in the P0b harness.
+const socketLine = (s: Session, text: string) => post(s.address!, `${JSON.stringify({ type: "message", text })}\n`);
+/** Claude Code's cross-session socket: a message mid-turn is read between tool calls, and one to an idle session starts a turn. */
+export const claudeSocket: Deliverer = { inject: socketLine, wake: socketLine };
+
+/** Codex's `codex queue`; `--resume` loads an idle thread. */
+export const codexQueue = (io: Pick<Io, "run">): Deliverer => {
+  const queue = async (s: Session, text: string, extra: string[]) => {
+    const r = await io.run(["codex", "queue", "--thread", s.id, "--message", text, ...extra], undefined, QUEUE_SECS);
+    if (r.code) throw new Error(r.err.trim() || `codex queue exited ${r.code}`);
+  };
+  return { inject: (s, text) => queue(s, text, []), wake: (s, text) => queue(s, text, ["--resume"]) };
+};
