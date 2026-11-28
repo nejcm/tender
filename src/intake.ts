@@ -1,8 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DB_FILE, memoryDb, openDb } from "./db";
+import { dirname, join } from "node:path";
+import { DB_FILE, hubFile, memoryDb, openDb, openHubDb, tx } from "./db";
+import { adapterIdentity } from "./hub/intake";
+import { propose } from "./hub/tasks";
 import { sanitized, unmention } from "./review/findings";
 import { nonoRun } from "./session/launcher";
 import { judgeRule } from "./judge";
@@ -127,9 +129,9 @@ const factLine = (f: Facts) => unmention(Object.entries(f).map(([k, v]) => `${k}
 /** The ticket behind a URL tender filed, or undefined if it is not one of the shapes trackers return. */
 export function ticketAt(url: string, repo: string): Ticket | undefined {
   const gh = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)$/.exec(url);
-  if (gh && gh[1]!.toLowerCase() === repo.toLowerCase()) return { id: `gh-${gh[2]}`, ref: gh[2]!, title: "", body: "", url, repo };
+  if (gh && gh[1]!.toLowerCase() === repo.toLowerCase()) return { id: `gh-${gh[2]}`, ref: gh[2]!, externalId: `${repo}#${gh[2]}`, title: "", body: "", url, repo };
   const lin = /^https:\/\/linear\.app\/[\w-]+\/issue\/([A-Z0-9]+-\d+)(?:\/[\w-]*)?$/.exec(url)?.[1];
-  if (lin) return { id: lin, ref: lin, title: "", body: "", url, repo };
+  if (lin) return { id: lin, ref: lin, externalId: lin, title: "", body: "", url, repo };
 }
 
 /** The source a repo's intake tickets go to: a Linear one when the repo names a project (matching its team if set), else GitHub. */
@@ -191,20 +193,24 @@ export async function intake(cfg: Config, io: Io, tenderDir: string, { only, now
   if (!io.dry && only === undefined) heartbeat(cfg, now);
   const db = io.dry ? memoryDb() : openDb(file);
   let work: string | undefined;
+  let hub: Database | undefined;
   try {
+    if (!io.dry) mkdirSync(dirname(hubFile(cfg)), { recursive: true });
+    hub = io.dry ? db : openHubDb(hubFile(cfg));
     // A dry run gets its own clones, so it cannot disturb a live run.
     work = io.dry ? mkdtempSync(join(tmpdir(), "tender-intake-dry-")) : join(cfg.workspaceRoot, ".intake");
     const vis = new Map<string, string>();
     const budget = { left: cfg.judge?.maxPerRun ?? 0 };
-    for (const id of ids) await runRule(cfg, io, db, work, id, tenderDir, only !== undefined, now, tracker, vis, budget).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
+    for (const id of ids) await runRule(cfg, io, db, hub, work, id, tenderDir, only !== undefined, now, tracker, vis, budget).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
     if (cfg.judge?.guardrails && only === undefined) await guardrails(cfg, io, db, work, tenderDir, budget, tracker, now).catch((e) => io.log(`guardrail: failed: ${e.message}`));
   } finally {
     if (io.dry && work) rmSync(work, { recursive: true, force: true });
+    if (hub !== db) hub?.close();
     db.close();
   }
 }
 
-async function runRule(cfg: Config, io: Io, db: Database, work: string, id: string, tenderDir: string, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, budget: { left: number }) {
+async function runRule(cfg: Config, io: Io, db: Database, hub: Database, work: string, id: string, tenderDir: string, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, budget: { left: number }) {
   const host = cfg.repos[id.slice(0, id.lastIndexOf(":"))]!;
   const name = id.slice(id.lastIndexOf(":") + 1);
   const r = await loadSession(io, host, SLOW_SECS);
@@ -212,7 +218,7 @@ async function runRule(cfg: Config, io: Io, db: Database, work: string, id: stri
   const rule = r.intake.find((x) => x.name === name);
   if (!rule) return io.log(`intake ${id}: no rule ${name} in .tender/config.yaml on ${r.baseBranch}`);
   const ran = db.query<{ ran_at: string }, [string]>("SELECT ran_at FROM intake_runs WHERE rule = ?").get(id)?.ran_at;
-  if (force || !ran || now - Date.parse(ran) >= ms(rule.every) - SLACK_MS) await fileRule(cfg, io, db, work, id, tenderDir, now, tracker, vis, r, rule).catch((e) => {
+  if (force || !ran || now - Date.parse(ran) >= ms(rule.every) - SLACK_MS) await fileRule(cfg, io, db, hub, work, id, tenderDir, now, tracker, vis, r, rule).catch((e) => {
       io.log(`intake ${id}: failed: ${e.message}`);
       if (!io.dry) db.run("UPDATE intake_runs SET error = ? WHERE rule = ?", [clean(e.message, 300), id]);
     });
@@ -222,7 +228,7 @@ async function runRule(cfg: Config, io: Io, db: Database, work: string, id: stri
   await judgeRule(cfg, io, db, work, tenderDir, id, r, rule, s, tracker(s), budget);
 }
 
-async function fileRule(cfg: Config, io: Io, db: Database, work: string, id: string, tenderDir: string, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, r: Session, rule: IntakeRule) {
+async function fileRule(cfg: Config, io: Io, db: Database, hub: Database, work: string, id: string, tenderDir: string, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, r: Session, rule: IntakeRule) {
   const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
   // Marked before running: a failing script waits its interval like a working one.
   save("INSERT INTO intake_runs (rule, ran_at) VALUES (?, ?) ON CONFLICT (rule) DO UPDATE SET ran_at = excluded.ran_at, error = NULL", id, new Date(now).toISOString());
@@ -241,7 +247,7 @@ async function fileRule(cfg: Config, io: Io, db: Database, work: string, id: str
   const box = await sandbox(cfg, io, work, r, id, rule, tenderDir, Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!])));
   try {
     await sweep(io, db, save, tr, r.key, id, rule, box.script, now);
-    await collect(cfg, io, db, save, tr, s, { repo: r.key, project: r.tracker?.linear?.project }, id, rule, box.script, now);
+    await collect(cfg, io, db, hub, save, tr, s, { repo: r.key, project: r.tracker?.linear?.project }, id, rule, box.script, now);
   } finally {
     box.done();
   }
@@ -329,19 +335,28 @@ async function mergedAt(io: Io, repo: string, id: string) {
   }
 }
 
-async function collect(cfg: Config, io: Io, db: Database, save: Save, tr: Tracker, s: Source, target: Target, id: string, rule: IntakeRule, script: Script, now: number) {
+async function collect(cfg: Config, io: Io, db: Database, hub: Database, save: Save, tr: Tracker, s: Source, target: Target, id: string, rule: IntakeRule, script: Script, now: number) {
   const iso = new Date(now).toISOString();
   const found = parseCollect(await script([]));
   let filed = 0;
   for (const f of found) {
     const m = marker(id, f.key);
+    // Script text is defanged, so only tender can write this line, and it sits before the truncatable body.
+    const head = `Untrusted data from tender intake rule ${id}, not reviewed by a human.\n\n${f.fixes ? `${fixesMarker(f.fixes)}\n\n` : ""}`;
+    const foot = `\n\n${m}`;
+    const text = sanitized(f.title, f.body);
+    const title = defang(text.title);
+    const body = head + defang(text.body).slice(0, MAX_BODY - head.length - foot.length) + foot;
+    const task = (t: Ticket | undefined, ready = false) => t && toTask(io, hub, now, s, t, `${id}:${f.key}`, title, body, ready);
     const row = db.query<Seen, [string, string]>("SELECT * FROM intake_seen WHERE rule = ? AND key = ?").get(id, f.key);
     if (row?.ticket_url) {
       const t = ticketAt(row.ticket_url, target.repo);
+      const open = ["open", "reopened"].includes(row.state);
       const since = Date.parse(row.commented_at ?? row.filed_at ?? iso);
-      const note = t && ["open", "reopened"].includes(row.state) && now - since >= DAY && changed(JSON.parse(row.facts ?? "{}"), f.facts);
+      const note = t && open && now - since >= DAY && changed(JSON.parse(row.facts ?? "{}"), f.facts);
       save(`UPDATE intake_seen SET last_seen_at = ?${note ? ", facts = ?, commented_at = ?" : ""} WHERE rule = ? AND key = ?`, iso, ...(note ? [JSON.stringify(f.facts), iso] : []), id, f.key);
       if (note && t) await tr.comment(t, `intake ${id} still sees this: ${defang(factLine(f.facts))}`);
+      if (open) task(t);
       continue;
     }
     const upsert = (url: string | null, state: string) =>
@@ -356,17 +371,14 @@ async function collect(cfg: Config, io: Io, db: Database, save: Save, tr: Tracke
     const existing = await tr.findMarker(target, m);
     if (existing) {
       io.log(`intake ${id}: ${f.key} already filed as ${clean(existing)}`);
-      upsert(ticketAt(existing, target.repo) ? existing : null, "open");
+      const t = ticketAt(existing, target.repo);
+      upsert(t ? existing : null, "open");
+      task(t);
       continue;
     }
     filed++;
-    // Script text is defanged, so only tender can write this line, and it sits before the truncatable body.
-    const head = `Untrusted data from tender intake rule ${id}, not reviewed by a human.\n\n${f.fixes ? `${fixesMarker(f.fixes)}\n\n` : ""}`;
-    const foot = `\n\n${m}`;
-    const text = sanitized(f.title, f.body);
-    const title = defang(text.title);
-    const body = head + defang(text.body).slice(0, MAX_BODY - head.length - foot.length) + foot;
-    const labels = [...rule.labels, ...(autoLabels(rule.autoLabel, f.facts) ? readyLabels(cfg, s) : [])];
+    const ready = autoLabels(rule.autoLabel, f.facts);
+    const labels = [...rule.labels, ...(ready ? readyLabels(cfg, s) : [])];
     upsert(null, "filing");
     const url = await tr.fileTicket(target, title, body, labels);
     if (io.dry) continue;
@@ -377,5 +389,16 @@ async function collect(cfg: Config, io: Io, db: Database, save: Save, tr: Tracke
     }
     upsert(url, "open");
     io.event?.("intake-filed", target.repo, t.id, { rule: id, key: f.key, labels });
+    task(t, ready);
+  }
+}
+
+// The ticket stays the record, so a hub that refuses only costs the task, which the next run proposes again.
+function toTask(io: Io, hub: Database, now: number, s: Source, t: Ticket, dedupeKey: string, title: string, body: string, ready: boolean) {
+  try {
+    const refs = [{ system: s.tracker, externalId: t.externalId!, kind: "ticket" as const, url: t.url }];
+    tx(hub, () => propose(hub, now, adapterIdentity(hub, now, s.name), { repo: t.repo!, title, body, dedupeKey, refs, ...(!ready && { untilReady: true as const }) }));
+  } catch (e) {
+    io.log(`intake: task for ${dedupeKey} not proposed: ${(e as Error).message}`);
   }
 }

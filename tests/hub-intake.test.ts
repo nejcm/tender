@@ -1,15 +1,17 @@
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { memoryDb, openHubDb } from "../src/db";
+import { memoryDb, openDb, openHubDb } from "../src/db";
 import { createIdentity, HubError } from "../src/hub/auth";
 import { poll, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
-import { cancel, claim, findTask, renew } from "../src/hub/tasks";
+import { cancel, claim, findTask, propose, renew } from "../src/hub/tasks";
+import { intake } from "../src/intake";
 import { watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
-import { fakeIo, gh, root, two, useTempRoot } from "./helpers";
+import { TENDER_DIR } from "../src/util";
+import { config, fakeIo, fakeTracker, gh, repoFiles, root, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -179,5 +181,68 @@ test("hub serve polls the configured GitHub source on start", async () => {
     expect(findTask(db, "github:acme/web#12")?.state).toBe("open");
   } finally {
     await s.stop();
+  }
+});
+
+const RULE = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    autoLabel: [{ minEvents: 100 }]\n";
+const finding = (key: string, events = 1) => JSON.stringify({ key, title: `Err ${key}`, body: "boom", facts: { events } });
+
+function rule(out: string, over: object = {}) {
+  repoFiles["config.yaml"] = RULE;
+  const { io, logs } = fakeIo((a) => (a.some((x) => x.endsWith("/clone/.tender/intake/errs.sh")) ? { out } : undefined));
+  const { tr, calls } = fakeTracker({});
+  const cfg = config({ intake: { enabled: ["acme/web:errs"], host: "box" }, ...over });
+  return { logs, filed: () => calls.filter((c) => c.startsWith("intake ")), go: (min: number) => intake(cfg, io, TENDER_DIR, { now: T0 + min * 60_000, only: "errs", tracker: () => tr }) };
+}
+const intakeTasks = (db: Database) =>
+  db
+    .query<{ id: number; state: string; dedupe_key: string | null; ref: string; role: string; by: string }, []>(
+      "SELECT t.id, t.state, t.dedupe_key, r.external_id AS ref, r.role, i.name AS by FROM tasks t JOIN external_refs r ON r.task_id = t.id JOIN identities i ON i.id = t.created_by ORDER BY t.id",
+    )
+    .all();
+
+test("intake: a finding yields one task with dedupe_key rule:key however often the rule runs, and a shadow one waits for the tracker", async () => {
+  const file = join(root, "hub", "hub.db");
+  const r = rule([finding("a", 500), finding("b")].join("\n"), { hub: { db: file } });
+  for (let i = 0; i < 5; i++) await r.go(i * 60);
+  expect(r.filed()).toHaveLength(2);
+  const db = openHubDb(file);
+  try {
+    expect(intakeTasks(db)).toEqual([
+      { id: 1, state: "open", dedupe_key: "acme/web:errs:a", ref: "acme/web#101", role: "origin", by: "web" },
+      { id: 2, state: "blocked", dedupe_key: "acme/web:errs:b", ref: "acme/web#102", role: "origin", by: "web" },
+    ]);
+    // A human hands the shadow ticket over: the poll opens its task and creates no other.
+    const { w } = world([issue(101), issue(102)]);
+    expect(await tick(db, w)).toBe(1);
+    expect(tasks(db).map((t) => t.state)).toEqual(["open", "open"]);
+    expect(kinds(db)).toEqual(["task.created", "task.created", "task.blocked", "task.reopened"]);
+  } finally {
+    db.close();
+  }
+});
+
+test("intake: existing intake_seen rows map to tasks without re-filing", async () => {
+  const db = openDb(join(root, "tender.db"));
+  const seen = (key: string, n: number, state: string) => db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state) VALUES ('acme/web:errs', ?, ?, ?, ?, ?)", [key, `https://github.com/acme/web/issues/${n}`, iso(0), iso(0), state]);
+  seen("a", 7, "open");
+  seen("b", 8, "closed");
+  seen("c", 9, "reopened");
+  // The poll got to c's ticket first.
+  const owner = createIdentity(db, T0, "human", "nejc");
+  propose(db, T0, owner, { repo: "acme/web", title: "Fix 9", refs: [{ system: "github", externalId: "acme/web#9", kind: "ticket" }] });
+  db.close();
+  const r = rule([finding("a", 500), finding("b"), finding("c")].join("\n"));
+  await r.go(0);
+  await r.go(60);
+  expect(r.filed()).toEqual([]);
+  const hubDb = openHubDb(join(root, "tender.db"));
+  try {
+    expect(intakeTasks(hubDb)).toEqual([
+      { id: 1, state: "open", dedupe_key: "acme/web:errs:c", ref: "acme/web#9", role: "origin", by: "nejc" },
+      { id: 2, state: "blocked", dedupe_key: "acme/web:errs:a", ref: "acme/web#7", role: "origin", by: "web" },
+    ]);
+  } finally {
+    hubDb.close();
   }
 });

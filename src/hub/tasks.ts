@@ -26,7 +26,8 @@ export type Task = {
   updated_at: number;
 };
 export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
-export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[] };
+/** `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`). */
+export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; untilReady?: true };
 export type Hold = { taskId: number; attemptId: number; fence: number };
 
 const HOLDING: State[] = ["claimed", "working"];
@@ -78,25 +79,28 @@ export function findTask(db: Database, ref: string) {
   return id === undefined ? undefined : get(db, id);
 }
 
-/** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead. */
+/** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead; a ref hit in the same repo gains the dedupe key if it has none. */
 export function propose(db: Database, at: number, actor: number, p: Proposal) {
   if (!p.repo.trim() || !p.title.trim()) throw new HubError("bad_task", 400, "a task needs a repo and a title");
   return tx(db, () => {
+    const repoId = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(p.repo)?.id;
     for (const r of p.refs ?? []) {
       const id = refTask(db, r.system, r.externalId);
-      if (id !== undefined) return { task: must(db, id), result: "existing" as const };
+      if (id === undefined) continue;
+      if (p.dedupeKey) db.run("UPDATE OR IGNORE tasks SET dedupe_key = ? WHERE id = ? AND repo_id = ? AND dedupe_key IS NULL", [p.dedupeKey, id, repoId ?? -1]);
+      return { task: must(db, id), result: "existing" as const };
     }
-    const repoId = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(p.repo)?.id;
     const dupe = p.dedupeKey && repoId !== undefined ? db.query<Task, [number, string]>("SELECT * FROM tasks WHERE repo_id = ? AND dedupe_key = ?").get(repoId, p.dedupeKey) : null;
     if (dupe) return { task: dupe, result: "existing" as const };
     for (const n of p.needs ?? []) must(db, n);
     const repo = repoId ?? Number(db.run("INSERT INTO repos (slug) VALUES (?)", [p.repo]).lastInsertRowid);
     const id = Number(
-      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, dedupe_key, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.dedupeKey ?? null, actor, at, at]).lastInsertRowid,
+      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, dedupe_key, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady ? "blocked" : "open", p.dedupeKey ?? null, actor, at, at]).lastInsertRowid,
     );
     for (const r of p.refs ?? []) addRef(db, at, id, r, "origin");
     for (const n of p.needs ?? []) db.run("INSERT OR IGNORE INTO task_needs VALUES (?, ?)", [id, n]);
     event(db, at, actor, "task.created", id, { repo: p.repo, title: p.title, dedupe_key: p.dedupeKey ?? null, refs: p.refs ?? [], needs: p.needs ?? [] });
+    if (p.untilReady) event(db, at, actor, "task.blocked", id, { by: "tracker", seen: "open" });
     return { task: get(db, id)!, result: "created" as const };
   });
 }

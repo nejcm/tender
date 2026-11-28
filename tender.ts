@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { hostLogin } from "./src/session/claude-auth";
 import { checkProfile, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
-import { DB_FILE, events, openHubDb } from "./src/db";
+import { events, hubFile, openHubDb } from "./src/db";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
@@ -243,7 +243,7 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   if (cmd === "check") process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
-  const hubDb = cfg.hub?.db ?? join(cfg.workspaceRoot, DB_FILE);
+  const hubDb = hubFile(cfg);
   if (cmd === "hub" && id === "serve") {
     if (!cfg.hub) {
       console.error(`${path}: hub serve needs a "hub" section`);

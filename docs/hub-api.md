@@ -33,6 +33,7 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 - `Ref`: `{system, external_id, kind?: "ticket" | "error" | "pr" | "other", url?}`; `system` is lowercase letters, digits, `_` or `-`.
 - `Task`: the `tasks` row (`src/db.ts`) with `id` as `T-<n>` and `repo` as the repo slug.
 - `Event`: `{id, at, kind, actor_id, subject_type: "task" | "identity", subject_id, payload}`.
+- `propose` returns the task an exact ref links, else the repo's task with that `dedupe_key`, else creates one. A ref hit in the same repo with no `dedupe_key` takes the proposal's.
 - A write with a stale `attempt_id` or `fence`, or after the lease ended, is `409 fence_stale`; the session must stop.
 
 ## Tracker writes
@@ -54,6 +55,7 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 - Each new comment on a ticket with a task is added once as `task.tracker_comment` `{comment_id, author, trust, body, created_at}`. A comment with the hub's marker line is the hub's own and is never added.
 - `trust` is the author's entry in `external_identities` (set with [`hub link`](config.md#cli)), looked up by the tracker's immutable user id, never the login: `owner`, `allowlisted`, or `other` for anyone unmapped. The hub sets it; nothing in the comment or the webhook body (such as GitHub's `author_association`) changes it. Only `owner` and `allowlisted` comments may count as instructions or answers; an `other` comment is data, and the hub acts on none.
 - Events, with `by: "tracker"`: `task.canceled`, `task.blocked`, `task.reopened`.
+- [Intake](intake.md) rules still file tickets and propose a task for each, made by the source's `adapter` identity, with `dedupe_key` `<owner>/<name>:<rule>:<key>` and the ticket as `origin` ref. A ticket filed with the ready label gets an `open` task; any other starts `blocked` (`task.blocked`, `seen: "open"`) and opens, as above, when the tracker shows it ready.
 
 ## Webhooks
 
