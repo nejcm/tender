@@ -17,7 +17,8 @@ export const validRepo = (s: unknown) => typeof s === "string" && REPO.test(s) &
 /** Canonical allowlist key for an untrusted repo string, or undefined. */
 export const allowedRepo = (cfg: Config, raw: unknown) => (validRepo(raw) ? Object.keys(cfg.repos).find((k) => k.toLowerCase() === (raw as string).toLowerCase()) : undefined);
 
-const originRepo = (dir: string) => {
+/** `owner/name` from the `origin` remote of the clone at `dir`, if any. */
+export const originRepo = (dir: string) => {
   try {
     return /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(Bun.spawnSync(["git", "-C", dir, "remote", "get-url", "origin"], { stderr: "ignore" }).stdout.toString().trim())?.[1];
   } catch {}

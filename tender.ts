@@ -11,6 +11,8 @@ import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { feed, joinHub, task } from "./src/node/cli";
 import { follow, NODE_DB, openNodeDb } from "./src/node/client";
+import { type Cli, hook, reap } from "./src/node/registry";
+import { nodeHooks } from "./src/session/agents";
 import { handoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
 import { prs } from "./src/prs";
@@ -27,7 +29,7 @@ import { refRouter, TRACKERS, watches } from "./src/trackers";
 import { githubUserId } from "./src/trackers/github";
 import { linearUserId } from "./src/trackers/linear";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { passLocked, TENDER_DIR } from "./src/util";
+import { passLocked, quote, TENDER_DIR } from "./src/util";
 
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
@@ -110,7 +112,8 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
   feed [--after <event id>] [--no-follow]
-  node`;
+  node
+  hook claude | codex [--print]`;
 const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
@@ -134,16 +137,19 @@ const CMD_FLAGS: Record<string, string[]> = {
   "task report": ["--attempt", "--fence", "--pr"],
   feed: ["--after", "--no-follow"],
   node: [],
+  hook: ["--print"],
 };
 const TASK = ["<task>"];
 const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"] },
   agent: { new: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, renew: TASK, report: [...TASK, "<outcome>"] },
+  hook: { claude: [], codex: [] },
 };
 const FLAGS = ["--config", ...Object.values(CMD_FLAGS).flat()];
 const TARGETED: Record<string, string> = { tail: "an <ID>", open: "an <ID>", resume: "an <ID>", join: "a <code>" };
 const TRUSTS = ["owner", "allowlisted", "other"];
+const REAP_MS = 60_000;
 const TASK_REF = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:.+)$/;
 const count = (v: string | undefined, min: number) => v === undefined || (/^\d+$/.test(v) && Number.isSafeInteger(Number(v)) && Number(v) >= min);
 
@@ -248,6 +254,26 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   if (cmd === "check") process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
+  if (cmd === "hook") {
+    const cli = id as Cli;
+    if (argv.includes("--print")) {
+      // From `/`, so bun reads no bunfig.toml or .env from the session's project.
+      const command = `cd / && exec ${quote(process.execPath)} --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))} hook ${cli} --config ${quote(path)}`;
+      return console.log(cli === "claude" ? JSON.stringify({ hooks: nodeHooks(command) }, null, 2) : command);
+    }
+    try {
+      mkdirSync(cfg.workspaceRoot, { recursive: true });
+      const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+      try {
+        return void process.stdout.write(hook(db, Date.now(), cli, JSON.parse(await Bun.stdin.text())));
+      } finally {
+        db.close();
+      }
+    } catch (e) {
+      console.error(`tender hook: ${(e as Error).message}`);
+      process.exit(1);
+    }
+  }
   const hubDb = hubFile(cfg);
   if (cmd === "hub" && id === "serve") {
     if (!cfg.hub) {
@@ -289,7 +315,16 @@ async function main(argv: string[]) {
       if (cmd === "node") {
         const held = join(cfg.workspaceRoot, ".node.lock");
         if (!holdLock(held)) throw new Error(`another tender node holds ${held}`);
-        return await follow({ fetch, log: console.error }, node, openNodeDb(join(cfg.workspaceRoot, NODE_DB)), (e) => console.log(JSON.stringify(e)));
+        const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+        reap(db, Date.now());
+        setInterval(() => {
+          try {
+            reap(db, Date.now());
+          } catch (e) {
+            console.error(`reap failed: ${(e as Error).message}`);
+          }
+        }, REAP_MS);
+        return await follow({ fetch, log: console.error }, node, db, (e) => console.log(JSON.stringify(e)));
       }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow")));
       const out = await task({ fetch }, node, id!, rest, opts);

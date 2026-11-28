@@ -135,6 +135,8 @@ export function codexState(wt: string, since: number, now: number): Live | undef
 export const INBOX_HOOK = 'head -c 1048576 >/dev/null; cd "$CLAUDE_PROJECT_DIR" && echo $$ > .tender/run/inbox.pid || exit 0; while [ "$(cat .tender/run/inbox.pid 2>/dev/null)" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done';
 /** pgrep -f pattern for a running waiter; anchored, as Claude's own argv carries the hook text too. */
 export const INBOX_WAITER = "^[^ ]*sh -c head -c 1048576 .*inbox\\.pid";
+/** Claude Code `hooks` settings that run the node hook `command` at each session start, end and turn boundary. */
+export const nodeHooks = (command: string) => Object.fromEntries(["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop"].map((e) => [e, [{ hooks: [{ type: "command", command, timeout: 10 }] }]]));
 const SESSION_SETTINGS = JSON.stringify({ skipDangerousModePermissionPrompt: true, hooks: { Stop: [{ hooks: [{ type: "command", command: INBOX_HOOK, asyncRewake: true, timeout: 2147483 }] }] } });
 
 export const AGENTS: Record<AgentName, Agent> = {

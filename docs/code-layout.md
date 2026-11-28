@@ -1,6 +1,6 @@
 # Code layout
 
-- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `join`, `task`, `feed`, `node`).
+- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `join`, `task`, `feed`, `node`, `hook`).
 
 ## `src/`
 
@@ -36,6 +36,7 @@ The hub's clients on other machines.
 
 - `src/node/cli.ts`: `join`, `task` and `feed`: calls to the hub at `node.hub` with the token from `node.token`, and the saved session token.
 - `src/node/client.ts`: `node`: `node.db` with its own migrations and the feed cursor, and the feed client that delivers in order, saves and acks after delivery, and reconnects with backoff and a dead-connection timeout.
+- `src/node/registry.ts`: `hook`: the session registry and inbox in `node.db`; Claude Code and Codex hooks register a session (CLI, id, native address, repo, mode, process), SessionEnd removes it, the node marks one dead once its process is gone, and Stop and UserPromptSubmit pull the inbox, each message once.
 
 ## `src/config/`
 
@@ -91,8 +92,8 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `nono/`: sandbox profiles for Claude and Codex sessions, intake scripts, the intake judge and checks.
 - `.agents/skills/tender-setup/SKILL.md`: the setup skill for a repo's `.tender/`; `.agents/skills/tender-maintain/SKILL.md` proposes config repairs and intake rules. `.claude/skills/` symlinks to them for Claude Code.
 - `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts`: installs the poller, the intake timer or the weekly PR sweep timer through oncue (systemd or launchd).
-- `scripts/codex-hooks.sh`: installs or refreshes tender's Codex state hooks in a `config.toml`.
+- `scripts/codex-hooks.sh`: installs or refreshes tender's Codex state hooks in a `config.toml`, and with a second argument the node hook from `tender hook codex --print`.
 - `spikes/claim/run.ts`: throwaway claim spike, outside `tsconfig.json`: 50 processes on one db file and 50 HTTP clients on one writer race the claim SQL, then a stale fence is tried; results are in `.plans/p0-findings.md`.
 - `spikes/soak/run.ts`: throwaway P0d soak, outside `tsconfig.json`: compiles `spikes/soak/standin.ts` (a hub that appends events and serves long-poll, and a node with 20 long-poll clients), runs both for `--minutes N` and samples their RSS every minute; results are in `.plans/p0-findings.md`.
 - `spikes/soak/standin.ts`: the stand-in binary that `run.ts` compiles: `standin hub <db> <rate>` or `standin node <port> <clients>`.
-- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` and the `hub link` arguments in `hub-auth.test.ts`, `src/hub/tasks.ts` in `hub-tasks.test.ts`, `src/hub/api.ts` in `hub-api.test.ts`, `src/hub/feed.ts` and the long poll in `hub-feed.test.ts`, `src/hub/outbox.ts` in `outbox.test.ts`, `src/hub/intake.ts` with GitHub's and Linear's change listings, and intake's tasks, in `hub-intake.test.ts`, `src/hub/webhook.ts` with GitHub's and Linear's webhook parsing in `webhook.test.ts`, the shared tracker contract (fake, GitHub, Linear, Jira) and `refRouter` in `tracker-contract.test.ts`, `src/trackers/jira.ts` with its hub poll in `jira.test.ts`, `src/node/cli.ts`, `src/hub/serve.ts` and the `hub`/`node` config keys in `cli-task.test.ts`, `src/node/client.ts` in `node-client.test.ts`); shared fakes in `tests/helpers.ts`.
+- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` and the `hub link` arguments in `hub-auth.test.ts`, `src/hub/tasks.ts` in `hub-tasks.test.ts`, `src/hub/api.ts` in `hub-api.test.ts`, `src/hub/feed.ts` and the long poll in `hub-feed.test.ts`, `src/hub/outbox.ts` in `outbox.test.ts`, `src/hub/intake.ts` with GitHub's and Linear's change listings, and intake's tasks, in `hub-intake.test.ts`, `src/hub/webhook.ts` with GitHub's and Linear's webhook parsing in `webhook.test.ts`, the shared tracker contract (fake, GitHub, Linear, Jira) and `refRouter` in `tracker-contract.test.ts`, `src/trackers/jira.ts` with its hub poll in `jira.test.ts`, `src/node/cli.ts`, `src/hub/serve.ts` and the `hub`/`node` config keys in `cli-task.test.ts`, `src/node/client.ts` in `node-client.test.ts`, `src/node/registry.ts`, `tender hook` and the node hooks in `codex-hooks.sh` in `node-registry.test.ts`); shared fakes in `tests/helpers.ts`.

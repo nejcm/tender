@@ -1,0 +1,137 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { NODE_DB, openNodeDb } from "../src/node/client";
+import { enqueue, hook, pull, reap, register, sessionProcess, sessions } from "../src/node/registry";
+import { nodeHooks } from "../src/session/agents";
+import { TENDER_DIR } from "../src/util";
+import { raw, root, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const NOW = 1_000_000;
+const SID = "0b9c1d6e-4f3a-4e2b-9a51-7d2c8e6f1a30";
+const db = () => openNodeDb(join(root, NODE_DB));
+const self = sessionProcess(process.pid)!;
+const event = (hook_event_name: string, o: object = {}) => ({ session_id: SID, cwd: "/w/web", hook_event_name, permission_mode: "bypassPermissions", ...o });
+const repoOf = (cwd: string) => (cwd === "/w/web" ? "acme/web" : undefined);
+const tender = (args: string[], stdin?: Buffer) => Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), ...args], { env: { ...process.env, HOME: root }, stdin, stdout: "pipe", stderr: "pipe" });
+
+test("a session registers with CLI, id, native address, repo and mode, and SessionEnd removes it", () => {
+  const d = db();
+  expect(hook(d, NOW, "claude", event("SessionStart"), self, { CLAUDE_CODE_MESSAGING_SOCKET: "/run/user/1/cc-socks/9.sock" }, repoOf)).toBe("");
+  expect(hook(d, NOW + 1, "codex", event("SessionStart", { cwd: "/elsewhere", permission_mode: "default" }), self, {}, repoOf)).toBe("");
+  expect(sessions(d).map(({ cli, id, address, repo, mode, pid, dead_at }) => ({ cli, id, address, repo, mode, pid, dead_at }))).toEqual([
+    { cli: "claude", id: SID, address: "/run/user/1/cc-socks/9.sock", repo: "acme/web", mode: "bypassPermissions", pid: process.pid, dead_at: null },
+    { cli: "codex", id: SID, address: SID, repo: null, mode: "default", pid: process.pid, dead_at: null },
+  ]);
+  hook(d, NOW + 2, "claude", event("UserPromptSubmit", { permission_mode: "plan" }), self, {}, repoOf);
+  expect(sessions(d)[0]).toMatchObject({ address: null, mode: "plan", registered_at: NOW });
+  hook(d, NOW + 3, "claude", event("SessionEnd"), self, {}, repoOf);
+  expect(sessions(d).map((s) => s.cli)).toEqual(["codex"]);
+  for (const bad of [{}, null, event("SessionStart", { session_id: "../x" }), event("SessionStart", { session_id: 7 })]) expect(hook(d, NOW, "claude", bad, self, {}, repoOf)).toBe("");
+  expect(sessions(d)).toHaveLength(1);
+});
+
+test("the pull returns each pending message once, as additionalContext or Codex's Stop continuation", () => {
+  const d = db();
+  enqueue(d, "claude", SID, "first");
+  enqueue(d, "claude", SID, "second");
+  enqueue(d, "codex", SID, "for codex");
+  const out = (cli: "claude" | "codex", name: string) => hook(d, NOW, cli, event(name), self, {}, repoOf);
+  expect(JSON.parse(out("claude", "UserPromptSubmit"))).toEqual({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "first\n\nsecond" } });
+  expect(out("claude", "Stop")).toBe("");
+  expect(out("claude", "SessionStart")).toBe("");
+  enqueue(d, "claude", SID, "third");
+  expect(JSON.parse(out("claude", "Stop"))).toEqual({ hookSpecificOutput: { hookEventName: "Stop", additionalContext: "third" } });
+  expect(JSON.parse(out("codex", "Stop"))).toEqual({ decision: "block", reason: "for codex" });
+  expect(out("codex", "UserPromptSubmit")).toBe("");
+});
+
+test("a large inbox is pulled in hook-sized parts, in order, with nothing lost or repeated", () => {
+  const d = db();
+  const sent = Array.from({ length: 7 }, (_, i) => `${i}`.repeat(3000));
+  enqueue(d, "claude", "big", "x".repeat(25_000));
+  for (const m of sent) enqueue(d, "claude", "big", m);
+  expect(pull(d, "claude", "big")).toEqual(["x".repeat(25_000)]);
+  const got: string[][] = [];
+  for (let part; (part = pull(d, "claude", "big")).length; ) got.push(part);
+  expect(got.map((p) => p.length)).toEqual([3, 3, 1]);
+  expect(got.flat()).toEqual(sent);
+});
+
+test("a session whose process is gone without SessionEnd is marked dead; a live or re-registered one is not", () => {
+  const d = db();
+  register(d, NOW, { cli: "claude", id: "live", address: null, repo: null, mode: null }, self);
+  register(d, NOW, { cli: "claude", id: "gone", address: null, repo: null, mode: null }, { pid: process.pid, start: "0" });
+  register(d, NOW, { cli: "codex", id: "nopid", address: null, repo: null, mode: null });
+  reap(d, NOW + 5);
+  expect(sessions(d).map((s) => [s.id, s.dead_at])).toEqual([["gone", NOW + 5], ["live", null], ["nopid", null]]);
+  reap(d, NOW + 9);
+  expect(sessions(d).find((s) => s.id === "gone")!.dead_at).toBe(NOW + 5);
+  register(d, NOW + 10, { cli: "claude", id: "gone", address: null, repo: null, mode: null }, self);
+  expect(sessions(d).find((s) => s.id === "gone")!.dead_at).toBeNull();
+});
+
+test("a session re-registered while reap checks it stays live", () => {
+  const d = db();
+  register(d, NOW, { cli: "claude", id: "s", address: null, repo: null, mode: null }, { pid: process.pid, start: "0" });
+  reap(d, NOW + 5, () => (register(d, NOW + 5, { cli: "claude", id: "s", address: null, repo: null, mode: null }, self), false));
+  expect(sessions(d)[0]).toMatchObject({ pid: self.pid, proc_start: self.start, dead_at: null });
+});
+
+test("tender hook creates a missing workspace root", () => {
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify(raw({ workspaceRoot: join(root, "new") })));
+  const r = tender(["hook", "codex", "--config", cfg], Buffer.from(JSON.stringify(event("SessionStart"))));
+  expect(r.exitCode).toBe(0);
+  expect(sessions(openNodeDb(join(root, "new", NODE_DB)))).toHaveLength(1);
+});
+
+test("tender hook, run by a CLI through the printed command, registers the CLI's process and is reaped after it exits", () => {
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify(raw()));
+  const project = join(root, "web");
+  mkdirSync(project);
+  for (const a of [["init", "-q"], ["remote", "add", "origin", "git@github.com:acme/web.git"]]) expect(Bun.spawnSync(["git", "-C", project, ...a]).exitCode).toBe(0);
+  const printed = JSON.parse(tender(["hook", "claude", "--print", "--config", cfg]).stdout.toString());
+  expect(printed).toEqual({ hooks: nodeHooks(printed.hooks.Stop[0].hooks[0].command) });
+  const command: string = printed.hooks.Stop[0].hooks[0].command;
+  expect(command).toContain(`hook claude --config '${cfg}'`);
+  // A stand-in CLI: runs the hook command through `sh -c` as Claude Code does, and exits.
+  const cli = (payload: object) => {
+    const p = Bun.spawnSync([process.execPath, "-e", "const r = Bun.spawnSync(['sh', '-c', process.argv[1]], { stdin: Buffer.from(process.argv[2]), stderr: 'inherit' }); console.log(JSON.stringify({ pid: process.pid, code: r.exitCode, out: r.stdout.toString() }))", command, JSON.stringify(payload)], { cwd: project, env: { ...process.env, HOME: root, CLAUDE_CODE_MESSAGING_SOCKET: "/run/cc.sock" } });
+    return JSON.parse(p.stdout.toString());
+  };
+  const start = cli(event("SessionStart", { cwd: project }));
+  expect(start).toMatchObject({ code: 0, out: "" });
+  const d = db();
+  expect(sessions(d)).toEqual([expect.objectContaining({ cli: "claude", id: SID, address: "/run/cc.sock", repo: "acme/web", mode: "bypassPermissions", pid: start.pid, dead_at: null })]);
+  enqueue(d, "claude", SID, '<hub-message from="nejc">hi</hub-message>');
+  const stop = cli(event("Stop", { cwd: project }));
+  expect(JSON.parse(stop.out).hookSpecificOutput.additionalContext).toBe('<hub-message from="nejc">hi</hub-message>');
+  expect(cli(event("Stop", { cwd: project })).out).toBe("");
+  reap(d, NOW);
+  expect(sessions(d)[0]!.dead_at).toBe(NOW);
+  expect(cli(event("SessionEnd", { cwd: project })).code).toBe(0);
+  expect(sessions(d)).toEqual([]);
+  const bad = tender(["hook", "claude", "--config", cfg], Buffer.from("{"));
+  expect(bad.exitCode).toBe(1);
+  expect(bad.stderr.toString()).toStartWith("tender hook: ");
+  expect(tender(["hook", "gemini", "--config", cfg]).exitCode).toBe(2);
+});
+
+test("codex-hooks.sh with the printed node hook adds it at session start and end and at each turn boundary", () => {
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify(raw()));
+  const command = tender(["hook", "codex", "--print", "--config", cfg]).stdout.toString().trim();
+  expect(command).toMatch(/^cd \/ && exec '.+' --no-env-file '.+\/tender\.ts' hook codex --config '.+'$/);
+  const file = join(root, "config.toml");
+  const tricky = `${command} --x "a\\b"`;
+  expect(Bun.spawnSync(["bash", join(TENDER_DIR, "scripts/codex-hooks.sh"), file, tricky]).exitCode).toBe(0);
+  const hooks = (Bun.TOML.parse(readFileSync(file, "utf8")) as any).hooks;
+  for (const e of ["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop"]) expect(hooks[e].map((h: any) => h.hooks[0].command).slice(1)).toEqual([tricky]);
+  expect(hooks.PostToolUse).toHaveLength(1);
+  expect(Bun.spawnSync(["bash", join(TENDER_DIR, "scripts/codex-hooks.sh"), file]).exitCode).toBe(0);
+  expect(readFileSync(file, "utf8")).not.toContain("hook codex");
+});

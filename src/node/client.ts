@@ -9,7 +9,10 @@ export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
 export const NODE_DB = "node.db";
 // Append only, like `MIGRATIONS` in src/db.ts.
-const NODE_MIGRATIONS = ["CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)"];
+const NODE_MIGRATIONS = [
+  "CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
+  "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, PRIMARY KEY (cli, id)); CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq)",
+];
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;
 const MAX_RETRY_MS = 60_000;

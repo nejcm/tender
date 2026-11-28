@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Usage: scripts/codex-hooks.sh <config.toml>   Adds or refreshes tender's Codex state hooks between the tender markers; the rest of the file is left as is.
+# Usage: scripts/codex-hooks.sh <config.toml> [<node hook>]   Adds or refreshes tender's Codex state hooks between the tender markers; the rest of the file is left as is.
+# <node hook> (`tender hook codex --print`) also runs at session start and end and at each turn boundary.
 set -euo pipefail
 file=$1
+node=${2:-}
 begin='# >>> tender state hooks (managed by scripts/codex-hooks.sh)'
 end='# <<< tender state hooks'
 
@@ -9,6 +11,11 @@ end='# <<< tender state hooks'
 hook() {
   local cmd='head -c 1048576 >/dev/null; [ -d .tender/run ] && [ ! -L .tender ] && [ ! -L .tender/run ] && t=$(mktemp .tender/run/codex-state.XXXXXX) && printf "{\"state\":\"STATE\",\"ts\":%s000}" "$(date +%s)" > "$t" && mv -f "$t" .tender/run/codex-state.json; exit 0'
   printf '[[hooks.%s]]\n[[hooks.%s.hooks]]\ntype = "command"\ntimeout = %s\ncommand = '"'%s'"'\n' "$1" "$1" "$3" "${cmd/STATE/$2}"
+}
+
+node_hook() {
+  local cmd=${node//\\/\\\\}
+  printf '[[hooks.%s]]\n[[hooks.%s.hooks]]\ntype = "command"\ntimeout = 10\ncommand = "%s"\n' "$1" "$1" "${cmd//\"/\\\"}"
 }
 
 block=$(
@@ -19,6 +26,7 @@ block=$(
   hook PermissionRequest waiting 5
   hook Stop idle 5
   hook SessionEnd ended 2
+  if [ -n "$node" ]; then for e in SessionStart SessionEnd UserPromptSubmit Stop; do node_hook "$e"; done; fi
   echo "$end"
 )
 
