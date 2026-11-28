@@ -42,6 +42,17 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 - A failed try waits 30 s, doubling to at most 1 hour, and is retried until it is sent. The 5th failure appends `task.sync_failed` to the task and `alert.sync_failed` to the owner of the identity that queued it, once each. Events: `task.tracker_queued`, `task.tracker_sent`.
 - The hub sends only to a GitHub repo in `repos` that is the task's repo, or to a Linear team in `sources`.
 
+## Tracker intake
+
+- `hub serve` polls each source whose tracker lists changes (GitHub today) on start and every 20 s, from a cursor kept in `tracker_cursors`, so a restart picks up where it stopped. The first poll lists open issues only; later ones list issues and comments updated since the cursor, a minute back.
+- A ready ticket (open, with the ready label, without the needs-human label, and unassigned or assigned to tender's login) with no task gets one through `propose`, with a `ticket` ref in the `origin` role, made by the source's `adapter` identity.
+- A ticket with a task leads it; the hub never overrides it:
+  - Closed: the task is `canceled`, unless it is already `done`, `failed` or `canceled`.
+  - Assigned to someone else: an `open`, `claimed`, `working` or `orphaned` task is `blocked` and its claim ends, so the holder's next write is `409 fence_stale`.
+  - Ready again: a task the tracker canceled or blocked, and nothing else since, is `open` again. A human's cancel, the gate's `done` and every other state stay as they are.
+- Each new comment on a ticket with a task is added once as `task.tracker_comment` `{comment_id, author, body, created_at}`. A comment with the hub's marker line is the hub's own and is never added.
+- Events, with `by: "tracker"`: `task.canceled`, `task.blocked`, `task.reopened`.
+
 ## Feed
 
 - `after` is the last event id the client has, or `0` for the start. Without it the feed starts at the caller's read position (its last ack, else `0`). An id this hub never gave out, including one past the newest event, is `400 cursor_unknown`, never a replay from the start.

@@ -31,6 +31,7 @@ export type Hold = { taskId: number; attemptId: number; fence: number };
 
 const HOLDING: State[] = ["claimed", "working"];
 const CLOSED: State[] = ["done", "failed", "canceled"];
+const WORKABLE: State[] = ["open", ...HOLDING, "orphaned"];
 // An agent's report never reaches `done`: only the gate moves a task there.
 export const OUTCOMES = { working: null, in_review: "completed", failed: "failed" } as const;
 
@@ -182,6 +183,21 @@ export function cancel(db: Database, at: number, actor: number, taskId: number) 
     db.run("UPDATE tasks SET state = 'canceled', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
     endAttempt(db, at, t.attempt_id, "canceled");
     event(db, at, actor, "task.canceled", taskId, { attempt_id: t.attempt_id, fence: t.fence });
+  });
+}
+
+/** Follows the tracker: `closed` cancels the task, `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
+export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "ready") {
+  return tx(db, () => {
+    const t = must(db, taskId);
+    const last = db.query<{ actor_id: number | null }, [number]>("SELECT actor_id FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
+    const ours = (t.state === "canceled" || t.state === "blocked") && last?.actor_id === actor;
+    const to = seen === "closed" ? (CLOSED.includes(t.state) ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
+    if (!to) return false;
+    db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
+    endAttempt(db, at, t.attempt_id, to === "canceled" ? "canceled" : "released");
+    event(db, at, actor, to === "open" ? "task.reopened" : `task.${to}`, taskId, { by: "tracker", seen, attempt_id: t.attempt_id, fence: t.fence });
+    return true;
   });
 }
 

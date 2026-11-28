@@ -1,3 +1,4 @@
+import type { Watch } from "../hub/intake";
 import type { Check, Config, Io, Source, Ticket, Tracker } from "../types";
 import { github, parseGitHub } from "./github";
 import { linear, parseLinear, type ProjectClaim } from "./linear";
@@ -13,11 +14,20 @@ export const TRACKERS: { [K in Source["tracker"]]: Adapter<Extract<Source, { tra
   linear: { make: linear, parse: parseLinear },
 };
 
+const make = (cfg: Config, io: Io, s: Source) => (TRACKERS[s.tracker] as Adapter<Source>).make(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos), async () => []);
+
+/** The sources `hub serve` polls: those whose tracker lists its changes. */
+export const watches = (cfg: Config, io: Io): Watch[] =>
+  cfg.sources.flatMap((s) => {
+    const tracker = make(cfg, io, s);
+    return tracker.changes ? [{ adapter: s.name, system: s.tracker, tracker: tracker as Watch["tracker"] }] : [];
+  });
+
 /** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: `github` in an allowlisted repo, `linear` in a configured team. */
 export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
-  const tracker = (s: Source) => made.get(s) ?? made.set(s, (TRACKERS[s.tracker] as Adapter<Source>).make(s, cfg.host, io, cfg.defaultHost, repos, async () => [])).get(s)!;
+  const tracker = (s: Source) => made.get(s) ?? made.set(s, make(cfg, io, s)).get(s)!;
   return (system: string, externalId: string): { tracker: Tracker; ticket: Ticket } | undefined => {
     const gh = system === "github" ? /^([^/#\s]+\/[^/#\s]+)#(\d+)$/.exec(externalId) : null;
     const team = system === "linear" ? /^([A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;

@@ -173,6 +173,9 @@ export interface TicketComment {
   author?: string;
 }
 
+/** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
+export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "closed" };
+
 export interface Tracker {
   /** Ticket ids are unique across the whole tracker, not per repo, so one ticket may name any repo. */
   globalIds: boolean;
@@ -220,6 +223,8 @@ export interface Tracker {
   verifyWebhook?(req: Request): Promise<boolean>;
   /** Links a PR in the tracker's own field, where it has one; linking the same URL again changes nothing. */
   linkPr?(t: Ticket, url: string): Promise<void>;
+  /** Tickets and comments changed since `cursor` (opaque; unset on the first poll), and the cursor for the next call; a source that failed keeps its old place. */
+  changes?(cursor?: string): Promise<{ tickets: Seen[]; comments: (TicketComment & { externalId: string })[]; cursor: string }>;
 }
 
 export type Target = { repo: string; project?: string };

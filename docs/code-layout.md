@@ -26,7 +26,8 @@ The coordination hub's core, plain functions over the db.
 - `src/hub/tasks.ts`: tasks with integer ids shown as `T-<n>`, `propose` with dedupe by external ref then dedupe key, foreign-id refs and lookup, claim with lease and fence, renew, report, release, proof of exit, cancel, node heartbeats, and the lease sweeper that orphans expired claims and requeues them.
 - `src/hub/feed.ts`: the event feed: the page of events a caller may see after a cursor, refusal of cursors the db never gave out, ack and read positions.
 - `src/hub/outbox.ts`: tracker writes: the holder's `POST /v1/tasks/:id/tracker`, the queue keyed by idempotency key, the hub marker on its own comments, and the sender with backoff, the marker check before a retry, and `sync_failed` with the owner alert.
-- `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap, and the timer for the lease sweeper and the outbox.
+- `src/hub/intake.ts`: tracker poll intake: the stored cursor per source, one task per ready ticket, tasks that follow their ticket (closed cancels, reassigned blocks, reopened or handed back reopens), and human comments added to the task, never the hub's own.
+- `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap, the timer for the lease sweeper and the outbox, and the tracker poll.
 
 ## `src/node/`
 
@@ -46,7 +47,7 @@ Host and repo configuration.
 
 Ticket trackers.
 
-- `src/trackers/`: tracker adapters (`github.ts`, `linear.ts`) with their webhook signature checks, and `index.ts`: the `TRACKERS` registry and `refRouter`, which maps a hub ref to a configured tracker and its ticket.
+- `src/trackers/`: tracker adapters (`github.ts`, `linear.ts`) with their webhook signature checks and GitHub's change listing since a cursor, and `index.ts`: the `TRACKERS` registry, `refRouter`, which maps a hub ref to a configured tracker and its ticket, and `watches`, the sources the hub polls.
 
 ## `src/session/`
 
@@ -92,4 +93,4 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `spikes/claim/run.ts`: throwaway claim spike, outside `tsconfig.json`: 50 processes on one db file and 50 HTTP clients on one writer race the claim SQL, then a stale fence is tried; results are in `.plans/p0-findings.md`.
 - `spikes/soak/run.ts`: throwaway P0d soak, outside `tsconfig.json`: compiles `spikes/soak/standin.ts` (a hub that appends events and serves long-poll, and a node with 20 long-poll clients), runs both for `--minutes N` and samples their RSS every minute; results are in `.plans/p0-findings.md`.
 - `spikes/soak/standin.ts`: the stand-in binary that `run.ts` compiles: `standin hub <db> <rate>` or `standin node <port> <clients>`.
-- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` in `hub-auth.test.ts`, `src/hub/tasks.ts` in `hub-tasks.test.ts`, `src/hub/api.ts` in `hub-api.test.ts`, `src/hub/feed.ts` and the long poll in `hub-feed.test.ts`, `src/hub/outbox.ts` in `outbox.test.ts`, the shared tracker contract (fake, GitHub, Linear) and `refRouter` in `tracker-contract.test.ts`, `src/node/cli.ts`, `src/hub/serve.ts` and the `hub`/`node` config keys in `cli-task.test.ts`); shared fakes in `tests/helpers.ts`.
+- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` in `hub-auth.test.ts`, `src/hub/tasks.ts` in `hub-tasks.test.ts`, `src/hub/api.ts` in `hub-api.test.ts`, `src/hub/feed.ts` and the long poll in `hub-feed.test.ts`, `src/hub/outbox.ts` in `outbox.test.ts`, `src/hub/intake.ts` with GitHub's change listing in `hub-intake.test.ts`, the shared tracker contract (fake, GitHub, Linear) and `refRouter` in `tracker-contract.test.ts`, `src/node/cli.ts`, `src/hub/serve.ts` and the `hub`/`node` config keys in `cli-task.test.ts`); shared fakes in `tests/helpers.ts`.

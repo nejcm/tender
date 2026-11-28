@@ -1,5 +1,5 @@
 import { canonical, sameRepo } from "../github";
-import type { Check, GitHubSource, Io, Ticket, Tracker } from "../types";
+import type { Check, GitHubSource, Io, Seen, Ticket, TicketComment, Tracker } from "../types";
 import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, signed, write } from "../util";
 
 export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
@@ -10,6 +10,11 @@ export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
 
 // gh issue list pages by 100 itself, so a short listing stays one call.
 const LIST_CAP = 1000;
+// A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
+const OVERLAP = 60_000;
+const ISSUE = ".[] | select(.pull_request == null) | {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}";
+const COMMENT = ".[] | {id, body, created_at, updated_at, issue_url, user: .user.login}";
+const jsonLines = (out: string): any[] => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 // Undefined when unreadable: only an absent field means none, so a truncated or malformed list never starts a ticket.
 function openBlockers(b: any): string[] | undefined {
@@ -157,6 +162,37 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     setPhase: (parent, ref, status) =>
       write(io, status === "done" ? ["gh", "issue", "close", ref, "--repo", parent.repo!] : ["gh", "issue", "edit", ref, "--repo", parent.repo!, "--add-label", l.inProgressLabel]).then(() => {}),
+    async changes(cursor) {
+      const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
+      const tickets: Seen[] = [];
+      const comments: (TicketComment & { externalId: string })[] = [];
+      for (const repo of repos) {
+        const name = await canonical(io, repo);
+        if (!name || !sameRepo(name, repo)) continue;
+        // The first poll lists open tickets only; comments start with the second.
+        const from = since[repo] && new Date(Date.parse(since[repo]) - OVERLAP).toISOString().replace(/\.\d+Z$/, "Z");
+        const page = (path: string, jq: string) => read(io, ["gh", "api", "--paginate", `repos/${repo}/${path}&sort=updated&direction=asc&per_page=100`, "--jq", jq]).then(jsonLines);
+        try {
+          const issues = await page(`issues?${from ? `state=all&since=${from}` : "state=open"}`, ISSUE);
+          const notes = from ? await page(`issues/comments?since=${from}`, COMMENT) : [];
+          for (const i of issues) {
+            const labels: string[] = i.labels ?? [];
+            const t = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.html_url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(i.assignees ?? []) };
+            const ready = i.state === "open" && hasLabel(labels, l.readyLabel) && !hasLabel(labels, l.needsHumanLabel) && !t.otherAssignee;
+            tickets.push({ ...t, state: i.state !== "open" ? "closed" : ready ? "ready" : "open" });
+          }
+          for (const c of notes) {
+            const n = /\/issues\/(\d+)$/.exec(c.issue_url ?? "")?.[1];
+            if (n) comments.push({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, externalId: `${repo}#${n}` });
+          }
+          const last = [...issues, ...notes].map((x) => String(x.updated_at ?? "")).sort().at(-1);
+          if (last && !(since[repo]! >= last)) since[repo] = last;
+        } catch (e) {
+          io.log(`repo ${repo}: changes skipped: ${(e as Error).message}`);
+        }
+      }
+      return { tickets, comments, cursor: JSON.stringify(since) };
+    },
     verifyWebhook: async (req) => signed(process.env.GITHUB_WEBHOOK_SECRET, await req.clone().text(), /^sha256=(.*)$/.exec(req.headers.get("x-hub-signature-256") ?? "")?.[1]),
   };
 }
