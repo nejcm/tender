@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
 import { serve } from "../src/hub/serve";
 import { feed, joinHub, task } from "../src/node/cli";
-import { config, root, useTempRoot } from "./helpers";
+import { config, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -78,6 +78,72 @@ test("feed prints visible events as JSON lines, resumes after a cursor and stops
   await feed(io, node, next, false, (l) => more.push(l));
   expect(more.map((l) => JSON.parse(l).kind)).toEqual(["task.claimed"]);
   await expect(feed(io, node, next + 100, false)).rejects.toThrow("hub: cursor_unknown");
+});
+
+test("an interactive token claims only tasks reserved for its owner; --for me reserves a new task and filters ls", async () => {
+  const { db, io, node, run } = setup();
+  const as = (name: string, token: string) => {
+    const n = { ...node, tokenFile: join(root, `${name}.token`) };
+    writeFileSync(n.tokenFile, token);
+    return async (sub: string, args: string[], opts: Record<string, string> = {}) => {
+      const out = await task(io, n, sub, args, opts);
+      return sub === "ls" ? out : JSON.parse(out);
+    };
+  };
+  const ana = as("ana", ownerToken(db, Date.now(), "ana"));
+  const laptop = as("laptop", redeem(db, Date.now(), newAgent(db, Date.now(), "laptop", "nejc", false, true)).token);
+  const vps = as("vps", redeem(db, Date.now(), newAgent(db, Date.now(), "vps", "nejc")).token);
+  await run("new", ["acme/web", "Anyone"]);
+  expect((await laptop("new", ["acme/web", "Mine"], { "--for": "me" })).task).toMatchObject({ id: "T-2", reserved_for: 1 });
+  await ana("new", ["acme/web", "Ana's"], { "--for": "me" });
+  await run("new", ["acme/web", "Also mine"], { "--for": "me" });
+
+  await expect(laptop("claim", ["T-1"])).rejects.toThrow("hub: not_reserved: T-1 is not reserved");
+  await expect(laptop("claim", ["T-3"])).rejects.toThrow("hub: reserved: T-3 is reserved for another owner");
+  expect((await laptop("claim", ["T-2"])).task.state).toBe("claimed");
+  await expect(vps("claim", ["T-4"])).rejects.toThrow("hub: reserved: T-4 is reserved for its owner's interactive sessions");
+  expect((await vps("claim", ["T-1"])).task.state).toBe("claimed");
+  expect((await run("claim", ["T-4"])).task.state).toBe("claimed");
+  await expect(run("claim", ["T-3"])).rejects.toThrow("hub: reserved");
+
+  expect(await run("ls", [], { "--for": "me" })).toBe("T-2\tclaimed\tacme/web\tMine\nT-4\tclaimed\tacme/web\tAlso mine");
+  expect(await laptop("ls", [], { "--for": "me" })).toBe(await run("ls", [], { "--for": "me" }));
+  expect(await ana("ls", [], { "--for": "me" })).toBe("T-3\topen\tacme/web\tAna's");
+  await expect(run("new", ["acme/web", "X"], { "--for": "ana" })).rejects.toThrow('hub: bad_request: for must be "me"');
+});
+
+test("feed --task prints one line per event of that task, and exits 3, 4 and 6 for a bad, revoked and replaced token", async () => {
+  const db = memoryDb();
+  const s = serve(db, "127.0.0.1", 0, () => {});
+  try {
+    const tokenFile = join(root, "node.token");
+    const owner = ownerToken(db, Date.now(), "nejc");
+    const cfg = join(root, "tender.json");
+    writeFileSync(cfg, JSON.stringify(raw({ node: { hub: s.url.origin, token: `file:${tokenFile}` } })));
+    const feedTask = async (token: string, ref = "T-1") => {
+      writeFileSync(tokenFile, token);
+      const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "feed", "--task", ref, "--after", "0", "--no-follow", "--config", cfg], { stdout: "pipe", stderr: "pipe" });
+      const [code, out] = await Promise.all([p.exited, new Response(p.stdout).text()]);
+      return { code, kinds: out.split("\n").filter(Boolean).map((l) => JSON.parse(l).kind) };
+    };
+    const node = { hub: s.url.origin, tokenFile };
+    writeFileSync(tokenFile, owner);
+    await task({ fetch }, node, "new", ["acme/web", "Watched"], { "--ref": "github:acme/web#12" });
+    await task({ fetch }, node, "new", ["acme/web", "Other"], {});
+    await task({ fetch }, node, "claim", ["T-1"], {});
+    expect(await feedTask(owner)).toEqual({ code: 0, kinds: ["task.created", "task.claimed"] });
+    expect(await feedTask(owner, "github:acme/web#12")).toEqual({ code: 0, kinds: ["task.created", "task.claimed"] });
+
+    expect((await feedTask("tdr_bogus")).code).toBe(3);
+    const revoked = ownerToken(db, Date.now(), "nejc");
+    revokeToken(db, Date.now(), 1, authenticate(db, Date.now(), revoked).tokenId);
+    expect((await feedTask(revoked)).code).toBe(4);
+    const first = redeem(db, Date.now(), newAgent(db, Date.now(), "claude"));
+    redeem(db, Date.now(), mintJoinCode(db, Date.now(), 1, first.agentId, true));
+    expect((await feedTask(first.token)).code).toBe(6);
+  } finally {
+    await s.stop();
+  }
 });
 
 test("hub serve answers over a real socket and refuses an oversized body", async () => {

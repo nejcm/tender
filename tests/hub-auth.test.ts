@@ -71,7 +71,7 @@ test("a second join for an agent with a live session is refused unless its owner
   const other = ownerOf(db, ownerToken(db, T0, "mallory"));
   expect(refusal(() => mintJoinCode(db, T0, other, first.agentId, true))).toBe("403 forbidden");
   const forced = join(db, T0 + 2, mintJoinCode(db, T0, owner, first.agentId, true));
-  expect(refusal(() => authenticate(db, T0 + 2, first.token))).toBe("401 token_invalid");
+  expect(refusal(() => authenticate(db, T0 + 2, first.token))).toBe("401 token_replaced");
   expect(authenticate(db, T0 + 2, forced.token)).toMatchObject({ identityId: first.agentId, kind: "agent", ownerId: owner });
   expect(db.query("SELECT json_extract(data, '$.replaced') AS r FROM events WHERE kind = 'agent.joined' ORDER BY id DESC LIMIT 1").get()).toEqual({ r: `[${firstId}]` });
 
@@ -118,17 +118,17 @@ test("idle expiry, absolute expiry and revocation each stop a token", () => {
   const ana = ownerOf(db, ownerToken(db, T0, "ana"));
   expect(refusal(() => revokeToken(db, T0, ana, caller.tokenId))).toBe("403 forbidden");
   revokeToken(db, T0 + 1, nejc, caller.tokenId);
-  expect(refusal(() => authenticate(db, T0 + 1, session.token))).toBe("401 token_invalid");
+  expect(refusal(() => authenticate(db, T0 + 1, session.token))).toBe("401 token_revoked");
   revokeToken(db, T0 + 2, nejc, caller.tokenId);
   expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'token.revoked'").get()).toEqual({ n: 1 });
 
   const mine = ownerToken(db, T0, "nejc");
   revokeToken(db, T0, nejc, authenticate(db, T0, mine).tokenId);
-  expect(refusal(() => authenticate(db, T0, mine))).toBe("401 token_invalid");
+  expect(refusal(() => authenticate(db, T0, mine))).toBe("401 token_revoked");
 
   const disabled = ownerToken(db, T0, "bob");
   db.run("UPDATE identities SET disabled_at = ? WHERE name = 'bob'", [T0]);
-  expect(refusal(() => authenticate(db, T0, disabled))).toBe("401 token_invalid");
+  expect(refusal(() => authenticate(db, T0, disabled))).toBe("401 token_revoked");
 });
 
 test("a tracker user's trust is other until mapped", () => {

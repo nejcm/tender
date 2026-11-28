@@ -7,6 +7,8 @@ type Opts = Record<string, string>;
 type Wire = Record<string, any>;
 
 export const FEED_WAIT = 25;
+/** The exit code of a hub command whose token the hub refused, so a watcher can tell why it stopped. */
+export const TOKEN_EXIT: Record<string, number> = { token_invalid: 3, token_revoked: 4, token_replaced: 6 };
 
 export function token(node: Node) {
   try {
@@ -45,9 +47,9 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string) {
 export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts) {
   const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
   const [id = "", arg] = args;
-  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: opts["--body"], refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined }));
+  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: opts["--body"], refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"] }));
   if (sub === "ls") {
-    const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"] }).filter((e): e is [string, string] => e[1] !== undefined));
+    const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"] }).filter((e): e is [string, string] => e[1] !== undefined));
     const r = await call(io, node, "GET", `/v1/tasks?${q}`);
     return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}\t${t.repo}\t${t.title}`).join("\n");
   }
@@ -58,13 +60,14 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   throw new Error(`unknown task command ${sub}`);
 }
 
-/** Prints the caller's feed as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. */
-export async function feed(io: Pick<Io, "fetch">, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log) {
+/** Prints the caller's feed (only task `of`'s events, when given) as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. */
+export async function feed(io: Pick<Io, "fetch">, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string) {
   const bearer = token(node);
+  const only = of && Number((await call(io, node, "GET", at(of), undefined, bearer)).task.id.slice(2));
   for (let cursor = after; ; ) {
     const q = new URLSearchParams({ wait: String(follow ? FEED_WAIT : 0), ...(cursor !== undefined && { after: String(cursor) }) });
     const page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, bearer);
-    for (const e of page.events) print(JSON.stringify(e));
+    for (const e of page.events) if (!only || (e.subject_type === "task" && e.subject_id === only)) print(JSON.stringify(e));
     cursor = page.next as number;
     if (!follow && !page.events.length) return cursor;
   }

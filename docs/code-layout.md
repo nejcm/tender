@@ -22,8 +22,8 @@ The poll, intake and the helpers every folder shares.
 The coordination hub's core, plain functions over the db.
 
 - `src/hub/api.ts`: the HTTP API as one `fetch` handler: bearer auth, action and repo scopes per route, `Idempotency-Key` replay, per-identity write and open-claim limits, 429/503 with `Retry-After`, and the long poll with per-caller wakeups; the schema is `docs/hub-api.md`.
-- `src/hub/auth.ts`: identities, hashed tokens with idle and absolute expiry, single-use join codes with the one-live-session rule, tracker-user trust, and the local bootstrap behind `hub owner-token`, `hub link` and `agent new`.
-- `src/hub/tasks.ts`: tasks with integer ids shown as `T-<n>`, `propose` with dedupe by external ref then dedupe key, foreign-id refs and lookup, claim with lease and fence, renew, report, release, proof of exit, cancel, reopen, node heartbeats, and the lease sweeper that orphans expired claims and requeues them once (a second orphaning blocks the task and alerts the owner).
+- `src/hub/auth.ts`: identities, hashed tokens with idle and absolute expiry and the refusal codes (invalid, revoked, replaced), single-use join codes with the one-live-session rule and interactive (reserved-claims) tokens, tracker-user trust, and the local bootstrap behind `hub owner-token`, `hub link` and `agent new`.
+- `src/hub/tasks.ts`: tasks with integer ids shown as `T-<n>`, `propose` with dedupe by external ref then dedupe key, foreign-id refs and lookup, claim with lease and fence (reserved tasks for their owner's interactive tokens only), renew, report, release, proof of exit, cancel, reopen, node heartbeats, and the lease sweeper that orphans expired claims and requeues them once (a second orphaning blocks the task and alerts the owner).
 - `src/hub/feed.ts`: the event feed: the page of events a caller may see after a cursor, refusal of cursors the db never gave out, ack and read positions.
 - `src/hub/outbox.ts`: tracker writes: the holder's `POST /v1/tasks/:id/tracker`, the queue keyed by idempotency key, the hub marker on its own comments, and the sender with backoff, the marker check before a retry, and `sync_failed` with the owner alert.
 - `src/hub/intake.ts`: tracker poll intake: the stored cursor per source, one task per ready ticket, tasks that follow their ticket (closed cancels, reassigned blocks, reopened or handed back reopens), and human comments added to the task with the author's trust tag, never the hub's own.
@@ -34,7 +34,7 @@ The coordination hub's core, plain functions over the db.
 
 The hub's clients on other machines.
 
-- `src/node/cli.ts`: `join`, `task` and `feed`: calls to the hub at `node.hub` with the token from `node.token`, and the saved session token.
+- `src/node/cli.ts`: `join`, `task` and `feed` (`--task` for one task), with the token-refusal exit codes: calls to the hub at `node.hub` with the token from `node.token`, and the saved session token.
 - `src/node/client.ts`: `node`: `node.db` with its own migrations and the feed cursor, and the feed client that delivers in order, saves and acks after delivery, and reconnects with backoff and a dead-connection timeout.
 - `src/node/deliver.ts`: the last hop from a feed event to a session: the `<hub-message>` envelope, the delivery policy (mid-turn, turn boundary, held), and the native Claude socket and `codex queue` deliverers, with the hook pull as fallback.
 - `src/node/worker.ts`: worker mode of `run`: the hub claim before a ticket starts, kept in `node.db`, the 60-second renew and its local lease deadline, proof of exit and the PR report (one the hub took while its answer was lost is found again), the stop of a session whose claim the hub refused or that went a lease unrenewed, and the pickup of requeued tasks.

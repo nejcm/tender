@@ -28,8 +28,8 @@ export type Task = {
   updated_at: number;
 };
 export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
-/** `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`). */
-export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; untilReady?: true };
+/** `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it. */
+export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; untilReady?: true; reservedFor?: number };
 export type Hold = { taskId: number; attemptId: number; fence: number };
 
 const HOLDING: State[] = ["claimed", "working"];
@@ -114,11 +114,11 @@ export function propose(db: Database, at: number, actor: number, p: Proposal) {
     for (const n of p.needs ?? []) must(db, n);
     const repo = repoId ?? Number(db.run("INSERT INTO repos (slug) VALUES (?)", [p.repo]).lastInsertRowid);
     const id = Number(
-      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, dedupe_key, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady ? "blocked" : "open", p.dedupeKey ?? null, actor, at, at]).lastInsertRowid,
+      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, dedupe_key, reserved_for, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady ? "blocked" : "open", p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at]).lastInsertRowid,
     );
     for (const r of p.refs ?? []) addRef(db, at, id, r, "origin");
     for (const n of p.needs ?? []) db.run("INSERT OR IGNORE INTO task_needs VALUES (?, ?)", [id, n]);
-    event(db, at, actor, "task.created", id, { repo: p.repo, title: p.title, dedupe_key: p.dedupeKey ?? null, refs: p.refs ?? [], needs: p.needs ?? [] });
+    event(db, at, actor, "task.created", id, { repo: p.repo, title: p.title, dedupe_key: p.dedupeKey ?? null, refs: p.refs ?? [], needs: p.needs ?? [], reserved_for: p.reservedFor ?? null });
     if (p.untilReady) event(db, at, actor, "task.blocked", id, { by: "tracker", seen: "open" });
     return { task: get(db, id)!, result: "created" as const };
   });
@@ -132,12 +132,15 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done. */
-export function claim(db: Database, at: number, actor: number, taskId: number) {
+/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done; a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. */
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false) {
   // SQLite's busy wait backs off to 100 ms sleeps, so 50 racing processes queue for seconds under BEGIN IMMEDIATE: losers that can
   // already see the claim refuse without the write lock, and a deferred transaction whose first statement is the CAS waits less.
   const seen = must(db, taskId);
   if (!claimable(seen)) throw new HubError("not_claimable", 409, `T-${taskId} is ${seen.state}`);
+  const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
+  if (seen.reserved_for === null && reservedOnly) throw new HubError("not_reserved", 409, `T-${taskId} is not reserved; this token claims only tasks reserved for its owner`);
+  if (seen.reserved_for !== null && (who?.owner !== seen.reserved_for || (who.kind !== "human" && !reservedOnly))) throw new HubError("reserved", 409, `T-${taskId} is reserved for ${who?.owner === seen.reserved_for ? "its owner's interactive sessions" : "another owner"}`);
   return db.transaction(() => {
     const won = db
       .query<{ fence: number }, [number, number, number, number]>(

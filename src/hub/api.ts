@@ -83,6 +83,13 @@ const trackerOp = (b: Body): Op => {
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
+// `for: "me"` names the caller's human: itself, or an agent's owner.
+const forMe = (c: Caller, v: unknown) => {
+  if (v === undefined || v === null) return undefined;
+  if (v !== "me") throw bad('for must be "me"');
+  if (c.kind !== "human" && c.kind !== "agent") throw bad(`a ${c.kind} token has no owner to reserve for`);
+  return c.kind === "human" ? c.identityId : c.ownerId!;
+};
 const hold = (c: Ctx) => ({ taskId: c.task.id, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
 const decode = (s: string) => {
   try {
@@ -159,7 +166,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const repo = str(c.body, "repo");
         inScope(c.caller, repo);
-        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: list(c.body, "refs").map(ref), needs: list(c.body, "needs").map(taskId) };
+        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: list(c.body, "refs").map(ref), needs: list(c.body, "needs").map(taskId), reservedFor: forMe(c.caller, c.body.for) };
         const { task, result } = propose(db, c.at, c.caller.identityId, p);
         inScope(c.caller, slug(task.repo_id));
         return { task: wire(task), result };
@@ -172,10 +179,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const repos = c.caller.scopes.repos;
         const rows = db
-          .query<Task, [string | null, string | null, number, string]>(
-            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) ORDER BY t.id LIMIT 500",
+          .query<Task, [string | null, string | null, number, string, number | null]>(
+            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500",
           )
-          .all(c.query.get("state"), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos));
+          .all(c.query.get("state"), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null);
         return { tasks: rows.map(wire) };
       },
     },
@@ -193,7 +200,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const open = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ('claimed', 'working')").get(c.caller.identityId)!.n;
         if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
-        const r = claim(db, c.at, c.caller.identityId, c.task.id);
+        const r = claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved");
         return { task: wire(r.task), attempt_id: r.attemptId, fence: r.fence };
       },
     },

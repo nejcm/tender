@@ -9,7 +9,7 @@ import { events, hubFile, openHubDb } from "./src/db";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
-import { feed, joinHub, task } from "./src/node/cli";
+import { feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
 import { follow, NODE_DB, openNodeDb } from "./src/node/client";
 import { claudeSocket, codexQueue, deliverEvent } from "./src/node/deliver";
 import { type Cli, hook, reap } from "./src/node/registry";
@@ -106,17 +106,17 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   stats [--days 90] [--json]
   check [path] [--config tender.json]
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other
-  agent new <name> [--owner <name>] [--force]
+  agent new <name> [--owner <name>] [--force] [--interactive]
   join <code>
-  task new <owner/repo> <title> [--body <text>] [--ref <system:id>]
-  task ls [--state <state>] [--repo <owner/repo>]
+  task new <owner/repo> <title> [--body <text>] [--ref <system:id>] [--for me]
+  task ls [--state <state>] [--repo <owner/repo>] [--for me]
   task show | claim | cancel | reopen <T-12 | system:id>
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
-  feed [--after <event id>] [--no-follow]
+  feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
   node
   hook claude | codex [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
   once: ["--dry-run"],
@@ -130,14 +130,14 @@ const CMD_FLAGS: Record<string, string[]> = {
   stats: ["--days", "--json"],
   check: [],
   hub: [],
-  agent: ["--owner", "--force"],
+  agent: ["--owner", "--force", "--interactive"],
   join: [],
   task: [],
-  "task new": ["--body", "--ref"],
-  "task ls": ["--state", "--repo"],
+  "task new": ["--body", "--ref", "--for"],
+  "task ls": ["--state", "--repo", "--for"],
   "task renew": ["--attempt", "--fence"],
   "task report": ["--attempt", "--fence", "--pr"],
-  feed: ["--after", "--no-follow"],
+  feed: ["--after", "--task", "--no-follow"],
   node: [],
   hook: ["--print"],
 };
@@ -227,6 +227,8 @@ export function parseArgs(argv: string[]) {
     if (tracker === "jira" && !/^[\w:-]{1,128}$/.test(user!)) return fail("a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
   }
   if (!count(vals.get("--after"), 0)) return fail("--after must be an event id, 0 or more");
+  if (vals.has("--for") && vals.get("--for") !== "me") return fail("--for takes me");
+  if (vals.has("--task") && !TASK_REF.test(vals.get("--task")!)) return fail(`${vals.get("--task")}: a task is T-<n> or <system>:<external id>`);
   const tool = vals.get("--tool");
   if (tool !== undefined && !TOOLS.includes(tool as Tool)) return fail(`--tool must be one of ${TOOLS.join(", ")}`);
   const interval = Number(vals.get("--interval") ?? 2);
@@ -296,7 +298,7 @@ async function main(argv: string[]) {
       const db = openHubDb(hubDb);
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
-        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force")));
+        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force"), argv.includes("--interactive")));
       } finally {
         db.close();
       }
@@ -329,12 +331,12 @@ async function main(argv: string[]) {
         const native = { claude: claudeSocket, codex: codexQueue({ run: spawnRun }) };
         return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error)));
       }
-      if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow")));
+      if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
       const out = await task({ fetch }, node, id!, rest, opts);
       return out && console.log(out);
     } catch (e) {
       console.error((e as Error).message);
-      process.exit(1);
+      process.exit(TOKEN_EXIT[(e as { code?: string }).code ?? ""] ?? 1);
     }
   }
   const dry = argv.includes("--dry-run");

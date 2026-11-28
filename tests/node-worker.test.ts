@@ -29,10 +29,10 @@ const setup = () => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
     return { status: res.status, body: await res.json() };
   };
-  const node = (name: string) => {
+  const node = (name: string, interactive = false) => {
     const ws = join(root, name);
     mkdirSync(ws, { recursive: true });
-    const token = redeem(db, T0, newAgent(db, T0, name)).token;
+    const token = redeem(db, T0, newAgent(db, T0, name, undefined, false, interactive)).token;
     writeFileSync(join(ws, "token"), token);
     const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
     const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false };
@@ -217,6 +217,23 @@ test("a ticket starts on a node host only under a hub claim; a start that fails 
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect(a.starts()).toBe(0);
   expect([h.state(), h.count("task.released")]).toEqual(["open", 1]);
+});
+
+test("an interactive node starts only tasks reserved for its owner, and a worker node leaves those alone", async () => {
+  const h = setup();
+  const t2 = { ...ticket(2), externalId: "acme/web#2" };
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Mine", refs: [{ system: "github", externalId: "acme/web#2" }], reservedFor: 1 });
+  const [laptop, vps] = [h.node("laptop", true), h.node("vps")];
+  const tl = fakeTracker({ ready: [t1()] });
+  await laptop.run(tl.tr);
+  expect([laptop.starts(), tl.calls]).toEqual([0, []]);
+  expect(laptop.logs).toContainEqual(expect.stringMatching(/^skip gh-1: not claimed: hub: not_reserved: T-1 is not reserved/));
+  await vps.run(fakeTracker({ ready: [t2] }).tr);
+  expect(vps.logs).toContainEqual(expect.stringMatching(/^skip gh-2: not claimed: hub: reserved: T-2 is reserved for its owner's interactive sessions/));
+  const tr = fakeTracker({ ready: [t2] });
+  await laptop.run(tr.tr);
+  expect([vps, laptop].map((n) => n.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/gh-2")).length)).toEqual([0, 1]);
+  expect(tr.calls).toEqual(["claim gh-2"]);
 });
 
 test("a worker leaves alone the in-progress and in-review tickets another worker claimed", async () => {

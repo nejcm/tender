@@ -60,7 +60,7 @@ test("every route refuses a missing, revoked or under-scoped token and accepts a
     expect(doc).toContain(`\`${name}\``);
     expect(await send()).toBe(`${name}: 401 token_invalid`);
     expect(await send("tdr_unknown")).toBe(`${name}: 401 token_invalid`);
-    expect(await send(revoked)).toBe(`${name}: 401 token_invalid`);
+    expect(await send(revoked)).toBe(`${name}: 401 token_revoked`);
     const noAction = ownerToken(h.db, T0, "nejc");
     h.scoped(noAction, { repos: ["*"], actions: actions.filter((a) => a !== r.action) });
     expect(await send(noAction)).toBe(`${name}: 403 scope_denied`);

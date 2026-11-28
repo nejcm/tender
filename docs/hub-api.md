@@ -4,11 +4,11 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 
 ## Requests
 
-- **Auth:** `Authorization: Bearer <token>` on every route except `GET /v1/health`, `POST /v1/join` and the [webhooks](#webhooks), which carry the tracker's signature instead. A missing, unknown, revoked or expired token is `401 token_invalid`. Each use restarts the token's idle window.
-- **Scopes:** a token holds `{"repos": [...], "actions": [...]}`, where `"*"` grants all. A route needs its action, and a route on a task (or a proposal) needs the task's repo; otherwise `403 scope_denied`. Lists and the feed leave out what the token's repos do not cover. Actions: `feed:read`, `tasks:read`, `tasks:propose`, `tasks:link`, `tasks:claim`, `tasks:cancel`, `tasks:tracker`.
+- **Auth:** `Authorization: Bearer <token>` on every route except `GET /v1/health`, `POST /v1/join` and the [webhooks](#webhooks), which carry the tracker's signature instead. A missing, unknown or expired token is `401 token_invalid`, a revoked one (or one whose identity is disabled) `401 token_revoked`, and a session token replaced by a forced join `401 token_replaced`. Each use restarts the token's idle window.
+- **Scopes:** a token holds `{"repos": [...], "actions": [...]}`, where `"*"` grants all. A route needs its action, and a route on a task (or a proposal) needs the task's repo; otherwise `403 scope_denied`. Lists and the feed leave out what the token's repos do not cover. Actions: `feed:read`, `tasks:read`, `tasks:propose`, `tasks:link`, `tasks:claim`, `tasks:cancel`, `tasks:tracker`. An interactive agent's token (`tender agent new --interactive`) also holds `"claim": "reserved"`: it claims only tasks reserved for its owner.
 - **Idempotency:** every `POST` except `/v1/join` and the webhooks needs `Idempotency-Key: <1-200 printable characters>`, or it is `400 idempotency_key_required`. Keys are per identity and kept for 24 hours. The same key with the same method, path and body bytes replays the first answer, status included, without running again. The same key with anything else is `409 idempotency_conflict`. A `429` or `5xx` answer is not stored, so a retry under the same key runs again. `/v1/join` is exempt: its answer holds a session token the db must not keep, and a join code works once anyway.
 - **Limits, per identity:** 120 writes a minute (a replay does not count), and 8 open claims (`claimed` or `working`). Over either: `429 rate_limited` with `Retry-After` in seconds (the rest of the minute, or 60 for claims). A busy store is `503 busy` with `Retry-After: 1`.
-- **Errors:** `{"error": "<code>", "message": "<text>"}` with the HTTP status. Codes: `bad_request`, `bad_outcome`, `bad_task`, `cursor_unknown`, `idempotency_key_required` (400); `token_invalid`, `join_code_invalid`, `signature_invalid` (401); `scope_denied`, `forbidden` (403); `not_found` (404); `idempotency_conflict`, `fence_stale`, `not_claimable`, `needs_open`, `ref_taken`, `task_closed`, `session_live`, `no_tracker` (409); `rate_limited` (429); `internal` (500); `busy` (503).
+- **Errors:** `{"error": "<code>", "message": "<text>"}` with the HTTP status. Codes: `bad_request`, `bad_outcome`, `bad_task`, `cursor_unknown`, `idempotency_key_required` (400); `token_invalid`, `token_revoked`, `token_replaced`, `join_code_invalid`, `signature_invalid` (401); `scope_denied`, `forbidden` (403); `not_found` (404); `idempotency_conflict`, `fence_stale`, `not_claimable`, `needs_open`, `reserved`, `not_reserved`, `ref_taken`, `task_closed`, `session_live`, `no_tracker` (409); `rate_limited` (429); `internal` (500); `busy` (503).
 
 ## Routes
 
@@ -18,8 +18,8 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 | `POST /v1/join` | none (the code) | `{code}` | `{token, agent_id}` |
 | `GET /v1/feed` | `feed:read` | query `after`, `wait` | `{events: Event[], next}` |
 | `POST /v1/ack` | `feed:read` | `{event_id}` | `{ok: true}` |
-| `POST /v1/tasks/propose` | `tasks:propose` | `{repo, title, body?, kind?, dedupe_key?, refs?: Ref[], needs?: ["T-<n>"]}` | `{task, result: "created" \| "existing"}` |
-| `GET /v1/tasks` | `tasks:read` | query `state`, `repo` | `{tasks: Task[]}` (first 500 by id) |
+| `POST /v1/tasks/propose` | `tasks:propose` | `{repo, title, body?, kind?, dedupe_key?, refs?: Ref[], needs?: ["T-<n>"], for?: "me"}` | `{task, result: "created" \| "existing"}` |
+| `GET /v1/tasks` | `tasks:read` | query `state`, `repo`, `for=me` | `{tasks: Task[]}` (first 500 by id) |
 | `GET /v1/tasks/:id` | `tasks:read` | | `{task, refs: [{system, kind, external_id, url, role, linked_at}]}` |
 | `POST /v1/tasks/:id/refs` | `tasks:link` | `Ref` | `{ok: true}` |
 | `POST /v1/tasks/:id/claim` | `tasks:claim` | `{}` | `{task, attempt_id, fence}` |
@@ -36,6 +36,7 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 - `Task`: the `tasks` row (`src/db.ts`) with `id` as `T-<n>` and `repo` as the repo slug.
 - `Event`: `{id, at, kind, actor_id, subject_type: "task" | "identity", subject_id, payload}`.
 - `propose` returns the task an exact ref links, else the repo's task with that `dedupe_key`, else creates one. A ref hit in the same repo with no `dedupe_key` takes the proposal's.
+- `for: "me"` reserves a new task for the caller's human (itself, or an agent's owner); `for=me` lists only those. A reserved task is claimed only by that human or by that human's interactive agents, others get `409 reserved`; an interactive token's claim of an unreserved task is `409 not_reserved`. Reserving applies to a created task only, not to an existing one `propose` returns.
 - A write with a stale `attempt_id` or `fence`, or after the lease ended, is `409 fence_stale`; the session must stop.
 - `exited` is the holder's proof that the attempt's session is gone: the task is requeued at once, even after its lease expired (`orphaned`). Without it, an orphaned task is requeued 10 minutes (2 leases) after its lease expired.
 - A task is requeued once (`task.requeued`, `cause: "session_dead"` or `"no_heartbeat"`). Its second orphaning blocks it instead (`task.blocked` with `cause: "orphaned_twice"`) and alerts the last holder's owner (`alert.orphaned_twice`). `reopen` makes it `open` again and resets the count.
