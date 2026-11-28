@@ -8,10 +8,11 @@ import { dashboard, watch } from "./src/ui/dash";
 import { events, hubFile, openHubDb } from "./src/db";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { gate } from "./src/hub/gate";
+import { hubEvents } from "./src/hub/runs";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
-import { follow, NODE_DB, openNodeDb } from "./src/node/client";
+import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { claudeSocket, codexQueue, deliverEvent } from "./src/node/deliver";
 import { type Cli, hook, reap } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
@@ -286,8 +287,8 @@ async function main(argv: string[]) {
       process.exit(1);
     }
     mkdirSync(dirname(hubDb), { recursive: true });
-    const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
     const db = openHubDb(hubDb);
+    const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir(), event: hubEvents(db, cfg.host, console.error) };
     const route = refRouter(cfg, io);
     return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs).url}, store ${hubDb}`);
   }
@@ -344,7 +345,8 @@ async function main(argv: string[]) {
   }
   const dry = argv.includes("--dry-run");
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
-  const io: Io = { run: spawnRun, fetch, dry, log, home: homedir(), event: events(cfg, dry, log) };
+  const record = (m: (m: string) => void) => (cfg.node && !dry ? forward({ fetch }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m));
+  const io: Io = { run: spawnRun, fetch, dry, log, home: homedir(), event: record(log) };
   if (cmd === "stats") {
     const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days });
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
@@ -371,7 +373,7 @@ async function main(argv: string[]) {
     const env = process.env;
     const stores = { claude: env.CLAUDE_CONFIG_DIR || join(io.home, ".claude"), codex: env.CODEX_HOME || join(io.home, ".codex") };
     const err = (m: string) => console.error(m);
-    const h = await handoff(cfg, { ...io, log: err, event: events(cfg, dry, err) }, id!, tool, stores, env.VISUAL || env.EDITOR).catch((e) => {
+    const h = await handoff(cfg, { ...io, log: err, event: record(err) }, id!, tool, stores, env.VISUAL || env.EDITOR).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
@@ -394,7 +396,8 @@ async function main(argv: string[]) {
     }
     for (const key of new Set(cfg.intake?.host === cfg.host ? cfg.intake.enabled.map((e) => e.slice(0, e.lastIndexOf(":"))) : []))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    return intake(cfg, io, TENDER_DIR, { only: id });
+    // Intake runs beside the hub and reads its own events back from tender.db (judge verdicts, guardrails).
+    return intake(cfg, { ...io, event: events(cfg, dry, log) }, TENDER_DIR, { only: id });
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");

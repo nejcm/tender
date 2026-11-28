@@ -20,7 +20,8 @@ const setup = () => {
     if (token) headers.authorization = `Bearer ${token}`;
     if (method === "POST" && key) headers["idempotency-key"] = key;
     const res = await api.fetch(new Request(`http://hub${url}`, { method, headers, body: body && JSON.stringify(body) }));
-    return { status: res.status, body: await res.json(), retryAfter: res.headers.get("retry-after") };
+    // GET /v1/runs answers JSON lines, none here.
+    return { status: res.status, body: JSON.parse((await res.text()) || "{}"), retryAfter: res.headers.get("retry-after") };
   };
   const scoped = (token: string, scopes: Scopes) => db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify(scopes), authenticate(db, T0, token).tokenId]);
   const count = (table: string) => db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get()!.n;
@@ -41,6 +42,8 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/:id/exited": { attempt_id: 1, fence: 1 },
   "POST /v1/tasks/:id/cancel": {},
   "POST /v1/tasks/:id/reopen": {},
+  "POST /v1/events": { kind: "start", repo: "acme/web", ticket: "gh-1" },
+  "GET /v1/runs": undefined,
   "POST /v1/tasks/:id/tracker": { attempt_id: 1, fence: 1, op: "park" },
 };
 

@@ -253,7 +253,8 @@ export type Target = { repo: string; project?: string };
 /** `env` replaces the inherited environment; output past `max` bytes on either stream kills the command. */
 export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number }) => Promise<{ code: number; out: string; err: string }>;
 
-export type EventKind = "start" | "claim" | "review" | "ready-to-merge" | "merged" | "done" | "park" | "stall" | "feedback-round" | "gate" | "handoff" | "intake-filed" | "judge" | "recheck" | "pr-closed" | "guardrail";
+export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail"] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];
 
 export interface Io {
   run: Run;
@@ -261,6 +262,6 @@ export interface Io {
   dry: boolean;
   log: (msg: string) => void;
   home: string;
-  /** Appends to `tender.db`'s events, once per `once` key when given; unset in dry runs. Never throws. */
+  /** Appends to `tender.db`'s events (the hub's, on a host with `node`), once per `once` key when given; unset in dry runs. Never throws. */
   event?: (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => void;
 }

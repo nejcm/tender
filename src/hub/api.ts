@@ -2,10 +2,12 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
+import { EVENT_KINDS, type EventKind } from "../types";
 import { authenticate, type Caller, HubError, join } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
 import { type Op, trackerWrite } from "./outbox";
+import { record, runs } from "./runs";
 import { cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
@@ -21,6 +23,7 @@ const REF_KINDS = ["ticket", "error", "pr", "other"];
 const JSON_TYPE = { "content-type": "application/json" };
 // GitHub caps a comment at 65,536 characters; the marker and prefix need the rest.
 const MAX_NOTE = 60_000;
+const MAX_EVENT_DATA = 4096;
 
 type Body = Record<string, unknown>;
 type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; signal: AbortSignal };
@@ -100,6 +103,12 @@ const forMe = (c: Caller, v: unknown) => {
   if (v !== "me") throw bad('for must be "me"');
   if (c.kind !== "human" && c.kind !== "agent") throw bad(`a ${c.kind} token has no owner to reserve for`);
   return c.kind === "human" ? c.identityId : c.ownerId!;
+};
+const since = (q: URLSearchParams) => {
+  const v = q.get("since");
+  const at = v === null ? 0 : /^\d+$/.test(v) ? Number(v) : Date.parse(v);
+  if (Number.isNaN(at)) throw bad("since must be epoch milliseconds or an ISO date");
+  return at;
 };
 const hold = (c: Ctx) => ({ taskId: c.task.id, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
 const decode = (s: string) => {
@@ -221,6 +230,30 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c)) },
     { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },
     { method: "POST", path: "/v1/tasks/:id/reopen", action: "tasks:cancel", run: (c) => reopen(db, c.at, c.caller.identityId, c.task.id) },
+    {
+      method: "POST",
+      path: "/v1/events",
+      action: "events:write",
+      run: (c) => {
+        const kind = str(c.body, "kind");
+        if (!(EVENT_KINDS as readonly string[]).includes(kind)) throw bad(`kind must be one of ${EVENT_KINDS.join(", ")}`);
+        const repo = str(c.body, "repo");
+        inScope(c.caller, repo);
+        const ticket = str(c.body, "ticket");
+        if (!ticket || ticket.length > 200) throw bad("ticket must be 1-200 characters");
+        const data = c.body.data === undefined ? undefined : obj(c.body.data, "data");
+        if (data && JSON.stringify(data).length > MAX_EVENT_DATA) throw bad(`data must be at most ${MAX_EVENT_DATA} characters of JSON`);
+        const once = optStr(c.body, "once");
+        if (once !== undefined && once.length > 2000) throw bad("once must be at most 2000 characters");
+        const ref = optStr(c.body, "task");
+        const t = ref === undefined ? undefined : findTask(db, ref);
+        // Only the holder's events count in a task's run log.
+        const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo ? t.id : undefined;
+        const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
+        record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId });
+      },
+    },
+    { method: "GET", path: "/v1/runs", action: "runs:read", run: (c) => new Response(runs(db, since(c.query), c.caller.scopes.repos).map((r) => `${JSON.stringify(r)}\n`).join(""), { headers: { "content-type": "application/x-ndjson" } }) },
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
   ];
 
@@ -293,7 +326,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
     if (task) inScope(caller, slug(task.repo_id));
     const c: Ctx = { caller, at, body: body(), query: url.searchParams, task: task!, signal: req.signal };
-    if (req.method === "GET") return Response.json(await m.route.run(c));
+    if (req.method === "GET") {
+      const out = await m.route.run(c);
+      return out instanceof Response ? out : Response.json(out);
+    }
     const key = req.headers.get("idempotency-key");
     if (!key || !KEY.test(key)) throw new HubError("idempotency_key_required", 400, "a write needs an Idempotency-Key header of 1-200 printable characters");
     return write(c, key, createHash("sha256").update(`${req.method} ${url.pathname}\n${text}`).digest("hex"), () => m.route.run(c));

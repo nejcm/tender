@@ -130,9 +130,9 @@ Both are optional; a machine can hold either, both, or neither (one host, as bef
 | key | type | default | |
 |---|---|---|---|
 | `hub.listen` | `"host:port"`, `[ipv6]:port` | `"127.0.0.1:7420"` | where `tender hub serve` listens; plain HTTP, so keep it on loopback or a private network such as a tailnet |
-| `hub.db` | path | `<workspaceRoot>/tender.db` | the hub's store; `hub serve`, `hub owner-token` and `agent new` use it |
+| `hub.db` | path | `<workspaceRoot>/tender.db` | the hub's store; `hub serve`, `hub owner-token`, `agent new` and `stats` use it |
 | `node.hub` | `"http(s)://host:port"` | required with `node` | the hub's URL, no path |
-| `node.token` | `"file:<path>"` | required with `node` | the file holding this machine's hub token: `tender join` writes it (mode 600), or save an owner token there |
+| `node.token` | `"file:<path>"` | required with `node` | the file holding this machine's hub token: `tender join` writes it (mode 600), or save an owner token there; with `node`, every command but `intake` sends its events (start, feedback rounds, stalls, parks, handoffs) to the hub's [run log](hub-api.md#run-log) instead of `tender.db` (the token needs `events:write`) |
 
 ```json
 { "hub": { "listen": "127.0.0.1:7420" }, "node": { "hub": "http://127.0.0.1:7420", "token": "file:~/.config/tender/node.token" } }

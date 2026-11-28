@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { openDb } from "../db";
 import type { FeedEvent } from "../hub/feed";
-import type { Config, Io } from "../types";
+import type { Config, EventKind, Io } from "../types";
 import { call, FEED_WAIT, token } from "./cli";
 
 type Node = NonNullable<Config["node"]>;
@@ -76,4 +76,15 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
       retry = Math.min(retry * 2, MAX_RETRY_MS);
     }
   }
+}
+
+/** The `Io.event` of a host with a hub: each event goes to the hub, with the task this node holds for its ticket; a failed send is logged, never thrown. */
+export function forward(io: Pick<Io, "fetch">, node: Node, file: string, log: (m: string) => void) {
+  let db: Database | undefined;
+  const send = async (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => {
+    db ??= openNodeDb(file);
+    const task = db.query<{ task: string }, [string, string]>("SELECT task FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket)?.task;
+    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task }, undefined, AbortSignal.timeout(DEAD_MS));
+  };
+  return (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => send(kind, repo, ticket, data, once).catch((e) => log(`event ${kind} ${repo}/${ticket} not sent: ${(e as Error).message}`));
 }
