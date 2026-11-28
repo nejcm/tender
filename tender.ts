@@ -5,7 +5,8 @@ import { dirname, join, resolve } from "node:path";
 import { hostLogin } from "./src/session/claude-auth";
 import { checkProfile, parseConfig } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
-import { events } from "./src/db";
+import { DB_FILE, events, openHubDb } from "./src/db";
+import { newAgent, ownerToken } from "./src/hub/auth";
 import { handoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
 import { prs } from "./src/prs";
@@ -92,8 +93,10 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--json]
-  check [path] [--config tender.json]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days"];
+  check [path] [--config tender.json]
+  hub owner-token <name>
+  agent new <name> [--owner <name>] [--force]`;
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
   once: ["--dry-run"],
@@ -106,7 +109,10 @@ const CMD_FLAGS: Record<string, string[]> = {
   prs: ["--dry-run"],
   stats: ["--days", "--json"],
   check: [],
+  hub: [],
+  agent: ["--owner", "--force"],
 };
+const SUBCOMMANDS: Record<string, string> = { hub: "owner-token", agent: "new" };
 const FLAGS = ["--config", ...Object.values(CMD_FLAGS).flat()];
 const TARGETED = ["tail", "open", "resume"];
 
@@ -160,7 +166,9 @@ export function parseArgs(argv: string[]) {
   const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config");
   if (wrong) return fail(`${cmd} does not take ${wrong}`);
   if (TARGETED.includes(cmd) && id === undefined) return fail(`${cmd} needs an <ID>`);
-  const stray = cmd === "check" || cmd === "intake" || TARGETED.includes(cmd) ? extra[0] : id;
+  const sub = SUBCOMMANDS[cmd];
+  if (sub && (id !== sub || extra[0] === undefined)) return fail(`usage: ${cmd} ${sub} <name>`);
+  const stray = sub ? extra[1] : cmd === "check" || cmd === "intake" || TARGETED.includes(cmd) ? extra[0] : id;
   if (stray !== undefined) return fail(`unexpected argument ${stray}`);
   const tool = vals.get("--tool");
   if (tool !== undefined && !TOOLS.includes(tool as Tool)) return fail(`--tool must be one of ${TOOLS.join(", ")}`);
@@ -170,7 +178,7 @@ export function parseArgs(argv: string[]) {
   if (!Number.isInteger(n) || n < 1 || n > 10_000) return fail("-n must be an integer from 1 to 10000");
   const days = Number(vals.get("--days") ?? DEFAULT_DAYS);
   if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("--days must be an integer from 1 to 3650");
-  return { cmd, id, interval, n, days, tool: tool as Tool | undefined, path: resolve(vals.get("--config") ?? "tender.json"), configured: vals.has("--config") };
+  return { cmd, id, interval, n, days, tool: tool as Tool | undefined, name: sub ? extra[0] : undefined, owner: vals.get("--owner"), path: resolve(vals.get("--config") ?? "tender.json"), configured: vals.has("--config") };
 }
 
 async function main(argv: string[]) {
@@ -180,7 +188,7 @@ async function main(argv: string[]) {
     console.error(`${args.error}\n${USAGE}`);
     process.exit(2);
   }
-  const { cmd, id, interval, n, days, tool, path, configured } = args;
+  const { cmd, id, interval, n, days, tool, name, owner, path, configured } = args;
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
   let cfg: Config;
   try {
@@ -191,6 +199,21 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   if (cmd === "check") process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
+  if (cmd === "hub" || cmd === "agent") {
+    try {
+      mkdirSync(cfg.workspaceRoot, { recursive: true });
+      const db = openHubDb(join(cfg.workspaceRoot, DB_FILE));
+      try {
+        console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force")));
+      } finally {
+        db.close();
+      }
+    } catch (e) {
+      console.error((e as Error).message);
+      process.exit(1);
+    }
+    return console.error(cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
+  }
   const dry = argv.includes("--dry-run");
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
   const io: Io = { run: spawnRun, fetch, dry, log, home: homedir(), event: events(cfg, dry, log) };

@@ -1,0 +1,142 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join as path } from "node:path";
+import { memoryDb, openHubDb } from "../src/db";
+import { authenticate, createIdentity, HubError, join, JOIN_TTL, linkExternal, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
+import { root, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const T0 = Date.UTC(2026, 10, 1);
+const refusal = (f: () => unknown) => {
+  try {
+    f();
+  } catch (e) {
+    if (e instanceof HubError) return `${e.status} ${e.code}`;
+    throw e;
+  }
+  return "accepted";
+};
+const ownerOf = (db: ReturnType<typeof memoryDb>, token: string) => authenticate(db, T0, token).identityId;
+
+test("the db file never holds a token or join code in clear", () => {
+  const db = openHubDb(path(root, "tender.db"));
+  const owner = ownerToken(db, T0, "nejc");
+  const code = newAgent(db, T0, "claude");
+  const session = join(db, T0, code).token;
+  const unused = newAgent(db, T0, "codex");
+  const secrets = [owner, code, session, unused];
+  const bytes = () => Buffer.concat(readdirSync(root).filter((f) => f.startsWith("tender.db")).map((f) => readFileSync(path(root, f))));
+  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+  for (const read of [bytes, () => (db.close(), bytes())]) {
+    const file = read();
+    for (const s of secrets) expect(file.includes(s)).toBe(false);
+    for (const s of secrets) expect(file.includes(sha(s))).toBe(true);
+  }
+});
+
+test("the schema refuses an agent without an owner", () => {
+  const db = memoryDb();
+  expect(() => db.run("INSERT INTO identities (kind, name, created_at) VALUES ('agent', 'claude', 0)")).toThrow(/CHECK constraint failed/);
+  expect(() => createIdentity(db, T0, "agent", "claude")).toThrow(/CHECK constraint failed/);
+  expect(db.query("SELECT count(*) AS n FROM identities").get()).toEqual({ n: 0 });
+  const human = createIdentity(db, T0, "human", "nejc");
+  const agent = createIdentity(db, T0, "agent", "claude", human);
+  expect(refusal(() => createIdentity(db, T0, "agent", "codex", agent))).toBe("400 bad_owner");
+  expect(refusal(() => createIdentity(db, T0, "human", "bad\x1bname"))).toBe("400 bad_name");
+});
+
+test("a join code works once, and an expired or used code is refused", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const late = newAgent(db, T0, "claude");
+  expect(refusal(() => join(db, T0 + JOIN_TTL, late))).toBe("401 join_code_invalid");
+  const code = newAgent(db, T0, "claude");
+  expect(refusal(() => join(db, T0 + JOIN_TTL - 1, code))).toBe("accepted");
+  expect(refusal(() => join(db, T0 + JOIN_TTL - 1, code))).toBe("401 join_code_invalid");
+  expect(refusal(() => join(db, T0, "not-a-code"))).toBe("401 join_code_invalid");
+  expect(db.query("SELECT count(*) AS n FROM identities WHERE kind = 'agent'").get()).toEqual({ n: 1 });
+});
+
+test("a second join for an agent with a live session is refused unless its owner forces it", () => {
+  const db = memoryDb();
+  const owner = ownerOf(db, ownerToken(db, T0, "nejc"));
+  const first = join(db, T0, newAgent(db, T0, "claude"));
+  const again = newAgent(db, T0, "claude");
+  expect(refusal(() => join(db, T0 + 1, again))).toBe("409 session_live");
+  const firstId = authenticate(db, T0 + 1, first.token).tokenId;
+
+  const other = ownerOf(db, ownerToken(db, T0, "mallory"));
+  expect(refusal(() => mintJoinCode(db, T0, other, first.agentId, true))).toBe("403 forbidden");
+  const forced = join(db, T0 + 2, mintJoinCode(db, T0, owner, first.agentId, true));
+  expect(refusal(() => authenticate(db, T0 + 2, first.token))).toBe("401 token_invalid");
+  expect(authenticate(db, T0 + 2, forced.token)).toMatchObject({ identityId: first.agentId, kind: "agent", ownerId: owner });
+  expect(db.query("SELECT json_extract(data, '$.replaced') AS r FROM events WHERE kind = 'agent.joined' ORDER BY id DESC LIMIT 1").get()).toEqual({ r: `[${firstId}]` });
+
+  revokeToken(db, T0 + 3, owner, authenticate(db, T0 + 3, forced.token).tokenId);
+  const rejoined = join(db, T0 + 3, again);
+  const fresh = (at: number) => () => join(db, at, newAgent(db, at, "claude", "nejc"));
+  expect(refusal(fresh(T0 + 3 + SESSION_LIFE.idle - 1))).toBe("409 session_live");
+  expect(refusal(fresh(T0 + 3 + SESSION_LIFE.idle))).toBe("accepted");
+  expect(refusal(() => authenticate(db, T0 + 3 + SESSION_LIFE.idle, rejoined.token))).toBe("401 token_invalid");
+});
+
+test("the bootstrap needs one owner, or --owner to pick one", () => {
+  const db = memoryDb();
+  expect(() => newAgent(db, T0, "claude")).toThrow("no owner yet");
+  ownerToken(db, T0, "nejc");
+  ownerToken(db, T0, "ana");
+  expect(() => newAgent(db, T0, "claude")).toThrow("more than one owner");
+  expect(() => newAgent(db, T0, "claude", "bob")).toThrow("no owner named bob");
+  newAgent(db, T0, "claude", "ana");
+  newAgent(db, T0, "claude", "nejc");
+  expect(db.query("SELECT i.name, o.name AS owner FROM identities i JOIN identities o ON o.id = i.owner_id ORDER BY i.id").all()).toEqual([
+    { name: "claude", owner: "ana" },
+    { name: "claude", owner: "nejc" },
+  ]);
+});
+
+test("idle expiry, absolute expiry and revocation each stop a token", () => {
+  const db = memoryDb();
+  const token = ownerToken(db, T0, "nejc");
+  let at = T0;
+  for (; at < T0 + OWNER_LIFE.ttl - 1; at += OWNER_LIFE.idle - 1) expect(refusal(() => authenticate(db, at, token))).toBe("accepted");
+  expect(refusal(() => authenticate(db, T0 + OWNER_LIFE.ttl - 1, token))).toBe("accepted");
+  expect(refusal(() => authenticate(db, T0 + OWNER_LIFE.ttl, token))).toBe("401 token_invalid");
+
+  const idle = ownerToken(db, T0, "ana");
+  expect(refusal(() => authenticate(db, T0 + 10, idle))).toBe("accepted");
+  expect(refusal(() => authenticate(db, T0 + 10 + OWNER_LIFE.idle, idle))).toBe("401 token_invalid");
+
+  const session = join(db, T0, newAgent(db, T0, "claude", "nejc"));
+  const caller = authenticate(db, T0, session.token);
+  expect(caller.sessionKey).toBeString();
+  expect(caller.scopes).toEqual({ repos: ["*"], actions: ["*"] });
+  const nejc = ownerOf(db, ownerToken(db, T0, "nejc"));
+  const ana = ownerOf(db, ownerToken(db, T0, "ana"));
+  expect(refusal(() => revokeToken(db, T0, ana, caller.tokenId))).toBe("403 forbidden");
+  revokeToken(db, T0 + 1, nejc, caller.tokenId);
+  expect(refusal(() => authenticate(db, T0 + 1, session.token))).toBe("401 token_invalid");
+  revokeToken(db, T0 + 2, nejc, caller.tokenId);
+  expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'token.revoked'").get()).toEqual({ n: 1 });
+
+  const mine = ownerToken(db, T0, "nejc");
+  revokeToken(db, T0, nejc, authenticate(db, T0, mine).tokenId);
+  expect(refusal(() => authenticate(db, T0, mine))).toBe("401 token_invalid");
+
+  const disabled = ownerToken(db, T0, "bob");
+  db.run("UPDATE identities SET disabled_at = ? WHERE name = 'bob'", [T0]);
+  expect(refusal(() => authenticate(db, T0, disabled))).toBe("401 token_invalid");
+});
+
+test("a tracker user's trust is other until mapped", () => {
+  const db = memoryDb();
+  const nejc = createIdentity(db, T0, "human", "nejc");
+  expect(trustOf(db, "github", "nejcm")).toBe("other");
+  linkExternal(db, T0, nejc, nejc, "github", "nejcm", "owner");
+  linkExternal(db, T0, nejc, nejc, "github", "ana", "allowlisted");
+  linkExternal(db, T0, nejc, nejc, "github", "ana", "other");
+  expect(refusal(() => linkExternal(db, T0, nejc, 999, "github", "bob", "owner"))).toBe("404 not_found");
+  expect([trustOf(db, "github", "nejcm"), trustOf(db, "linear", "nejcm"), trustOf(db, "github", "ana")]).toEqual(["owner", "other", "other"]);
+});

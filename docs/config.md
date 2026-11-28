@@ -264,6 +264,8 @@ bun tender.ts <command> [--config tender.json]
   prs [--dry-run]
   stats [--days 90] [--json]
   check [path] [--config tender.json]
+  hub owner-token <name>
+  agent new <name> [--owner <name>] [--force]
 ```
 
 | flag | | |
@@ -278,3 +280,7 @@ bun tender.ts <command> [--config tender.json]
 | `--tool` | `open` | where to open the session, see [Hand-off](hand-off.md) |
 | `--exec` | `open` | run the command instead of printing it |
 | `--days` | `stats`, 1–3650 | how many days back to look, default `90`, see [Trust signals](stats.md) |
+| `--owner` | `agent new` | the human who owns the agent; needed once the hub has more than one |
+| `--force` | `agent new` | the join code replaces the agent's live session instead of being refused |
+
+`hub owner-token <name>` and `agent new <name>` run on the hub host and write `<workspaceRoot>/tender.db` directly. The first creates the human `<name>` if missing and prints a new owner token (idle expiry 90 days, absolute 365). The second creates the agent under its owner if missing and prints a join code that works once, within one hour, for a session token (idle expiry 1 day, absolute 30). While the agent has a live session, a join is refused unless the code was made with `--force`, which revokes that session. Only hashes of tokens and codes are stored.

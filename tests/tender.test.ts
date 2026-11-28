@@ -161,3 +161,11 @@ test("spawnRun drops repository-local GIT_* variables", () => {
   const r = Bun.spawnSync(["bun", "-e", script], { cwd: join(import.meta.dir, ".."), env: { ...process.env, GIT_DIR: "/x", GIT_INDEX_FILE: "/y", GIT_CONFIG_COUNT: "1" }, stdout: "pipe" });
   expect(r.stdout.toString().trim()).toBe("unset unset home 1");
 });
+
+test("parseArgs takes the hub bootstrap commands", () => {
+  expect(parseArgs(["hub", "owner-token", "nejc"])).toMatchObject({ cmd: "hub", id: "owner-token", name: "nejc", owner: undefined });
+  expect(parseArgs(["agent", "new", "claude", "--owner", "nejc", "--force"])).toMatchObject({ cmd: "agent", id: "new", name: "claude", owner: "nejc" });
+  for (const argv of [["hub"], ["hub", "owner-token"], ["hub", "token", "nejc"], ["hub", "owner-token", "a", "b"], ["hub", "owner-token", "a", "--force"], ["agent", "new"], ["agent", "add", "claude"], ["agent", "new", "claude", "--owner"], ["status", "--owner", "nejc"]])
+    expect(parseArgs(argv)).toHaveProperty("error");
+  expect(parseArgs(["agent", "new"])).toEqual({ error: "usage: agent new <name>" });
+});
