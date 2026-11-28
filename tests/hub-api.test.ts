@@ -167,3 +167,20 @@ test("propose never returns a task outside the caller's repos, and auth comes be
   expect(await garbled()).toBe(401);
   expect(await garbled(h.owner)).toBe(400);
 });
+
+test("propose declares named areas and globs, answers a possible duplicate with its match, and reads areas only for a repo in scope", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const asked: string[] = [];
+  const api = hub(db, () => T0, [], () => {}, async (repo) => (asked.push(repo), { auth: ["src/auth/**"] }));
+  const call = async (body: object, key: string, token = owner) =>
+    (await api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": key }, body: JSON.stringify(body) }))).json() as Promise<Record<string, any>>;
+  const first = await call({ repo: "acme/web", title: "Fix login redirect loop", areas: ["auth"] }, "k1");
+  expect([first.result, first.task.paths]).toEqual(["created", '["src/auth/**"]']);
+  expect(await call({ repo: "acme/web", title: "fix the login redirect loop", paths: ["src/auth/session.ts"] }, "k2")).toMatchObject({ result: "possible_duplicate", task: { state: "blocked" }, duplicate_of: ["T-1"] });
+  expect((await call({ repo: "acme/web", title: "x", paths: ["../x"] }, "k3")).error).toBe("bad_request");
+  const web = ownerToken(db, T0, "nejc");
+  db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["acme/web"], actions: ["*"] }), authenticate(db, T0, web).tokenId]);
+  expect((await call({ repo: "acme/api", title: "x", areas: ["auth"] }, "k4", web)).error).toBe("scope_denied");
+  expect(asked).toEqual(["acme/web"]);
+});

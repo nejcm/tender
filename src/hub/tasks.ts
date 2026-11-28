@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
-import { type Area, conflicts, freeAreas, holdArea, observedBy } from "./areas";
+import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
 
 export const LEASE = 5 * 60_000;
@@ -27,10 +27,11 @@ export type Task = {
   created_by: number | null;
   created_at: number;
   updated_at: number;
+  paths: string | null;
 };
 export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
-/** `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it. */
-export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; untilReady?: true; reservedFor?: number };
+/** `paths`: the globs the task expects to touch; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it. */
+export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; paths?: string[]; untilReady?: true; reservedFor?: number };
 export type Hold = { taskId: number; attemptId: number; fence: number };
 
 const HOLDING: State[] = ["claimed", "working"];
@@ -45,6 +46,27 @@ const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FRO
 const refTask = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload });
 const endAttempt = (db: Database, at: number, attemptId: number | null, reason: string) => db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
+
+/** The share of their words (Jaccard) at or above which two titles in overlapping areas make a new task a possible duplicate. */
+export const DUPLICATE_TITLE = 0.6;
+
+const words = (title: string) => new Set(title.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+function similar(a: string, b: string) {
+  const [x, y] = [words(a), words(b)];
+  const common = [...x].filter((w) => y.has(w)).length;
+  return common / (x.size + y.size - common || 1);
+}
+
+// Open tasks in the repo with a similar title whose proposed paths or held declared area overlap `paths`.
+function lookalikes(db: Database, repoId: number, title: string, paths: string[]) {
+  const rows = db
+    .query<{ id: number; title: string; paths: string }, [number]>(
+      "SELECT id, title, paths FROM tasks WHERE repo_id = ?1 AND paths IS NOT NULL AND state NOT IN ('done', 'failed', 'canceled') UNION ALL SELECT t.id, t.title, a.paths FROM tasks t JOIN areas a ON a.task_id = t.id WHERE t.repo_id = ?1 AND a.source = 'declared' AND a.released_at IS NULL AND t.state NOT IN ('done', 'failed', 'canceled')",
+    )
+    .all(repoId);
+  const hits = rows.filter((r) => similar(r.title, title) >= DUPLICATE_TITLE && (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p))));
+  return [...new Set(hits.map((r) => r.id))].sort((a, b) => a - b);
+}
 
 function must(db: Database, id: number) {
   const t = get(db, id);
@@ -102,7 +124,7 @@ export function findTask(db: Database, ref: string) {
   return id === undefined ? undefined : get(db, id);
 }
 
-/** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead; a ref hit in the same repo gains the dedupe key if it has none. */
+/** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead; a ref hit in the same repo gains the dedupe key if it has none. A new task with `paths` that look like an open task's (see `DUPLICATE_TITLE`) starts `blocked` as a `possible_duplicate` of each. */
 export function propose(db: Database, at: number, actor: number, p: Proposal) {
   if (!p.repo.trim() || !p.title.trim()) throw new HubError("bad_task", 400, "a task needs a repo and a title");
   return tx(db, () => {
@@ -116,15 +138,17 @@ export function propose(db: Database, at: number, actor: number, p: Proposal) {
     const dupe = p.dedupeKey && repoId !== undefined ? db.query<Task, [number, string]>("SELECT * FROM tasks WHERE repo_id = ? AND dedupe_key = ?").get(repoId, p.dedupeKey) : null;
     if (dupe) return { task: dupe, result: "existing" as const };
     for (const n of p.needs ?? []) must(db, n);
+    const like = p.paths?.length && repoId !== undefined ? lookalikes(db, repoId, p.title, p.paths) : [];
     const repo = repoId ?? Number(db.run("INSERT INTO repos (slug) VALUES (?)", [p.repo]).lastInsertRowid);
     const id = Number(
-      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, dedupe_key, reserved_for, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady ? "blocked" : "open", p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at]).lastInsertRowid,
+      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, dedupe_key, reserved_for, created_by, created_at, updated_at, paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady || like.length ? "blocked" : "open", p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at, p.paths?.length ? JSON.stringify(p.paths) : null]).lastInsertRowid,
     );
     for (const r of p.refs ?? []) addRef(db, at, id, r, "origin");
     for (const n of p.needs ?? []) db.run("INSERT OR IGNORE INTO task_needs VALUES (?, ?)", [id, n]);
     event(db, at, actor, "task.created", id, { repo: p.repo, title: p.title, dedupe_key: p.dedupeKey ?? null, refs: p.refs ?? [], needs: p.needs ?? [], reserved_for: p.reservedFor ?? null });
     if (p.untilReady) event(db, at, actor, "task.blocked", id, { by: "tracker", seen: "open" });
-    return { task: get(db, id)!, result: "created" as const };
+    if (like.length) event(db, at, actor, "task.blocked", id, { by: "hub", cause: "possible_duplicate", duplicate_of: like });
+    return { task: get(db, id)!, result: like.length ? ("possible_duplicate" as const) : ("created" as const), duplicateOf: like };
   });
 }
 

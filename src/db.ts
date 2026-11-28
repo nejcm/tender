@@ -18,6 +18,7 @@ export const MIGRATIONS = [
   "CREATE TABLE tracker_cursors (adapter_id TEXT PRIMARY KEY, cursor TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE outbox (id INTEGER PRIMARY KEY, adapter_id TEXT NOT NULL, task_id INTEGER NOT NULL, op TEXT NOT NULL, payload TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, requested_by INTEGER, attempts INTEGER NOT NULL DEFAULT 0, next_try_at INTEGER NOT NULL, created_at INTEGER NOT NULL, done_at INTEGER, error TEXT); CREATE INDEX outbox_due ON outbox (next_try_at) WHERE done_at IS NULL",
   "ALTER TABLE join_codes ADD COLUMN scopes TEXT",
   "CREATE TABLE areas (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, holder_type TEXT NOT NULL CHECK (holder_type IN ('attempt', 'session')), holder_id INTEGER NOT NULL, task_id INTEGER, paths TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('exclusive', 'shared')), source TEXT NOT NULL CHECK (source IN ('declared', 'observed')), fence INTEGER, expires_at INTEGER, released_at INTEGER); CREATE INDEX areas_active ON areas (repo_id) WHERE released_at IS NULL; CREATE INDEX areas_task ON areas (task_id)",
+  "ALTER TABLE tasks ADD COLUMN paths TEXT",
 ];
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.

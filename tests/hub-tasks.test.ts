@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb, openHubDb } from "../src/db";
 import { createIdentity, HubError } from "../src/hub/auth";
-import { cancel, claim, exited, findTask, heartbeat, LEASE, linkRef, MAX_ORPHANED, propose, release, renew, reopen, report, sweep } from "../src/hub/tasks";
+import { cancel, claim, DUPLICATE_TITLE, exited, findTask, heartbeat, LEASE, linkRef, MAX_ORPHANED, propose, release, renew, reopen, report, sweep } from "../src/hub/tasks";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -236,4 +236,34 @@ test("after a restart, leases are read from the db and expire at the same instan
   db = openHubDb(file);
   expect(sweep(db, T0 + 120_000 + 3 * LEASE)).toEqual({ orphaned: [], requeued: [id], blocked: [] });
   db.close();
+});
+
+test("a near-duplicate title in an overlapping area creates the task blocked as a possible duplicate linked to the match", () => {
+  const { db, owner, agent } = hub();
+  const first = propose(db, T0, agent, { repo: "acme/web", title: "Fix login redirect loop", paths: ["src/auth/**"] }).task.id;
+  const dupe = propose(db, T0, agent, { repo: "acme/web", title: "fix the login redirect loop", paths: ["src/auth/session.ts"] });
+  expect([dupe.result, dupe.task.state, dupe.duplicateOf]).toEqual(["possible_duplicate", "blocked", [first]]);
+  expect(JSON.parse(db.query<{ data: string }, [number]>("SELECT data FROM events WHERE kind = 'task.blocked' AND subject_id = ?").get(dupe.task.id)!.data)).toEqual({ by: "hub", cause: "possible_duplicate", duplicate_of: [first] });
+  const unrelated = propose(db, T0, agent, { repo: "acme/web", title: "Add password strength meter", paths: ["src/auth/**"] });
+  expect([unrelated.result, unrelated.task.state]).toEqual(["created", "open"]);
+  const elsewhere = propose(db, T0, agent, { repo: "acme/web", title: "Fix login redirect loop", paths: ["docs/**"] });
+  expect(elsewhere.result).toBe("created");
+  expect(propose(db, T0, agent, { repo: "acme/web", title: "Fix login redirect loop" }).result).toBe("created");
+  expect(propose(db, T0, agent, { repo: "acme/api", title: "Fix login redirect loop", paths: ["src/auth/**"] }).result).toBe("created");
+  reopen(db, T0, owner, dupe.task.id);
+  expect(state(db, dupe.task.id)).toBe("open");
+});
+
+test(`titles match at DUPLICATE_TITLE (${DUPLICATE_TITLE}) of their words and not below; a held area counts, a closed task does not`, () => {
+  const { db, owner, agent } = hub();
+  expect(DUPLICATE_TITLE).toBe(0.6);
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Retry webhook delivery", paths: ["src/hub/**"] }).task.id;
+  const near = propose(db, T0, agent, { repo: "acme/web", title: "Retry webhook delivery after timeouts", paths: ["src/hub/api.ts"] });
+  expect(near.duplicateOf).toEqual([id]);
+  expect(propose(db, T0, agent, { repo: "acme/web", title: "Retry webhook delivery after network timeouts", paths: ["src/hub/feed.ts"] }).duplicateOf).toEqual([]);
+  const claimed = task(db, agent, "Cache feed pages");
+  claim(db, T0, agent, claimed, false, { paths: ["src/feed/**"], mode: "shared" });
+  expect(propose(db, T0, agent, { repo: "acme/web", title: "cache feed pages", paths: ["src/feed/x.ts"] }).duplicateOf).toEqual([claimed]);
+  cancel(db, T0, owner, id);
+  expect(propose(db, T0, agent, { repo: "acme/web", title: "Retry webhook delivery", paths: ["src/hub/**"] }).duplicateOf).toEqual([near.task.id]);
 });

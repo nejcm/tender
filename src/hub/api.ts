@@ -208,10 +208,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const repo = str(c.body, "repo");
         inScope(c.caller, repo);
-        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: list(c.body, "refs").map(ref), needs: list(c.body, "needs").map(taskId), reservedFor: forMe(c.caller, c.body.for) };
-        const { task, result } = propose(db, c.at, c.caller.identityId, p);
+        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: list(c.body, "refs").map(ref), needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
         inScope(c.caller, slug(task.repo_id));
-        return { task: wire(task), result };
+        return { task: wire(task), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`) }) };
       },
     },
     {
@@ -373,7 +373,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
     if (task) inScope(caller, slug(task.repo_id));
     const b = body();
-    const named = task && m.route.path === "/v1/tasks/:id/claim" && Array.isArray(b.areas) && b.areas.length ? await areasOf(slug(task.repo_id)).catch((e) => void log(`areas of ${slug(task.repo_id)} unread: ${(e as Error).message}`)) : undefined;
+    const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
+    const named = areaRepo && Array.isArray(b.areas) && b.areas.length ? await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`)) : undefined;
     const c: Ctx = { caller, at, body: b, query: url.searchParams, task: task!, signal: req.signal, named };
     if (req.method === "GET") {
       const out = await m.route.run(c);
