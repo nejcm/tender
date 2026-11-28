@@ -124,10 +124,11 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
     return;
   }
   await step(io, `start ${t.id}`, async () => {
-    if (worker && !(await worker.lease(s.tracker, { ...t, repo: key }))) return;
+    const bounds = worker && (await worker.lease(s.tracker, { ...t, repo: key }));
+    if (bounds === false) return;
     let started = false;
     try {
-      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir);
+      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, bounds);
     } finally {
       worker?.started(key, t.id);
       if (!started) await worker?.release(key, t.id, "session not started").catch((e) => io.log(`release ${t.id} failed: ${e.message}`));

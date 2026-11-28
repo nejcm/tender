@@ -4,7 +4,7 @@ import { GLOB_RULES, validGlob } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { EVENT_KINDS, type EventKind } from "../types";
-import { type Area, observe } from "./areas";
+import { type Area, observe, taken } from "./areas";
 import { authenticate, type Caller, HubError, join } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
@@ -243,8 +243,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const open = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ('claimed', 'working')").get(c.caller.identityId)!.n;
         if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
         try {
-          const r = claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", area(c));
-          return { task: wire(r.task), attempt_id: r.attemptId, fence: r.fence };
+          const declared = area(c);
+          const r = claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared);
+          const others = taken(db, c.at, c.task.repo_id, c.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths }));
+          return { task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: others };
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;

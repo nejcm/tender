@@ -1,12 +1,12 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/config";
 import { configCache } from "../src/config/repo-config";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
-import { LEASE, propose, sweep } from "../src/hub/tasks";
+import { claim, LEASE, propose, sweep } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { RENEW_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
@@ -274,6 +274,19 @@ test("a ticket starts on a node host only under a hub claim; a start that fails 
   expect([h.state(), h.count("task.released")]).toEqual(["open", 1]);
 });
 
+test("a claimed session's clone gets a pre-push hook naming the areas other tasks hold", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Rework api" });
+  claim(h.db, T0, 1, 2, false, { paths: ["src/api/**"], mode: "exclusive" });
+  const a = h.node("a");
+  mkdirSync(join(root, "a", "acme", "web", "gh-1", ".git"), { recursive: true });
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(a.starts()).toBe(1);
+  const hook = join(root, "a", "acme", "web", "gh-1", ".git", "hooks", "pre-push");
+  expect(readFileSync(hook, "utf8")).toContain("grep -Ei -e '^src/api/.*$'");
+  expect(statSync(hook).mode & 0o100).toBe(0o100);
+});
+
 test("an interactive node starts only tasks reserved for its owner, and a worker node leaves those alone", async () => {
   const h = setup();
   const t2 = { ...ticket(2), externalId: "acme/web#2" };
@@ -390,7 +403,7 @@ test("a claim whose answer was lost is sent again with its key, so the hub repla
 test("a claim is renewed while its session still starts, with no window yet", async () => {
   const h = setup();
   const a = h.node("a");
-  expect(await a.w.lease("github", { ...t1(), repo: "acme/web" })).toBe(true);
+  expect(await a.w.lease("github", { ...t1(), repo: "acme/web" })).toEqual({ taken: [] });
   await a.w.tick();
   expect(h.count("task.renewed")).toBe(1);
   a.w.started("acme/web", "gh-1");

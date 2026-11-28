@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { repoDir } from "../config/config";
+import type { Bounds } from "../hub/areas";
 import { LEASE } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket } from "../types";
@@ -93,7 +94,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   };
 
   return {
-    /** Claims the hub task linked to `t` before its session starts; false when it has none yet or another holder has it. */
+    /** Claims the hub task linked to `t` before its session starts, answering the areas its PR must keep to; false when it has none yet or another holder has it. */
     lease: (system: string, t: Ticket & { repo: string }) =>
       serial(async () => {
         if (!t.externalId) return void io.log(`skip ${t.id}: no external id to find its hub task by`), false;
@@ -108,7 +109,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           claims.delete(k);
           since.set(k, c.at);
           starting.add(k);
-          return true;
+          return { area: r.area?.paths, taken: r.taken } as Bounds;
         } catch (e) {
           const status = (e as { status?: number }).status;
           if (status !== undefined) claims.delete(k);

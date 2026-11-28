@@ -1,5 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { append } from "../db";
+import { globRe } from "../review/merge";
+import { quote } from "../util";
 
 /** Paths a claim declares it will edit: globs as `globRe` reads them; only two exclusive areas can conflict. */
 export type Area = { paths: string[]; mode: "exclusive" | "shared" };
@@ -19,10 +21,48 @@ export function overlaps(a: string, b: string) {
   return x!.every((s, i) => s === y![i]);
 }
 
+/** The active exclusive areas other tasks than `taskId` hold in the repo. */
+export const taken = (db: Database, at: number, repoId: number, taskId: number) =>
+  db
+    .query<{ task_id: number; paths: string }, [number, number, number]>("SELECT task_id, paths FROM areas WHERE repo_id = ? AND task_id <> ? AND mode = 'exclusive' AND released_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY id")
+    .all(repoId, taskId, at)
+    .map((r) => ({ task: r.task_id, paths: JSON.parse(r.paths) as string[] }));
+
 /** The tasks other than `taskId` holding an active exclusive area in the repo that overlaps `paths`. */
-export function conflicts(db: Database, at: number, repoId: number, taskId: number, paths: string[]) {
-  const rows = db.query<{ task_id: number; paths: string }, [number, number, number]>("SELECT task_id, paths FROM areas WHERE repo_id = ? AND task_id <> ? AND mode = 'exclusive' AND released_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY id").all(repoId, taskId, at);
-  return [...new Set(rows.filter((r) => (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p)))).map((r) => r.task_id))];
+export const conflicts = (db: Database, at: number, repoId: number, taskId: number, paths: string[]) => [...new Set(taken(db, at, repoId, taskId).filter((r) => r.paths.some((g) => paths.some((p) => overlaps(g, p)))).map((r) => r.task))];
+
+const listed = (paths: string[]) => (paths.length > 10 ? `${paths.slice(0, 10).join(", ")} and ${paths.length - 10} more` : paths.join(", "));
+
+/** Why the gate sends back a PR of the attempt that changes `files`: paths outside the attempt's declared area, or inside another task's active exclusive one. */
+export function trespass(db: Database, at: number, repoId: number, taskId: number, attemptId: number, files: string[]) {
+  const hit = (globs: string[]) => files.filter((f) => globs.some((g) => globRe(g).test(f)));
+  const own = db.query<{ paths: string }, [number, number]>("SELECT paths FROM areas WHERE task_id = ? AND holder_type = 'attempt' AND holder_id = ?").get(taskId, attemptId);
+  const inside = own ? hit(JSON.parse(own.paths)) : files;
+  const out = files.filter((f) => !inside.includes(f));
+  const why = [...(out.length ? [`outside its declared area: ${listed(out)}`] : []), ...taken(db, at, repoId, taskId).flatMap((t) => (hit(t.paths).length ? [`inside T-${t.task}'s area: ${listed(hit(t.paths))}`] : []))];
+  return why.length ? why.join("; ") : undefined;
+}
+
+/** What a claim's PR must keep to, as the claim answered it: its declared area's globs, and the other tasks' active exclusive ones. */
+export type Bounds = { area?: string[]; taken: { task: string; paths: string[] }[] };
+
+/** A session clone's pre-push hook that gives the gate's `trespass` answer before the push, from the areas known at claim time; advice only, since the session controls its `.git`. */
+export function prePush(base: string, { area, taken: others }: Bounds) {
+  const grep = (flags: string, globs: string[]) => `grep -${flags} ${globs.map((g) => `-e ${quote(globRe(g).source.replaceAll("(?:", "(").replaceAll("\\/", "/"))}`).join(" ")}`;
+  const say = (cmd: string, what: string) => `  hit=$(printf '%s\\n' "$files" | ${cmd}) && { echo ${quote(`tender: ${what}:`)} "$hit" >&2; bad=1; }`;
+  return [
+    "#!/bin/sh",
+    "bad=0",
+    "while read -r _ sha _ _; do",
+    '  case $sha in *[!0]*) ;; *) continue ;; esac',
+    `  files=$(git -c core.quotePath=false diff --no-renames --name-only ${quote(`refs/remotes/origin/${base}`)}..."$sha" --) && [ -n "$files" ] || continue`,
+    ...(area ? [say(grep("Eiv", area), "outside this task's declared area")] : []),
+    ...others.map((o) => say(grep("Ei", o.paths), `inside ${o.task}'s area`)),
+    "done",
+    "[ $bad = 0 ] || echo 'tender: the gate will send this PR back; push only paths in your area' >&2",
+    "exit $bad",
+    "",
+  ].join("\n");
 }
 
 /** How long a node's report of its sessions' changed paths holds without a newer one. */

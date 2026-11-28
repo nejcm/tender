@@ -1,10 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub, MAX_AREA_PATHS } from "../src/hub/api";
-import { type Area, OBSERVED_MS, observe, overlaps } from "../src/hub/areas";
+import { type Area, OBSERVED_MS, observe, overlaps, prePush, trespass } from "../src/hub/areas";
 import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { cancel, claim, exited, findTask, follow, LEASE, propose, release, report, sweep } from "../src/hub/tasks";
@@ -186,6 +187,47 @@ test("the claim route declares named areas and globs; a conflict answers 409 and
   const none = hub(db, () => T0);
   const res = await none.fetch(new Request("http://hub/v1/tasks/T-2/claim", { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": "k6" }, body: JSON.stringify({ areas: ["api"] }) }));
   expect([res.status, ((await res.json()) as { message: string }).message]).toEqual([400, "the repo's named areas could not be read; declare paths"]);
+});
+
+test("a claim answers its declared area and the other tasks' active exclusive ones; its pre-push hook gives the gate's answer before the push", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  for (const title of ["a", "b", "c"]) propose(db, T0, 1, { repo: "acme/web", title });
+  const api = hub(db, () => T0);
+  const claimed = async (id: number, body: object) => (await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": `k${id}` }, body: JSON.stringify(body) }))).json();
+  expect(await claimed(1, { paths: ["src/api/**"] })).toMatchObject({ taken: [] });
+  await claimed(2, { paths: ["docs/**"], mode: "shared" });
+  const c = await claimed(3, { paths: ["lib/**", "docs/**"] });
+  expect([c.area, c.taken]).toEqual([ex("lib/**", "docs/**"), [{ task: "T-1", paths: ["src/api/**"] }]]);
+
+  const wt = join(root, "clone");
+  mkdirSync(join(wt, "lib"), { recursive: true });
+  const git = (...a: string[]) => Bun.spawnSync(["git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { env: { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: "1" } });
+  const commit = () => (git("add", "-A"), git("commit", "-qm", "x"), git("rev-parse", "HEAD").stdout.toString().trim());
+  git("init", "-q");
+  writeFileSync(join(wt, "README.md"), "a\n");
+  git("update-ref", "refs/remotes/origin/main", commit());
+  writeFileSync(join(wt, "lib/a.ts"), "x\n");
+  const inside = commit();
+  for (const f of ["src/api", "Ünï"]) mkdirSync(join(wt, f), { recursive: true });
+  writeFileSync(join(wt, "src/api/x.ts"), "x\n");
+  writeFileSync(join(wt, "Ünï/ä.md"), "x\n");
+  renameSync(join(wt, "README.md"), join(wt, "lib/README.md"));
+  const outside = commit();
+  const hook = join(root, "pre-push");
+  writeFileSync(hook, prePush("main", { area: c.area.paths, taken: c.taken }));
+  const push = (sha: string) => {
+    const r = Bun.spawnSync(["sh", hook, "origin", "url"], { cwd: wt, stdin: Buffer.from(`refs/heads/agent/T-3 ${sha} refs/heads/agent/T-3 ${"0".repeat(40)}\n`), stderr: "pipe" });
+    return [r.exitCode, r.stderr.toString()];
+  };
+  expect(push(inside)).toEqual([0, ""]);
+  expect(push("0".repeat(40))).toEqual([0, ""]);
+  const [code, err] = push(outside);
+  expect(code).toBe(1);
+  expect(err).toContain("tender: outside this task's declared area: README.md\nsrc/api/x.ts\nÜnï/ä.md\n");
+  expect(err).toContain("tender: inside T-1's area: src/api/x.ts\n");
+  const files = git("diff", "--no-renames", "--name-only", "-z", "refs/remotes/origin/main...HEAD").stdout.toString().split("\0").filter(Boolean);
+  expect(trespass(db, T0, 1, 3, c.attempt_id, files)).toBe("outside its declared area: README.md, src/api/x.ts, Ünï/ä.md; inside T-1's area: src/api/x.ts");
 });
 
 test("scopes: in .tender/config.yaml names areas of globs; bad names, empty lists and bad globs are refused", () => {
