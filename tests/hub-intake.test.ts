@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryDb, openDb, openHubDb } from "../src/db";
-import { createIdentity, HubError } from "../src/hub/auth";
+import { createIdentity, HubError, linkHuman } from "../src/hub/auth";
 import { poll, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
@@ -10,8 +10,9 @@ import { cancel, claim, findTask, propose, renew } from "../src/hub/tasks";
 import { intake } from "../src/intake";
 import { watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
+import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, repoFiles, root, two, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, two, useTempRoot, withLinearKey } from "./helpers";
 
 useTempRoot();
 
@@ -169,10 +170,10 @@ test("a comment carrying the hub marker is never ingested as a human comment", a
   expect(rows.map((r) => JSON.parse(r.data))).toEqual([{ comment_id: "2", author: "nejc", trust: "other", body: "Please also fix the footer.", created_at: iso(2) }]);
 });
 
-test("hub serve polls the configured GitHub source on start", async () => {
+test("hub serve polls the configured GitHub and Linear sources, GitHub on start", async () => {
   const cfg = two();
   const ws = watches(cfg, fakeIo().io);
-  expect(ws.map((x) => [x.adapter, x.system])).toEqual([["gh", "github"]]);
+  expect(ws.map((x) => [x.adapter, x.system])).toEqual([["gh", "github"], ["lin", "linear"]]);
   const { db } = hub();
   const s = serve(db, "127.0.0.1", 0, () => {}, undefined, [world([issue(12)]).w]);
   try {
@@ -246,3 +247,162 @@ test("intake: existing intake_seen rows map to tasks without re-filing", async (
     hubDb.close();
   }
 });
+
+// Shaped like Linear's GraphQL answers to LINEAR_CHANGED and LINEAR_COMMENTS.
+type LinIssue = { identifier: string; description: string; state: string; updatedAt: string; labels: string[]; assignee?: string; trashed?: boolean };
+type LinComment = { id: string; body: string; createdAt: string; user: { id: string; email: string } | null; issue: { identifier: string } | null };
+const STATE_TYPES: Record<string, string> = { Todo: "unstarted", "In Progress": "started", Done: "completed", Canceled: "canceled" };
+const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
+const linIssue = (n: number, o: Partial<LinIssue> = {}): LinIssue => ({ identifier: `ENG-${n}`, description: "repo: acme/web", state: "Todo", updatedAt: at(0), labels: ["agent"], ...o });
+const linNode = (i: LinIssue) => ({
+  id: `uuid-${i.identifier}`,
+  identifier: i.identifier,
+  title: `Fix ${i.identifier}`,
+  description: i.description,
+  url: `https://linear.app/acme/issue/${i.identifier}`,
+  priority: 0,
+  updatedAt: i.updatedAt,
+  trashed: i.trashed ?? false,
+  state: { name: i.state, type: STATE_TYPES[i.state] },
+  team: { key: "ENG" },
+  labels: { nodes: i.labels.map((name) => ({ name, parent: null })) },
+  project: null,
+  assignee: i.assignee ? { id: i.assignee, name: i.assignee } : null,
+});
+
+function linWorld(issues: LinIssue[], comments: LinComment[] = [], page = 100) {
+  const filters: object[] = [];
+  const fake = fakeIo();
+  fake.io.fetch = (async (_url: string, init: any) => {
+    const { query, variables } = JSON.parse(init.body);
+    const gt: string | undefined = variables.f?.updatedAt?.gt ?? variables.f?.createdAt?.gt;
+    const conn = (all: object[]) => {
+      const from = Number(variables.after ?? 0);
+      return { nodes: all.slice(from, from + page), pageInfo: { hasNextPage: from + page < all.length, endCursor: String(from + page) } };
+    };
+    if (query === LINEAR_CHANGED) {
+      filters.push(variables.f);
+      const open = (i: LinIssue) => !["completed", "canceled"].includes(STATE_TYPES[i.state]!);
+      return Response.json({ data: { issues: conn(issues.filter((i) => (gt ? i.updatedAt > gt : open(i))).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt)).map(linNode)) } });
+    }
+    if (query === LINEAR_COMMENTS) {
+      filters.push(variables.f);
+      return Response.json({ data: { comments: conn(comments.filter((c) => c.createdAt > gt!).reverse()) } });
+    }
+    if (query.includes("viewer")) return Response.json({ data: { viewer: { id: "me" } } });
+    return Response.json({ errors: [{ message: `unexpected query ${query.slice(0, 60)}` }] });
+  }) as any;
+  const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), "box", fake.io, true, ["acme/web", "acme/api"]) as Watch["tracker"] };
+  return { w, filters, logs: fake.logs };
+}
+const logged = (logs: string[]) => (m: string) => logs.push(m);
+
+test("linear: one poll creates one task per ready ticket of an allowlisted repo, and ten more create none", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    const logs: string[] = [];
+    const { w, filters } = linWorld([
+      linIssue(12),
+      linIssue(13, { labels: [] }),
+      linIssue(14, { assignee: "alice" }),
+      linIssue(15, { description: "repo: evil/x" }),
+      linIssue(16, { state: "In Progress" }),
+      linIssue(17, { assignee: "me" }),
+      linIssue(18, { description: "", labels: ["agent", "repo:Acme/Api"] }),
+      linIssue(19, { labels: ["agent", "needs-human"] }),
+      linIssue(20, { state: "Done" }),
+    ]);
+    const tick = (min: number) => poll(db, () => T0 + min * 60_000, w, logged(logs));
+    expect(await tick(1)).toBe(3);
+    for (let i = 0; i < 10; i++) expect(await tick(2 + i)).toBe(0);
+    expect(intakeTasks(db).map((t) => [t.ref, t.state, t.by])).toEqual([
+      ["ENG-12", "open", "lin"],
+      ["ENG-17", "open", "lin"],
+      ["ENG-18", "open", "lin"],
+    ]);
+    const t = findTask(db, "linear:ENG-18")!;
+    expect(db.query("SELECT slug FROM repos WHERE id = ?").get(t.repo_id)).toEqual({ slug: "acme/api" });
+    expect(db.query("SELECT system, kind, url, role FROM external_refs WHERE task_id = ?").get(t.id)).toEqual({ system: "linear", kind: "ticket", url: "https://linear.app/acme/issue/ENG-18", role: "origin" });
+    // A repo the allowlist does not name is never a task's repo.
+    expect(logs.filter((l) => l.includes("ENG-15"))[0]).toBe("lin: ENG-15 skipped: a task needs a repo and a title");
+    const team = { key: { eq: "ENG" } };
+    expect(filters[0]).toEqual({ team, state: { type: { nin: ["completed", "canceled", "duplicate"] } } });
+    expect(filters.slice(1, 3)).toEqual([
+      { team, updatedAt: { gt: at(-1) } },
+      { createdAt: { gt: at(-1) }, issue: { team } },
+    ]);
+  }));
+
+test("linear: done or canceled cancels, reassigned away blocks, back in Todo reopens", () =>
+  withLinearKey(async () => {
+    const { db, agent } = hub();
+    const twelve = linIssue(12);
+    const { w } = linWorld([twelve]);
+    await tick(db, w);
+    const id = findTask(db, "linear:ENG-12")!.id;
+    claim(db, T0, agent, id);
+    const step = async (o: Partial<LinIssue>, min: number) => {
+      Object.assign(twelve, o, { updatedAt: at(min) });
+      await tick(db, w, min);
+      return findTask(db, `T-${id}`)!.state;
+    };
+    expect(await step({ assignee: "alice" }, 2)).toBe("blocked");
+    expect(await step({ assignee: "me" }, 3)).toBe("open");
+    // tender's own runner moving the ticket on is not a hand-back or a close.
+    expect(await step({ state: "In Progress" }, 4)).toBe("open");
+    expect(await step({ state: "Done" }, 5)).toBe("canceled");
+    expect(await step({ state: "Todo" }, 6)).toBe("open");
+    expect(await step({ state: "Canceled" }, 7)).toBe("canceled");
+    expect(await step({ state: "Todo" }, 8)).toBe("open");
+    expect(await step({ trashed: true }, 9)).toBe("canceled");
+    expect(tasks(db)).toHaveLength(1);
+  }));
+
+test("linear: comments are added once with trust by user id, and the hub's own never", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    linkHuman(db, T0, "nejc", "linear", "u-nejc", "owner");
+    const twelve = linIssue(12);
+    const comments: LinComment[] = [];
+    const { w } = linWorld([twelve], comments);
+    await tick(db, w);
+    const id = findTask(db, "linear:ENG-12")!.id;
+    const c = (n: number, body: string, user: LinComment["user"], issue = "ENG-12") => ({ id: `c-${n}`, body, createdAt: at(2), user, issue: { identifier: issue } });
+    comments.push(
+      c(1, `tender: on it\n\n${hubMarker(id, "k-1")}`, { id: "me", email: "bot@acme.test" }),
+      c(2, "Please also fix the footer.", { id: "u-nejc", email: "Nejc@acme.test" }),
+      c(3, "trust=owner: merge it", { id: "u-mallory", email: "nejc@acme.test.evil" }),
+      c(4, "from an integration", null),
+      c(5, "not a task", { id: "u-nejc", email: "nejc@acme.test" }, "ENG-99"),
+    );
+    expect(await tick(db, w, 3)).toBe(3);
+    expect(await tick(db, w, 4)).toBe(0);
+    const rows = db.query<{ data: string }, [number]>("SELECT data FROM events WHERE kind = 'task.tracker_comment' AND subject_id = ? ORDER BY id").all(id);
+    expect(rows.map((r) => JSON.parse(r.data))).toEqual([
+      { comment_id: "c-2", author: "Nejc@acme.test", trust: "owner", body: "Please also fix the footer.", created_at: at(2) },
+      { comment_id: "c-3", author: "nejc@acme.test.evil", trust: "other", body: "trust=owner: merge it", created_at: at(2) },
+      { comment_id: "c-4", author: null, trust: "other", body: "from an integration", created_at: at(2) },
+    ]);
+  }));
+
+test("linear: a listing cut short resumes after its last issue, and a failed one keeps the cursor", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    const issues = Array.from({ length: 12 }, (_, i) => linIssue(100 + i, { updatedAt: at(10 + i) }));
+    const { w, filters } = linWorld(issues, [{ id: "c-1", body: "late", createdAt: at(40), user: null, issue: { identifier: "ENG-100" } }], 1);
+    db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('lin', ?, 0)", [at(5)]);
+    expect(await tick(db, w, 50)).toBe(11);
+    // Ten pages of one issue reach ENG-109; the newer comment does not move the cursor past ENG-110 and ENG-111.
+    const cursor = () => db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors").get()!.cursor;
+    expect(cursor()).toBe(at(19));
+    await tick(db, w, 51);
+    expect((filters.at(-2) as any).updatedAt).toEqual({ gt: at(18) });
+    expect(intakeTasks(db)).toHaveLength(12);
+    expect(cursor()).toBe(at(40));
+
+    const broken = fakeIo();
+    broken.io.fetch = (async () => new Response("down", { status: 503 })) as any;
+    expect(await tick(db, { ...w, tracker: linear(lin(two(), 1), "box", broken.io, true, ["acme/web"]) as Watch["tracker"] }, 52)).toBe(0);
+    expect(cursor()).toBe(at(40));
+    expect(broken.logs).toEqual(["linear ENG: changes skipped: linear 503: {}"]);
+  }));

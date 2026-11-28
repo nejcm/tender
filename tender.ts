@@ -24,6 +24,7 @@ import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { refRouter, TRACKERS, watches } from "./src/trackers";
 import { githubUserId } from "./src/trackers/github";
+import { linearUserId } from "./src/trackers/linear";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { passLocked, TENDER_DIR } from "./src/util";
 
@@ -256,7 +257,9 @@ async function main(argv: string[]) {
   if (cmd === "hub" || cmd === "agent") {
     let user = rest[2];
     try {
-      if (id === "link" && rest[1] === "github") user = await githubUserId({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, user!);
+      const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
+      if (id === "link" && rest[1] === "github") user = await githubUserId(io, user!);
+      if (id === "link" && rest[1] === "linear") user = await linearUserId(io, user!);
       mkdirSync(dirname(hubDb), { recursive: true });
       const db = openHubDb(hubDb);
       try {

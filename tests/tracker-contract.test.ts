@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { fromHub, hubMarker } from "../src/hub/outbox";
 import { refRouter } from "../src/trackers";
 import { github } from "../src/trackers/github";
-import { LINEAR_ISSUES, linear } from "../src/trackers/linear";
+import { LINEAR_CHANGED, LINEAR_COMMENTS, LINEAR_ISSUES, linear } from "../src/trackers/linear";
 import type { Ticket, Tracker } from "../src/types";
 import { fakeIo, fakeTracker, gh, lin, two, useTempRoot } from "./helpers";
 
@@ -43,6 +43,17 @@ function trackerContract(name: string, make: () => World) {
     const routed = refRouter(two(), fakeIo().io)(w.system, ids[0]!)?.ticket;
     expect(routed?.id).toBe(first[0]!.id);
     expect([undefined, first[0]!.repo]).toContain(routed?.repo);
+  });
+
+  test(`${name}: changes calls ready what listReady lists, under refs the hub routes back`, async () => {
+    const w = make();
+    if (!w.tr.changes) return;
+    const first = await w.tr.changes();
+    expect(first.tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual((await w.tr.listReady()).map((t) => t.externalId!));
+    const route = refRouter(two(), fakeIo().io);
+    for (const t of first.tickets) expect(route(w.system!, t.externalId)?.ticket.externalId).toBe(t.externalId);
+    expect(first.cursor).not.toBe("");
+    expect(typeof (await w.tr.changes(first.cursor)).cursor).toBe("string");
   });
 
   test(`${name}: closed tells done, canceled and open apart`, async () => {
@@ -98,6 +109,8 @@ trackerContract("github", () => {
   const { io } = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
     if (a[1] === "issue" && a[2] === "list") return { out: JSON.stringify(GH_ISSUES) };
+    if (a[1] === "api" && a[2] === "--paginate" && a[3]!.includes("/comments?")) return { out: "" };
+    if (a[1] === "api" && a[2] === "--paginate") return { out: GH_ISSUES.map((i) => JSON.stringify({ number: i.number, title: i.title, body: i.body, html_url: i.url, state: "open", updated_at: "2026-11-28T10:00:00Z", labels: i.labels.map((x) => x.name), assignees: i.assignees.map((x) => x.login) })).join("\n") };
     if (a[1] === "issue" && a[2] === "comment") {
       comments.push({ id: `IC_${comments.length + 1}`, author: { login: "tender-bot" }, authorAssociation: "OWNER", body: a.at(-1), createdAt: "2026-11-28T10:00:00Z", url: "u" });
       return { out: `https://github.com/acme/web/issues/${a[3]}#issuecomment-${comments.length}\n` };
@@ -109,7 +122,7 @@ trackerContract("github", () => {
 });
 
 // Shaped like Linear GraphQL answers.
-const LIN_NODE = (n: number) => ({ id: `uuid-${n}`, identifier: `ENG-${n}`, title: `Fix ${n}`, description: "repo: acme/web", url: `https://linear.app/acme/issue/ENG-${n}`, priority: 2, labels: { nodes: [{ name: "agent", parent: null }] }, project: null, assignee: null });
+const LIN_NODE = (n: number) => ({ id: `uuid-${n}`, identifier: `ENG-${n}`, title: `Fix ${n}`, description: "repo: acme/web", url: `https://linear.app/acme/issue/ENG-${n}`, priority: 2, labels: { nodes: [{ name: "agent", parent: null }] }, project: null, assignee: null, updatedAt: `2026-11-28T10:0${n % 10}:00.000Z`, trashed: false, state: { name: "Todo", type: "unstarted" }, team: { key: "ENG" } });
 const LIN_STATES: Record<string, object> = { "ENG-12": { trashed: false, state: { name: "Todo", type: "unstarted" } }, "ENG-15": { trashed: false, state: { name: "Todo", type: "unstarted" } }, "ENG-13": { trashed: false, state: { name: "Done", type: "completed" } }, "ENG-14": { trashed: false, state: { name: "Canceled", type: "canceled" } } };
 trackerContract("linear", () => {
   const comments: object[] = [];
@@ -118,7 +131,8 @@ trackerContract("linear", () => {
   io.fetch = (async (_url: string, init: any) => {
     const { query, variables } = JSON.parse(init.body);
     const data = (d: object) => Response.json({ data: d });
-    if (query === LINEAR_ISSUES) return data({ issues: { nodes: [LIN_NODE(12), LIN_NODE(15)], pageInfo: { hasNextPage: false, endCursor: null } } });
+    if (query === LINEAR_ISSUES || query === LINEAR_CHANGED) return data({ issues: { nodes: [LIN_NODE(12), LIN_NODE(15)], pageInfo: { hasNextPage: false, endCursor: null } } });
+    if (query === LINEAR_COMMENTS) return data({ comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } });
     if (query.includes("commentCreate")) {
       comments.push({ id: `cm-${comments.length + 1}`, body: variables.i.body, createdAt: "2026-11-28T10:00:00.000Z", user: { email: "bot@acme.test" } });
       return data({ commentCreate: { success: true } });

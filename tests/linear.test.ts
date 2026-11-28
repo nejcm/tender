@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { allowedRepo } from "../src/config/config";
-import { LINEAR_ISSUES, linear, linearRepo, linearTicket, type ProjectClaim, projectRepo } from "../src/trackers/linear";
+import { LINEAR_ISSUES, linear, linearRepo, linearTicket, linearUserId, type ProjectClaim, projectRepo } from "../src/trackers/linear";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { makeTracker, pass } from "../src/pass";
@@ -597,3 +597,20 @@ test("linear adapter: a failed later page keeps the rows already listed when bes
     await expect(tr.listInReview(true)).rejects.toThrow("linear 429");
   });
 });
+
+test("linearUserId resolves an email to exactly one user id", () =>
+  withLinearKey(async () => {
+    const users: Record<string, object[]> = { "nejc@acme.test": [{ id: "u-1" }], "dup@acme.test": [{ id: "u-2" }, { id: "u-3" }] };
+    const asked: string[] = [];
+    const { io } = fakeIo();
+    io.fetch = (async (_url: string, init: any) => {
+      const { query, variables } = JSON.parse(init.body);
+      expect(query).toContain("users(filter: { email: { eqIgnoreCase: $e } })");
+      asked.push(variables.e);
+      return Response.json({ data: { users: { nodes: users[variables.e.toLowerCase()] ?? [] } } });
+    }) as any;
+    expect(await linearUserId(io, "Nejc@acme.test")).toBe("u-1");
+    await expect(linearUserId(io, "nobody@acme.test")).rejects.toThrow("linear user nobody@acme.test: 0 found, need exactly one");
+    await expect(linearUserId(io, "dup@acme.test")).rejects.toThrow("2 found");
+    expect(asked).toEqual(["Nejc@acme.test", "nobody@acme.test", "dup@acme.test"]);
+  }));
