@@ -31,12 +31,14 @@ const setup = (autoMerge = "all", merge?: string, labels: string[] = []) => {
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const c = claim(db, T0, 1, 1);
   report(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR, merge });
-  const gh = { pr: facts(), files: [{ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }], merged: false, refuse: false, noFetch: false };
+  const gh = { pr: facts(), files: [{ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }], merged: false, refuse: false, noFetch: false, base: [] as object[], pid: "" };
   const f = fakeTracker({ inReview: [t1(labels)], views: { "gh-1": { labels } } });
   const { io, cmds, logs } = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? (gh.refuse ? { code: 1, err: "GraphQL: merge refused" } : void (gh.merged = true))
     : a[1] === "api" && a[2] === "--paginate" ? { out: gh.files.map((x) => JSON.stringify(x)).join("\n") }
+    : a[1] === "api" && a[2] === "graphql" ? { out: JSON.stringify(gh.base) }
+    : a[0] === "bash" && a[2]!.includes("patch-id") ? { out: gh.pid && `${gh.pid} ${"0".repeat(40)}\n` }
     : a.includes("fetch") && gh.noFetch ? { code: 1, err: "cannot lock ref" }
     : undefined);
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge }] });
@@ -74,6 +76,51 @@ test("a failing decision keeps the task in review and bounces it once per head w
   node.run("UPDATE sessions SET task = 'T-1'");
   for (const e of feed(h.db, agent, 0).events) await deliverEvent(node, {}, e, () => {});
   expect(pull(node, "claude", "s1")).toEqual([`<hub-message from="gate" trust="external" task="T-1" kind="gate">not merged: 1 check(s) failed (${PR})</hub-message>`]);
+});
+
+test("a check red on both the PR and its base branch's head is held as base noise, never bounced; once green on the base it counts", async () => {
+  const h = setup();
+  const lint = { __typename: "StatusContext", context: "ci/lint", state: "FAILURE" };
+  h.gh.pr = facts({ statusCheckRollup: [{ ...ok, name: "build" }, { ...red, name: "test" }, lint] });
+  h.gh.base = [{ ...ok, name: "build" }, { ...red, name: "test" }, lint];
+  expect(await h.round()).toBe(0);
+  await h.round();
+  expect([h.state(), h.steps(), h.merges()]).toEqual(["in_review", [], []]);
+  expect(h.f.calls).toEqual(["comment gh-1 not auto-merged: base noise: test, ci/lint also failed on main"]);
+  expect(h.cmds.find((c) => c.startsWith("gh api graphql"))).toContain("-f b=refs/heads/main");
+  h.gh.base = [{ ...ok, name: "test" }, lint];
+  await h.round();
+  expect([h.state(), h.steps()]).toEqual(["in_review", [["task.bounced", "1 check(s) failed"]]]);
+});
+
+test("base noise holds a medium change on a protected branch whose only check is that noise", async () => {
+  const h = setup("intelligent", assessment);
+  h.gh.pr = facts({ additions: 200, mergeStateStatus: "BLOCKED", statusCheckRollup: [{ ...red, name: "test" }, { ...red, name: "test" }] });
+  h.gh.files = [{ filename: "src/a.ts", status: "modified", additions: 200, deletions: 5 }];
+  h.gh.base = [{ ...red, name: "test" }];
+  await h.round();
+  expect([h.state(), h.steps(), h.merges()]).toEqual(["in_review", [], []]);
+  expect(h.f.calls).toEqual(["comment gh-1 not auto-merged: base noise: test also failed on main"]);
+});
+
+test("a rebase that keeps the PR's patch-id keeps its decision; a changed patch-id decides again", async () => {
+  const h = setup();
+  const rebased = (head: string) => facts({ statusCheckRollup: [ok, red], headRefOid: head.repeat(40), baseRefOid: "e".repeat(40) });
+  h.gh.pid = "p1";
+  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
+  await h.round();
+  h.gh.pr = rebased("b");
+  await h.round();
+  await h.round();
+  expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"]]);
+  expect(h.f.calls).toEqual(["comment gh-1 not auto-merged: 1 check(s) failed"]);
+  h.gh.pid = "p2";
+  h.gh.pr = rebased("c");
+  await h.round();
+  expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"], ["task.bounced", "1 check(s) failed"]]);
+  expect(h.f.calls).toHaveLength(2);
+  const ranges = h.cmds.filter((c) => c.includes("patch-id")).map((c) => c.split(" ").find((w) => w.includes("/compare/")));
+  expect(ranges).toEqual([`repos/acme/web/compare/${"f".repeat(40)}...${"a".repeat(40)}`, ...["b", "c"].map((x) => `repos/acme/web/compare/${"e".repeat(40)}...${x.repeat(40)}`)]);
 });
 
 test("a merge that fails leaves the task verifying; the next round's refusal sends it back to in_review", async () => {

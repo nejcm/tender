@@ -5,10 +5,10 @@ import { repoDir } from "../config/config";
 import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
 import { baseBranch, canonical, findPr, sameRepo } from "../github";
-import { type Assessment, MAX_MERGE_BYTES, mergeDecision, offPossible, parseAssessment, policyBlocked, prFiles, prHatch, prMode, PR_FIELDS, viewPr, WOULD } from "../review/merge";
+import { type Assessment, checkState, MAX_MERGE_BYTES, mergeDecision, offPossible, parseAssessment, policyBlocked, prFiles, prHatch, prMode, PR_FIELDS, viewPr, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
-import { put, readRun, remove, write } from "../util";
+import { GIT, put, read, readRun, remove, write } from "../util";
 import { ticketRef, type Route } from "./outbox";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, and the state moves, false once the task left the gate. */
@@ -21,6 +21,27 @@ const NEXT = {
   back: { from: ["verifying"], to: "in_review" },
   canceled: { from: ["in_review", "verifying"], to: "canceled" },
 } as const;
+
+const checkName = (c: any): string => c.name ?? c.context;
+
+// Pinned to the viewed base and head, like prHatch; a rebase that changes no line of the PR keeps it.
+async function patchId(io: Io, repo: string, pr: any) {
+  const script = 'set -o pipefail; gh api -H "Accept: application/vnd.github.diff" "$1" | "${@:2}" patch-id --stable';
+  const r = await io.run(["bash", "-c", script, "bash", `repos/${repo}/compare/${pr.baseRefOid}...${pr.headRefOid}`, ...GIT]);
+  return (r.code === 0 && r.out.split(" ")[0]) || undefined;
+}
+
+// The PR's failed checks that also failed on its base branch's head: noise the PR did not cause.
+async function baseNoise(io: Io, repo: string, pr: any): Promise<string[]> {
+  const failed: string[] = [...new Set<string>(pr.statusCheckRollup.filter((c: any) => checkState(c) === "failed").map(checkName).filter(Boolean))];
+  if (!failed.length) return [];
+  const [owner, name] = repo.split("/");
+  // shortcut: the base's first 100 checks only, so a check past them counts as the PR's; page if a repo runs more.
+  const query = "query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){ref(qualifiedName:$b){target{...on Commit{statusCheckRollup{contexts(first:100){nodes{__typename ...on CheckRun{name status conclusion} ...on StatusContext{context state}}}}}}}}}";
+  const out = await read(io, ["gh", "api", "graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`, "-f", `b=refs/heads/${pr.baseRefName}`, "--jq", ".data.repository.ref.target.statusCheckRollup.contexts.nodes"]);
+  const red = new Set((JSON.parse(out || "null") ?? []).filter((c: any) => checkState(c) === "failed").map(checkName));
+  return failed.filter((n) => red.has(n));
+}
 
 // The only Tracker.done call outside the adapters: a ticket is done only through the gate.
 async function close(tr: Tracker, t: Ticket, hub?: HubGate) {
@@ -47,10 +68,13 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   // The URL is the agent's claim, like findPr's filter: only the ticket's own branch here, merged after the attempt started.
   if (hub && (!sameRepo(pr.url, hub.url) || pr.isCrossRepository || pr.headRefName !== `agent/${t.id}` || (pr.state === "MERGED" && !(Date.parse(pr.mergedAt) >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
   const f = join(dir, `${t.id}.merge`);
-  // Head SHA, then one JSON line per reason already commented on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
+  // Head SHA (on the hub, then its patch-id), then one JSON line per reason already commented on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
   const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
-  const held = marker[0] === pr.headRefOid;
+  const [head, pid] = (marker[0] ?? "").split(" ");
+  const id = hub && pid && head !== pr.headRefOid ? await patchId(io, r.key, pr) : undefined;
+  const held = head === pr.headRefOid || (!!id && id === pid);
   if (!held) remove(io, f);
+  else if (id) put(io, f, [(marker[0] = `${pr.headRefOid} ${id}`), ...marker.slice(1)].join("\n"));
   if (pr.state === "MERGED" && !pr.isCrossRepository && pr.baseRefName === r.baseBranch && (await ours())) {
     if (!(await close(tr, t, hub))) return;
     // Keyed by PR: a retry after tender's own merge keeps the first, auto: true, event.
@@ -67,6 +91,12 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   }
   // Undefined skips the file gates and judges by the highest mode trust allows; only this pre-check may leave it unset.
   pr.files = undefined;
+  const noise = hub ? await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), [])) : [];
+  // Judged as if green, so a medium change or a required check counts it; `noisy` below still holds the merge.
+  if (noise.length) {
+    pr.statusCheckRollup = pr.statusCheckRollup.map((c: any) => (noise.includes(checkName(c)) && checkState(c) === "failed" ? { __typename: "CheckRun", name: checkName(c), status: "COMPLETED", conclusion: "SUCCESS" } : c));
+    if (pr.mergeStateStatus === "BLOCKED") pr.mergeStateStatus = undefined;
+  }
   let d = mergeDecision(pr, a, r, t.labels);
   // File gates only refuse, so the files are fetched only when everything else would merge.
   // A policy hold also fetches them when trust could resolve the PR to off, so a human still gets it as Ready to merge.
@@ -79,6 +109,9 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
       d = mergeDecision(pr, a, r, t.labels);
     }
   }
+  // Held, never bounced: the session cannot fix a check its base fails too.
+  const noisy = !!noise.length && d.merge === true;
+  if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.baseRefName}` };
   const mode = prMode(r, pr.files);
   const line = `${d.merge === true && mode === "shadow" ? WOULD : ""}${JSON.stringify(d.reason)}`;
   const other = (l: string, i: number) => !i || (l.startsWith(WOULD) ? l.slice(WOULD.length) : l) !== JSON.stringify(d.reason);
@@ -90,7 +123,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     // Shared only when nothing was awaited since the view, so feedback never reads a stale one.
     if (share && !fetch) share.pr = pr;
     // Pending checks (a merge queue, a re-run) are no refusal, so a verifying task waits there.
-    if (d.merge !== "wait") hub?.step("back", d.reason);
+    if (d.merge !== "wait" && !noisy) hub?.step("back", d.reason);
     return pr;
   }
   if (d.merge && mode !== "shadow") {
@@ -118,8 +151,8 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
-  if (!d.merge) hub?.step("bounced", d.reason, `${pr.headRefOid}:${line}`);
-  const before = held ? marker : [pr.headRefOid];
+  if (!d.merge && !noisy) hub?.step("bounced", d.reason, `${pr.headRefOid}:${line}`);
+  const before = held ? marker : [hub ? `${pr.headRefOid} ${id ?? (await patchId(io, r.key, pr)) ?? ""}`.trimEnd() : pr.headRefOid];
   put(io, f, [...before, line].join("\n"));
   try {
     await tr.comment(t, `${d.merge ? "would auto-merge" : "not auto-merged"}: ${d.reason}`);

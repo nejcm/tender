@@ -28,7 +28,7 @@ The coordination hub's core, plain functions over the db.
 - `src/hub/outbox.ts`: tracker writes: the holder's `POST /v1/tasks/:id/tracker`, the queue keyed by idempotency key, the hub marker on its own comments, and the sender with backoff, the marker check before a retry, and `sync_failed` with the owner alert.
 - `src/hub/intake.ts`: tracker poll intake: the stored cursor per source, one task per ready ticket, tasks that follow their ticket (closed cancels, reassigned blocks, reopened or handed back reopens), and human comments added to the task with the author's trust tag, never the hub's own.
 - `src/hub/webhook.ts`: `POST /v1/hooks/:system`: the signature check before the body is parsed, one application per delivery id, and the changes applied as a poll applies them.
-- `src/hub/gate.ts`: the gate, the only writer of `done`: auto-merge (also run by a local pass) and, on the hub, the round over tasks in review that merges a reported PR the merge decision passes, moves `in_review → verifying → done`, closes the ticket, and bounces a refused one with its reason.
+- `src/hub/gate.ts`: the gate, the only writer of `done`: auto-merge (also run by a local pass) and, on the hub, the round over tasks in review that merges a reported PR the merge decision passes, moves `in_review → verifying → done`, closes the ticket, and bounces a refused one with its reason, ignoring checks its base branch fails too and keeping a verdict across a rebase with the same patch-id.
 - `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap, the timer for the lease sweeper, the outbox and the gate, and the tracker poll.
 
 ## `src/node/`
