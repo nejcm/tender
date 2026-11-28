@@ -56,16 +56,21 @@ export function message(e: FeedEvent): Message | undefined {
     const g = (e.payload ?? {}) as { pr?: string; reason?: string };
     return { from: "gate", trust: "external", task: `T-${e.subject_id}`, kind: "gate", body: `not merged: ${g.reason ?? "?"} (${g.pr ?? "?"})` };
   }
+  if (e.kind === "task.message") {
+    const p = (e.payload ?? {}) as { from?: string; trust?: Trust; kind?: string; body?: string };
+    return { from: p.from ?? "unknown", trust: p.trust ?? "external", task: `T-${e.subject_id}`, kind: p.kind ?? "status", body: String(p.body ?? "") };
+  }
   if (e.kind !== "task.tracker_comment") return;
   const p = (e.payload ?? {}) as { author?: string | null; trust?: string; body?: string };
   return { from: p.author ?? "unknown", trust: TRACKER_TRUST[p.trust ?? ""] ?? "external", task: `T-${e.subject_id}`, kind: "tracker", body: String(p.body ?? "") };
 }
 
-/** Delivers a feed event's message to every live session holding its task. */
+/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`. */
 export async function deliverEvent(db: Database, native: Deliverers, e: FeedEvent, log: (line: string) => void) {
   const m = message(e);
   if (!m) return;
-  for (const s of sessions(db)) if (s.dead_at === null && s.task === m.task) await deliver(db, native, s, m, log);
+  const to = new Set([m.task, ...(e.kind === "task.message" ? ((e.payload as { to?: string[] }).to ?? []) : [])]);
+  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, m, log);
 }
 
 const post = (path: string, line: string) =>

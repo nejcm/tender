@@ -165,11 +165,15 @@ test("hub and node config keys are validated; neither section leaves the config 
   expect(config()).not.toHaveProperty("node");
   expect(config({ hub: {} }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db") });
   expect(config({ hub: { listen: "[::1]:8080", db: "/x/hub.db" } }).hub).toEqual({ hostname: "::1", port: 8080, db: "/x/hub.db" });
+  expect(config({ hub: { limits: { hopLimit: 2 } } }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), hopLimit: 2 });
   expect(config({ node: { hub: "https://hub.tailnet:7420/", token: "file:/t/node.token" } }).node).toEqual({ hub: "https://hub.tailnet:7420", tokenFile: "/t/node.token" });
   for (const [over, msg] of [
     [{ hub: { listen: "7420" } }, "hub.listen"],
     [{ hub: { listen: "a:70000" } }, "hub.listen"],
-    [{ hub: { lease: {} } }, "hub: object with listen and db"],
+    [{ hub: { lease: {} } }, "hub: object with listen, db and limits"],
+    [{ hub: { limits: { hopLimit: 0 } } }, "hub.limits"],
+    [{ hub: { limits: { writesPerMin: 1 } } }, "hub.limits"],
+    [{ hub: { limits: [] } }, "hub.limits"],
     [{ hub: [] }, "hub: object"],
     [{ hub: { db: "" } }, "hub.db"],
     [{ hub: { listen: null } }, "hub.listen"],

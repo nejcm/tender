@@ -46,6 +46,8 @@ const SAMPLE: Record<string, object | undefined> = {
   "GET /v1/runs": undefined,
   "POST /v1/scopes/observed": { sessions: [] },
   "POST /v1/tasks/:id/tracker": { attempt_id: 1, fence: 1, op: "park" },
+  "POST /v1/tasks/:id/messages": { kind: "status", body: "on it" },
+  "POST /v1/tasks/:id/artifacts": { attempt_id: 1, fence: 1, kind: "plan", body: {} },
 };
 
 test("every route refuses a missing, revoked or under-scoped token and accepts a full one", async () => {

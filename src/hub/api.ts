@@ -5,9 +5,10 @@ import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { EVENT_KINDS, type EventKind } from "../types";
 import { type Area, observe, taken } from "./areas";
-import { authenticate, type Caller, HubError, join } from "./auth";
+import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, type Post, post } from "./messages";
 import { type Op, trackerWrite } from "./outbox";
 import { record, runs } from "./runs";
 import { cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
@@ -33,15 +34,6 @@ type Body = Record<string, unknown>;
 type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; signal: AbortSignal; named?: Record<string, string[]> };
 type Route = { method: "GET" | "POST"; path: string; action?: string; run: (c: Ctx) => unknown };
 type Waiter = { caller: Caller; after: number; done: (p: Page) => void };
-
-class Limited extends HubError {
-  constructor(
-    readonly retryAfter: number,
-    message: string,
-  ) {
-    super("rate_limited", 429, message);
-  }
-}
 
 const bad = (message: string) => new HubError("bad_request", 400, message);
 const str = (b: Body, k: string) => {
@@ -132,6 +124,24 @@ const changedPaths = (v: unknown) => {
   if (paths.length > MAX_AREA_PATHS || !paths.every((p) => typeof p === "string" && /^[^/\0][^\0]{0,1023}$/.test(p))) throw bad(`paths must be at most ${MAX_AREA_PATHS} repo-relative paths`);
   return { repo: str(s, "repo"), paths: paths as string[] };
 };
+const oneOf = <T extends string>(b: Body, k: string, allowed: readonly T[]) => {
+  const v = str(b, k);
+  if (!allowed.includes(v as T)) throw bad(`${k} must be one of ${allowed.join(", ")}`);
+  return v as T;
+};
+// Only these fields are read: a `trust`, `author` or anything else a sender adds is ignored.
+const message = (b: Body): Post => {
+  const body = str(b, "body");
+  if (!body.trim() || body.length > MAX_MESSAGE) throw bad(`body must be 1-${MAX_MESSAGE} characters`);
+  const mentions = list(b, "mentions");
+  if (!mentions.every((m) => MENTIONS.includes(m as never))) throw bad(`mentions may name only ${MENTIONS.join(" and ")}`);
+  return { kind: oneOf(b, "kind", MESSAGE_KINDS), body, replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
+};
+const artifact = (b: Body) => {
+  const body = obj(b.body, "body");
+  if (JSON.stringify(body).length > MAX_ARTIFACT) throw bad(`body must be at most ${MAX_ARTIFACT} characters of JSON`);
+  return { kind: oneOf(b, "kind", ARTIFACT_KINDS), body };
+};
 const hold = (c: Ctx) => ({ taskId: c.task.id, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
 const decode = (s: string) => {
   try {
@@ -143,8 +153,8 @@ const decode = (s: string) => {
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them and a repo's named areas from `areasOf`; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf` and reply chains capped at `hopLimit`; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT) {
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
@@ -232,7 +242,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "GET",
       path: "/v1/tasks/:id",
       action: "tasks:read",
-      run: (c) => ({ task: wire(c.task), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id) }),
+      run: (c) => ({ task: wire(c.task), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
     },
     { method: "POST", path: "/v1/tasks/:id/refs", action: "tasks:link", run: (c) => linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body)) },
     {
@@ -299,6 +309,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       },
     },
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
+    { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
+    { method: "POST", path: "/v1/tasks/:id/artifacts", action: "tasks:claim", run: (c) => attach(db, c.at, c.caller.identityId, { ...hold(c), ...artifact(c.body) }) },
   ];
 
   const match = (method: string, path: string) => {

@@ -19,6 +19,16 @@ export class HubError extends Error {
   }
 }
 
+/** A refusal for going over a limit: `429` with `Retry-After` in seconds, never stored for an idempotent replay. */
+export class Limited extends HubError {
+  constructor(
+    readonly retryAfter: number,
+    message: string,
+  ) {
+    super("rate_limited", 429, message);
+  }
+}
+
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 export const OWNER_LIFE = { idle: 90 * DAY, ttl: 365 * DAY };

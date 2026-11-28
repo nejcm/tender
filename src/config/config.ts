@@ -175,11 +175,12 @@ export function parseConfig(raw: any, base: string): Config {
   const digest = /^([^#]+)#([1-9]\d{0,9})$/.exec(typeof prs.digestIssue === "string" ? prs.digestIssue : "");
   check(prs.digestIssue === undefined || (digest && keys.includes(digest[1]!)), `prs.digestIssue: "owner/name#<issue number>" for a repo in repos`);
   const hub = raw.hub;
-  check(hub === undefined || (obj(hub) && Object.keys(hub).every((k) => ["listen", "db"].includes(k))), "hub: object with listen and db");
+  check(hub === undefined || (obj(hub) && Object.keys(hub).every((k) => ["listen", "db", "limits"].includes(k))), "hub: object with listen, db and limits");
   const listen = obj(hub) ? /^(?:\[([0-9A-Fa-f:]+)\]|([A-Za-z0-9.-]+)):([1-9]\d{0,4})$/.exec(hub.listen === undefined ? "127.0.0.1:7420" : typeof hub.listen === "string" ? hub.listen : "") : null;
   if (obj(hub)) {
     check(listen && Number(listen[3]) <= 65535, `hub.listen: "host:port"`);
     check(hub.db === undefined || str(hub.db), "hub.db: non-empty string, a path");
+    check(hub.limits === undefined || (obj(hub.limits) && Object.keys(hub.limits).every((k) => k === "hopLimit") && (hub.limits.hopLimit === undefined || (Number.isInteger(hub.limits.hopLimit) && hub.limits.hopLimit >= 1 && hub.limits.hopLimit <= 100))), "hub.limits: object with hopLimit, an integer 1-100");
   }
   const node = raw.node;
   check(node === undefined || (obj(node) && Object.keys(node).every((k) => ["hub", "token"].includes(k))), "node: object with hub and token");
@@ -189,7 +190,7 @@ export function parseConfig(raw: any, base: string): Config {
   }
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
   return { host: raw.host, defaultHost, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: raw.maxInReview, stallMinutes, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
-    ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE) } }),
+    ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }) } }),
     ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base) } }),
   };
 }
