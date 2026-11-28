@@ -2,6 +2,7 @@ import { expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/config";
+import { configCache } from "../src/config/repo-config";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
@@ -11,7 +12,7 @@ import { RENEW_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, noPr, raw, root, ticket, useTempRoot, windowsOut } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, raw, repoFiles, root, ticket, useTempRoot, windowsOut } from "./helpers";
 
 useTempRoot();
 
@@ -29,17 +30,19 @@ const setup = () => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
     return { status: res.status, body: await res.json() };
   };
-  const node = (name: string, interactive = false) => {
+  const node = (name: string, interactive = false, over: object = {}) => {
     const ws = join(root, name);
     mkdirSync(ws, { recursive: true });
     const token = redeem(db, T0, newAgent(db, T0, name, undefined, false, interactive)).token;
     writeFileSync(join(ws, "token"), token);
-    const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
-    const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false };
+    const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` }, ...over });
+    const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false, view: undefined as object | undefined, files: "" };
     const f = fakeIo((a) => {
       if (a[1] === "list-windows") return live.listFail ? { code: 1, err: "server busy" } : windowsOut(live.wins);
       if (a[1] === "kill-window" && live.kill) return { code: live.kill, err: "kill failed" };
       if (a.includes("clone") && live.clone) return { code: live.clone, err: "clone failed" };
+      if (a[1] === "pr" && a[2] === "view" && live.view) return { out: JSON.stringify(live.view) };
+      if (a[1] === "api" && a[2] === "--paginate" && live.files) return { out: live.files };
       if (a[1] === "pr" && live.pr) return { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) };
       return a[5] === "--quiet" ? { code: 1 } : noPr(a);
     });
@@ -175,6 +178,58 @@ test("a reported attempt stays its node's only while the hub task is in review: 
   await c.run(tc.tr);
   expect(tc.calls).toEqual([]);
   expect(c.hold().state).toBe("lost");
+});
+
+test("a worker sends its merge file with the PR report and leaves merging and done to the hub's gate", async () => {
+  const h = setup();
+  const a = h.node("a", false, { repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const merge = JSON.stringify({ confidence: "high", critical: false, reviewed: true, reviewer: "gpt-5", reason: "small fix" });
+  mkdirSync(join(root, "a/acme/web/gh-1/.tender/run"), { recursive: true });
+  writeFileSync(join(root, "a/acme/web/gh-1/.tender/run/merge.json"), merge);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://github.com/acme/web/pull/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect(h.db.query<{ m: string }, []>("SELECT json_extract(data, '$.merge') AS m FROM events WHERE kind = 'task.in_review'").get()!.m).toBe(merge);
+  a.live.view = { number: 1, url: "https://github.com/acme/web/pull/1", state: "MERGED", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [], labels: [] };
+  const tr = fakeTracker({ inReview: [t1()] });
+  await a.run(tr.tr);
+  expect([h.state(), tr.calls.filter((c) => c.startsWith("done")), a.cmds.filter((c) => c.startsWith("gh pr merge"))]).toEqual(["in_review", [], []]);
+});
+
+test("a worker sends its merge file again once it changes while the task is in review", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const run = join(root, "a/acme/web/gh-1/.tender/run");
+  mkdirSync(run, { recursive: true });
+  writeFileSync(join(run, "merge.json"), "first");
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://github.com/acme/web/pull/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  const sent = () => h.db.query<{ m: string | null }, []>("SELECT json_extract(data, '$.merge') AS m FROM events WHERE kind = 'task.in_review' ORDER BY id").all().map((e) => e.m);
+  writeFileSync(join(run, "merge.json"), "second");
+  await a.run(fakeTracker({ inReview: [t1()] }).tr);
+  await a.run(fakeTracker({ inReview: [t1()] }).tr);
+  expect([h.state(), sent()]).toEqual(["in_review", ["first", "second"]]);
+});
+
+test("a worker promotes a PR held by branch protection to Ready to merge when trust leaves its files at off", async () => {
+  repoFiles["config.yaml"] = 'autoMerge: off\ntrust:\n  - { paths: ["docs/**"], autoMerge: all }\n';
+  configCache.clear();
+  const h = setup();
+  const a = h.node("a", false, { repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://github.com/acme/web/pull/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  a.live.wins = [];
+  a.live.view = { number: 1, url: a.live.pr, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [], labels: [] };
+  a.live.files = JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 });
+  const tr = fakeTracker({ inReview: [t1()], readyToMerge: true });
+  await a.run(tr.tr);
+  expect(tr.calls).toContain(`ready gh-1 ready to merge: ${a.live.pr}`);
+  configCache.clear();
 });
 
 test("a parked in-progress ticket whose task was requeued is not restarted", async () => {

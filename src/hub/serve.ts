@@ -7,8 +7,8 @@ import { sweep } from "./tasks";
 export const SWEEP_MS = 10_000;
 export const MAX_BODY = 1 << 20;
 
-/** Serves the hub API on `hostname:port`, with webhooks for `watches`; every `SWEEP_MS` it sweeps expired leases and sends due outbox rows through `route`, every `POLL_MS` it polls `watches`, and it wakes feed waiters on a change. */
-export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, route: Route = () => undefined, watches: Watch[] = []) {
+/** Serves the hub API on `hostname:port`, with webhooks for `watches`; every `SWEEP_MS` it sweeps expired leases and sends due outbox rows through `route`, every `POLL_MS` it polls `watches`, every `gateMs` it runs a `gate` round, and it wakes feed waiters on a change. */
+export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, route: Route = () => undefined, watches: Watch[] = [], gate: () => Promise<number> = async () => 0, gateMs = POLL_MS) {
   const api = hub(db, Date.now, watches, log);
   let draining = false;
   const tick = () => {
@@ -32,17 +32,28 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
     for (const w of watches) await poll(db, Date.now, w, log).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
     polling = false;
   };
+  let gating = false;
+  const gateAll = () => {
+    if (gating) return;
+    gating = true;
+    gate()
+      .then((n) => n && api.notify(), (e) => log(`gate failed: ${(e as Error).message}`))
+      .finally(() => (gating = false));
+  };
   tick();
   pollAll();
+  gateAll();
   // Bun closes a connection idle for 10 s by default, which would cut every long poll short.
   const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: MAX_WAIT + 10, maxRequestBodySize: MAX_BODY });
   const timer = setInterval(tick, SWEEP_MS);
   const poller = setInterval(pollAll, POLL_MS);
+  const gater = setInterval(gateAll, gateMs);
   return {
     url: server.url,
     stop: () => {
       clearInterval(timer);
       clearInterval(poller);
+      clearInterval(gater);
       return server.stop(true);
     },
   };

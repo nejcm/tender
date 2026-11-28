@@ -6,7 +6,8 @@ import { fileFindings } from "./review/findings";
 import { agentOf, codexHome } from "./session/agents";
 import { BadPr, baseBranch, canonical, findPr, openPr, sameRepo } from "./github";
 import { authStamp, claim, cloned, CODEX_AUTH, codexIdentity, codexLogin, codexRecorded, handedOff, nonoRun, refreshCodexCopy, relaunch, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
-import { autoMerge, checkState, policyBlocked, PR_FIELDS, prMode, prReady, viewPr } from "./review/merge";
+import { autoMerge } from "./hub/gate";
+import { checkState, MAX_MERGE_BYTES, offPossible, policyBlocked, PR_FIELDS, prFiles, prMode, prReady, viewPr } from "./review/merge";
 import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, liveStates, syncQuestion } from "./session/question";
@@ -16,11 +17,19 @@ import { type Adapter, TRACKERS } from "./trackers";
 import type { ProjectClaim } from "./trackers/linear";
 import type { Worker } from "./node/worker";
 import type { Config, Io, Repo, Session, Source, Ticket, TicketComment, Tracker } from "./types";
-import { TENDER_DIR, byPriority, Kept, diskRepos, GIT, hasLabel, mtime, put, read, remove, SAFE_ID, SLOW_SECS, strip, subdirs, SYSTEMD, write } from "./util";
+import { TENDER_DIR, byPriority, Kept, diskRepos, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, strip, subdirs, SYSTEMD, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
   return existsSync(f) ? readFileSync(f, "utf8").trim() : undefined;
+};
+// Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
+const mergeFile = (io: Io, dir: string, id: string) => {
+  try {
+    return readRun(join(dir, id), "merge.json", MAX_MERGE_BYTES);
+  } catch (e) {
+    io.log(`merge ${id}: .tender/run/merge.json not sent: ${(e as Error).message}`);
+  }
 };
 const hasTrace = (cfg: Config, key: string, id: string) => existsSync(join(repoDir(cfg, key), id)) || existsSync(join(repoDir(cfg, key), `${id}.source`));
 // Linear only: ids are unique per workspace (one LINEAR_API_KEY), so the marker is shared by all Linear sources.
@@ -222,7 +231,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           });
         await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, !!pr));
         if (pr) {
-          if (worker && !(await worker.report(key, t.id, pr))) return;
+          if (worker && !(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id)))) return;
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir));
           await tr.toReview(w, `PR: ${pr}`);
           return io.event?.("review", key, t.id, { pr });
@@ -268,6 +277,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         continue;
       }
       const dir = repoDir(cfg, key);
+      if (worker) await step(io, `merge file ${t.id}`, () => worker.sendMerge(key, t.id, mergeFile(io, dir, t.id)));
       const r = cfg.repos[key]!;
       const win = wins.get(winName(key, t.id));
       // A hand-off parks too, so its killed window never reads as a finished session for Ready to merge.
@@ -282,10 +292,11 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       // Fetched once per repo per pass, so a policy tightened on the base branch applies to PRs already in review.
       const fresh = r.autoMerge === "off" ? undefined : sessionOf(io, sessions, r);
       const ses = await fresh?.catch((e) => void io.log(`merge ${t.id} failed: ${e.message}`));
-      let merging = false;
-      if (ses && prMode(ses) !== "off") await step(io, `merge ${t.id}`, async () => void ((pr = await autoMerge(cfg, ses, w, tr, io, parked, share)), (merging = !!pr && prMode(ses, pr.files) !== "off")));
+      // On a node host the hub's gate merges and closes the ticket; this pass keeps feedback and Ready to merge.
+      let merging = !!worker && !!ses && prMode(ses) !== "off";
+      if (!worker && ses && prMode(ses) !== "off") await step(io, `merge ${t.id}`, async () => void ((pr = await autoMerge(cfg, ses, w, tr, io, parked, share)), (merging = !!pr && prMode(ses, pr.files) !== "off")));
       // Invalid .tender/ or a failed fetch: no decision or comment, but a PR merged by hand still moves the ticket.
-      else if (fresh && !ses) await step(io, `merge ${t.id}`, async () => void (pr = await autoMerge(cfg, combine(r, await baseBranch(io, r), parseRepoConfig([])), w, tr, io, true)));
+      else if (!worker && fresh && !ses) await step(io, `merge ${t.id}`, async () => void (pr = await autoMerge(cfg, combine(r, await baseBranch(io, r), parseRepoConfig([])), w, tr, io, true)));
       // autoMerge looks the PR up anyway; otherwise every poll too, so a replaced PR reaches `<ID>.pr` (and feedback).
       else
         await step(io, `pr ${t.id}`, async () => {
@@ -315,6 +326,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         const name = winName(key, t.id);
         return now.has(name) ? Date.now() / 1000 - now.activity.get(name)! >= IDLE_SECS : now.listed;
       };
+      // As in autoMerge: a policy hold on files trust resolves to off is left to a human, so it is promoted.
+      if (worker && ses && merging && pr && policyBlocked(pr) && offPossible(ses)) await step(io, `files ${t.id}`, async () => void (merging = prMode(ses, await prFiles(io, key, String(pr.number))) !== "off"));
       // Auto-merge reports these as a hold; promoting too would post a second, contradicting verdict.
       const promote = !(merging && policyBlocked(pr));
       if (pr && tr.toReadyToMerge) await step(io, `ready ${t.id}`, () => syncReady(w, tr, io, dir, pr, clear, done, promote));

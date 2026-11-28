@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { tx } from "../db";
+import { MAX_MERGE_BYTES } from "../review/merge";
 import { authenticate, type Caller, HubError, join } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
@@ -82,6 +83,16 @@ const trackerOp = (b: Body): Op => {
   const url = str(b, "url");
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
+};
+const prUrl = (b: Body) => {
+  const v = optStr(b, "pr");
+  if (v !== undefined && !/^https:\/\/\S{1,2000}$/.test(v)) throw bad("pr must be an https URL");
+  return v;
+};
+const mergeFile = (b: Body) => {
+  const v = optStr(b, "merge");
+  if (v !== undefined && v.length > MAX_MERGE_BYTES) throw bad(`merge must be at most ${MAX_MERGE_BYTES} characters`);
+  return v;
 };
 // `for: "me"` names the caller's human: itself, or an agent's owner.
 const forMe = (c: Caller, v: unknown) => {
@@ -205,7 +216,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       },
     },
     { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
-    { method: "POST", path: "/v1/tasks/:id/report", action: "tasks:claim", run: (c) => report(db, c.at, c.caller.identityId, { ...hold(c), outcome: str(c.body, "outcome"), pr: optStr(c.body, "pr") }) },
+    { method: "POST", path: "/v1/tasks/:id/report", action: "tasks:claim", run: (c) => report(db, c.at, c.caller.identityId, { ...hold(c), outcome: str(c.body, "outcome"), pr: prUrl(c.body), merge: mergeFile(c.body) }) },
     { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },
     { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c)) },
     { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },

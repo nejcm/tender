@@ -7,6 +7,7 @@ import { checkProfile, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { events, hubFile, openHubDb } from "./src/db";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
+import { gate } from "./src/hub/gate";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
@@ -286,7 +287,9 @@ async function main(argv: string[]) {
     }
     mkdirSync(dirname(hubDb), { recursive: true });
     const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
-    return console.error(`hub on ${serve(openHubDb(hubDb), cfg.hub.hostname, cfg.hub.port, io.log, refRouter(cfg, io), watches(cfg, io)).url}, store ${hubDb}`);
+    const db = openHubDb(hubDb);
+    const route = refRouter(cfg, io);
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs).url}, store ${hubDb}`);
   }
   if (cmd === "hub" || cmd === "agent") {
     let user = rest[2];

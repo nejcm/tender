@@ -33,6 +33,7 @@ export type Proposal = { repo: string; title: string; body?: string; kind?: stri
 export type Hold = { taskId: number; attemptId: number; fence: number };
 
 const HOLDING: State[] = ["claimed", "working"];
+const REVIEWING: State[] = ["in_review", "verifying"];
 const CLOSED: State[] = ["done", "failed", "canceled"];
 const WORKABLE: State[] = ["open", ...HOLDING, "orphaned"];
 // An agent's report never reaches `done`: only the gate moves a task there.
@@ -169,16 +170,22 @@ export function renew(db: Database, at: number, actor: number, h: Hold) {
   });
 }
 
-/** The holder's progress: `working` keeps the claim; `in_review` (optionally linking `pr`) and `failed` end the attempt. */
-export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string }) {
+/** The holder's progress: `working` keeps the claim; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate) and `failed` end the attempt. While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. */
+export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string }) {
   if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
   const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
   tx(db, () => {
+    const t = must(db, h.taskId);
+    if (h.outcome === "in_review" && REVIEWING.includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor) {
+      const pr = db.query<{ pr: string | null }, [number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' ORDER BY id DESC LIMIT 1").get(h.taskId)?.pr ?? null;
+      if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
+      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(h.merge !== undefined && { merge: h.merge }) });
+    }
     held(db, at, actor, h);
     if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
     db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
     if (ends) endAttempt(db, at, h.attemptId, ends);
-    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null });
+    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }) });
   });
 }
 
@@ -223,13 +230,14 @@ export function reopen(db: Database, at: number, actor: number, taskId: number) 
   });
 }
 
-/** Follows the tracker: `closed` cancels the task, `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
+/** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review), `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
 export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "ready") {
   return tx(db, () => {
     const t = must(db, taskId);
-    const last = db.query<{ actor_id: number | null }, [number]>("SELECT actor_id FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
-    const ours = (t.state === "canceled" || t.state === "blocked") && last?.actor_id === actor;
-    const to = seen === "closed" ? (CLOSED.includes(t.state) ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
+    const last = db.query<{ actor_id: number | null; by: string | null }, [number]>("SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
+    // The gate cancels for the tracker (actor null) a task in review whose ticket closed unmerged.
+    const ours = (t.state === "canceled" || t.state === "blocked") && (last?.actor_id === actor || (last?.actor_id === null && last.by === "tracker"));
+    const to = seen === "closed" ? ([...CLOSED, ...REVIEWING].includes(t.state) ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
     if (!to) return false;
     db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
     endAttempt(db, at, t.attempt_id, to === "canceled" ? "canceled" : "released");

@@ -50,7 +50,13 @@ export async function deliver(db: Database, native: Deliverers, s: Session, m: M
 
 /** The message a feed event carries for sessions, if any. */
 export function message(e: FeedEvent): Message | undefined {
-  if (e.kind !== "task.tracker_comment" || e.subject_type !== "task") return;
+  if (e.subject_type !== "task") return;
+  // The reason can quote the PR's paths and the agent's own merge file, so it is not marked as the owner's.
+  if (e.kind === "task.bounced") {
+    const g = (e.payload ?? {}) as { pr?: string; reason?: string };
+    return { from: "gate", trust: "external", task: `T-${e.subject_id}`, kind: "gate", body: `not merged: ${g.reason ?? "?"} (${g.pr ?? "?"})` };
+  }
+  if (e.kind !== "task.tracker_comment") return;
   const p = (e.payload ?? {}) as { author?: string | null; trust?: string; body?: string };
   return { from: p.author ?? "unknown", trust: TRACKER_TRUST[p.trust ?? ""] ?? "external", task: `T-${e.subject_id}`, kind: "tracker", body: String(p.body ?? "") };
 }

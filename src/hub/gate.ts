@@ -1,0 +1,195 @@
+import type { Database } from "bun:sqlite";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { repoDir } from "../config/config";
+import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
+import { append, tx } from "../db";
+import { baseBranch, canonical, findPr, sameRepo } from "../github";
+import { type Assessment, MAX_MERGE_BYTES, mergeDecision, offPossible, parseAssessment, policyBlocked, prFiles, prHatch, prMode, PR_FIELDS, viewPr, WOULD } from "../review/merge";
+import { cloned } from "../session/launcher";
+import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
+import { put, readRun, remove, write } from "../util";
+import { ticketRef, type Route } from "./outbox";
+
+/** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, and the state moves, false once the task left the gate. */
+export type HubGate = { url: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean };
+
+const NEXT = {
+  verifying: { from: ["in_review"], to: "verifying" },
+  done: { from: ["in_review", "verifying"], to: "done" },
+  bounced: { from: ["verifying"], to: "in_review" },
+  back: { from: ["verifying"], to: "in_review" },
+  canceled: { from: ["in_review", "verifying"], to: "canceled" },
+} as const;
+
+// The only Tracker.done call outside the adapters: a ticket is done only through the gate.
+async function close(tr: Tracker, t: Ticket, hub?: HubGate) {
+  if (hub && !hub.step("verifying", "merged")) return false;
+  await tr.done(t);
+  hub?.step("done", "merged");
+  return true;
+}
+
+// tender merges, pinned to the head it judged (the agent's git credential can still push to the base; see docs/auto-merge.md). "Not merged" and shadow's verdict are commented once per head SHA and reason.
+// With `share`, the first view also fetches `share.fields` and lands in `share.pr`, so feedback need not view the PR again.
+// Returns that view unless tender merged, or tried to merge, the PR.
+export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked = false, share?: { fields: string; pr?: any }, hub?: HubGate) {
+  const dir = repoDir(cfg, r.key);
+  const url = hub ? hub.url : await findPr(r.key, t.id, io, dir);
+  const n = url && /\/pull\/(\d+)$/.exec(url)?.[1];
+  if (!n) return;
+  const view = (fields = PR_FIELDS) => viewPr(io, r.key, n, fields);
+  const ours = async () => {
+    const name = await canonical(io, r.key, true);
+    return !!name && sameRepo(name, r.key);
+  };
+  const pr = await view(PR_FIELDS + (hub ? ",headRefName,mergedAt" : "") + (share?.fields ?? ""));
+  // The URL is the agent's claim, like findPr's filter: only the ticket's own branch here, merged after the attempt started.
+  if (hub && (!sameRepo(pr.url, hub.url) || pr.isCrossRepository || pr.headRefName !== `agent/${t.id}` || (pr.state === "MERGED" && !(Date.parse(pr.mergedAt) >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
+  const f = join(dir, `${t.id}.merge`);
+  // Head SHA, then one JSON line per reason already commented on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
+  const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
+  const held = marker[0] === pr.headRefOid;
+  if (!held) remove(io, f);
+  if (pr.state === "MERGED" && !pr.isCrossRepository && pr.baseRefName === r.baseBranch && (await ours())) {
+    if (!(await close(tr, t, hub))) return;
+    // Keyed by PR: a retry after tender's own merge keeps the first, auto: true, event.
+    io.event?.("merged", r.key, t.id, { pr: pr.url, auto: false }, pr.url);
+    return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
+  }
+  if (parked) return hub?.step("back", "held for a human"), pr;
+  let a: Assessment | undefined;
+  try {
+    const raw = hub ? hub.merge : readRun(join(dir, t.id), "merge.json", MAX_MERGE_BYTES);
+    a = raw === undefined ? undefined : parseAssessment(raw);
+  } catch (e) {
+    io.log(`merge ${t.id}: .tender/run/merge.json ignored: ${(e as Error).message}`);
+  }
+  // Undefined skips the file gates and judges by the highest mode trust allows; only this pre-check may leave it unset.
+  pr.files = undefined;
+  let d = mergeDecision(pr, a, r, t.labels);
+  // File gates only refuse, so the files are fetched only when everything else would merge.
+  // A policy hold also fetches them when trust could resolve the PR to off, so a human still gets it as Ready to merge.
+  const fetch = d.merge === true || (policyBlocked(pr) && offPossible(r));
+  if (fetch) {
+    pr.files = await prFiles(io, r.key, n);
+    d = mergeDecision(pr, a, r, t.labels);
+    if (d.merge === true) {
+      pr.hatch = await prHatch(io, r.key, pr, r.escapeHatches);
+      d = mergeDecision(pr, a, r, t.labels);
+    }
+  }
+  const mode = prMode(r, pr.files);
+  const line = `${d.merge === true && mode === "shadow" ? WOULD : ""}${JSON.stringify(d.reason)}`;
+  const other = (l: string, i: number) => !i || (l.startsWith(WOULD) ? l.slice(WOULD.length) : l) !== JSON.stringify(d.reason);
+  const seen = held && !marker.every(other);
+  const gate = () => io.event?.("gate", r.key, t.id, { pr: pr.url, head: pr.headRefOid, mode, merge: d.merge, reason: d.reason });
+  if (d.merge === "wait" || (held && (mode === "shadow" ? seen : !d.merge && (pr.state !== "OPEN" || seen)))) {
+    // A verdict already commented on that comes back is not commented again, but status and stats follow it.
+    if (seen && marker.at(-1) !== line) put(io, f, [...marker.filter(other), line].join("\n")), gate();
+    // Shared only when nothing was awaited since the view, so feedback never reads a stale one.
+    if (share && !fetch) share.pr = pr;
+    // Pending checks (a merge queue, a re-run) are no refusal, so a verifying task waits there.
+    if (d.merge !== "wait") hub?.step("back", d.reason);
+    return pr;
+  }
+  if (d.merge && mode !== "shadow") {
+    if (!(await ours())) return;
+    // gh pr merge can pin the head but not the base, so a retarget after this fresh view still races.
+    const now = await view();
+    // Files and diff are a function of the head and base, which are checked next.
+    now.files = pr.files;
+    now.hatch = pr.hatch;
+    // A marker kept as `held` names the old head.
+    if (now.headRefOid !== pr.headRefOid) return remove(io, f);
+    if (now.baseRefOid !== pr.baseRefOid) return;
+    if (mergeDecision(now, a, r, t.labels).merge !== true) return;
+    // The listing may predate a human parking it; a failed read throws, so no merge.
+    if (await tr.parked(t)) return;
+    if (hub && !hub.step("verifying", d.reason)) return;
+    const merge = (...del: string[]) => write(io, ["gh", "pr", "merge", n, "--repo", r.key, "--squash", ...del, "--match-head-commit", pr.headRefOid]);
+    // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge); without it, gh enqueues the PR.
+    await merge("--delete-branch").catch((e) => (/^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` when merge queue enabled$/.test(e.message) ? merge() : Promise.reject(e)));
+    const state = io.dry ? "MERGED" : (await view("state")).state;
+    if (state !== "MERGED") return io.log(`merge ${t.id}: ${pr.url} is ${state} after gh pr merge, rechecking next poll`);
+    io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
+    await tr.comment(t, `auto-merged ${pr.url}: ${d.reason}`);
+    if (!(await close(tr, t, hub))) return;
+    return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
+  }
+  // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
+  if (!d.merge) hub?.step("bounced", d.reason, `${pr.headRefOid}:${line}`);
+  const before = held ? marker : [pr.headRefOid];
+  put(io, f, [...before, line].join("\n"));
+  try {
+    await tr.comment(t, `${d.merge ? "would auto-merge" : "not auto-merged"}: ${d.reason}`);
+  } catch (e) {
+    if (held) put(io, f, before.join("\n"));
+    else remove(io, f);
+    throw e;
+  }
+  gate();
+  return pr;
+}
+
+// A bounce is an event every time autoMerge reports one (once per head and reason) on a task still in the gate; the other steps only when the state moves.
+// Only while the attempt judged is still the task's, so a re-claim mid-round is never moved on the old PR's verdict.
+function move(db: Database, at: number, taskId: number, attemptId: number, step: keyof typeof NEXT, payload: { pr: string; reason: string; by?: "tracker" }, once?: string) {
+  return tx(db, () => {
+    const { from, to } = NEXT[step];
+    const t = db.query<{ state: string; attempt_id: number | null }, [number]>("SELECT state, attempt_id FROM tasks WHERE id = ?").get(taskId);
+    const state = t?.attempt_id === attemptId ? t.state : "";
+    const kind = step === "back" ? "task.bounced" : `task.${step}`;
+    const moves = (from as readonly string[]).includes(state);
+    if (moves) db.run("UPDATE tasks SET state = ?, updated_at = ? WHERE id = ?", [to, at, taskId]);
+    const dup = once !== undefined && !!db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once);
+    const told = !dup && (moves || (step === "bounced" && state === to));
+    if (told) append(db, { at, actorId: null, kind, subjectType: "task", subjectId: taskId, payload, once });
+    return { ok: moves || state === to, told };
+  });
+}
+
+/** One gate round on the hub: each task in review is judged on the PR its attempt reported, with the same decision and merge as a single-host poll, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. Returns how many steps it took. */
+export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route) {
+  const sessions = new Map<string, Promise<Session | undefined>>();
+  const load = (r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, cloned(cfg, io, r).then((ok) => (ok ? loadSession(io, r) : undefined))).get(r.key)!;
+  const tasks = db.query<{ id: number; slug: string }, []>("SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.state IN ('in_review', 'verifying') ORDER BY t.id").all();
+  let steps = 0;
+  for (const { id, slug } of tasks) {
+    // The fence-checked report, not external_refs, which any token may add to.
+    const rep = db
+      .query<{ pr: string | null; merge: string | null; attempt: number; since: number }, [number]>(
+        "SELECT json_extract(e.data, '$.pr') AS pr, json_extract(e.data, '$.merge') AS merge, a.id AS attempt, a.started_at AS since FROM events e JOIN attempts a ON a.id = json_extract(e.data, '$.attempt_id') WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.in_review' ORDER BY e.id DESC LIMIT 1",
+      )
+      .get(id);
+    const url = rep?.pr;
+    const ref = ticketRef(db, id);
+    const hit = ref && route(ref.system, ref.external_id);
+    const r = cfg.repos[slug];
+    if (!rep || !url || !hit || !r || (hit.ticket.repo ?? slug) !== slug) {
+      io.log(`gate T-${id}: skipped, ${!url ? "no PR reported" : !r ? `repo ${slug} is not configured` : !hit ? "no configured tracker for its ticket" : `its ticket is in ${hit.ticket.repo}`}`);
+      continue;
+    }
+    const step = (to: keyof typeof NEXT, reason: string, once?: string) => {
+      const m = move(db, now(), id, rep.attempt, to, { pr: url, reason, ...(to === "canceled" && { by: "tracker" as const }) }, once && `T-${id}@${rep.attempt}:${once}`);
+      if (m.told) steps++;
+      return m.ok;
+    };
+    try {
+      const v = await hit.tracker.view(hit.ticket);
+      const t = { ...hit.ticket, repo: slug, labels: v.labels };
+      const parked = !v.open || (await hit.tracker.parked(t));
+      const ses = r.autoMerge === "off" ? undefined : await load(r).catch((e) => void io.log(`gate T-${id}: .tender/ unavailable, so only a merged PR closes it: ${e.message}`));
+      // A parked ticket, a closed one or one without a valid merge mode is only closed once a human merges its PR; a closed one is canceled otherwise.
+      const judged = !!ses && prMode(ses) !== "off";
+      // A .tender/ that failed to load holds nobody back, so a verifying task stays until it loads.
+      const unloaded = !parked && r.autoMerge !== "off" && !ses;
+      const pr = await autoMerge(cfg, ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([])), t, hit.tracker, io, parked || !judged, undefined, { url, merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once) });
+      // Read after the ticket, so a close made by this PR's merge is seen as MERGED here.
+      if (!v.open && pr && pr.state !== "MERGED") step("canceled", "ticket closed");
+    } catch (e) {
+      io.log(`gate T-${id} failed: ${(e as Error).message}`);
+    }
+  }
+  return steps;
+}

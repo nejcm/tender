@@ -22,9 +22,13 @@ export const fromHub = (body: string) => body.split("\n").some((l) => /^tender-h
 const defang = (s: string) => s.replace(/tender-hub/gi, "tender_hub");
 const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_BACKOFF);
 
+/** The task's tracker ticket: its origin ref, else the first linked ticket. */
+export const ticketRef = (db: Database, taskId: number) =>
+  db.query<{ system: string; external_id: string }, [number]>("SELECT system, external_id FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
+
 /** Queues `op` for the task's tracker ticket inside the caller's transaction; a key queued before is a no-op. Returns the row id. */
 export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string) {
-  const ref = db.query<{ system: string; external_id: string }, [number]>("SELECT system, external_id FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
+  const ref = ticketRef(db, taskId);
   if (!ref) throw new HubError("no_tracker", 409, `T-${taskId} has no tracker ticket`);
   const { op: name, ...args } = op;
   const row = db

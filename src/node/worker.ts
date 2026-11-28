@@ -33,6 +33,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
   const starting = new Set<string>();
   const claims = new Map<string, { key: string; at: number }>();
+  const merges = new Map<string, string | undefined>();
   // One hub call at a time per node, so the renew timer never races a pass's report, release or exit.
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(f: () => Promise<T>): Promise<T> => {
@@ -147,8 +148,22 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
     /** Forgets the claim of a closed ticket; the hub follows the tracker's close itself. */
     drop: (repo: string, ticket: string) => void db.run("DELETE FROM attempts WHERE repo = ? AND ticket = ?", [repo, ticket]),
-    report: (repo: string, ticket: string, pr: string) => end(repo, ticket, "report", { outcome: "in_review", pr }),
+    report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),
+    /** Sends a reported session's merge file again when it changed, so the gate judges its later heads on the current one. */
+    sendMerge: (repo: string, ticket: string, merge?: string) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        const k = winName(repo, ticket);
+        if (r?.state !== "ended" || (merges.has(k) && merges.get(k) === merge)) return;
+        try {
+          await post(at(r, "report"), { ...hold(r), outcome: "in_review", merge });
+          merges.set(k, merge);
+        } catch (e) {
+          if (!refused(e)) throw e;
+          io.log(`merge ${ticket}: not sent: ${(e as Error).message}`);
+        }
+      }),
     /** Renews every held claim whose session lives (or whose windows are unknown); a refused renew stops its session. */
     async tick() {
       if (ticking) return;
