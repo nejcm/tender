@@ -210,9 +210,10 @@ export function parseArgs(argv: string[]) {
     if (!count(vals.get("--attempt"), 1) || !count(vals.get("--fence"), 1)) return fail("--attempt and --fence must be positive integers");
   }
   if (cmd === "hub" && id === "link") {
-    const [, tracker, , trust] = extra;
+    const [, tracker, user, trust] = extra;
     if (!Object.hasOwn(TRACKERS, tracker!)) return fail(`tracker must be one of ${Object.keys(TRACKERS).join(", ")}`);
     if (!TRUSTS.includes(trust!)) return fail(`trust must be one of ${TRUSTS.join(", ")}`);
+    if (tracker === "jira" && !/^[\w:-]{1,128}$/.test(user!)) return fail("a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
   }
   if (!count(vals.get("--after"), 0)) return fail("--after must be an event id, 0 or more");
   const tool = vals.get("--tool");

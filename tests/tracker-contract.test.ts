@@ -3,13 +3,14 @@ import { createHmac } from "node:crypto";
 import { fromHub, hubMarker } from "../src/hub/outbox";
 import { refRouter } from "../src/trackers";
 import { github } from "../src/trackers/github";
+import { jira } from "../src/trackers/jira";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, LINEAR_ISSUES, linear } from "../src/trackers/linear";
-import type { Ticket, Tracker } from "../src/types";
-import { fakeIo, fakeTracker, gh, lin, two, useTempRoot } from "./helpers";
+import type { Config, JiraSource, Ticket, Tracker } from "../src/types";
+import { config, fakeIo, fakeTracker, gh, lin, src, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
-const ENV = { LINEAR_API_KEY: "k", GITHUB_WEBHOOK_SECRET: "gh-secret", LINEAR_WEBHOOK_SECRET: "lin-secret" };
+const ENV = { LINEAR_API_KEY: "k", JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt", GITHUB_WEBHOOK_SECRET: "gh-secret", LINEAR_WEBHOOK_SECRET: "lin-secret" };
 let saved: Record<string, string | undefined> = {};
 beforeEach(() => {
   saved = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
@@ -27,6 +28,8 @@ type World = {
   canceled: [string, string];
   // Unset for trackers the hub does not route refs to.
   system?: string;
+  // The config refs are routed through; unset: two().
+  cfg?: Config;
   sign?: (body: string, secret?: string) => Record<string, string>;
 };
 
@@ -40,7 +43,7 @@ function trackerContract(name: string, make: () => World) {
     expect(new Set(ids).size).toBe(ids.length);
     expect((await w.tr.listReady()).map((t) => t.externalId)).toEqual(ids);
     if (!w.system) return;
-    const routed = refRouter(two(), fakeIo().io)(w.system, ids[0]!)?.ticket;
+    const routed = refRouter(w.cfg ?? two(), fakeIo().io)(w.system, ids[0]!)?.ticket;
     expect(routed?.id).toBe(first[0]!.id);
     expect([undefined, first[0]!.repo]).toContain(routed?.repo);
   });
@@ -50,7 +53,7 @@ function trackerContract(name: string, make: () => World) {
     if (!w.tr.changes) return;
     const first = await w.tr.changes();
     expect(first.tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual((await w.tr.listReady()).map((t) => t.externalId!));
-    const route = refRouter(two(), fakeIo().io);
+    const route = refRouter(w.cfg ?? two(), fakeIo().io);
     for (const t of first.tickets) expect(route(w.system!, t.externalId)?.ticket.externalId).toBe(t.externalId);
     expect(first.cursor).not.toBe("");
     expect(typeof (await w.tr.changes(first.cursor)).cursor).toBe("string");
@@ -146,11 +149,41 @@ trackerContract("linear", () => {
   return { tr: linear(l, "box", io, true), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "linear", sign: (b, s = ENV.LINEAR_WEBHOOK_SECRET) => ({ "linear-signature": hmac(s, b) }) };
 });
 
-test("refRouter maps allowlisted GitHub refs and configured Linear teams only", () => {
+// Shaped like Jira Cloud REST v2 answers.
+const JIRA_ISSUE = (n: number) => ({ id: String(10000 + n), key: `ENG-${n}`, fields: { summary: `Fix ${n}`, description: "repo: acme/web", labels: ["agent"], status: { name: "To Do", statusCategory: { key: "new" } }, assignee: null, priority: { name: "High" }, updated: `2026-11-28T10:0${n % 10}:00.000+0000` } });
+const JIRA_STATUS: Record<string, object> = { "ENG-12": { name: "To Do", statusCategory: { key: "new" } }, "ENG-15": { name: "To Do", statusCategory: { key: "new" } }, "ENG-13": { name: "Done", statusCategory: { key: "done" } }, "ENG-14": { name: "Won't Do", statusCategory: { key: "done" } } };
+const jiraConfig = () => config({ sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] });
+trackerContract("jira", () => {
+  const comments: object[] = [];
+  const links = new Map<string, object>();
+  const { io } = fakeIo();
+  io.fetch = (async (url: string, init: any) => {
+    const path = url.replace("https://acme.atlassian.net/rest/api/2/", "");
+    const body = init.body && JSON.parse(init.body);
+    if (init.method === "GET" && path === "myself") return Response.json({ accountId: "bot-1" });
+    if (init.method === "POST" && path === "search/jql") return Response.json({ issues: [JIRA_ISSUE(12), JIRA_ISSUE(15)], isLast: true });
+    if (init.method === "POST" && path.endsWith("/comment")) {
+      comments.push({ id: String(100 + comments.length), body: body.body, created: "2026-11-28T10:00:00.000+0000", author: { accountId: "bot-1", displayName: "tender" } });
+      return Response.json({ id: "1" }, { status: 201 });
+    }
+    if (init.method === "GET" && path.includes("/comment?")) return Response.json({ startAt: 0, maxResults: 100, total: comments.length, comments });
+    if (init.method === "POST" && path.endsWith("/remotelink")) return Response.json({ id: links.set(body.globalId, body).size }, { status: links.size === 1 ? 201 : 200 });
+    const key = /^issue\/([A-Z0-9-]+)\?fields=status$/.exec(path)?.[1];
+    if (init.method === "GET" && key) return Response.json({ key, fields: { status: JIRA_STATUS[key] } });
+    return Response.json({ errorMessages: [`unexpected ${init.method} ${path}`] }, { status: 400 });
+  }) as any;
+  const c = jiraConfig();
+  return { tr: jira(c.sources[0] as JiraSource, "box", io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "jira", cfg: c };
+});
+
+test("refRouter maps allowlisted GitHub refs, configured Linear teams and configured Jira projects only", () => {
   const route = refRouter(two(), fakeIo().io);
   const at = (system: string, id: string) => route(system, id)?.ticket;
   expect(at("github", "acme/api#7")).toEqual({ id: "gh-7", ref: "7", repo: "acme/api", externalId: "acme/api#7", title: "", body: "", url: "" });
   expect(at("linear", "ENG-3")).toEqual({ id: "ENG-3", ref: "ENG-3", repo: undefined, externalId: "ENG-3", title: "", body: "", url: "" });
   expect(route("github", "acme/web#7")?.tracker).toBe(route("github", "acme/web#8")!.tracker);
+  const jiraAt = refRouter(jiraConfig(), fakeIo().io);
+  expect(jiraAt("jira", "ENG-3")?.ticket).toEqual({ id: "ENG-3", ref: "ENG-3", repo: undefined, externalId: "ENG-3", title: "", body: "", url: "" });
+  for (const id of ["OPS-3", "eng-3", "ENG_X-3", "ENG"]) expect(jiraAt("jira", id)).toBeUndefined();
   for (const [system, id] of [["github", "evil/repo#1"], ["github", "acme/web#x"], ["github", "acme/web"], ["linear", "OPS-1"], ["linear", "eng-1"], ["jira", "ENG-1"], ["github", "ENG-1"]]) expect(route(system!, id!)).toBeUndefined();
 });

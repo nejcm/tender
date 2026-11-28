@@ -150,7 +150,9 @@ test("hub link maps a tracker user to a human, created if missing, case-insensit
   expect(db.query("SELECT kind, name FROM identities ORDER BY id").all()).toEqual([{ kind: "human", name: "nejc" }, { kind: "human", name: "ana" }]);
   expect([trustOf(db, "github", "nejcm"), trustOf(db, "github", "NEJCM"), trustOf(db, "linear", "nejc@example.com"), trustOf(db, "github", "Ana"), trustOf(db, "github", "bob")]).toEqual(["owner", "owner", "owner", "allowlisted", "other"]);
   expect(parseArgs(["hub", "link", "nejc", "github", "nejcm", "owner"])).toMatchObject({ cmd: "hub", id: "link", name: "nejc", args: ["nejc", "github", "nejcm", "owner"] });
-  expect(parseArgs(["hub", "link", "nejc", "jira", "nejcm", "owner"])).toEqual({ error: "tracker must be one of github, linear" });
+  expect(parseArgs(["hub", "link", "nejc", "gitlab", "nejcm", "owner"])).toEqual({ error: "tracker must be one of github, linear, jira" });
+  expect(parseArgs(["hub", "link", "nejc", "jira", "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077", "owner"])).toMatchObject({ args: ["nejc", "jira", "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077", "owner"] });
+  expect(parseArgs(["hub", "link", "nejc", "jira", "nejc@example.com", "owner"])).toEqual({ error: "a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5" });
   expect(parseArgs(["hub", "link", "nejc", "github", "nejcm", "admin"])).toEqual({ error: "trust must be one of owner, allowlisted, other" });
   expect(parseArgs(["hub", "link", "nejc", "github", "nejcm"])).toHaveProperty("error");
 });

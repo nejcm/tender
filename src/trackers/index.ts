@@ -1,6 +1,7 @@
 import type { Watch } from "../hub/intake";
 import type { Check, Config, Io, Source, Ticket, Tracker } from "../types";
 import { github, parseGitHub } from "./github";
+import { jira, parseJira } from "./jira";
 import { linear, parseLinear, type ProjectClaim } from "./linear";
 
 export type Adapter<S extends Source> = {
@@ -12,6 +13,7 @@ export type Adapter<S extends Source> = {
 export const TRACKERS: { [K in Source["tracker"]]: Adapter<Extract<Source, { tracker: K }>> } = {
   github: { make: github, parse: parseGitHub },
   linear: { make: linear, parse: parseLinear },
+  jira: { make: jira, parse: parseJira },
 };
 
 const make = (cfg: Config, io: Io, s: Source) => (TRACKERS[s.tracker] as Adapter<Source>).make(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos), async () => []);
@@ -23,7 +25,7 @@ export const watches = (cfg: Config, io: Io): Watch[] =>
     return tracker.changes ? [{ adapter: s.name, system: s.tracker, tracker: tracker as Watch["tracker"] }] : [];
   });
 
-/** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: `github` in an allowlisted repo, `linear` in a configured team. */
+/** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: `github` in an allowlisted repo, `linear` in a configured team, `jira` in a configured project. */
 export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
@@ -31,9 +33,16 @@ export function refRouter(cfg: Config, io: Io) {
   return (system: string, externalId: string): { tracker: Tracker; ticket: Ticket } | undefined => {
     const gh = system === "github" ? /^([^/#\s]+\/[^/#\s]+)#(\d+)$/.exec(externalId) : null;
     const team = system === "linear" ? /^([A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;
-    const s = gh ? cfg.sources.find((x) => x.tracker === "github") : team ? cfg.sources.find((x) => x.tracker === "linear" && x.team === team) : undefined;
+    const project = system === "jira" ? /^([A-Z][A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;
+    const s = gh
+      ? cfg.sources.find((x) => x.tracker === "github")
+      : team
+        ? cfg.sources.find((x) => x.tracker === "linear" && x.team === team)
+        : project
+          ? cfg.sources.find((x) => x.tracker === "jira" && x.project === project)
+          : undefined;
     if (!s || (gh && !repos.includes(gh[1]!))) return;
-    // Linear takes an identifier wherever it takes an issue id.
+    // Linear and Jira take an identifier or key wherever they take an issue id.
     return { tracker: tracker(s), ticket: { id: gh ? `gh-${gh[2]}` : externalId, ref: gh ? gh[2]! : externalId, repo: gh?.[1], externalId, title: "", body: "", url: "" } };
   };
 }

@@ -78,7 +78,7 @@ Keys every source has:
 | key | type | default | |
 |---|---|---|---|
 | `name` | string `[a-z0-9-]`, ≤ 32, unique | required | |
-| `tracker` | `github` \| `linear` | required | |
+| `tracker` | `github` \| `linear` \| `jira` | required | |
 | `readyLabel` | string | `agent` | the label that hands a ticket to tender |
 | `needsHumanLabel` | string | `needs-human` | the park label, see [Parked](lifecycle.md) |
 
@@ -100,6 +100,19 @@ A Linear source polls one team and tracks status with workflow states:
 | `inReview` | state name | `In Review` | |
 | `readyToMerge` | state name | unset | unset keeps tickets In Review, see [Ready to merge](lifecycle.md#ready-to-merge) |
 | `done` | non-empty array of state names | `["Done"]` | a Canceled- or Duplicate-type state counts as canceled even if listed here |
+
+A Jira source polls one project of a Jira Cloud site and tracks status with workflow statuses, which it reaches through the workflow's transitions. A ticket is handed to tender by the ready label or by assigning it to the `JIRA_EMAIL` user. It names its repo the way a Linear ticket does: a `repo:owner/name` label or a `repo: owner/name` line in its description. A status listed in `done` is done; any other status in Jira's Done category counts as canceled.
+
+| key | type | default | |
+|---|---|---|---|
+| `site` | `https://<host>` | required | e.g. `https://acme.atlassian.net` |
+| `project` | project key `[A-Z][A-Z0-9]+` | required | e.g. `ENG`; a key with `_` is rejected |
+| `todo` | status name | `To Do` | |
+| `inProgress` | status name | `In Progress` | |
+| `inReview` | status name | `In Review` | |
+| `readyToMerge` | status name | unset | unset keeps tickets In Review |
+| `done` | non-empty array of status names | `["Done"]` | |
+| `issueType` | issue type name | `Task` | the type of tickets tender files; phases use the project's subtask type |
 
 A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejected at startup.
 
@@ -263,6 +276,7 @@ A session's prompt is tender's `prompts/header.md` (the ticket and the rules tha
 | variable | where | |
 |---|---|---|
 | `LINEAR_API_KEY` | `.env` in tender's working directory | required with a Linear source, see [Auth](auth.md) |
+| `JIRA_EMAIL`, `JIRA_API_TOKEN` | `.env` in tender's working directory | required with a Jira source: the bot user's email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) |
 | `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET` | `.env` on the hub host | the webhook signing secrets the trackers check; without one, every webhook from that tracker is refused, so [webhooks](hub-api.md#webhooks) are off until it is set |
 | intake `secrets` (e.g. `SENTRY_TOKEN`, `PG_INTAKE_URL`) | `.env` | passed only to the rules that declare them |
 
@@ -315,6 +329,6 @@ bun tender.ts <command> [--config tender.json]
 
 `hub owner-token <name>` and `agent new <name>` run on the hub host and write the hub's store (`hub.db`, default `<workspaceRoot>/tender.db`) directly. The first creates the human `<name>` if missing and prints a new owner token (idle expiry 90 days, absolute 365). The second creates the agent under its owner if missing and prints a join code that works once, within one hour, for a session token (idle expiry 1 day, absolute 30). While the agent has a live session, a join is refused unless the code was made with `--force`, which revokes that session. Only hashes of tokens and codes are stored.
 
-`hub link <name> <tracker> <user> <trust>` maps a tracker user (a GitHub login, stored as its numeric user id looked up with `gh api users/<login>` so a renamed login keeps no trust; or a Linear email, stored as that user's immutable id looked up with `LINEAR_API_KEY`) to the human `<name>`, created if missing, with the trust its ticket comments carry in the hub: `owner`, `allowlisted` or `other`. An unmapped user is `other`. Linking the same user again replaces the trust. See [Tracker intake](hub-api.md#tracker-intake).
+`hub link <name> <tracker> <user> <trust>` maps a tracker user (a GitHub login, stored as its numeric user id looked up with `gh api users/<login>` so a renamed login keeps no trust; a Linear email, stored as that user's immutable id looked up with `LINEAR_API_KEY`; or a Jira accountId, stored as given) to the human `<name>`, created if missing, with the trust its ticket comments carry in the hub: `owner`, `allowlisted` or `other`. An unmapped user is `other`. Linking the same user again replaces the trust. See [Tracker intake](hub-api.md#tracker-intake).
 
-`hub serve` runs the [hub API](hub-api.md) on `hub.listen` until stopped, and every 10 seconds orphans claims whose lease expired and sends queued [tracker writes](hub-api.md#tracker-writes) through the `sources` in `tender.json`; on start and every 20 seconds it polls the GitHub and Linear sources for [new and changed tickets](hub-api.md#tracker-intake). `join`, `task` and `feed` call the hub at `node.hub` with the token in `node.token`. `join <code>` trades a code from `agent new` for a session token and saves it there. `task` prints the hub's JSON answer (`task ls`: one tab-separated line per task); a refused call prints `hub: <code>: <message>` and exits 1. `feed` prints each event the token may see as one JSON line; it long-polls for more until stopped, or with `--no-follow` exits once caught up.
+`hub serve` runs the [hub API](hub-api.md) on `hub.listen` until stopped, and every 10 seconds orphans claims whose lease expired and sends queued [tracker writes](hub-api.md#tracker-writes) through the `sources` in `tender.json`; on start and every 20 seconds it polls the GitHub, Linear and Jira sources for [new and changed tickets](hub-api.md#tracker-intake). `join`, `task` and `feed` call the hub at `node.hub` with the token in `node.token`. `join <code>` trades a code from `agent new` for a session token and saves it there. `task` prints the hub's JSON answer (`task ls`: one tab-separated line per task); a refused call prints `hub: <code>: <message>` and exits 1. `feed` prints each event the token may see as one JSON line; it long-polls for more until stopped, or with `--no-follow` exits once caught up.

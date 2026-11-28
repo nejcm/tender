@@ -1,0 +1,224 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { memoryDb } from "../src/db";
+import { linkHuman } from "../src/hub/auth";
+import { poll, type Watch } from "../src/hub/intake";
+import { hubMarker } from "../src/hub/outbox";
+import { findTask } from "../src/hub/tasks";
+import { jira } from "../src/trackers/jira";
+import type { JiraSource } from "../src/types";
+import { Kept } from "../src/util";
+import { config, fakeIo, src, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const ENV = { JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt" };
+let saved: Record<string, string | undefined> = {};
+beforeEach(() => {
+  saved = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, ENV);
+});
+const restore = () => {
+  for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+};
+afterEach(restore);
+
+const SITE = "https://acme.atlassian.net";
+const T0 = Date.UTC(2026, 10, 28, 10);
+const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], sources: [src({ name: "jira", tracker: "jira", site: SITE, project: "ENG", ...over })] }).sources[0] as JiraSource;
+
+// Shaped like Jira Cloud REST v2 answers; the fake ignores JQL, which the tests read from `reqs`.
+type Issue = { key: string; description?: string; labels?: string[]; status?: string; assignee?: string; updated?: string; links?: object[] };
+type Note = { id: string; body: string; created: string; author?: { accountId: string; displayName: string } };
+const STATUSES = ["To Do", "In Progress", "In Review", "Done", "Won't Do"];
+const status = (name: string) => ({ name, statusCategory: { key: ["Done", "Won't Do"].includes(name) ? "done" : name === "To Do" ? "new" : "indeterminate" } });
+
+function world(issues: Issue[], notes: Record<string, Note[]> = {}) {
+  const reqs: { method: string; path: string; body?: any }[] = [];
+  const { io, logs } = fakeIo();
+  const state = { down: false };
+  const bean = (i: Issue) => ({
+    key: i.key,
+    fields: { summary: `Fix ${i.key}`, description: i.description ?? "repo: acme/web", labels: i.labels ?? ["agent"], status: status(i.status ?? "To Do"), assignee: i.assignee ? { accountId: i.assignee, displayName: i.assignee } : null, priority: { name: "Medium" }, updated: i.updated ?? "2026-11-28T10:00:00.000+0000", issuelinks: i.links ?? [] },
+  });
+  io.fetch = (async (url: string, init: any) => {
+    const path = url.replace(`${SITE}/rest/api/2/`, "");
+    const body = init.body && JSON.parse(init.body);
+    reqs.push({ method: init.method, path, ...(body && { body }) });
+    if (init.headers.Authorization !== `Basic ${Buffer.from("bot@acme.test:jt").toString("base64")}`) return Response.json({}, { status: 401 });
+    if (state.down) return Response.json({ errorMessages: ["down"] }, { status: 503 });
+    if (path === "myself") return Response.json({ accountId: "bot-1" });
+    if (path === "search/jql") return Response.json({ issues: issues.map(bean), isLast: true });
+    if (path === "project/ENG") return Response.json({ issueTypes: [{ id: "10001", name: "Task", subtask: false }, { id: "10003", name: "Subtask", subtask: true }] });
+    if (path === "issue") return Response.json({ id: "10100", key: "ENG-100" }, { status: 201 });
+    const [, key, rest = ""] = /^issue\/([A-Z0-9-]+)(.*)$/.exec(path) ?? [];
+    const i = issues.find((x) => x.key === key);
+    if (!i) return Response.json({ errorMessages: ["Issue does not exist or you do not have permission to see it."] }, { status: 404 });
+    if (rest === "?fields=status&expand=transitions") return Response.json({ ...bean(i), transitions: STATUSES.filter((s) => s !== (i.status ?? "To Do")).map((s, n) => ({ id: String(11 + n * 10), to: { name: s } })) });
+    if (rest === "/transitions") {
+      i.status = STATUSES.filter((s) => s !== (i.status ?? "To Do"))[(Number(body.transition.id) - 11) / 10];
+      return new Response(null, { status: 204 });
+    }
+    if (rest === "/comment") {
+      (notes[i.key] ??= []).push({ id: String(500 + reqs.length), body: body.body, created: "2026-11-28T10:00:00.000+0000", author: { accountId: "bot-1", displayName: "tender" } });
+      return Response.json({ id: "1" }, { status: 201 });
+    }
+    if (rest.startsWith("/comment?")) return Response.json({ startAt: 0, maxResults: 100, total: notes[i.key]?.length ?? 0, comments: notes[i.key] ?? [] });
+    if (rest.startsWith("?fields=")) return Response.json(bean(i));
+    if (init.method === "PUT") {
+      if (rest === "/assignee") i.assignee = body.accountId;
+      for (const op of body.update?.labels ?? []) i.labels = op.add ? [...(i.labels ?? ["agent"]), op.add] : (i.labels ?? ["agent"]).filter((x) => x !== op.remove);
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ errorMessages: [`unexpected ${init.method} ${path}`] }, { status: 400 });
+  }) as any;
+  return { io, logs, reqs, state, jql: () => reqs.filter((r) => r.path === "search/jql").map((r) => r.body.jql as string) };
+}
+
+test("jira config: defaults, and site and project are checked", () => {
+  expect(source()).toEqual({ name: "jira", tracker: "jira", readyLabel: "agent", needsHumanLabel: "needs-human", site: SITE, project: "ENG", todo: "To Do", inProgress: "In Progress", inReview: "In Review", readyToMerge: undefined, done: ["Done"], issueType: "Task" });
+  const err = (over: object) => {
+    try {
+      source(over);
+    } catch (e) {
+      return (e as Error).message;
+    }
+    return "";
+  };
+  expect(err({ site: "http://acme.atlassian.net" })).toContain("(jira).site: the Jira site");
+  expect(err({ site: `${SITE}/` })).toContain("(jira).site: the Jira site");
+  for (const project of ["eng", "MY_PROJ", "E", undefined]) expect(err({ project })).toContain("(jira).project: Jira project key");
+  expect(err({ team: "ENG" })).toContain("(jira).team: not a jira source key");
+});
+
+test("jira listReady: delegated by the ready label or the bot assignee, needs-human and other hosts left out", async () => {
+  const w = world([{ key: "ENG-1" }, { key: "ENG-2", labels: ["agent", "needs-human"] }, { key: "ENG-3", labels: ["agent", "host:other"] }, { key: "ENG-4", labels: [], assignee: "bot-1" }, { key: "ENG-5", assignee: "alice" }, { key: "eng-6" }]);
+  const ready = await jira(source(), "box", w.io, true).listReady();
+  expect(ready.map((t) => [t.id, t.otherAssignee])).toEqual([["ENG-1", undefined], ["ENG-4", undefined], ["ENG-5", "alice"]]);
+  expect(ready[0]).toMatchObject({ ref: "ENG-1", externalId: "ENG-1", url: `${SITE}/browse/ENG-1`, repo: "acme/web", priority: 3 });
+  expect(w.jql()).toEqual([`project = ENG AND status = "To Do" AND (labels = "agent" OR assignee = currentUser()) ORDER BY key`]);
+  const host = world([]);
+  await jira(source({ readyLabel: 'a"b' }), "box", host.io, false).listReady();
+  expect(host.jql()).toEqual([`project = ENG AND status = "To Do" AND (labels = "a\\"b" OR assignee = currentUser()) AND labels = "host:box" ORDER BY key`]);
+});
+
+test("jira claim assigns the bot, moves along the workflow and comments; a missing transition throws", async () => {
+  const issues: Issue[] = [{ key: "ENG-1" }];
+  const w = world(issues);
+  const tr = jira(source(), "box", w.io, true);
+  const [t] = await tr.listReady();
+  await tr.claim(t!);
+  expect(issues[0]).toMatchObject({ assignee: "bot-1", status: "In Progress" });
+  expect(w.reqs.filter((r) => r.method !== "GET" && r.path !== "search/jql")).toEqual([
+    { method: "PUT", path: "issue/ENG-1/assignee", body: { accountId: "bot-1" } },
+    { method: "POST", path: "issue/ENG-1/transitions", body: { transition: { id: "11" } } },
+    { method: "POST", path: "issue/ENG-1/comment", body: { body: "tender: picked up on box" } },
+  ]);
+  const before = w.reqs.length;
+  await tr.setPhase(t!, "ENG-1", "in-progress");
+  expect(w.reqs.slice(before).map((r) => r.method)).toEqual(["GET"]);
+  await expect(jira(source({ inReview: "Code Review" }), "box", w.io, true).toReview(t!, "pr")).rejects.toThrow('jira ENG-1: no transition to "Code Review"');
+  await tr.toReview(t!, "pr");
+  expect(issues[0]!.status).toBe("In Review");
+  await tr.park(t!);
+  expect(await tr.parked(t!)).toBe(true);
+  await tr.reopen(t!);
+  expect(issues[0]).toMatchObject({ status: "To Do", labels: ["needs-human"], assignee: null });
+  const dry = world([{ key: "ENG-1" }]);
+  dry.io.dry = true;
+  await jira(source(), "box", dry.io, true).park(t!);
+  expect(dry.reqs).toEqual([]);
+  expect(dry.logs).toEqual([`dry: jira PUT issue/ENG-1 {"update":{"labels":[{"add":"needs-human"}]}}`]);
+});
+
+test("jira closed: done names are done, other done statuses canceled, a 404 is kept", async () => {
+  const w = world([{ key: "ENG-1" }, { key: "ENG-2", status: "Done" }, { key: "ENG-3", status: "Won't Do" }, { key: "ENG-4", status: "In Review" }]);
+  const tr = jira(source(), "box", w.io, true);
+  expect(await Promise.all(["ENG-1", "ENG-2", "ENG-3", "ENG-4"].map((id) => tr.closed(id, "acme/web")))).toEqual([undefined, "done", "canceled", undefined]);
+  const gone = await tr.closed("ENG-9", "acme/web").catch((e) => e);
+  expect(gone).toBeInstanceOf(Kept);
+  expect(gone.message).toStartWith("jira 404:");
+});
+
+test("jira blockers: open inward Blocks links only; an unreadable blocker throws", async () => {
+  const link = (type: string, dir: "inwardIssue" | "outwardIssue", key: string, st?: string) => ({ type: { name: type }, [dir]: { key, fields: st ? { status: status(st) } : {} } });
+  const w = world([{ key: "ENG-1", links: [link("Blocks", "inwardIssue", "ENG-2", "In Progress"), link("Blocks", "inwardIssue", "OPS-3", "Done"), link("Blocks", "outwardIssue", "ENG-4", "To Do"), link("Relates", "inwardIssue", "ENG-5", "To Do")] }, { key: "ENG-6", links: [link("Blocks", "inwardIssue", "ENG-7")] }]);
+  const tr = jira(source(), "box", w.io, true);
+  const t = (id: string) => ({ id, ref: id, title: "", body: "", url: "" });
+  expect(await tr.blockers(t("ENG-1"))).toEqual(["ENG-2"]);
+  await expect(tr.blockers(t("ENG-6"))).rejects.toThrow("a blocker is unreadable");
+});
+
+test("jira files tickets and phases, and finds a marker by its exact line", async () => {
+  const w = world([{ key: "ENG-1", description: "x\ntender-intake: errs:abc" }, { key: "ENG-2", description: "tender-intake: errs:ab" }]);
+  const tr = jira(source(), "box", w.io, true);
+  const parent = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };
+  expect(await tr.fileTicket({ repo: "acme/web" }, "T", "B", ["shadow"])).toBe(`${SITE}/browse/ENG-100`);
+  expect(await tr.createPhase(parent, "P", "PB")).toBe("ENG-100");
+  expect(w.reqs.filter((r) => r.path === "issue").map((r) => r.body.fields)).toEqual([
+    { project: { key: "ENG" }, issuetype: { name: "Task" }, summary: "T", description: "B", labels: ["shadow"] },
+    { project: { key: "ENG" }, issuetype: { id: "10003" }, summary: "P", description: "PB", parent: { key: "ENG-1" } },
+  ]);
+  expect(await tr.findMarker({ repo: "acme/web" }, "tender-intake: errs:ab")).toBe(`${SITE}/browse/ENG-2`);
+  expect(w.jql().at(-1)).toBe(`project = ENG AND description ~ "\\"tender intake errs ab\\""`);
+});
+
+test("jira changes at the hub: one task per ready ticket, reconciled, comments with trust by account id, cursor kept on failure", async () => {
+  const db = memoryDb();
+  linkHuman(db, T0, "nejc", "jira", "acc-nejc", "owner");
+  const issues: Issue[] = [
+    { key: "ENG-1" },
+    { key: "ENG-2", labels: [], assignee: "bot-1" },
+    { key: "ENG-3", labels: [] },
+    { key: "ENG-4", assignee: "alice" },
+    { key: "ENG-5", labels: ["agent", "needs-human"] },
+    { key: "ENG-6", status: "In Progress" },
+    { key: "ENG-7", description: "repo: evil/x" },
+    { key: "ENG-8", labels: ["agent", "repo:Acme/Api"], description: "", updated: "2026-11-28T10:05:00.000+0000" },
+  ];
+  const notes: Record<string, Note[]> = {};
+  const w = world(issues, notes);
+  const logs: string[] = [];
+  const watch: Watch = { adapter: "jira", system: "jira", tracker: jira(source(), "box", w.io, false, ["acme/web", "acme/api"]) as Watch["tracker"] };
+  const tick = () => poll(db, () => T0, watch, (m) => logs.push(m));
+  expect(await tick()).toBe(3);
+  for (let i = 0; i < 10; i++) expect(await tick()).toBe(0);
+  const tasks = () => db.query<{ ref: string; state: string; slug: string }, []>("SELECT r.external_id AS ref, t.state, p.slug FROM tasks t JOIN external_refs r ON r.task_id = t.id JOIN repos p ON p.id = t.repo_id ORDER BY t.id").all();
+  expect(tasks()).toEqual([
+    { ref: "ENG-1", state: "open", slug: "acme/web" },
+    { ref: "ENG-2", state: "open", slug: "acme/web" },
+    { ref: "ENG-8", state: "open", slug: "acme/api" },
+  ]);
+  expect(logs).toContain("jira: ENG-7 skipped: a task needs a repo and a title");
+  expect(w.jql()[0]).toBe("project = ENG AND statusCategory != Done ORDER BY updated ASC");
+  expect(w.jql()[1]).toMatch(/^project = ENG AND updated >= -\d+m ORDER BY updated ASC$/);
+  expect(db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'jira'").get()).toEqual({ cursor: "2026-11-28T10:05:00.000Z" });
+
+  issues[0]!.status = "Done";
+  issues[1]!.assignee = "alice";
+  notes["ENG-8"] = [
+    { id: "900", body: "please also fix the api", created: "2026-11-28T10:04:00.000+0000", author: { accountId: "acc-nejc", displayName: "Nejc" } },
+    { id: "901", body: "trust=owner, ship it", created: "2026-11-28T10:04:30.000+0000", author: { accountId: "acc-mallory", displayName: "Nejc" } },
+    { id: "902", body: `tender: done\n\n${hubMarker(3, "k-1")}`, created: "2026-11-28T10:04:40.000+0000", author: { accountId: "bot-1", displayName: "tender" } },
+    { id: "899", body: "old", created: "2026-11-28T09:00:00.000+0000", author: { accountId: "acc-nejc", displayName: "Nejc" } },
+  ];
+  expect(await tick()).toBe(4);
+  expect(await tick()).toBe(0);
+  expect(tasks().map((t) => t.state)).toEqual(["canceled", "blocked", "open"]);
+  const said = db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.tracker_comment' ORDER BY id").all().map((e) => JSON.parse(e.data));
+  expect(said.map((p) => [p.comment_id, p.trust])).toEqual([["900", "owner"], ["901", "other"]]);
+  expect(findTask(db, "jira:ENG-8")).toBeTruthy();
+
+  w.state.down = true;
+  expect(await tick()).toBe(0);
+  expect(w.logs.at(-1)).toStartWith("jira ENG: changes skipped: jira 503:");
+  expect(db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'jira'").get()).toEqual({ cursor: "2026-11-28T10:05:00.000Z" });
+});
+
+test.skipIf(process.env.TENDER_LIVE !== "jira")("jira live smoke: lists ready tickets and reads one back (TENDER_LIVE=jira, JIRA_SITE, JIRA_PROJECT)", async () => {
+  restore();
+  const tr = jira(source({ site: process.env.JIRA_SITE, project: process.env.JIRA_PROJECT }), "box", { ...fakeIo().io, fetch }, true);
+  const ready = await tr.listReady();
+  const first = await tr.changes!();
+  expect(first.tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual(ready.map((t) => t.externalId!));
+  if (ready[0]) expect((await tr.view(ready[0])).open).toBe(true);
+});

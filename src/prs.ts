@@ -54,7 +54,8 @@ function owners(cfg: Config, key: string, id: string) {
   const named = sourceOf(repoDir(cfg, key), id);
   if (named !== undefined) return cfg.sources.filter((s) => s.name === named);
   if (/^gh-\d+$/.test(id)) return cfg.sources.filter((s) => s.tracker === "github");
-  return cfg.sources.filter((s) => s.tracker === "linear" && s.team === id.slice(0, id.lastIndexOf("-")));
+  const prefix = id.slice(0, id.lastIndexOf("-"));
+  return cfg.sources.filter((s) => (s.tracker === "linear" && s.team === prefix) || (s.tracker === "jira" && s.project === prefix));
 }
 
 // Done, canceled or deleted only when every owning tracker says so; none, an open state or an error is unknown.

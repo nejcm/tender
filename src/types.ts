@@ -118,7 +118,22 @@ export interface LinearSource extends SourceBase {
   done: string[];
 }
 
-export type Source = GitHubSource | LinearSource;
+export interface JiraSource extends SourceBase {
+  tracker: "jira";
+  /** The Jira Cloud site, e.g. https://acme.atlassian.net. */
+  site: string;
+  project: string;
+  todo: string;
+  inProgress: string;
+  inReview: string;
+  /** Unset: tickets stay In Review. */
+  readyToMerge?: string;
+  done: string[];
+  /** The issue type tender files tickets as. */
+  issueType: string;
+}
+
+export type Source = GitHubSource | LinearSource | JiraSource;
 export type Check = (ok: unknown, msg: string) => unknown;
 
 export interface Config {
@@ -153,10 +168,10 @@ export interface Ticket {
   title: string;
   body: string;
   url: string;
-  /** The id hub refs use, set by every adapter's listings: GitHub `owner/name#<n>`, Linear the identifier. */
+  /** The id hub refs use, set by every adapter's listings: GitHub `owner/name#<n>`, Linear the identifier, Jira the issue key. */
   externalId?: string;
   labels?: string[];
-  /** GitHub: the allowlisted repo it was listed from. Linear: the untrusted resolved string, if any. */
+  /** GitHub: the allowlisted repo it was listed from. Linear and Jira: the untrusted resolved string, if any. */
   repo?: string;
   /** 1 (urgent) to 4 (low); undefined = no priority, started last. */
   priority?: number;
