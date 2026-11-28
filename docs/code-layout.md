@@ -22,6 +22,7 @@ The poll, intake and the helpers every folder shares.
 The coordination hub's core, plain functions over the db.
 
 - `src/hub/auth.ts`: identities, hashed tokens with idle and absolute expiry, single-use join codes with the one-live-session rule, tracker-user trust, and the local bootstrap behind `hub owner-token` and `agent new`.
+- `src/hub/tasks.ts`: tasks with integer ids shown as `T-<n>`, `propose` with dedupe by external ref then dedupe key, foreign-id refs and lookup, claim with lease and fence, renew, report, release, proof of exit, cancel, node heartbeats, and the lease sweeper that orphans expired claims and requeues them.
 
 ## `src/config/`
 
@@ -81,4 +82,4 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `spikes/claim/run.ts`: throwaway claim spike, outside `tsconfig.json`: 50 processes on one db file and 50 HTTP clients on one writer race the claim SQL, then a stale fence is tried; results are in `.plans/p0-findings.md`.
 - `spikes/soak/run.ts`: throwaway P0d soak, outside `tsconfig.json`: compiles `spikes/soak/standin.ts` (a hub that appends events and serves long-poll, and a node with 20 long-poll clients), runs both for `--minutes N` and samples their RSS every minute; results are in `.plans/p0-findings.md`.
 - `spikes/soak/standin.ts`: the stand-in binary that `run.ts` compiles: `standin hub <db> <rate>` or `standin node <port> <clients>`.
-- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` in `hub-auth.test.ts`); shared fakes in `tests/helpers.ts`.
+- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` in `hub-auth.test.ts`, `src/hub/tasks.ts` in `hub-tasks.test.ts`); shared fakes in `tests/helpers.ts`.

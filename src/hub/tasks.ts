@@ -1,0 +1,202 @@
+import type { Database } from "bun:sqlite";
+import { append, tx } from "../db";
+import { HubError } from "./auth";
+
+export const LEASE = 5 * 60_000;
+
+export type State = "open" | "claimed" | "working" | "in_review" | "verifying" | "done" | "blocked" | "failed" | "canceled" | "orphaned";
+export type Task = {
+  id: number;
+  repo_id: number;
+  title: string;
+  body: string;
+  kind: string;
+  state: State;
+  parent_id: number | null;
+  dedupe_key: string | null;
+  reserved_for: number | null;
+  claimed_by: number | null;
+  attempt_id: number | null;
+  fence: number;
+  lease_expires_at: number | null;
+  requeue_ok: number;
+  handoff_state: string | null;
+  created_by: number | null;
+  created_at: number;
+  updated_at: number;
+};
+export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
+export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[] };
+export type Hold = { taskId: number; attemptId: number; fence: number };
+
+const HOLDING: State[] = ["claimed", "working"];
+const CLOSED: State[] = ["done", "failed", "canceled"];
+// An agent's report never reaches `done`: only the gate moves a task there.
+const OUTCOMES = { working: null, in_review: "completed", failed: "failed" } as const;
+
+const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
+const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
+const refTask = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
+const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload });
+const endAttempt = (db: Database, at: number, attemptId: number | null, reason: string) => db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
+
+function must(db: Database, id: number) {
+  const t = get(db, id);
+  if (!t) throw new HubError("not_found", 404, `no task T-${id}`);
+  return t;
+}
+
+function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" | "link") {
+  const owner = refTask(db, r.system, r.externalId);
+  if (owner === task) return false;
+  if (owner !== undefined) throw new HubError("ref_taken", 409, `${r.system}:${r.externalId} already links T-${owner}`);
+  db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [task, r.system, r.kind ?? "other", r.externalId, r.url ?? null, role, at]);
+  return true;
+}
+
+// An expired lease no longer holds the task, except for proof of exit (`expired`).
+function held(db: Database, at: number, actor: number, h: Hold, expired = false) {
+  const t = must(db, h.taskId);
+  const holds = expired ? [...HOLDING, "orphaned"].includes(t.state) : HOLDING.includes(t.state) && t.lease_expires_at! > at;
+  if (t.attempt_id !== h.attemptId || t.fence !== h.fence || !holds) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);
+  if (t.claimed_by !== actor) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
+  return t;
+}
+
+function requeue(db: Database, at: number, actor: number | null, t: Task, cause: string) {
+  db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1, updated_at = ? WHERE id = ?", [at, t.id]);
+  endAttempt(db, at, t.attempt_id, "orphaned");
+  event(db, at, actor, "task.requeued", t.id, { attempt_id: t.attempt_id, fence: t.fence, cause });
+}
+
+/** The task behind `T-<n>` or `<system>:<external id>`, e.g. `github:acme/web#12`. */
+export function findTask(db: Database, ref: string) {
+  const n = /^T-(\d+)$/.exec(ref)?.[1];
+  const colon = ref.indexOf(":");
+  const id = n ? Number(n) : colon > 0 ? refTask(db, ref.slice(0, colon), ref.slice(colon + 1)) : undefined;
+  return id === undefined ? undefined : get(db, id);
+}
+
+/** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead. */
+export function propose(db: Database, at: number, actor: number, p: Proposal) {
+  if (!p.repo.trim() || !p.title.trim()) throw new HubError("bad_task", 400, "a task needs a repo and a title");
+  return tx(db, () => {
+    for (const r of p.refs ?? []) {
+      const id = refTask(db, r.system, r.externalId);
+      if (id !== undefined) return { task: must(db, id), result: "existing" as const };
+    }
+    const repoId = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(p.repo)?.id;
+    const dupe = p.dedupeKey && repoId !== undefined ? db.query<Task, [number, string]>("SELECT * FROM tasks WHERE repo_id = ? AND dedupe_key = ?").get(repoId, p.dedupeKey) : null;
+    if (dupe) return { task: dupe, result: "existing" as const };
+    for (const n of p.needs ?? []) must(db, n);
+    const repo = repoId ?? Number(db.run("INSERT INTO repos (slug) VALUES (?)", [p.repo]).lastInsertRowid);
+    const id = Number(
+      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, dedupe_key, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.dedupeKey ?? null, actor, at, at]).lastInsertRowid,
+    );
+    for (const r of p.refs ?? []) addRef(db, at, id, r, "origin");
+    for (const n of p.needs ?? []) db.run("INSERT OR IGNORE INTO task_needs VALUES (?, ?)", [id, n]);
+    event(db, at, actor, "task.created", id, { repo: p.repo, title: p.title, dedupe_key: p.dedupeKey ?? null, refs: p.refs ?? [], needs: p.needs ?? [] });
+    return { task: get(db, id)!, result: "created" as const };
+  });
+}
+
+/** Links a foreign id to a task; one foreign id links at most one task. */
+export function linkRef(db: Database, at: number, actor: number, taskId: number, r: Ref) {
+  tx(db, () => {
+    must(db, taskId);
+    if (addRef(db, at, taskId, r, "link")) event(db, at, actor, "task.ref_linked", taskId, { system: r.system, external_id: r.externalId });
+  });
+}
+
+/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done. */
+export function claim(db: Database, at: number, actor: number, taskId: number) {
+  // SQLite's busy wait backs off to 100 ms sleeps, so 50 racing processes queue for seconds under BEGIN IMMEDIATE: losers that can
+  // already see the claim refuse without the write lock, and a deferred transaction whose first statement is the CAS waits less.
+  const seen = must(db, taskId);
+  if (!claimable(seen)) throw new HubError("not_claimable", 409, `T-${taskId} is ${seen.state}`);
+  return db.transaction(() => {
+    const won = db
+      .query<{ fence: number }, [number, number, number, number]>(
+        "UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND (state = 'open' OR (state = 'orphaned' AND requeue_ok)) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ?4 AND d.state <> 'done') RETURNING fence",
+      )
+      .get(actor, at + LEASE, at, taskId);
+    if (!won) {
+      const t = must(db, taskId);
+      if (claimable(t)) throw new HubError("needs_open", 409, `T-${taskId} needs a task that is not done`);
+      throw new HubError("not_claimable", 409, `T-${taskId} is ${t.state}`);
+    }
+    const attemptId = Number(db.run("INSERT INTO attempts (task_id, fence, agent_id, started_at) VALUES (?, ?, ?, ?)", [taskId, won.fence, actor, at]).lastInsertRowid);
+    db.run("UPDATE tasks SET attempt_id = ? WHERE id = ?", [attemptId, taskId]);
+    event(db, at, actor, "task.claimed", taskId, { attempt_id: attemptId, fence: won.fence, lease_expires_at: at + LEASE });
+    return { task: get(db, taskId)!, attemptId, fence: won.fence };
+  })();
+}
+
+/** Extends the holder's lease to `at + LEASE`. */
+export function renew(db: Database, at: number, actor: number, h: Hold) {
+  return tx(db, () => {
+    held(db, at, actor, h);
+    db.run("UPDATE tasks SET lease_expires_at = ?, updated_at = ? WHERE id = ?", [at + LEASE, at, h.taskId]);
+    event(db, at, actor, "task.renewed", h.taskId, { attempt_id: h.attemptId, fence: h.fence, lease_expires_at: at + LEASE });
+    return at + LEASE;
+  });
+}
+
+/** The holder's progress: `working` keeps the claim; `in_review` (optionally linking `pr`) and `failed` end the attempt. */
+export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string }) {
+  if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
+  const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
+  tx(db, () => {
+    held(db, at, actor, h);
+    if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
+    db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
+    if (ends) endAttempt(db, at, h.attemptId, ends);
+    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null });
+  });
+}
+
+/** The holder gives the task back: it is open again for the next claim. */
+export function release(db: Database, at: number, actor: number, h: Hold & { reason: string }) {
+  tx(db, () => {
+    held(db, at, actor, h);
+    db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, h.taskId]);
+    endAttempt(db, at, h.attemptId, "released");
+    event(db, at, actor, "task.released", h.taskId, { attempt_id: h.attemptId, fence: h.fence, reason: h.reason });
+  });
+}
+
+/** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired. */
+export function exited(db: Database, at: number, actor: number, h: Hold) {
+  tx(db, () => {
+    const t = held(db, at, actor, h, true);
+    if (!t.requeue_ok) requeue(db, at, actor, t, "session_dead");
+  });
+}
+
+/** Cancels a task that is not closed yet; only a human may. */
+export function cancel(db: Database, at: number, actor: number, taskId: number) {
+  tx(db, () => {
+    if (db.query<{ kind: string }, [number]>("SELECT kind FROM identities WHERE id = ?").get(actor)?.kind !== "human") throw new HubError("forbidden", 403, "only a human can cancel a task");
+    const t = must(db, taskId);
+    if (CLOSED.includes(t.state)) throw new HubError("task_closed", 409, `T-${taskId} is already ${t.state}`);
+    db.run("UPDATE tasks SET state = 'canceled', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
+    endAttempt(db, at, t.attempt_id, "canceled");
+    event(db, at, actor, "task.canceled", taskId, { attempt_id: t.attempt_id, fence: t.fence });
+  });
+}
+
+/** A node heartbeat: while its identity keeps beating, an orphaned task it held waits for proof of exit. */
+export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ? WHERE id = ?", [at, actor]);
+
+/** Orphans every claim whose lease expired by `at`, and requeues an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
+export function sweep(db: Database, at: number) {
+  return tx(db, () => {
+    const orphaned = db.query<Task, [number]>("UPDATE tasks SET state = 'orphaned', updated_at = ?1 WHERE state IN ('claimed', 'working') AND lease_expires_at <= ?1 RETURNING *").all(at);
+    for (const t of orphaned) event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence });
+    const due = db
+      .query<Task, [number, number]>("SELECT * FROM tasks WHERE state = 'orphaned' AND requeue_ok = 0 AND ?1 >= max(lease_expires_at, ifnull((SELECT last_seen_at FROM identities WHERE id = claimed_by), 0)) + ?2")
+      .all(at, 2 * LEASE);
+    for (const t of due) requeue(db, at, null, t, "no_heartbeat");
+    return { orphaned: orphaned.map((t) => t.id), requeued: due.map((t) => t.id) };
+  });
+}
