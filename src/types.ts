@@ -32,7 +32,8 @@ export interface TaskType {
   instructions: string;
   agent?: AgentConfig;
   needs?: Needs;
-  output: "pr";
+  /** `tasks` for a planner type (`ends: tasks`), which ends in child tasks instead of a PR. */
+  output: "pr" | "tasks";
 }
 /** `ports` loopback TCP ports tender assigns and grants in nono; `compose` a file in the repo tender starts outside the sandbox, from the base commit. */
 export interface Needs {

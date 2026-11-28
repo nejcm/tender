@@ -6,6 +6,8 @@ import { HubError } from "./auth";
 export const LEASE = 5 * 60_000;
 /** The orphaning that blocks a task instead of requeueing it, counted since the owner last reopened it. */
 export const MAX_ORPHANED = 2;
+/** The kind of a planner task: it ends by proposing child tasks (see `plan`), never a PR. */
+export const PLANNER = "plan";
 
 export type State = "open" | "claimed" | "working" | "in_review" | "verifying" | "done" | "blocked" | "failed" | "canceled" | "orphaned";
 export type Task = {
@@ -30,8 +32,8 @@ export type Task = {
   paths: string | null;
 };
 export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
-/** `paths`: the globs the task expects to touch; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it. */
-export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; paths?: string[]; untilReady?: true; reservedFor?: number };
+/** `paths`: the globs the task expects to touch; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it; `parentId`: the planner task it is a child of. */
+export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; paths?: string[]; untilReady?: true; reservedFor?: number; parentId?: number };
 export type Hold = { taskId: number; attemptId: number; fence: number };
 
 const HOLDING: State[] = ["claimed", "working"];
@@ -45,7 +47,7 @@ const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && 
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const refTask = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
-function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
+export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
   db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
   db.run("UPDATE asks SET state = 'dismissed' WHERE attempt_id = ? AND kind = 'question' AND state = 'open'", [attemptId]);
 }
@@ -64,13 +66,13 @@ function similar(a: string, b: string) {
   return common / (x.size + y.size - common || 1);
 }
 
-// Open tasks in the repo with a similar title whose proposed paths or held declared area overlap `paths`.
-function lookalikes(db: Database, repoId: number, title: string, paths: string[]) {
+// Open tasks in the repo with a similar title whose proposed paths or held declared area overlap `paths`; a planner's own children are not each other's or its.
+function lookalikes(db: Database, repoId: number, title: string, paths: string[], parentId = -1) {
   const rows = db
-    .query<{ id: number; title: string; paths: string }, [number]>(
-      "SELECT id, title, paths FROM tasks WHERE repo_id = ?1 AND paths IS NOT NULL AND state NOT IN ('done', 'failed', 'canceled') UNION ALL SELECT t.id, t.title, a.paths FROM tasks t JOIN areas a ON a.task_id = t.id WHERE t.repo_id = ?1 AND a.source = 'declared' AND a.released_at IS NULL AND t.state NOT IN ('done', 'failed', 'canceled')",
+    .query<{ id: number; title: string; paths: string }, [number, number]>(
+      "SELECT id, title, paths FROM tasks WHERE repo_id = ?1 AND paths IS NOT NULL AND state NOT IN ('done', 'failed', 'canceled') AND ?2 NOT IN (id, ifnull(parent_id, 0)) UNION ALL SELECT t.id, t.title, a.paths FROM tasks t JOIN areas a ON a.task_id = t.id WHERE t.repo_id = ?1 AND a.source = 'declared' AND a.released_at IS NULL AND t.state NOT IN ('done', 'failed', 'canceled') AND ?2 NOT IN (t.id, ifnull(t.parent_id, 0))",
     )
-    .all(repoId);
+    .all(repoId, parentId);
   const hits = rows.filter((r) => similar(r.title, title) >= DUPLICATE_TITLE && (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p))));
   return [...new Set(hits.map((r) => r.id))].sort((a, b) => a - b);
 }
@@ -153,14 +155,14 @@ export function propose(db: Database, at: number, actor: number, p: Proposal) {
     const dupe = p.dedupeKey && repoId !== undefined ? db.query<Task, [number, string]>("SELECT * FROM tasks WHERE repo_id = ? AND dedupe_key = ?").get(repoId, p.dedupeKey) : null;
     if (dupe) return { task: dupe, result: "existing" as const };
     for (const n of p.needs ?? []) must(db, n);
-    const like = p.paths?.length && repoId !== undefined ? lookalikes(db, repoId, p.title, p.paths) : [];
+    const like = p.paths?.length && repoId !== undefined ? lookalikes(db, repoId, p.title, p.paths, p.parentId) : [];
     const repo = repoId ?? Number(db.run("INSERT INTO repos (slug) VALUES (?)", [p.repo]).lastInsertRowid);
     const id = Number(
-      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, dedupe_key, reserved_for, created_by, created_at, updated_at, paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady || like.length ? "blocked" : "open", p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at, p.paths?.length ? JSON.stringify(p.paths) : null]).lastInsertRowid,
+      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, parent_id, dedupe_key, reserved_for, created_by, created_at, updated_at, paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady || like.length ? "blocked" : "open", p.parentId ?? null, p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at, p.paths?.length ? JSON.stringify(p.paths) : null]).lastInsertRowid,
     );
     for (const r of p.refs ?? []) addRef(db, at, id, r, "origin");
     for (const n of p.needs ?? []) db.run("INSERT OR IGNORE INTO task_needs VALUES (?, ?)", [id, n]);
-    event(db, at, actor, "task.created", id, { repo: p.repo, title: p.title, dedupe_key: p.dedupeKey ?? null, refs: p.refs ?? [], needs: p.needs ?? [], reserved_for: p.reservedFor ?? null });
+    event(db, at, actor, "task.created", id, { repo: p.repo, title: p.title, dedupe_key: p.dedupeKey ?? null, refs: p.refs ?? [], needs: p.needs ?? [], reserved_for: p.reservedFor ?? null, ...(p.parentId !== undefined && { parent: `T-${p.parentId}` }) });
     if (p.untilReady) event(db, at, actor, "task.blocked", id, { by: "tracker", seen: "open" });
     if (like.length) event(db, at, actor, "task.blocked", id, { by: "hub", cause: "possible_duplicate", duplicate_of: like });
     return { task: get(db, id)!, result: like.length ? ("possible_duplicate" as const) : ("created" as const), duplicateOf: like };
@@ -225,18 +227,20 @@ export function renew(db: Database, at: number, actor: number, h: Hold) {
   });
 }
 
-/** The holder's progress: `working` keeps the claim; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate) and `failed` end the attempt. While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. */
+/** The holder's progress: `working` keeps the claim; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate; a planner reports `plan` instead) and `failed` end the attempt. While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. */
 export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string }) {
   if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
   const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
   tx(db, () => {
     const t = must(db, h.taskId);
-    if (h.outcome === "in_review" && REVIEWING.includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor) {
+    if (h.outcome === "in_review" && t.kind !== PLANNER && REVIEWING.includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor) {
       const pr = db.query<{ pr: string | null }, [number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' ORDER BY id DESC LIMIT 1").get(h.taskId)?.pr ?? null;
       if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
       return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(h.merge !== undefined && { merge: h.merge }) });
     }
-    if (held(db, at, actor, h).state === "blocked" && h.outcome === "working") throw new HubError("awaiting_human", 409, `T-${h.taskId} waits for its owner's answer`);
+    held(db, at, actor, h);
+    if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
+    if (t.state === "blocked" && h.outcome === "working") throw new HubError("awaiting_human", 409, `T-${h.taskId} waits for its owner's answer`);
     if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
     db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
     if (ends) endAttempt(db, at, h.attemptId, ends);
@@ -296,14 +300,15 @@ export function reopen(db: Database, at: number, actor: number, taskId: number) 
   });
 }
 
-/** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review), `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
+/** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review) or a planner in review, `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
 export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "ready") {
   return tx(db, () => {
     const t = must(db, taskId);
     const last = db.query<{ actor_id: number | null; by: string | null }, [number]>("SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
     // The gate cancels for the tracker (actor null) a task in review whose ticket closed unmerged.
     const ours = (t.state === "canceled" || t.state === "blocked") && (last?.actor_id === actor || (last?.actor_id === null && last.by === "tracker"));
-    const to = seen === "closed" ? ([...CLOSED, ...REVIEWING].includes(t.state) ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || awaiting(db, t) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
+    const gated = REVIEWING.includes(t.state) && !(t.kind === PLANNER && t.state === "in_review");
+    const to = seen === "closed" ? (CLOSED.includes(t.state) || gated ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || awaiting(db, t) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
     if (!to) return false;
     db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
     endAttempt(db, at, t.attempt_id, to === "canceled" ? "canceled" : "released");

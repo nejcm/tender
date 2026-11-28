@@ -11,6 +11,7 @@ import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, type Post, post } from "./messages";
 import { type Op, trackerWrite } from "./outbox";
+import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { alert, awaiting, cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
@@ -153,6 +154,20 @@ const artifact = (b: Body) => {
   if (JSON.stringify(body).length > MAX_ARTIFACT) throw bad(`body must be at most ${MAX_ARTIFACT} characters of JSON`);
   return { kind: oneOf(b, "kind", ARTIFACT_KINDS), body };
 };
+const child = (v: unknown): Child => {
+  const c = obj(v, "a child");
+  const paths = list(c, "paths");
+  const needs = list(c, "needs");
+  if (paths.length > MAX_AREA_PATHS || !paths.every(validGlob)) throw bad(`a child's paths must be at most ${MAX_AREA_PATHS} globs (${GLOB_RULES})`);
+  if (!needs.every(Number.isSafeInteger)) throw bad("a child's needs must be indexes of earlier children");
+  return { title: str(c, "title"), body: optStr(c, "body"), paths: paths as string[], needs: needs as number[] };
+};
+// A plan opens no PR: it is reported as in_review with its children.
+const planned = (b: Body): Plan => {
+  if (b.outcome !== "in_review" || b.pr !== undefined || b.merge !== undefined) throw bad("a plan is reported with outcome in_review and no pr or merge");
+  const p = obj(b.plan, "plan");
+  return { summary: optStr(p, "summary"), children: list(p, "children").map(child) };
+};
 const hold = (c: Ctx, taskId = c.task.id) => ({ taskId, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
 const bounded = (b: Body, k: string, max: number) => {
   const v = str(b, k);
@@ -174,7 +189,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
-  const wire = (t: Task) => ({ ...t, id: `T-${t.id}`, repo: slug(t.repo_id) });
+  const wire = (t: Task) => ({ ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}` });
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
   };
@@ -286,7 +301,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       },
     },
     { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
-    { method: "POST", path: "/v1/tasks/:id/report", action: "tasks:claim", run: (c) => report(db, c.at, c.caller.identityId, { ...hold(c), outcome: str(c.body, "outcome"), pr: prUrl(c.body), merge: mergeFile(c.body) }) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/report",
+      action: "tasks:claim",
+      run: (c) => (c.body.plan === undefined ? report(db, c.at, c.caller.identityId, { ...hold(c), outcome: str(c.body, "outcome"), pr: prUrl(c.body), merge: mergeFile(c.body) }) : plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) })),
+    },
     { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },
     { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c)) },
     { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },

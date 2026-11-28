@@ -11,7 +11,8 @@ import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { ticketRef, type Route } from "./outbox";
-import { alert } from "./tasks";
+import { rolledUp } from "./planner";
+import { alert, PLANNER } from "./tasks";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
 export type HubGate = { url: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string };
@@ -49,10 +50,10 @@ async function baseNoise(io: Io, repo: string, pr: any): Promise<string[]> {
 }
 
 // The only Tracker.done call outside the adapters: a ticket is done only through the gate.
-async function close(tr: Tracker, t: Ticket, hub?: HubGate) {
-  if (hub && !hub.step("verifying", "merged")) return false;
+async function close(tr: Tracker, t: Ticket, step?: HubGate["step"]) {
+  if (step && !step("verifying", "merged")) return false;
   await tr.done(t);
-  hub?.step("done", "merged");
+  step?.("done", "merged");
   return true;
 }
 
@@ -81,7 +82,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   if (!held) remove(io, f);
   else if (id) put(io, f, [(marker[0] = `${pr.headRefOid} ${id}`), ...marker.slice(1)].join("\n"));
   if (pr.state === "MERGED" && !pr.isCrossRepository && pr.baseRefName === r.baseBranch && (await ours())) {
-    if (!(await close(tr, t, hub))) return;
+    if (!(await close(tr, t, hub?.step))) return;
     // Keyed by PR: a retry after tender's own merge keeps the first, auto: true, event.
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: false }, pr.url);
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
@@ -156,7 +157,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     if (state !== "MERGED") return io.log(`merge ${t.id}: ${pr.url} is ${state} after gh pr merge, rechecking next poll`);
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
     await tr.comment(t, `auto-merged ${pr.url}: ${d.reason}`);
-    if (!(await close(tr, t, hub))) return;
+    if (!(await close(tr, t, hub?.step))) return;
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
@@ -176,7 +177,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
 
 // A bounce is an event every time autoMerge reports one (once per head and reason) on a task still in the gate; the other steps only when the state moves.
 // Only while the attempt judged is still the task's, so a re-claim mid-round is never moved on the old PR's verdict.
-function move(db: Database, at: number, taskId: number, attemptId: number, step: keyof typeof NEXT, payload: { pr: string; reason: string; by?: "tracker" }, once?: string) {
+function move(db: Database, at: number, taskId: number, attemptId: number, step: keyof typeof NEXT, payload: { pr?: string; reason: string; by?: "tracker" }, once?: string) {
   return tx(db, () => {
     const { from, to } = NEXT[step];
     const t = db.query<{ state: string; attempt_id: number | null; claimed_by: number | null }, [number]>("SELECT state, attempt_id, claimed_by FROM tasks WHERE id = ?").get(taskId);
@@ -214,11 +215,11 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
   return links;
 }
 
-/** One gate round on the hub: each task in review is judged on the PR its attempt reported, with the same decision and merge as a single-host poll, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. Returns how many steps and `needs` links it added. */
+/** One gate round on the hub: each task in review is judged on the PR its attempt reported, with the same decision and merge as a single-host poll, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route) {
   const sessions = new Map<string, Promise<Session | undefined>>();
   const load = (r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, cloned(cfg, io, r).then((ok) => (ok ? loadSession(io, r) : undefined))).get(r.key)!;
-  const tasks = db.query<{ id: number; slug: string; repo_id: number }, []>("SELECT t.id, r.slug, t.repo_id FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.state IN ('in_review', 'verifying') ORDER BY t.id").all();
+  const tasks = db.query<{ id: number; slug: string; repo_id: number }, [string]>("SELECT t.id, r.slug, t.repo_id FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.state IN ('in_review', 'verifying') AND t.kind <> ? ORDER BY t.id").all(PLANNER);
   // The fence-checked report, not external_refs, which any token may add to.
   const reported = (id: number) =>
     db
@@ -270,6 +271,25 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       if (!v.open && pr && pr.state !== "MERGED") step("canceled", "ticket closed");
     } catch (e) {
       io.log(`gate T-${id} failed: ${(e as Error).message}`);
+    }
+  }
+  for (const p of rolledUp(db)) {
+    const ref = ticketRef(db, p.id);
+    const hit = ref && route(ref.system, ref.external_id);
+    const step = (to: keyof typeof NEXT) => {
+      const m = move(db, now(), p.id, p.attempt_id, to, { reason: "every child is done" });
+      if (m.told) steps++;
+      return m.ok;
+    };
+    if (ref && (!hit || (hit.ticket.repo ?? p.slug) !== p.slug)) {
+      io.log(`gate T-${p.id}: skipped, ${!hit ? "no configured tracker for its ticket" : `its ticket is in ${hit.ticket.repo}`}`);
+      continue;
+    }
+    try {
+      if (hit) await close(hit.tracker, hit.ticket, step);
+      else step("done");
+    } catch (e) {
+      io.log(`gate T-${p.id} failed: ${(e as Error).message}`);
     }
   }
   return steps;
