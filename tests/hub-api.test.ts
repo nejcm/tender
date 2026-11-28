@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
+import { hold } from "../src/hub/asks";
 import { authenticate, join, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import { propose } from "../src/hub/tasks";
 
@@ -50,11 +51,15 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/:id/tracker": { attempt_id: 1, fence: 1, op: "park" },
   "POST /v1/tasks/:id/messages": { kind: "status", body: "on it" },
   "POST /v1/tasks/:id/artifacts": { attempt_id: 1, fence: 1, kind: "plan", body: {} },
+  "GET /v1/asks": undefined,
+  "POST /v1/asks": { task: "T-1", kind: "hold", question: "held", session: "claude:s1" },
+  "POST /v1/asks/:id/answer": {},
 };
 
 test("every route refuses a missing, revoked or under-scoped token and accepts a full one", async () => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  hold(h.db, T0, authenticate(h.db, T0, h.agent).identityId, 1, "claude:s1", "held");
   const doc = readFileSync(path(import.meta.dir, "../docs/hub-api.md"), "utf8");
   expect(h.api.routes.map((r) => `${r.method} ${r.path}`)).toEqual(Object.keys(SAMPLE));
   const actions = [...new Set(h.api.routes.map((r) => r.action))];
@@ -63,7 +68,7 @@ test("every route refuses a missing, revoked or under-scoped token and accepts a
   revokeToken(h.db, T0, me.identityId, me.tokenId);
   for (const r of h.api.routes) {
     const name = `${r.method} ${r.path}`;
-    const url = r.path.replace(":id", "T-1");
+    const url = r.path.replace(":id", r.path.startsWith("/v1/asks/") ? "1" : "T-1");
     const send = (token?: string) => h.call(token, r.method, url, SAMPLE[name]).then((res) => `${name}: ${res.status} ${res.body.error ?? "ok"}`);
     expect(doc).toContain(`\`${name}\``);
     expect(await send()).toBe(`${name}: 401 token_invalid`);

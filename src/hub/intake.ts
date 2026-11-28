@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import type { Changes, Tracker } from "../types";
+import { trackerAnswer } from "./asks";
 import { createIdentity, trustOf } from "./auth";
 import { fromHub } from "./outbox";
 import { findTask, follow, propose } from "./tasks";
@@ -14,7 +15,7 @@ export type Watch = { adapter: string; system: string; tracker: Tracker & Requir
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
-/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker, and comments not written by the hub are added to their task with the author's trust. Returns how many changes it made. */
+/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker, and comments not written by the hub are added to their task with the author's trust (one by the owner answers its open question). Returns how many changes it made. */
 export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system">, seen: Changes, log: (m: string) => void) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
@@ -35,6 +36,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     if (!task || fromHub(c.body) || db.query("SELECT 1 FROM events WHERE kind = 'task.tracker_comment' AND repo = '' AND ticket = '' AND once = ?").get(once)) continue;
     const trust = c.authorId ? trustOf(db, w.system, c.authorId) : "other";
     append(db, { at, actorId: actor, kind: "task.tracker_comment", subjectType: "task", subjectId: task.id, payload: { comment_id: c.id, author: c.author ?? null, trust, body: c.body, created_at: c.createdAt }, once });
+    trackerAnswer(db, at, w.system, task.id, c);
     changed++;
   }
   return changed;

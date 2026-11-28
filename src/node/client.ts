@@ -33,8 +33,8 @@ const sleep: Sleep = (ms, signal) =>
     signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
   });
 
-// A 4xx other than 408/429 (bad token, revoked, unknown cursor) will not fix itself by retrying.
-const fatal = (e: unknown) => {
+/** A refusal that retrying will not fix: a 4xx other than 408/429 (bad token, revoked, unknown cursor). */
+export const fatal = (e: unknown) => {
   const status = (e as { status?: number }).status;
   return status !== undefined && status < 500 && status !== 408 && status !== 429;
 };

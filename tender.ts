@@ -11,9 +11,9 @@ import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
-import { feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
+import { asks, feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
-import { claudeSocket, codexQueue, deliverEvent } from "./src/node/deliver";
+import { claudeSocket, codexQueue, deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { type Cli, hook, reap, reportPresence } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
@@ -118,6 +118,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
   feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
+  asks [answer <id> <answer> | release <id>]
   node
   hook claude | codex [--print]`;
 const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths"];
@@ -143,6 +144,7 @@ const CMD_FLAGS: Record<string, string[]> = {
   "task renew": ["--attempt", "--fence"],
   "task report": ["--attempt", "--fence", "--pr"],
   feed: ["--after", "--task", "--no-follow"],
+  asks: [],
   node: [],
   hook: ["--print"],
 };
@@ -152,6 +154,7 @@ const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   agent: { new: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, renew: TASK, report: [...TASK, "<outcome>"] },
   hook: { claude: [], codex: [] },
+  asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
 };
 const FLAGS = ["--config", ...Object.values(CMD_FLAGS).flat()];
 const TARGETED: Record<string, string> = { tail: "an <ID>", open: "an <ID>", resume: "an <ID>", join: "a <code>" };
@@ -207,7 +210,8 @@ export function parseArgs(argv: string[]) {
   const [cmd, id, ...extra] = pos;
   if (!cmd) return fail("missing <command>");
   if (!CMD_FLAGS[cmd]) return fail(`unknown command ${cmd}`);
-  const subs = SUBCOMMANDS[cmd];
+  // A bare `asks` lists them.
+  const subs = cmd === "asks" && id === undefined ? undefined : SUBCOMMANDS[cmd];
   const want = subs && id !== undefined && Object.hasOwn(subs, id) ? subs[id]! : undefined;
   const allowed = CMD_FLAGS[`${cmd} ${id}`] ?? CMD_FLAGS[cmd];
   const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config");
@@ -226,6 +230,7 @@ export function parseArgs(argv: string[]) {
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
     if (!count(vals.get("--attempt"), 1) || !count(vals.get("--fence"), 1)) return fail("--attempt and --fence must be positive integers");
   }
+  if (cmd === "asks" && id !== undefined && !/^\d+$/.test(extra[0]!)) return fail(`${extra[0]}: an ask id is a number`);
   if (cmd === "hub" && id === "link") {
     const [, tracker, user, trust] = extra;
     if (!Object.hasOwn(TRACKERS, tracker!)) return fail(`tracker must be one of ${Object.keys(TRACKERS).join(", ")}`);
@@ -322,7 +327,7 @@ async function main(argv: string[]) {
     }
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
-  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node") {
+  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks") {
     const node = cfg.node;
     if (!node) {
       console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file`);
@@ -349,7 +354,11 @@ async function main(argv: string[]) {
           ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
         const native = { claude: claudeSocket, codex: codexQueue({ run: spawnRun }) };
-        return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error)));
+        return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error, hubHolder({ fetch }, node))));
+      }
+      if (cmd === "asks") {
+        const out = await asks({ fetch }, node, id, rest);
+        return out && console.log(out);
       }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
       const out = await task({ fetch }, node, id!, rest, opts);

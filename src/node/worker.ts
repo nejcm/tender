@@ -1,20 +1,22 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
 import { LEASE } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
-import type { Config, Io, Ticket } from "../types";
+import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, token } from "./cli";
 import { ticketInbox } from "./registry";
 
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
-type HubTask = { attempt_id: number | null; fence: number; state: string; requeue_ok: number };
+type HubTask = { attempt_id: number | null; fence: number; state: string; requeue_ok: number; awaiting_human?: true };
 
 export const RENEW_MS = 60_000;
 const CALL_MS = 30_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
 const HOLDING = ["claimed", "working"];
 const REVIEWING = ["in_review", "verifying"];
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** A worker node's hub claims in `node.db`: a session starts only under a lease, which `tick` renews; one that loses its lease is stopped. */
 export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database) {
@@ -138,7 +140,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return;
         }
         const free = (task.state === "orphaned" && task.requeue_ok === 1) || (task.state === "open" && task.attempt_id !== null);
-        if (live && same(live, task) && (live.state === "ended" ? REVIEWING : [...HOLDING, ...REVIEWING]).includes(task.state)) {
+        if (live && same(live, task) && ((live.state === "ended" ? REVIEWING : [...HOLDING, ...REVIEWING]).includes(task.state) || (live.state === "held" && task.awaiting_human))) {
           if (live.state === "held" && REVIEWING.includes(task.state)) mark(live, "ended");
           return "mine";
         }
@@ -152,6 +154,25 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     drop: (repo: string, ticket: string) => void (db.run("DELETE FROM attempts WHERE repo = ? AND ticket = ?", [repo, ticket]), db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ?", [repo, ticket])),
     /** The task messages `tender node` queued for the ticket's session. */
     inbox: (repo: string, ticket: string) => ticketInbox(db, repo, ticket),
+    /** Opens the session's question as a hub ask, once per `round`, which blocks its task `awaiting_human` until the owner answers; a lost attempt asks nothing. */
+    ask: (repo: string, ticket: string, question: string, round = "") =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        if (r?.state !== "held") return;
+        await post("/v1/asks", { task: r.task, question, ...hold(r) }, `ask:${r.attempt_id}:${sha(`${round}\n${question}`)}`).catch((e) => {
+          if (!refused(e)) throw e;
+          io.log(`ask ${r.task}: not opened: ${(e as Error).message}`);
+        });
+      }),
+    /** The owner's hub answer to the latest ask of the session's question with sha256 `hash`, as the comment `deliverAnswer` takes. */
+    answer: (repo: string, ticket: string, hash: string) =>
+      serial(async (): Promise<TicketComment | undefined> => {
+        const r = row(repo, ticket);
+        if (!r) return;
+        const { asks } = await send("GET", `/v1/asks?${new URLSearchParams({ task: r.task })}`);
+        const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
+        return a?.state === "answered" ? { id: `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
+      }),
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),
     /** Sends a reported session's merge file again when it changed, so the gate judges its later heads on the current one. */

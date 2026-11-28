@@ -45,7 +45,14 @@ const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && 
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const refTask = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload });
-const endAttempt = (db: Database, at: number, attemptId: number | null, reason: string) => db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
+function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
+  db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
+  db.run("UPDATE asks SET state = 'dismissed' WHERE attempt_id = ? AND kind = 'question' AND state = 'open'", [attemptId]);
+}
+// Blocked on its holder's open question to the owner: the claim and its lease still hold.
+const AWAITING = "state = 'blocked' AND EXISTS (SELECT 1 FROM asks a WHERE a.task_id = tasks.id AND a.attempt_id = tasks.attempt_id AND a.kind = 'question' AND a.state = 'open')";
+/** Whether the task is `blocked: awaiting_human`. */
+export const awaiting = (db: Database, t: Task) => t.state === "blocked" && db.query(`SELECT 1 FROM tasks WHERE id = ? AND ${AWAITING}`).get(t.id) !== null;
 
 /** The share of their words (Jaccard) at or above which two titles in overlapping areas make a new task a possible duplicate. */
 export const DUPLICATE_TITLE = 0.6;
@@ -85,7 +92,7 @@ function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" |
 // An expired lease no longer holds the task, except for proof of exit (`expired`).
 export function held(db: Database, at: number, actor: number, h: Hold, expired = false) {
   const t = must(db, h.taskId);
-  const holds = expired ? [...HOLDING, "orphaned"].includes(t.state) : HOLDING.includes(t.state) && t.lease_expires_at! > at;
+  const holds = expired ? [...HOLDING, "orphaned"].includes(t.state) || awaiting(db, t) : (HOLDING.includes(t.state) || awaiting(db, t)) && t.lease_expires_at! > at;
   if (t.attempt_id !== h.attemptId || t.fence !== h.fence || !holds) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);
   if (t.claimed_by !== actor) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
   return t;
@@ -221,7 +228,7 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
       if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
       return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(h.merge !== undefined && { merge: h.merge }) });
     }
-    held(db, at, actor, h);
+    if (held(db, at, actor, h).state === "blocked" && h.outcome === "working") throw new HubError("awaiting_human", 409, `T-${h.taskId} waits for its owner's answer`);
     if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
     db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
     if (ends) endAttempt(db, at, h.attemptId, ends);
@@ -269,7 +276,9 @@ export function reopen(db: Database, at: number, actor: number, taskId: number) 
     const t = must(db, taskId);
     if (t.state !== "blocked") throw new HubError("not_blocked", 409, `T-${taskId} is ${t.state}, not blocked`);
     db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, requeue_ok = 0, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
+    endAttempt(db, at, t.attempt_id, "released");
     event(db, at, actor, "task.reopened", taskId, { by: "owner" });
+    freeAreas(db, at, taskId);
   });
 }
 
@@ -280,7 +289,7 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
     const last = db.query<{ actor_id: number | null; by: string | null }, [number]>("SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
     // The gate cancels for the tracker (actor null) a task in review whose ticket closed unmerged.
     const ours = (t.state === "canceled" || t.state === "blocked") && (last?.actor_id === actor || (last?.actor_id === null && last.by === "tracker"));
-    const to = seen === "closed" ? ([...CLOSED, ...REVIEWING].includes(t.state) ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
+    const to = seen === "closed" ? ([...CLOSED, ...REVIEWING].includes(t.state) ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || awaiting(db, t) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
     if (!to) return false;
     db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
     endAttempt(db, at, t.attempt_id, to === "canceled" ? "canceled" : "released");
@@ -296,7 +305,7 @@ export const heartbeat = (db: Database, at: number, actor: number) => void db.ru
 /** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
 export function sweep(db: Database, at: number) {
   return tx(db, () => {
-    const orphaned = db.query<Task, [number]>("UPDATE tasks SET state = 'orphaned', updated_at = ?1 WHERE state IN ('claimed', 'working') AND lease_expires_at <= ?1 RETURNING *").all(at);
+    const orphaned = db.query<Task, [number]>(`UPDATE tasks SET state = 'orphaned', updated_at = ?1 WHERE (state IN ('claimed', 'working') OR ${AWAITING}) AND lease_expires_at <= ?1 RETURNING *`).all(at);
     for (const t of orphaned) event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence });
     const due = db
       .query<Task, [number, number]>("SELECT * FROM tasks WHERE state = 'orphaned' AND requeue_ok = 0 AND ?1 >= max(lease_expires_at, ifnull((SELECT last_seen_at FROM identities WHERE id = claimed_by), 0)) + ?2")

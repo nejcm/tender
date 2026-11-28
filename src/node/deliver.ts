@@ -1,8 +1,11 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { createConnection } from "node:net";
 import { tx } from "../db";
 import type { FeedEvent } from "../hub/feed";
-import type { Io } from "../types";
+import type { Config, Io } from "../types";
+import { call } from "./cli";
+import { DEAD_MS, fatal } from "./client";
 import { type Cli, enqueue, type Session, sessions } from "./registry";
 
 export type Trust = "owner" | "allowlisted-human" | "local-agent" | "cloud-agent" | "external";
@@ -10,6 +13,8 @@ export type Message = { from: string; trust: Trust; task: string; kind: string; 
 /** A CLI's native last hop: `inject` into a busy session's turn, or `wake` an idle one. */
 export type Deliverer = { inject(s: Session, text: string): Promise<void>; wake(s: Session, text: string): Promise<void> };
 export type Deliverers = Partial<Record<Cli, Deliverer>>;
+/** Keeps a held message for its owner to release; without one it stays in `node.db`. */
+export type Holder = (s: Session, m: Message, text: string, event?: number) => Promise<unknown>;
 
 const SOCKET_MS = 5000;
 const QUEUE_SECS = 30;
@@ -31,10 +36,18 @@ export function policy(m: Message, s: Session): "now" | "turn" | "hold" {
 }
 
 /** Delivers `m` to `s` by policy: natively when it may go now or the session is idle, else, or when the native hop fails, through the session's hook pull. */
-export async function deliver(db: Database, native: Deliverers, s: Session, m: Message, log: (line: string) => void) {
+export async function deliver(db: Database, native: Deliverers, s: Session, m: Message, log: (line: string) => void, holder?: Holder, event?: number) {
   const text = envelope(m);
   const how = policy(m, s);
-  if (how === "hold") return void db.run("INSERT INTO held (cli, session, text) VALUES (?, ?, ?)", [s.cli, s.id, text]);
+  if (how === "hold") {
+    try {
+      if (holder) return void (await holder(s, m, text, event));
+    } catch (e) {
+      if (!fatal(e)) throw e;
+      log(`node: ${s.cli} ${s.id}: hold refused by the hub, kept in node.db: ${(e as Error).message}`);
+    }
+    return void db.run("INSERT INTO held (cli, session, text) VALUES (?, ?, ?)", [s.cli, s.id, text]);
+  }
   const hop = s.address ? native[s.cli] : undefined;
   if (!hop) return void enqueue(db, s.cli, s.id, text);
   // The busy check and the insert share a transaction, so a Stop hook that lands in between still pulls the message.
@@ -65,17 +78,28 @@ export function message(e: FeedEvent): Message | undefined {
   return { from: p.author ?? "unknown", trust: TRACKER_TRUST[p.trust ?? ""] ?? "external", task: `T-${e.subject_id}`, kind: "tracker", body: String(p.body ?? "") };
 }
 
-/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message also to each held worker ticket on one of them. */
-export async function deliverEvent(db: Database, native: Deliverers, e: FeedEvent, log: (line: string) => void) {
+/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message also to each held worker ticket on one of them. A held message the owner released goes to its session's hook pull. */
+export async function deliverEvent(db: Database, native: Deliverers, e: FeedEvent, log: (line: string) => void, holder?: Holder) {
+  if (e.kind === "hold.released") {
+    const p = (e.payload ?? {}) as { ask_id?: number; session?: string; text?: string };
+    const s = sessions(db).find((s) => `${s.cli}:${s.id}` === p.session);
+    return void (s ? enqueue(db, s.cli, s.id, String(p.text ?? "")) : log(`node: ask ${p.ask_id} released for ${p.session}, which is no longer registered: dropped`));
+  }
   const m = message(e);
   if (!m) return;
   const to = new Set([m.task, ...(e.kind === "task.message" ? ((e.payload as { to?: string[] }).to ?? []) : [])]);
-  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, m, log);
+  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, m, log, holder, e.id);
   // Tracker comments and bounces reach a worker session through its own pass; task messages wait there for its next prompt.
   if (e.kind !== "task.message") return;
   for (const a of db.query<{ repo: string; ticket: string; task: string }, []>("SELECT repo, ticket, task FROM attempts WHERE state = 'held'").all())
     if (to.has(a.task)) db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [a.repo, a.ticket, envelope(m)]);
 }
+
+/** Holds at the hub, for the human owner of this node's token, who alone may release it (`tender asks release`). */
+export const hubHolder =
+  (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Holder =>
+  (s, m, text, event) =>
+    call(io, node, "POST", "/v1/asks", { task: m.task, kind: "hold", question: text, session: `${s.cli}:${s.id}` }, undefined, AbortSignal.timeout(DEAD_MS), `hold:${createHash("sha256").update(`${s.cli}:${s.id}\n${event ?? ""}\n${text}`).digest("hex")}`);
 
 const post = (path: string, line: string) =>
   new Promise<void>((done, fail) => {

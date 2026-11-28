@@ -255,7 +255,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         const win = wins.get(winName(key, t.id));
         if (win) {
           if (!parked) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
-          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id)));
+          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), worker && ((q, round) => worker.ask(key, t.id, q, round))));
           const r = cfg.repos[key]!;
           const unit = scopeUnit(cfg, key, t.id);
           // One read per pass: messages ask from an earlier time than the question's, so theirs covers the answer's.
@@ -265,7 +265,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(r, w, io, dir, win, unit, () => state(dir, t.id), comments, worker?.inbox(key, t.id))));
           // The inbox holds one line: an answer waits a pass behind a message.
           if (sent) return;
-          return step(io, `answer ${t.id}`, () => deliverAnswer(r, w, comments, io, dir, win, unit, () => state(dir, t.id)));
+          return step(io, `answer ${t.id}`, () => deliverAnswer(r, w, comments, io, dir, win, unit, () => state(dir, t.id), worker && ((hash) => worker.answer(key, t.id, hash))));
         }
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked || pending) return;

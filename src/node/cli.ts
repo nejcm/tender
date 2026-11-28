@@ -62,6 +62,12 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   throw new Error(`unknown task command ${sub}`);
 }
 
+/** Runs `tender asks`: the open asks for (or from) the token's identity, or with `answer` or `release` the owner's answer to one. */
+export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[]) {
+  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open")).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${a.question.replace(/\s+/g, " ").slice(0, 200)}`).join("\n");
+  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}));
+}
+
 /** Prints the caller's feed (only task `of`'s events, when given) as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. */
 export async function feed(io: Pick<Io, "fetch">, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string) {
   const bearer = token(node);

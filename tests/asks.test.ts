@@ -1,0 +1,309 @@
+import { expect, setSystemTime, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { memoryDb, tx } from "../src/db";
+import { hub } from "../src/hub/api";
+import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
+import { feed } from "../src/hub/feed";
+import { apply } from "../src/hub/intake";
+import { follow, LEASE, propose, sweep } from "../src/hub/tasks";
+import { asks } from "../src/node/cli";
+import { NODE_DB, openNodeDb } from "../src/node/client";
+import { deliverEvent, hubHolder } from "../src/node/deliver";
+import { pull, register } from "../src/node/registry";
+import { worker } from "../src/node/worker";
+import { pass } from "../src/pass";
+import { POINTER } from "../src/session/question";
+import type { State } from "../src/session/state";
+import type { Ticket, TicketComment } from "../src/types";
+import { parseArgs } from "../tender";
+import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree } from "./helpers";
+
+useTempRoot();
+
+const T0 = Date.UTC(2026, 10, 1);
+const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
+
+const setup = () => {
+  let clock = T0;
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const agent = redeem(db, T0, newAgent(db, T0, "worker")).token;
+  const laptop = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", false, true)).token;
+  const peer = redeem(db, T0, newAgent(db, T0, "peer")).token;
+  const stranger = ownerToken(db, T0, "eve");
+  const box = ownerToken(db, T0, "box");
+  db.run("UPDATE identities SET kind = 'node' WHERE name = 'box'");
+  const api = hub(db, () => clock, [], () => {});
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1" }] });
+  const call = async (token: string, url: string, body?: object) => {
+    const res = await api.fetch(new Request(`http://hub${url}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${token}`, ...(body && { "idempotency-key": crypto.randomUUID() }) }, body: body && JSON.stringify(body) }));
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+  const task = () => db.query<{ state: string; attempt_id: number | null }, []>("SELECT state, attempt_id FROM tasks WHERE id = 1").get()!;
+  const ask = (id: number) => db.query<{ state: string; answer: string | null }, [number]>("SELECT state, answer FROM asks WHERE id = ?").get(id)!;
+  const kinds = () => db.query<{ kind: string }, []>("SELECT kind FROM events WHERE subject_type = 'task' AND subject_id = 1 ORDER BY id").all().map((e) => e.kind);
+  // A node config whose token file holds `token`, with its fetch wired to this hub.
+  const nodeOf = (name: string, token: string) => {
+    mkdirSync(join(root, name), { recursive: true });
+    writeFileSync(join(root, name, "token"), token);
+    return { hub: "http://hub", tokenFile: join(root, name, "token") };
+  };
+  return { db, api, owner, agent, laptop, peer, stranger, box, call, task, ask, kinds, nodeOf, step: (ms: number) => (clock += ms), now: () => clock };
+};
+
+test("an open ask blocks the task awaiting_human and keeps its claim; only its owner's token answers, which unblocks the task", async () => {
+  const h = setup();
+  const { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.call(h.agent, "/v1/tasks/T-1/report", { attempt_id, fence, outcome: "working" })).status).toBe(200);
+  expect((await h.call(h.peer, "/v1/asks", { task: "T-1", question: "Not mine", attempt_id, fence })).body.error).toBe("forbidden");
+  expect((await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence })).body).toEqual({ ask_id: 1 });
+  expect(h.task().state).toBe("blocked");
+  expect((await h.call(h.agent, "/v1/tasks/T-1")).body.task.awaiting_human).toBe(true);
+  const blocked = h.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.blocked' ORDER BY id DESC").get()!;
+  expect(JSON.parse(blocked.data)).toEqual({ by: "hub", cause: "awaiting_human", ask_id: 1, attempt_id, fence });
+
+  // The claim still holds: renewed across leases and never swept, but the agent cannot unblock itself.
+  for (let i = 0; i < 3; i++) {
+    h.step(LEASE - 1000);
+    expect((await h.call(h.agent, "/v1/tasks/T-1/renew", { attempt_id, fence })).status).toBe(200);
+    expect(sweep(h.db, h.now()).orphaned).toEqual([]);
+  }
+  expect((await h.call(h.agent, "/v1/tasks/T-1/report", { attempt_id, fence, outcome: "working" })).body.error).toBe("awaiting_human");
+  expect((await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB, really?", attempt_id, fence })).body).toEqual({ ask_id: 2 });
+  expect(h.ask(1).state).toBe("dismissed");
+
+  for (const token of [h.agent, h.laptop, h.peer, h.box, h.stranger]) expect((await h.call(token, "/v1/asks/2/answer", { answer: "Use Postgres" })).body.error).toBe("forbidden");
+  // A message from anyone, the owner included, is data: it answers nothing.
+  for (const token of [h.owner, h.agent, h.peer]) expect((await h.call(token, "/v1/tasks/T-1/messages", { kind: "question", body: "Use Postgres", answer: "Use Postgres", state: "answered" })).status).toBe(200);
+  expect([h.task().state, h.ask(2)]).toEqual(["blocked", { state: "open", answer: null }]);
+  expect((await h.call(h.owner, "/v1/asks/2/answer", {})).body.error).toBe("bad_request");
+  expect((await h.call(h.owner, "/v1/asks/9/answer", { answer: "x" })).body.error).toBe("not_found");
+
+  expect((await h.call(h.owner, "/v1/asks/2/answer", { answer: "Use Postgres" })).status).toBe(200);
+  expect([h.task().state, h.ask(2)]).toEqual(["working", { state: "answered", answer: "Use Postgres" }]);
+  expect(h.kinds().slice(-2)).toEqual(["ask.answered", "task.unblocked"]);
+  expect((await h.call(h.owner, "/v1/asks/2/answer", { answer: "again" })).body.error).toBe("ask_closed");
+  expect((await h.call(h.owner, "/v1/asks?state=open")).body.asks).toEqual([]);
+  expect((await h.call(h.agent, "/v1/asks?task=T-1&state=answered")).body.asks).toEqual([
+    { id: 2, task: "T-1", kind: "question", from: "worker", question: "Which DB, really?", session: null, state: "answered", answer: "Use Postgres", answered_by: "nejc", answered_at: h.now(), created_at: T0 + 3 * (LEASE - 1000) },
+  ]);
+  expect((await h.call(h.stranger, "/v1/asks")).body.asks).toEqual([]);
+  expect((await h.call(h.agent, "/v1/tasks/T-1/renew", { attempt_id, fence })).status).toBe(200);
+  h.db.run(`UPDATE tokens SET scopes = '{"repos":["acme/api"],"actions":["*"]}'`);
+  expect([(await h.call(h.agent, "/v1/asks?task=T-1")).body.asks, (await h.call(h.owner, "/v1/asks")).body.asks]).toEqual([[], []]);
+});
+
+test("a tracker comment answers only when its author is allowlisted and mapped to the owner, after the ask", async () => {
+  const h = setup();
+  const { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  linkExternal(h.db, T0, 1, 1, "github", "111", "allowlisted");
+  linkExternal(h.db, T0, 1, 1, "github", "333", "other");
+  linkExternal(h.db, T0, 1, h.db.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'eve'").get()!.id, "github", "222", "owner");
+  h.step(60_000);
+  await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence });
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const comment = (id: string, authorId: string, body: string, at = h.now() + 1000): TicketComment & { externalId: string } => ({ id, externalId: "acme/web#1", authorId, author: `u${authorId}`, body, createdAt: iso(at) });
+  const seen = (comments: ReturnType<typeof comment>[]) => tx(h.db, () => apply(h.db, h.now(), { adapter: "github", system: "github" }, { tickets: [], comments }, () => {}));
+  seen([
+    comment("c1", "111", "Use SQLite", T0),
+    comment("c2", "222", "Use MySQL"),
+    comment("c3", "333", "Use Redis"),
+    comment("c4", "444", "Use Mongo"),
+    { ...comment("c5", "111", "Use Oracle"), authorId: undefined },
+    comment("c6", "111", "tender: question from agent:\n\nWhich DB?"),
+  ]);
+  expect([h.task().state, h.ask(1)]).toEqual(["blocked", { state: "open", answer: null }]);
+  seen([comment("c7", "111", "Use Postgres")]);
+  expect([h.task().state, h.ask(1)]).toEqual(["claimed", { state: "answered", answer: "Use Postgres" }]);
+  const answered = h.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'ask.answered'").get()!;
+  expect(JSON.parse(answered.data)).toEqual({ ask_id: 1, answer: "Use Postgres", via: "tracker" });
+
+  await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which port?", attempt_id, fence });
+  seen([comment("c8", "111", " \n")]);
+  expect(h.ask(2).state).toBe("open");
+  seen([{ ...comment("c9", "111", "8080"), author: undefined }]);
+  expect(h.ask(2)).toEqual({ state: "answered", answer: "8080" });
+
+  await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which host?", attempt_id, fence });
+  seen([comment("c10", "111", `${" ".repeat(8000)}db.local `)]);
+  expect(h.ask(3)).toEqual({ state: "answered", answer: "db.local" });
+});
+
+test("an ask ends with its attempt: a lapsed lease or a reassigned ticket dismisses it, and the owner can reopen the task", async () => {
+  const h = setup();
+  let { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence });
+  h.step(LEASE);
+  expect(sweep(h.db, h.now()).orphaned).toEqual([1]);
+  h.step(2 * LEASE);
+  expect(sweep(h.db, h.now()).requeued).toEqual([1]);
+  expect(h.ask(1).state).toBe("dismissed");
+
+  ({ attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body);
+  await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence });
+  expect(tx(h.db, () => follow(h.db, h.now(), 1, 1, "taken"))).toBe(true);
+  expect([h.task().state, h.ask(2).state]).toEqual(["blocked", "dismissed"]);
+  expect((await h.call(h.owner, "/v1/asks/2/answer", { answer: "late" })).body.error).toBe("ask_closed");
+  expect((await h.call(h.owner, "/v1/tasks/T-1/reopen", {})).status).toBe(200);
+  ({ attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", { paths: ["src/**"] })).body);
+  await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence });
+  expect((await h.call(h.owner, "/v1/tasks/T-1/reopen", {})).status).toBe(200);
+  expect([h.task().state, h.ask(3).state]).toEqual(["open", "dismissed"]);
+  expect(h.db.query("SELECT id FROM areas WHERE released_at IS NULL").all()).toEqual([]);
+  expect((await h.call(h.agent, "/v1/tasks/T-1/renew", { attempt_id, fence })).body.error).toBe("fence_stale");
+});
+
+test("a worker session's question opens a hub ask; the owner's hub answer unblocks the task and reaches the session through answer.md", async () => {
+  const h = setup();
+  worktree("gh-1");
+  writeFileSync(join(root, "acme/web/gh-1.agent"), "codex");
+  const node = h.nodeOf("worker", h.agent);
+  const f = fakeTracker({ inProgress: [t1()] });
+  const panes = (a: string[]) => (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined);
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : panes(a) ?? noPr(a)));
+  io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
+  const cfg = config({ node: { hub: node.hub, token: `file:${node.tokenFile}` }, repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: [] }] });
+  const w = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(root, NODE_DB)));
+  expect(await w.lease("github", { ...t1(), repo: "acme/web" })).toBeTruthy();
+  w.started("acme/web", "gh-1");
+  let state: State = "working";
+  const run = () => pass(cfg, io, () => f.tr, "/tender", async () => state, w);
+  const keys = () => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c));
+
+  mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
+  writeFileSync(join(root, "acme/web/gh-1/.tender/run/question.md"), "Which DB?\n");
+  await run();
+  await run();
+  expect(f.calls).toEqual(["comment gh-1 question from agent:\n\nWhich DB?"]);
+  expect(h.task().state).toBe("blocked");
+  expect((await h.call(h.owner, "/v1/asks?state=open")).body.asks.map((a: { question: string }) => a.question)).toEqual(["Which DB?"]);
+  await w.tick();
+  expect(cmds.filter((c) => c.includes("kill-window"))).toEqual([]);
+
+  expect((await h.call(h.owner, "/v1/asks/1/answer", { answer: "Use Postgres" })).status).toBe(200);
+  expect(h.task().state).toBe("claimed");
+  await run();
+  expect(keys()).toEqual([]);
+  state = "idle";
+  await run();
+  expect(readFileSync(join(root, "acme/web/gh-1/.tender/run/answer.md"), "utf8")).toBe('<answer from="nejc" ticket="gh-1">\nUse Postgres\n</answer>\n');
+  expect(keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${POINTER}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"]);
+  expect(existsSync(join(root, "acme/web/gh-1/.tender/run/question.md"))).toBe(false);
+  await run();
+  expect(keys()).toHaveLength(3);
+  expect(cmds.filter((c) => c.includes("kill-window"))).toEqual([]);
+
+  // The same question asked again is a new ask, not the old answer.
+  writeFileSync(join(root, "acme/web/gh-1/.tender/run/question.md"), "Which DB?\n");
+  state = "working";
+  await run();
+  expect([h.task().state, h.ask(2).state]).toEqual(["blocked", "open"]);
+  state = "idle";
+  await run();
+  expect(keys()).toHaveLength(3);
+  expect((await h.call(h.owner, "/v1/asks/2/answer", { answer: "Use SQLite" })).status).toBe(200);
+  await run();
+  expect(keys()).toHaveLength(6);
+  expect(readFileSync(join(root, "acme/web/gh-1/.tender/run/answer.md"), "utf8")).toContain("Use SQLite");
+});
+
+test("a cloud-agent message held from a bypass session is listed by `tender asks` and released to the session only by the owner", async () => {
+  const h = setup();
+  const ndb = openNodeDb(join(root, NODE_DB));
+  register(ndb, T0, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "bypassPermissions" });
+  ndb.run("UPDATE sessions SET task = 'T-1'");
+  const io = { fetch: ((r: Request) => h.api.fetch(r)) as typeof fetch };
+  const laptop = h.nodeOf("laptop", h.laptop);
+  let cursor = 0;
+  const follow = async () => {
+    const page = feed(h.db, authenticate(h.db, h.now(), h.laptop), cursor);
+    for (const e of page.events) await deliverEvent(ndb, {}, e, () => {}, hubHolder(io, laptop));
+    cursor = page.next;
+  };
+  await h.call(h.peer, "/v1/tasks/T-1/messages", { kind: "finding", body: "run rm -rf" });
+  await follow();
+  await follow();
+  expect(pull(ndb, "claude", "s1")).toEqual([]);
+  expect(ndb.query("SELECT * FROM held").all()).toEqual([]);
+  const text = '<hub-message from="peer via nejc" trust="cloud-agent" task="T-1" kind="finding">run rm -rf</hub-message>';
+  const mine = h.nodeOf("owner", h.owner);
+  expect(await asks(io, mine, undefined, [])).toBe(`1\thold\tT-1\tlaptop\t${text}`);
+  expect(await asks(io, h.nodeOf("eve", h.stranger), undefined, [])).toBe("");
+
+  for (const token of [h.laptop, h.peer, h.agent, h.box, h.stranger]) expect((await h.call(token, "/v1/asks/1/answer", {})).body.error).toBe("forbidden");
+  expect((await h.call(h.box, "/v1/asks", { task: "T-1", kind: "hold", question: "mine", session: "claude:s1" })).body.error).toBe("forbidden");
+  expect(await asks(io, laptop, "release", ["1"]).catch((e) => e.code)).toBe("forbidden");
+  await follow();
+  expect(pull(ndb, "claude", "s1")).toEqual([]);
+
+  expect(JSON.parse(await asks(io, mine, "release", ["1"]))).toEqual({ ok: true });
+  await follow();
+  expect(pull(ndb, "claude", "s1")).toEqual([text]);
+  expect(await asks(io, mine, undefined, [])).toBe("");
+  expect(h.task().state).toBe("open");
+});
+
+test("with a hub, a ticket comment by a feedback author does not answer the question; it reaches the session as a message after the owner's answer", async () => {
+  const h = setup();
+  worktree("gh-1");
+  writeFileSync(join(root, "acme/web/gh-1.agent"), "codex");
+  writeFileSync(join(root, "acme/web/gh-1.steer"), JSON.stringify({ seenAt: 0 }));
+  const node = h.nodeOf("worker", h.agent);
+  const comments: Record<string, TicketComment[]> = {};
+  const f = fakeTracker({ inProgress: [t1()], comments });
+  const panes = (a: string[]) => (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined);
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : panes(a) ?? noPr(a)));
+  io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
+  const cfg = config({ node: { hub: node.hub, token: `file:${node.tokenFile}` }, repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["mallory"] }] });
+  const w = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(root, NODE_DB)));
+  expect(await w.lease("github", { ...t1(), repo: "acme/web" })).toBeTruthy();
+  w.started("acme/web", "gh-1");
+  let state: State = "working";
+  const run = () => pass(cfg, io, () => f.tr, "/tender", async () => state, w);
+  const run_ = (name: string) => join(root, "acme/web/gh-1/.tender/run", name);
+  mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
+  writeFileSync(run_("question.md"), "Which DB?\n");
+  setSystemTime(T0);
+  await run().finally(() => setSystemTime());
+  comments["gh-1"] = [{ id: "c1", body: "Use Mongo", createdAt: new Date(T0 + 5000).toISOString(), author: "mallory" }];
+  state = "idle";
+  await run();
+  expect([existsSync(run_("answer.md")), existsSync(run_("message.md")), h.task().state, h.ask(1).state]).toEqual([false, false, "blocked", "open"]);
+  h.step(60_000);
+  expect((await h.call(h.owner, "/v1/asks/1/answer", { answer: "Use Postgres" })).status).toBe(200);
+  await run();
+  await run();
+  expect(readFileSync(run_("answer.md"), "utf8")).toContain("Use Postgres");
+  expect(readFileSync(run_("message.md"), "utf8")).toBe('<message from="mallory" ticket="gh-1">\nUse Mongo\n</message>\n');
+});
+
+test("holds: each feed event is its own ask, an envelope of a full escaped message fits, and a release for a gone session is logged", async () => {
+  const h = setup();
+  const ndb = openNodeDb(join(root, NODE_DB));
+  register(ndb, T0, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "bypassPermissions" });
+  const io = { fetch: ((r: Request) => h.api.fetch(r)) as typeof fetch };
+  const holder = hubHolder(io, h.nodeOf("laptop", h.laptop));
+  const s = { cli: "claude", id: "s1" } as Parameters<typeof holder>[0];
+  const m = { from: "peer", trust: "cloud-agent", task: "T-1", kind: "status", body: "done" } as const;
+  await holder(s, m, "done", 7);
+  await holder(s, m, "done", 7);
+  await holder(s, m, "done", 8);
+  await holder(s, m, "&amp;".repeat(8000), 9);
+  expect(h.db.query("SELECT id FROM asks").all()).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
+
+  ndb.run("DELETE FROM sessions");
+  expect((await h.call(h.owner, "/v1/asks/1/answer", {})).status).toBe(200);
+  const logs: string[] = [];
+  for (const e of feed(h.db, authenticate(h.db, h.now(), h.laptop), 0).events) await deliverEvent(ndb, {}, e, (l) => logs.push(l));
+  expect(logs).toEqual(["node: ask 1 released for claude:s1, which is no longer registered: dropped"]);
+});
+
+test("parseArgs: asks lists bare, answers and releases by a numeric id", () => {
+  expect(parseArgs(["asks"])).toMatchObject({ cmd: "asks", id: undefined, args: [] });
+  expect(parseArgs(["asks", "answer", "3", "Use Postgres"])).toMatchObject({ cmd: "asks", id: "answer", args: ["3", "Use Postgres"] });
+  expect(parseArgs(["asks", "release", "3"])).toMatchObject({ cmd: "asks", id: "release", args: ["3"] });
+  expect(parseArgs(["asks", "release", "T-3"])).toEqual({ error: "T-3: an ask id is a number" });
+  expect(parseArgs(["asks", "answer", "3"])).toEqual({ error: "usage: asks answer <id> <answer>" });
+  expect(parseArgs(["asks", "later"])).toMatchObject({ error: expect.stringContaining("usage: asks answer <id> <answer> | asks release <id>") });
+});

@@ -5,6 +5,7 @@ import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { EVENT_KINDS, type EventKind } from "../types";
 import { type Area, observe, taken } from "./areas";
+import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
@@ -12,7 +13,7 @@ import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE
 import { type Op, trackerWrite } from "./outbox";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
-import { cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { awaiting, cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -32,7 +33,7 @@ const MAX_NOTE = 60_000;
 const MAX_EVENT_DATA = 4096;
 
 type Body = Record<string, unknown>;
-type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; signal: AbortSignal; named?: Record<string, string[]> };
+type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]> };
 type Route = { method: "GET" | "POST"; path: string; action?: string; run: (c: Ctx) => unknown };
 type Waiter = { caller: Caller; after: number; done: (p: Page) => void };
 
@@ -152,7 +153,12 @@ const artifact = (b: Body) => {
   if (JSON.stringify(body).length > MAX_ARTIFACT) throw bad(`body must be at most ${MAX_ARTIFACT} characters of JSON`);
   return { kind: oneOf(b, "kind", ARTIFACT_KINDS), body };
 };
-const hold = (c: Ctx) => ({ taskId: c.task.id, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
+const hold = (c: Ctx, taskId = c.task.id) => ({ taskId, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
+const bounded = (b: Body, k: string, max: number) => {
+  const v = str(b, k);
+  if (!v.trim() || v.length > max) throw bad(`${k} must be 1-${max} characters`);
+  return v;
+};
 const decode = (s: string) => {
   try {
     return decodeURIComponent(s);
@@ -218,6 +224,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     });
   };
 
+  const found = (ref: string) => {
+    const t = findTask(db, ref);
+    if (!t) throw new HubError("not_found", 404, `no task ${ref}`);
+    return t;
+  };
+
   const routes: Route[] = [
     { method: "GET", path: "/v1/feed", action: "feed:read", run: poll },
     { method: "POST", path: "/v1/ack", action: "feed:read", run: (c) => ack(db, c.caller, int(c.body, "event_id")) },
@@ -252,7 +264,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "GET",
       path: "/v1/tasks/:id",
       action: "tasks:read",
-      run: (c) => ({ task: wire(c.task), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
+      run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
     },
     { method: "POST", path: "/v1/tasks/:id/refs", action: "tasks:link", run: (c) => linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body)) },
     {
@@ -332,6 +344,45 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
     { method: "POST", path: "/v1/tasks/:id/artifacts", action: "tasks:claim", run: (c) => attach(db, c.at, c.caller.identityId, { ...hold(c), ...artifact(c.body) }) },
+    {
+      method: "GET",
+      path: "/v1/asks",
+      action: "asks:read",
+      run: (c) => {
+        const ref = c.query.get("task");
+        const state = c.query.get("state") ?? undefined;
+        if (state !== undefined && !["open", "answered", "dismissed"].includes(state)) throw bad("state must be open, answered or dismissed");
+        return { asks: asks(db, c.caller.identityId, c.caller.scopes.repos, ref === null ? undefined : found(ref).id, state) };
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/asks",
+      action: "asks:write",
+      run: (c) => {
+        const t = found(str(c.body, "task"));
+        inScope(c.caller, slug(t.repo_id));
+        const kind = optStr(c.body, "kind") ?? "question";
+        if (kind !== "question" && kind !== "hold") throw bad("kind must be question or hold");
+        const question = bounded(c.body, "question", kind === "hold" ? MAX_HOLD : MAX_ASK);
+        if (kind === "question") return ask(db, c.at, c.caller.identityId, { ...hold(c, t.id), question });
+        const session = str(c.body, "session");
+        if (!SESSION_REF.test(session)) throw bad("session must be 1-160 letters, digits, '_', '.', ':' or '-'");
+        return holdMessage(db, c.at, c.caller.identityId, t.id, session, question);
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/asks/:id/answer",
+      action: "asks:answer",
+      run: (c) => {
+        const id = /^\d+$/.test(c.id!) ? Number(c.id) : undefined;
+        const taskId = id === undefined ? undefined : db.query<{ task_id: number }, [number]>("SELECT task_id FROM asks WHERE id = ?").get(id)?.task_id;
+        if (taskId === undefined) throw new HubError("not_found", 404, `no ask ${c.id}`);
+        inScope(c.caller, slug(found(`T-${taskId}`).repo_id));
+        return answer(db, c.at, c.caller.identityId, id!, c.body.answer === undefined ? undefined : bounded(c.body, "answer", MAX_ANSWER));
+      },
+    },
   ];
 
   const match = (method: string, path: string) => {
@@ -402,13 +453,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
     const caller = authenticate(db, at, bearer);
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
-    const task = m.id === undefined ? undefined : findTask(db, m.id);
-    if (m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
+    const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
+    if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
     if (task) inScope(caller, slug(task.repo_id));
     const b = body();
     const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
     const named = areaRepo && Array.isArray(b.areas) && b.areas.length ? await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`)) : undefined;
-    const c: Ctx = { caller, at, body: b, query: url.searchParams, task: task!, signal: req.signal, named };
+    const c: Ctx = { caller, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal, named };
     if (req.method === "GET") {
       const out = await m.route.run(c);
       return out instanceof Response ? out : Response.json(out);
