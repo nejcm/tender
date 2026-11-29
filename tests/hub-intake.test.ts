@@ -223,6 +223,37 @@ test("intake: a finding yields one task with dedupe_key rule:key however often t
   }
 });
 
+test("intake: a rule whose key names the period creates one task per period across a hub restart", async () => {
+  const file = join(root, "hub", "hub.db");
+  let week = "deps:2026-W48";
+  repoFiles["config.yaml"] = RULE;
+  const { io } = fakeIo((a) => (a.some((x) => x.endsWith("/clone/.tender/intake/errs.sh")) ? { out: finding(week) } : undefined));
+  const { tr } = fakeTracker({});
+  const cfg = config({ intake: { enabled: ["acme/web:errs"], host: "box" }, hub: { db: file } });
+  const go = (min: number) => intake(cfg, io, TENDER_DIR, { now: T0 + min * 60_000, only: "errs", tracker: () => tr });
+  const restart = async () => {
+    const db = openHubDb(file);
+    await serve(db, "127.0.0.1", 0, () => {}).stop();
+    db.close();
+  };
+  await go(0);
+  await restart();
+  await go(15);
+  week = "deps:2026-W49";
+  await go(7 * 24 * 60);
+  await restart();
+  await go(7 * 24 * 60 + 15);
+  const db = openHubDb(file);
+  try {
+    expect(db.query("SELECT id, dedupe_key FROM tasks ORDER BY id").all()).toEqual([
+      { id: 1, dedupe_key: "acme/web:errs:deps:2026-W48" },
+      { id: 2, dedupe_key: "acme/web:errs:deps:2026-W49" },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 test("intake: existing intake_seen rows map to tasks without re-filing", async () => {
   const db = openDb(join(root, "tender.db"));
   const seen = (key: string, n: number, state: string) => db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state) VALUES ('acme/web:errs', ?, ?, ?, ?, ?)", [key, `https://github.com/acme/web/issues/${n}`, iso(0), iso(0), state]);

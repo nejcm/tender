@@ -3,7 +3,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb, openHubDb } from "../src/db";
-import { createIdentity, HubError } from "../src/hub/auth";
+import { hub as api } from "../src/hub/api";
+import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { cancel, claim, DUPLICATE_TITLE, exited, findTask, heartbeat, LEASE, linkRef, MAX_ORPHANED, propose, release, renew, reopen, report, sweep } from "../src/hub/tasks";
 import { root, useTempRoot } from "./helpers";
 
@@ -266,4 +267,34 @@ test(`titles match at DUPLICATE_TITLE (${DUPLICATE_TITLE}) of their words and no
   expect(propose(db, T0, agent, { repo: "acme/web", title: "cache feed pages", paths: ["src/feed/x.ts"] }).duplicateOf).toEqual([claimed]);
   cancel(db, T0, owner, id);
   expect(propose(db, T0, agent, { repo: "acme/web", title: "Retry webhook delivery", paths: ["src/hub/**"] }).duplicateOf).toEqual([near.task.id]);
+});
+
+test("at its repo's cap of agent PRs in review, claim-next answers 204 for that repo and a claim there is refused until one closes", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const agent = redeem(db, T0, newAgent(db, T0, "claude")).token;
+  const h = api(db, () => T0, [], () => {}, undefined, undefined, (repo) => (repo === "acme/web" ? { maxInReview: 2 } : {}));
+  let n = 0;
+  const call = async (url: string, body: object, token = agent) => {
+    const res = await h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": `k${++n}` }, body: JSON.stringify(body) }));
+    return { status: res.status, body: JSON.parse((await res.text()) || "null") };
+  };
+  for (const title of ["one", "two", "three", "four"]) propose(db, T0, 1, { repo: "acme/web", title });
+  const api2 = propose(db, T0, 1, { repo: "acme/api", title: "five" }).task.id;
+  const mine = propose(db, T0, 1, { repo: "acme/web", title: "mine", reservedFor: 1 }).task.id;
+  for (const id of [1, 2]) {
+    const c = await call("/v1/claim-next", { repo: "acme/web" });
+    expect([c.status, c.body.task.id]).toEqual([200, `T-${id}`]);
+    expect((await call(`/v1/tasks/T-${id}/report`, { attempt_id: c.body.attempt_id, fence: c.body.fence, outcome: "in_review", pr: `https://github.com/acme/web/pull/${id}` })).status).toBe(200);
+  }
+  expect(await call("/v1/claim-next", { repo: "acme/web" })).toEqual({ status: 204, body: null });
+  expect(await call("/v1/tasks/T-3/claim", {})).toMatchObject({ status: 409, body: { error: "backpressure" } });
+  expect(state(db, 3)).toBe("open");
+  expect((await call("/v1/claim-next", {})).body.task.id).toBe(`T-${api2}`);
+  expect((await call(`/v1/tasks/T-${mine}/claim`, {}, owner)).status).toBe(200);
+  expect((await call("/v1/tasks/T-1/cancel", {}, owner)).status).toBe(200);
+  const three = await call("/v1/claim-next", { kinds: ["task"] });
+  expect(three.body.task.id).toBe("T-3");
+  await call("/v1/tasks/T-3/report", { attempt_id: three.body.attempt_id, fence: three.body.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/3" });
+  expect(await call("/v1/claim-next", { repo: "acme/web" })).toEqual({ status: 204, body: null });
 });

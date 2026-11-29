@@ -35,6 +35,8 @@ export type Ref = { system: string; externalId: string; kind?: "ticket" | "error
 /** `paths`: the globs the task expects to touch; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it; `parentId`: the planner task it is a child of. */
 export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; paths?: string[]; untilReady?: true; reservedFor?: number; parentId?: number };
 export type Hold = { taskId: number; attemptId: number; fence: number };
+/** A repo's claim pacing: no claims while `maxInReview` of its agent PRs are in review, and a planner's children start at least `staggerMs` apart. */
+export type Pace = { maxInReview?: number; staggerMs?: number };
 
 const HOLDING: State[] = ["claimed", "working"];
 const REVIEWING: State[] = ["in_review", "verifying"];
@@ -177,8 +179,8 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done; a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area) {
+/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done; a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. */
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}) {
   // SQLite's busy wait backs off to 100 ms sleeps, so 50 racing processes queue for seconds under BEGIN IMMEDIATE: losers that can
   // already see the claim refuse without the write lock, and a deferred transaction whose first statement is the CAS waits less.
   const seen = must(db, taskId);
@@ -197,6 +199,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
       if (claimable(t)) throw new HubError("needs_open", 409, `T-${taskId} needs a task that is not done`);
       throw new HubError("not_claimable", 409, `T-${taskId} is ${t.state}`);
     }
+    if (seen.reserved_for === null) paced(db, at, seen, pace);
     // Checked under the write lock the CAS took, so of two racing overlapping claims the second sees the first's area.
     const held = area?.mode === "exclusive" ? conflicts(db, at, seen.repo_id, taskId, area.paths) : [];
     if (held.length) {
@@ -215,6 +218,33 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   })();
   if (Array.isArray(out)) throw new HubError("scope_conflict", 409, `T-${taskId} is blocked: its area overlaps one held by ${out.map((id) => `T-${id}`).join(", ")}`);
   return out;
+}
+
+// Under the claim's write lock, so two racing siblings never both start inside the stagger.
+function paced(db: Database, at: number, t: Task, pace: Pace) {
+  const open = pace.maxInReview === undefined ? 0 : db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ('in_review', 'verifying') AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr')").get(t.repo_id)!.n;
+  if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review, its cap of ${pace.maxInReview}`);
+  const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
+  if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
+}
+
+/** Claims the first task `claim` grants the caller, oldest first, in `repo` (else any of `repos`) and of one of `kinds`; undefined when none. */
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace }) {
+  const rows = db
+    .query<{ id: number; slug: string }, [string | null, number, string, string | null, number]>(
+      "SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state = 'open' OR (t.state = 'orphaned' AND t.requeue_ok)) AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id AND d.state <> 'done') ORDER BY t.id",
+    )
+    .all(o.repo ?? null, o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), o.kinds ? JSON.stringify(o.kinds) : null, o.reservedOnly ? 1 : 0);
+  const full = new Set<string>();
+  for (const r of rows) {
+    if (full.has(r.slug)) continue;
+    try {
+      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug));
+    } catch (e) {
+      if (!(e instanceof HubError) || e.status !== 409) throw e;
+      if (e.code === "backpressure") full.add(r.slug);
+    }
+  }
 }
 
 /** Extends the holder's lease to `at + LEASE`. */

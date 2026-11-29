@@ -394,7 +394,7 @@ test("no route lets an agent, node or adapter token set a task to verifying or d
       if (kind !== "agent") db.run("UPDATE identities SET kind = ? WHERE id = ?", [kind, authenticate(db, T0, token).identityId]);
       propose(db, T0, 1, { repo: "acme/web", title: "Fix", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
       const send = async (path: string, body: object, bearer = token) =>
-        (await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).json();
+        (await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).text().then((t) => JSON.parse(t || "{}"));
       const held = await send("/v1/tasks/T-1/claim", {});
       const res = await send(r.path.replace(":id", "T-1"), { ...done, attempt_id: held.attempt_id, fence: held.fence });
       if (r.path.endsWith("/report")) expect(res.error).toBe("bad_outcome");

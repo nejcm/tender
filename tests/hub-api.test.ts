@@ -37,6 +37,7 @@ const SAMPLE: Record<string, object | undefined> = {
   "GET /v1/tasks/:id": undefined,
   "POST /v1/tasks/:id/refs": { system: "linear", external_id: "ENG-1" },
   "POST /v1/tasks/:id/claim": {},
+  "POST /v1/claim-next": {},
   "POST /v1/tasks/:id/renew": { attempt_id: 1, fence: 1 },
   "POST /v1/tasks/:id/report": { attempt_id: 1, fence: 1, outcome: "working" },
   "POST /v1/tasks/:id/release": { attempt_id: 1, fence: 1, reason: "done for now" },

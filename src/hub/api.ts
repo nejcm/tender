@@ -14,7 +14,7 @@ import { type Op, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
-import { alert, awaiting, cancel, claim, exited, findTask, linkRef, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { alert, awaiting, cancel, claim, claimNext, exited, findTask, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -54,6 +54,7 @@ const obj = (v: unknown, what: string) => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad(`${what} must be a JSON object`);
   return v as Body;
 };
+const NOTHING = Symbol("204");
 const list = (b: Body, k: string) => {
   if (b[k] !== undefined && !Array.isArray(b[k])) throw bad(`${k} must be an array`);
   return (b[k] ?? []) as unknown[];
@@ -184,8 +185,8 @@ const decode = (s: string) => {
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf` and reply chains capped at `hopLimit`; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit` and claims paced per repo by `pace`; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({})) {
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
@@ -239,6 +240,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     });
   };
 
+  const room = (c: Ctx) => {
+    const open = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ('claimed', 'working')").get(c.caller.identityId)!.n;
+    if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
+  };
+  const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
+
   const found = (ref: string) => {
     const t = findTask(db, ref);
     if (!t) throw new HubError("not_found", 404, `no task ${ref}`);
@@ -287,17 +294,28 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id/claim",
       action: "tasks:claim",
       run: (c) => {
-        const open = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ('claimed', 'working')").get(c.caller.identityId)!.n;
-        if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
+        room(c);
         try {
           const declared = area(c);
-          const r = claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared);
-          const others = taken(db, c.at, c.task.repo_id, c.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths }));
-          return { task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: others };
+          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id))), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;
         }
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/claim-next",
+      action: "tasks:claim",
+      run: (c) => {
+        room(c);
+        const repo = optStr(c.body, "repo");
+        if (repo !== undefined) inScope(c.caller, repo);
+        const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
+        if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
+        const r = claimNext(db, c.at, c.caller.identityId, { repos: c.caller.scopes.repos, repo, kinds: kinds as string[] | undefined, reservedOnly: c.caller.scopes.claim === "reserved", pace });
+        return r ? granted(c.at, r) : NOTHING;
       },
     },
     { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
@@ -429,6 +447,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const out = db.transaction(run)();
         // A refusal returned, not thrown, keeps its writes: a claim refused for its area leaves the task blocked.
         if (out instanceof HubError) (status = out.status), (body = failure(out));
+        else if (out === NOTHING) (status = 204), (body = "");
         else body = JSON.stringify(out ?? { ok: true });
       } catch (e) {
         if (!(e instanceof HubError) || e instanceof Limited || e.status >= 500) throw e;
@@ -439,7 +458,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       return { status, body };
     });
     notify();
-    return new Response(res.body, { status: res.status, headers: JSON_TYPE });
+    return new Response(res.status === 204 ? null : res.body, { status: res.status, headers: JSON_TYPE });
   };
 
   const handle = async (req: Request) => {

@@ -4,10 +4,10 @@ import { join as path } from "node:path";
 import { parseTypes } from "../src/config/profile";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { join, newAgent, ownerToken } from "../src/hub/auth";
+import { createIdentity, HubError, join, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { plan } from "../src/hub/planner";
-import { claim, findTask, follow, PLANNER, propose } from "../src/hub/tasks";
+import { claim, claimNext, findTask, follow, PLANNER, propose } from "../src/hub/tasks";
 import type { Ticket } from "../src/types";
 import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
 
@@ -171,4 +171,38 @@ test("a profile type with ends: tasks is a planner type, ending in tasks instead
   expect(parse("")).toBe("pr");
   expect(parse(", ends: pr")).toEqual(['types[0] (plan).ends: "tasks"']);
   expect(parse(", ends: tasks, output: pr")).toEqual(["types[0] (plan): ends: tasks replaces output: pr"]);
+});
+
+test("a planner's children start at least the stagger apart; other tasks and reserved children do not wait", () => {
+  const db = memoryDb();
+  const owner = createIdentity(db, T0, "human", "nejc");
+  const agent = createIdentity(db, T0, "agent", "claude", owner);
+  const at = (s: number) => T0 + s * 1000;
+  const fanOut = (reservedFor?: number) => {
+    const parent = propose(db, T0, owner, { repo: "acme/web", title: "Plan it", kind: PLANNER, reservedFor }).task.id;
+    const c = claim(db, T0, reservedFor ?? agent, parent);
+    return plan(db, T0, reservedFor ?? agent, { taskId: parent, attemptId: c.attemptId, fence: c.fence, plan: { children: [{ title: "Part one" }, { title: "Part two" }, { title: "Part three" }] } }).children;
+  };
+  const [a, b, c] = fanOut().map((t) => Number(t.slice(2)));
+  const other = propose(db, T0, owner, { repo: "acme/web", title: "Unrelated" }).task.id;
+  const pace = { staggerMs: 60_000 };
+  const refused = (f: () => unknown) => {
+    try {
+      f();
+    } catch (e) {
+      return e instanceof HubError ? e.code : e;
+    }
+  };
+  claim(db, at(0), agent, a!, false, undefined, pace);
+  expect(refused(() => claim(db, at(59), agent, b!, false, undefined, pace))).toBe("staggered");
+  expect(findTask(db, `T-${b}`)!.state).toBe("open");
+  expect(claimNext(db, at(59), agent, { repos: ["*"], pace: () => pace })?.task.id).toBe(other);
+  expect(claimNext(db, at(60), agent, { repos: ["*"], pace: () => pace })?.task.id).toBe(b!);
+  expect(claimNext(db, at(119), agent, { repos: ["*"], pace: () => pace })).toBeUndefined();
+  expect(claimNext(db, at(120), agent, { repos: ["*"], pace: () => pace })?.task.id).toBe(c!);
+  const starts = db.query<{ started_at: number }, [number, number, number]>("SELECT started_at FROM attempts WHERE task_id IN (?, ?, ?) ORDER BY started_at").all(a!, b!, c!).map((r) => (r.started_at - T0) / 1000);
+  expect(starts).toEqual([0, 60, 120]);
+  const mine = fanOut(owner).map((t) => Number(t.slice(2)));
+  for (const id of mine) claim(db, at(121), owner, id, false, undefined, pace);
+  expect(mine.map((id) => findTask(db, `T-${id}`)!.state)).toEqual(["claimed", "claimed", "claimed"]);
 });

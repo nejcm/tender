@@ -61,7 +61,7 @@ A `repos` entry is `"owner/name"` or `{ "name": "owner/name", …settings }`. Ea
 | `baseBranch` | branch name | the remote's default branch | where `.tender/` is read and PRs target |
 | `sandbox` | `nono` \| `none` | required in the entry or `defaults` | see [Sandbox](sandbox.md) |
 | `maxConcurrent` | positive integer | unlimited | sessions for this repo, within the global `maxConcurrent`; relaunched sessions count |
-| `maxInReview` | positive integer | unlimited | no new starts in the repo while it has this many In Review plus Ready to merge tickets on this host |
+| `maxInReview` | positive integer | unlimited | no new starts in the repo while it has this many In Review plus Ready to merge tickets on this host; on the hub host, also no [claims](hub-api.md#routes) of the repo's unreserved tasks while it has this many tasks in review with a PR, across all nodes |
 | `autoMerge` | `off` \| `shadow` \| `intelligent` \| `all` | `off` | the ceiling for the repo's own `autoMerge` and `trust` rules, see [Auto-merge](auto-merge.md#auto-merge) |
 | `criticalPaths` | array of globs | `[]` | a floor of paths never auto-merged, added to the built-in and the repo's own |
 | `feedbackAuthors` | array of strings | `[]` | GitHub logins / Linear emails (case-insensitive) whose replies answer agent questions, whose other ticket comments reach the session before the PR, whose PR reviews and comments go back to the session, and whose comments a restarted session gets as history, see [Questions](lifecycle.md#questions), [Operator messages](lifecycle.md#operator-messages), [Restarts](lifecycle.md#restarts) and [PR feedback](lifecycle.md#pr-feedback) |
@@ -132,6 +132,7 @@ Both are optional; a machine can hold either, both, or neither (one host, as bef
 | `hub.listen` | `"host:port"`, `[ipv6]:port` | `"127.0.0.1:7420"` | where `tender hub serve` listens; plain HTTP, so keep it on loopback or a private network such as a tailnet |
 | `hub.db` | path | `<workspaceRoot>/tender.db` | the hub's store; `hub serve`, `hub owner-token`, `agent new` and `stats` use it |
 | `hub.limits.hopLimit` | integer 1-100 | `4` | the most replies a chain of [task messages](hub-api.md#task-messages) may hold |
+| `hub.limits.staggerSeconds` | integer 1-3600 | none | the least time between the starts of a planner's unreserved children |
 | `hub.mention` | object of `github`, `linear`, `jira` to a string of 1-200 characters on one line | none | how an [owner alert](hub-api.md#owner-alerts) comment mentions you on that tracker, e.g. `{"github": "@nejcm", "jira": "[~accountid:<id>]"}`; a Linear mention is your profile URL; unset, the comment mentions no one |
 | `node.hub` | `"http(s)://host:port"` | required with `node` | the hub's URL, no path |
 | `node.token` | `"file:<path>"` | required with `node` | the file holding this machine's hub token: `tender join` writes it (mode 600), or save an owner token there; with `node`, every command but `intake` sends its events (start, feedback rounds, stalls, parks, handoffs) to the hub's [run log](hub-api.md#run-log) instead of `tender.db` (the token needs `events:write`) |

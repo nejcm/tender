@@ -178,6 +178,7 @@ test("hub and node config keys are validated; neither section leaves the config 
   expect(config({ hub: {} }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db") });
   expect(config({ hub: { listen: "[::1]:8080", db: "/x/hub.db" } }).hub).toEqual({ hostname: "::1", port: 8080, db: "/x/hub.db" });
   expect(config({ hub: { limits: { hopLimit: 2 } } }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), hopLimit: 2 });
+  expect(config({ hub: { limits: { staggerSeconds: 90 } } }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), staggerMs: 90_000 });
   expect(config({ hub: { mention: { github: "@nejc", jira: "[~accountid:5b10]" } } }).hub?.mention).toEqual({ github: "@nejc", jira: "[~accountid:5b10]" });
   expect(config({ node: { hub: "https://hub.tailnet:7420/", token: "file:/t/node.token" } }).node).toEqual({ hub: "https://hub.tailnet:7420", tokenFile: "/t/node.token" });
   for (const [over, msg] of [
@@ -189,6 +190,8 @@ test("hub and node config keys are validated; neither section leaves the config 
     [{ hub: { mention: { github: "" } } }, "hub.mention"],
     [{ hub: { mention: [] } }, "hub.mention"],
     [{ hub: { limits: { hopLimit: 0 } } }, "hub.limits"],
+    [{ hub: { limits: { staggerSeconds: 0 } } }, "hub.limits"],
+    [{ hub: { limits: { staggerSeconds: 1.5 } } }, "hub.limits"],
     [{ hub: { limits: { writesPerMin: 1 } } }, "hub.limits"],
     [{ hub: { limits: [] } }, "hub.limits"],
     [{ hub: [] }, "hub: object"],

@@ -305,7 +305,7 @@ async function main(argv: string[]) {
       const ses = await loadSession(io, r);
       return ses && (ses.areas ?? {});
     };
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention).url}, store ${hubDb}`);
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs })).url}, store ${hubDb}`);
   }
   if (cmd === "hub" || cmd === "agent") {
     let user = rest[2];
