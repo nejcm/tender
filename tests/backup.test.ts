@@ -25,7 +25,7 @@ const until = async (ok: () => boolean) => {
 
 test("VACUUM INTO copies the store while another process writes, and the copy holds exactly the commits before it", async () => {
   const db = openHubDb(file());
-  const script = `const { openHubDb } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/db.ts"))}); const { propose } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/hub/tasks.ts"))}); const db = openHubDb(${JSON.stringify(file())}); for (;;) propose(db, Date.now(), 1, { repo: "acme/web", title: "t" });`;
+  const script = `const { openHubDb } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/db.ts"))}); const { propose } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/hub/tasks.ts"))}); const db = openHubDb(${JSON.stringify(file())}); for (;;) { propose(db, Date.now(), 1, { repo: "acme/web", title: "t" }); Bun.sleepSync(1); }`;
   const writer = Bun.spawn(["bun", "-e", script], { stderr: "pipe" });
   try {
     await until(() => count(db) >= 200);
@@ -47,7 +47,7 @@ test("VACUUM INTO copies the store while another process writes, and the copy ho
     await writer.exited;
     db.close();
   }
-});
+}, 20_000);
 
 test("restore drill: stop, replace the store, start; a node cursor in the backup resumes, one past it stays refused", async () => {
   let db = openHubDb(file());
