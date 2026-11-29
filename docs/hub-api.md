@@ -120,7 +120,7 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 
 ## Feed
 
-- `after` is the last event id the client has, or `0` for the start. Without it the feed starts at the caller's read position (its last ack, else `0`). An id this hub never gave out, including one past the newest event, is `400 cursor_unknown`, never a replay from the start.
+- `after` is the last event id the client has, or `0` for the start. Without it the feed starts at the caller's read position (its last ack, else `0`). An id this hub never gave out, including one past the newest event, is `400 cursor_unknown`, never a replay from the start. After a `hub restore`, ids handed out after the backup stay unknown (see [CLI](config.md#cli)).
 - An answer holds up to 100 events, oldest first. Pass `next` back as `after`; it can move past events the caller may not see, and an empty page with `next` equal to `after` means the client is up to date.
 - `wait` (0-30 seconds, default 0) holds an empty answer open until an event the caller may see arrives, or the time runs out. Only callers that may see a new event are woken.
 - A caller sees task events for repos its token covers, and identity events about itself or an agent it owns.

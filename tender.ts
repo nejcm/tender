@@ -7,6 +7,7 @@ import { checkProfile, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { events, hubFile, openHubDb } from "./src/db";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
+import { backup, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
 import { serve } from "./src/hub/serve";
@@ -108,7 +109,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   prs [--dry-run]
   stats [--days 90] [--json]
   check [path] [--config tender.json]
-  hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other
+  hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive]
   join <code>
   task new <owner/repo> <title> [--body <text>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
@@ -150,7 +151,7 @@ const CMD_FLAGS: Record<string, string[]> = {
 };
 const TASK = ["<task>"];
 const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
-  hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"] },
+  hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, renew: TASK, report: [...TASK, "<outcome>"] },
   hook: { claude: [], codex: [] },
@@ -296,6 +297,10 @@ async function main(argv: string[]) {
       process.exit(1);
     }
     mkdirSync(dirname(hubDb), { recursive: true });
+    if (!holdLock(`${hubDb}.lock`)) {
+      console.error(`another hub serve or restore holds ${hubDb}.lock; stop it first`);
+      process.exit(1);
+    }
     const db = openHubDb(hubDb);
     const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir(), event: hubEvents(db, cfg.host, console.error) };
     const route = refRouter(cfg, io);
@@ -306,6 +311,17 @@ async function main(argv: string[]) {
       return ses && (ses.areas ?? {});
     };
     return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs })).url}, store ${hubDb}`);
+  }
+  if (cmd === "hub" && (id === "backup" || id === "restore")) {
+    try {
+      if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
+      mkdirSync(dirname(hubDb), { recursive: true });
+      if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve holds ${hubDb}.lock; stop it first`);
+      return console.error(`${hubDb} restored from ${resolve(name!)}; event ${restore(resolve(name!), hubDb)} marks the restore, so node cursors past the backup are refused`);
+    } catch (e) {
+      console.error((e as Error).message);
+      process.exit(1);
+    }
   }
   if (cmd === "hub" || cmd === "agent") {
     let user = rest[2];
