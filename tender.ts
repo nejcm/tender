@@ -34,7 +34,7 @@ import { refRouter, TRACKERS, watches } from "./src/trackers";
 import { githubUserId } from "./src/trackers/github";
 import { linearUserId } from "./src/trackers/linear";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { passLocked, quote, TENDER_DIR } from "./src/util";
+import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
@@ -273,7 +273,7 @@ async function main(argv: string[]) {
     const cli = id as Cli;
     if (argv.includes("--print")) {
       // From `/`, so bun reads no bunfig.toml or .env from the session's project.
-      const command = `cd / && exec ${quote(process.execPath)} --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))} hook ${cli} --config ${quote(path)}`;
+      const command = `cd / && exec ${quote(process.execPath)}${COMPILED ? "" : ` --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))}`} hook ${cli} --config ${quote(path)}`;
       return console.log(cli === "claude" ? JSON.stringify({ hooks: nodeHooks(command) }, null, 2) : command);
     }
     try {

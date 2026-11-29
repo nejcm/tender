@@ -1,9 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { capturePath, install, which, type Job, type Schedule } from "@nejcm/oncue";
+import { capturePath, install, render, which, type Job, type Schedule } from "@nejcm/oncue";
 
-const jobs: Record<string, { description: string; schedule: Schedule; hint: string }> = {
+const jobs: Record<string, { description: string; schedule: Schedule; hint: string; args?: string[] }> = {
   run: {
     description: "tender: start agent sessions for ready tickets",
     schedule: { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 },
@@ -19,31 +19,49 @@ const jobs: Record<string, { description: string; schedule: Schedule; hint: stri
     schedule: { kind: "calendar", at: [{ weekday: "mon", hour: 9, minute: 0 }] },
     hint: "systemctl --user list-timers tender-prs; logs: journalctl --user -u tender-prs",
   },
+  hub: {
+    description: "tender: serve the hub API and run its sweeper, intake and gate",
+    schedule: { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 },
+    hint: "systemctl --user status tender-hub; logs: journalctl --user -u tender-hub",
+    args: ["hub", "serve"],
+  },
+  node: {
+    description: "tender: follow the hub feed and deliver to this machine's sessions",
+    schedule: { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 },
+    hint: "systemctl --user status tender-node; logs: journalctl --user -u tender-node",
+  },
 };
 
-const name = process.argv[2] ?? "";
-const spec = Object.hasOwn(jobs, name) ? jobs[name] : undefined;
+const [name = "", ...extra] = process.argv.slice(2);
+const print = extra.length === 1 && extra[0] === "--print";
+const spec = Object.hasOwn(jobs, name) && (print || !extra.length) ? jobs[name] : undefined;
 const bun = which("bun");
 if (!spec || !bun) {
-  console.error(spec ? "bun not found on PATH" : "usage: bun scripts/service.ts <run|intake|prs>");
+  console.error(spec ? "bun not found on PATH" : "usage: bun scripts/service.ts <run|intake|prs|hub|node> [--print]");
   process.exit(1);
 }
 const mac = process.platform === "darwin";
 // oncue creates the log directory only for a custom `log` path.
-if (mac) mkdirSync(join(homedir(), "Library/Logs"), { recursive: true });
+if (mac && !print) mkdirSync(join(homedir(), "Library/Logs"), { recursive: true });
 
 const tools = ["bun", "claude", "codex", "gh", "nono", "tmux", "git", ...(mac ? ["gtimeout", "flock"] : [])];
 const job: Job = {
   namespace: "tender",
   name,
   description: spec.description,
-  command: [bun, "tender.ts", name, "--config", "tender.json"],
+  command: [bun, "tender.ts", ...(spec.args ?? [name]), "--config", "tender.json"],
   cwd: process.cwd(),
   env: { PATH: capturePath(tools) },
   schedule: spec.schedule,
   ...(name === "run" && { leaveChildrenOnStop: true }),
 };
 
+if (print) {
+  const { files, warnings } = render(job);
+  for (const w of warnings) console.warn(`warning: ${w}`);
+  for (const f of files) console.log(`# ${f.path}\n${f.content}`);
+  process.exit(0);
+}
 const { changed, warnings } = install(job);
 for (const w of warnings) console.warn(`warning: ${w}`);
 console.log(`tender-${name} changed: ${changed}`);

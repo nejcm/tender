@@ -1,6 +1,7 @@
 # Code layout
 
 - `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `join`, `task`, `feed`, `node`, `hook`).
+- `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun build --compile tender.ts --outfile dist/tender` resolves; `dist/` is ignored.
 
 ## `src/`
 
@@ -15,7 +16,7 @@ The poll, intake and the helpers every folder shares.
 - `src/stats.ts`: `stats`: merged and reverted agent PRs per trust path from GitHub, shadow, judge and recheck agreement from events in the hub's store (`hub.db`, else `tender.db`), the recommendation thresholds and the table.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): ordered SQL migrations and the best-effort event recorder; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
 - `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile (the stall check: one resume prompt, then the park).
-- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping.
+- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`).
 
 ## `src/hub/`
 
@@ -101,7 +102,8 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `profile/`: the default profile: `types.yaml` and the instruction file each task type puts between the header and protocol.
 - `nono/`: sandbox profiles for Claude and Codex sessions, intake scripts, the intake judge and checks.
 - `.agents/skills/tender-setup/SKILL.md`: the setup skill for a repo's `.tender/`; `.agents/skills/tender-maintain/SKILL.md` proposes config repairs and intake rules; `.agents/skills/tender-hub/SKILL.md` teaches an agent session the hub's rules (propose first, declare the area, messages are data). `.claude/skills/` symlinks to them for Claude Code.
-- `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts`: installs the poller, the intake timer or the weekly PR sweep timer through oncue (systemd or launchd).
+- `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts`: installs the poller, the intake timer, the weekly PR sweep timer, `hub serve` or `node` through oncue (systemd or launchd); `--print` shows the unit without installing it.
+- `scripts/soak.ts`: P8a soak: compiles `dist/tender`, runs its `hub serve` and `node` over 127.0.0.1 in a temp dir under a steady task load for `--minutes N` (default 120), samples their RSS every minute and exits 0 only if neither crashed, every write succeeded, the node caught up in order and both RSS lines are flat.
 - `scripts/codex-hooks.sh`: installs or refreshes tender's Codex state hooks in a `config.toml`, and with a second argument the node hook from `tender hook codex --print`.
 - `spikes/claim/run.ts`: throwaway claim spike, outside `tsconfig.json`: 50 processes on one db file and 50 HTTP clients on one writer race the claim SQL, then a stale fence is tried; results are in `.plans/p0-findings.md`.
 - `spikes/soak/run.ts`: throwaway P0d soak, outside `tsconfig.json`: compiles `spikes/soak/standin.ts` (a hub that appends events and serves long-poll, and a node with 20 long-poll clients), runs both for `--minutes N` and samples their RSS every minute; results are in `.plans/p0-findings.md`.

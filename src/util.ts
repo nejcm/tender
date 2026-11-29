@@ -3,7 +3,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { Config, Io, Ticket } from "./types";
 
-export const TENDER_DIR = dirname(import.meta.dir);
+export const COMPILED = import.meta.dir.startsWith("/$bunfs/");
+// A compiled binary lives in <checkout>/dist and reads profile/, prompts/ and nono/ from that checkout.
+export const TENDER_DIR = COMPILED ? dirname(dirname(process.execPath)) : dirname(import.meta.dir);
 
 // Retried every poll but logged once per key while tender runs, whichever step hits it.
 export class Kept extends Error {

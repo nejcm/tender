@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Io, Run } from "../types";
-import { TENDER_DIR, nonEmpty } from "../util";
+import { COMPILED, TENDER_DIR, nonEmpty } from "../util";
 
 /** The host login tender keeps fresh, relative to home. */
 export const CREDENTIALS = ".claude/.credentials.json";
@@ -34,7 +34,8 @@ export async function findExe(name: string, run: Run, writable: string[], which:
 
 export const findClaude = (run: Run, writable: string[], which?: (cmd: string) => string | null) => findExe("claude", run, writable, which);
 
-export const findBun = (writable: string[]) => hostExe("bun", process.execPath, writable);
+// A compiled tender is not bun: it rejects `--no-env-file -e`.
+export const findBun = (writable: string[]) => hostExe("bun", COMPILED ? Bun.which("bun") : process.execPath, writable);
 
 /** Caches `find`, resolving again once the path is gone (a Claude upgrade removes the old version dir). */
 export function cached(find: () => Promise<string>) {
