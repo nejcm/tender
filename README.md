@@ -65,7 +65,7 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 - `intake`: repo scripts that print JSON lines become deduped, sanitized tickets, carrying the rule's `labels`, without the ready label until its `autoLabel` trusts them, and rechecked after they are Done. Runs on one host, on a 15-minute timer, in nono. A key that names a period gives [recurring tickets](docs/intake.md#recurring-tickets).
 
 **[Hub and nodes](docs/config.md#hub-and-node)**
-- `hub serve`: one machine coordinates several: it holds the tasks, leases a ticket to one node at a time, keeps declared and observed areas apart, runs the merge gate and writes to trackers ([Hub API](docs/hub-api.md)).
+- `hub serve`: one machine coordinates several: it holds the tasks, leases a ticket to one node at a time, keeps declared and observed areas apart, runs the merge gate and writes to trackers ([Hub API](docs/hub-api.md), [Deploying a hub](docs/deploying.md)).
 - `join`, `task`, `feed`, `asks`: a node registers with the hub, claims and reports tasks and answers agents' asks; `status` and `watch` show the hub's nodes, areas and open asks, and `watch`'s intake view (`i`) shows each rule's last and next run ([Watching sessions](docs/watching.md#watching-sessions), [Intake](docs/intake.md)).
 - With the [factory](docs/using-factory.md) preset: its jobs file recurring tickets and its weekly analytics read the hub's run log.
 
@@ -97,6 +97,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 - [Using tender with the factory](docs/using-factory.md): the agents factory preset's external-runner settings, recurring tickets from its jobs, and its run-log analytics
 - [PR sweep](docs/prs.md): `tender prs`, orphan agent PRs and the weekly report
 - [Hub API](docs/hub-api.md): the coordination hub's HTTP routes, auth, idempotency, limits and feed
+- [Deploying a hub](docs/deploying.md): running the hub on an always-on host, provider-agnostic: network, install, headless logins, backups, verification
 - [Trust signals](docs/stats.md): `tender stats`, per-path merge, revert and shadow numbers and recommendations
 - [Code layout](docs/code-layout.md)
 - Design notes: [agent questions](docs/agent-questions.md)
