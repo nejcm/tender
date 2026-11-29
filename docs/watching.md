@@ -25,7 +25,7 @@ Colours are truecolor; `NO_COLOR` (set and non-empty) switches to bold, dim and 
 | `j`/`k`, `↓`/`↑` | select; scroll the focused transcript; in the tree, nearest card in the row below/above |
 | `←`/`→` | in the list, focus the list/transcript; in the tree, select within the current row |
 | `g` / `G` | first / last ticket or tree card; top / follow in the focused transcript |
-| `Tab` / `Shift-Tab` | switch list/transcript focus; in the tree, next/previous ticket (wraps) |
+| `Tab` / `Shift-Tab` | switch list/transcript focus; in the tree, next/previous ticket (wraps; the order holds while the tree is open, so a state change does not reshuffle it) |
 | `Enter` | maximise/restore the transcript; in the tree, open/close card details |
 | `Esc` | close help, then tree details, then return to the list; leave a maximised transcript |
 | `a` | show the ticket's tmux window: outside tmux the dashboard suspends and runs `tmux attach` (detach with `Ctrl-b d` to come back); inside tmux it runs `tmux switch-client` so your client switches to the `tender` session without nesting (switch back with `Ctrl-b (`/`)` or `L`). Needs a `running` window. |

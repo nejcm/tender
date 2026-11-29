@@ -127,10 +127,16 @@ export function reselect(prev: string | undefined, next: Row[], sel: number) {
   return i >= 0 ? i : Math.max(0, Math.min(next.length - 1, sel));
 }
 
-/** `next` sorted and reselected; a changed ticket resets scroll and tree like a manual selection change. */
+// The tree steps through tickets with Tab, so a state change must not reshuffle them under it.
+const keepOrder = (old: Row[], next: Row[]) => {
+  const at = new Map(old.map((r, i) => [key(r), i]));
+  return next.map((r, i) => ({ r, k: at.get(key(r)) ?? old.length + i })).sort((a, b) => a.k - b.k).map((x) => x.r);
+};
+
+/** `next` sorted (kept in place while the tree is open) and reselected; a changed ticket resets scroll and tree like a manual selection change. */
 export function refreshed(v: View, rs: Row[], next: Row[]): { rs: Row[]; view: View } {
   const prev = key(rs[v.sel]);
-  const sorted = sortRows(next);
+  const sorted = v.tree ? keepOrder(rs, sortRows(next)) : sortRows(next);
   const sel = reselect(prev, sorted, v.sel);
   const same = prev === key(sorted[sel]);
   const tree = v.tree && (same ? { ...v.tree, sel: Math.min(v.tree.sel, sorted[sel]?.phases?.items.length ?? 0) } : { sel: 0, detail: false });
