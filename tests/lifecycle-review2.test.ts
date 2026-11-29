@@ -12,44 +12,9 @@ useTempRoot();
 
 const outcomes = (db: ReturnType<typeof openDb>) => db.query<{ op: string; outcome: string | null }, []>("SELECT op, outcome FROM outbox ORDER BY id").all().map((r) => `${r.op}:${r.outcome}`);
 
-test("a park queued and delivered while the gate's last label read is in flight still holds the merge", async () => {
-  for (const fallback of [false, true]) {
-    const g = gateSetup();
-    let queued = false;
-    // Every read answers what it saw before the park landed.
-    g.f.tr.parked = async () => {
-      if (!queued && g.merges().length === (fallback ? 1 : 0)) {
-        queued = true;
-        trackerWrite(g.db, T0, 1, { ...g.hold, op: "park", handoff: 1 });
-        await drain(g.db, () => T0, g.route, () => {});
-      }
-      return false;
-    };
-    if (fallback) g.gh.onMerge = (a) => (a.includes("--delete-branch") ? { code: 1, err: QUEUE_ERR } : undefined);
-    await g.round();
-    expect(g.merges().length).toBe(fallback ? 1 : 0);
-  }
-});
-
-test("a resume leaves a label put back by hand after an earlier hand-off's park added it", async () => {
-  const g = gateSetup();
-  const { tracker: tr, ticket: t } = g.route("github", "acme/web#1")!;
-  tr.unpark = async () => void (t.labels = (t.labels ?? []).filter((l) => l !== "needs-human"));
-  const flush = () => drain(g.db, () => T0, g.route, () => {});
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "park", handoff: 1 });
-  await flush();
-  t.labels = ["needs-human"];
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "park", handoff: 2 });
-  await flush();
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "unpark", handoff: 2 });
-  await flush();
-  expect(t.labels).toEqual(["needs-human"]);
-  expect(outcomes(g.db)).toEqual(["park:added", "park:present", "unpark:kept"]);
-});
-
 test("a holder's park queued before the upgrade is dropped by the migration, even when its requester claimed again in the same millisecond", async () => {
   const file = join(root, "hub.db");
-  const old = openDb(file, undefined, MIGRATIONS.slice(0, -1));
+  const old = openDb(file, undefined, MIGRATIONS.slice(0, -2));
   ownerToken(old, T0, "nejc");
   propose(old, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   claim(old, T0, 1, 1);

@@ -73,6 +73,20 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return true;
     });
 
+  const handing = (repo: string, ticket: string, op: "handoff" | "resume", stamp?: number) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      if (!r || r.state === "lost") return false;
+      try {
+        await post(at(r, "tracker"), { ...hold(r), op, stamp }, `${op}:${r.attempt_id}:${stamp ?? "all"}`);
+        return true;
+      } catch (e) {
+        if (!refused(e)) throw e;
+        io.log(`${op} ${r.task}: not recorded: ${(e as Error).message}`);
+        return false;
+      }
+    });
+
   let ticking = false;
   const renewAll = async () => {
     const wins = await windows(cfg, io);
@@ -219,23 +233,13 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
         return a?.state === "answered" ? { id: `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
       }),
-    /** Has the hub park the ticket of a hand-off (`tender open`), keyed by its marker so a resend queues nothing new, or unpark it on `resume` (`resumed`, that marker's stamp); false when no claim of this node names it. */
-    handoff: (repo: string, ticket: string, resumed?: number) =>
-      serial(async () => {
-        const r = row(repo, ticket);
-        const marked = resumed ?? mtime(join(repoDir(cfg, repo), `${ticket}.handoff`));
-        if (!r || r.state === "lost" || marked === undefined) return false;
-        const stamp = Math.floor(marked);
-        const op = resumed === undefined ? "park" : "unpark";
-        try {
-          await post(at(r, "tracker"), { ...hold(r), op, handoff: stamp }, `handoff:${r.attempt_id}:${stamp}:${op}`);
-          return true;
-        } catch (e) {
-          if (!refused(e)) throw e;
-          io.log(`handoff ${r.task}: ${op} not queued: ${(e as Error).message}`);
-          return false;
-        }
-      }),
+    /** Has the hub hold a hand-off (`tender open`) back from its gate, keyed by its marker so a resend changes nothing; false when no claim of this node names it. */
+    handoff: (repo: string, ticket: string) => {
+      const marked = mtime(join(repoDir(cfg, repo), `${ticket}.handoff`));
+      return marked === undefined ? Promise.resolve(false) : handing(repo, ticket, "handoff", Math.floor(marked));
+    },
+    /** Ends the hub's hold on `resume`: the hand-off of `stamp` and those before it, or every one of the attempt without it. */
+    resume: (repo: string, ticket: string, stamp?: number) => handing(repo, ticket, "resume", stamp === undefined ? undefined : Math.floor(stamp)),
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),
     /** Sends a reported session's merge file again when it changed, so the gate judges its later heads on the current one. */

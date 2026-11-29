@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { alert, held, type Hold, type Task } from "./tasks";
+import { alert, awaiting, held, HOLDING, type Hold, type Task } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -12,12 +12,9 @@ const MAX_BACKOFF = 3_600_000;
 // Linear filters comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string } | { op: "park"; handoff?: number } | { op: "unpark"; handoff?: number } | { op: "to_review"; note: string } | { op: "link_pr"; url: string };
+export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "to_review"; note: string } | { op: "link_pr"; url: string };
 export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket } | undefined;
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null };
-const LABEL = "op IN ('park', 'unpark')";
-// A hand-off's order: its park, then its resume's unpark.
-const SEQ = "ifnull(json_extract(payload, '$.handoff'), 0) * 2 + (op = 'unpark')";
 
 /** The line that marks a tracker comment as the hub's own write for `key`. */
 export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskId} ${key}`;
@@ -45,58 +42,25 @@ export function enqueue(db: Database, at: number, actor: number | null, taskId: 
   return row.id;
 }
 
-/** `POST /v1/tasks/:id/tracker`: the holder queues a write to its task's tracker ticket; `park` and `unpark` (a hand-off and its `resume`) also come from the attempt that reported it, and the later one by `handoff` supersedes the other. */
+/** `POST /v1/tasks/:id/tracker`: the holder queues a write to its task's tracker ticket. */
 export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & Op) =>
   tx(db, () => {
     const { taskId, attemptId, fence, ...op } = h;
-    const label = op.op === "park" || op.op === "unpark";
-    writable(db, at, actor, { taskId, attemptId, fence }, op.op);
-    const id = enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
-    if (!label) return id;
-    const mine = `(SELECT ${SEQ} FROM outbox WHERE id = ?3)`;
-    const stamped = "json_extract(payload, '$.handoff') IS NOT NULL";
-    // Hand-offs go by their stamp, so a resume that arrives after the next hand-off is dropped; other label writes go by arrival.
-    const later = "handoff" in op && op.handoff !== undefined && db.query(`SELECT 1 FROM outbox WHERE task_id = ?1 AND attempt_id = ?2 AND ${LABEL} AND id <> ?3 AND ${stamped} AND ${SEQ} > ${mine}`).get(taskId, attemptId, id);
-    if (later) db.run("UPDATE outbox SET done_at = ?, outcome = 'superseded' WHERE id = ? AND done_at IS NULL", [at, id]);
-    else db.run(`UPDATE outbox SET done_at = ?4, outcome = 'superseded' WHERE task_id = ?1 AND ${LABEL} AND id <> ?3 AND done_at IS NULL`, [taskId, attemptId, id, at]);
-    return id;
+    held(db, at, actor, { taskId, attemptId, fence });
+    return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
-// Throws unless the attempt may queue `op` now: while it holds the task, or for a label write also once it reported; `sending` lets a label write outlive a lapsed lease.
-function writable(db: Database, at: number, actor: number, h: Hold, op: string, sending = false) {
-  const t = db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(h.taskId);
-  const reported = !!t && ["in_review", "verifying"].includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor;
-  const label = ["park", "unpark"].includes(op);
-  if (!(label && reported)) held(db, at, actor, h, sending && label);
-}
-
-// A holder's label or status write goes out only while its attempt could still queue it, so it never acts on a later claim or an ended one; its comments stay a true record and still go.
+// A holder's park or to_review goes out only while its attempt still holds the task (to_review: with a live lease), so it never acts on a later claim or an ended one; its comments stay a true record and still go.
 const superseded = (db: Database, at: number, r: Row) => {
-  if (r.attempt_id === null || !["park", "unpark", "to_review"].includes(r.op)) return false;
-  try {
-    writable(db, at, r.requested_by!, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! }, r.op, true);
-    return false;
-  } catch (e) {
-    if (e instanceof HubError) return true;
-    throw e;
-  }
+  if (r.attempt_id === null || !["park", "to_review"].includes(r.op)) return false;
+  const t = db.query<Task & { end_reason: string | null }, [number]>("SELECT t.*, a.end_reason FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?").get(r.task_id);
+  const holds = !!t && (HOLDING.includes(t.state) || awaiting(db, t)) && t.attempt_id === r.attempt_id && t.fence === r.fence && t.end_reason === null;
+  return !holds || (r.op === "to_review" && !(t.lease_expires_at! > at));
 };
-
-/** Whether the task's last label write is a park its attempt still stands behind, sent or not: the gate holds the task as parked until its unpark. */
-export const parking = (db: Database, at: number, taskId: number) => {
-  const r = db.query<Row, [number]>(`SELECT * FROM outbox WHERE task_id = ? AND ${LABEL} AND ifnull(outcome, '') <> 'superseded' ORDER BY id DESC LIMIT 1`).get(taskId);
-  return r?.op === "park" && !superseded(db, at, r);
-};
-
-// Whether this hand-off's own park added the label; one already on before it (a stall, a human) is left on by its unpark.
-const added = (db: Database, r: Row) =>
-  db
-    .query<{ outcome: string | null }, [number, number | null, string, number]>("SELECT outcome FROM outbox WHERE task_id = ?1 AND attempt_id IS ?2 AND op = 'park' AND json_extract(payload, '$.handoff') IS json_extract(?3, '$.handoff') AND id < ?4 AND done_at IS NOT NULL ORDER BY id DESC LIMIT 1")
-    .get(r.task_id, r.attempt_id, r.payload, r.id)?.outcome === "added";
 
 class Superseded extends Error {}
 
-async function send(db: Database, now: () => number, r: Row, route: Route): Promise<string | undefined> {
+async function send(db: Database, now: () => number, r: Row, route: Route) {
   const p = JSON.parse(r.payload);
   const hit = route(r.adapter_id, p.external_id);
   if (!hit) throw new Error(`no configured tracker for ${r.adapter_id}:${p.external_id}`);
@@ -108,16 +72,13 @@ async function send(db: Database, now: () => number, r: Row, route: Route): Prom
   // A try that may have landed (the hub died or the answer was lost) left its marker, which stops a second comment.
   if (note !== undefined && r.attempts > 0 && (await tr.comments(t, r.created_at - SKEW)).some((c) => hasMarker(c.body, marker))) return;
   const text = `${defang(note ?? "")}\n\n${marker}`;
-  if (r.op === "unpark" && !tr.unpark) throw new Error(`${r.adapter_id} cannot remove the needs-human label`);
-  const present = r.op === "park" && (await tr.parked(t));
   // Checked again after every read, the adapter's own lookups too; what is left is the mutation already sent.
   const go = () => {
     if (superseded(db, now(), r)) throw new Superseded();
   };
   go();
-  if (r.op === "park") return present ? "present" : (await tr.park(t, go), "added");
-  if (r.op === "unpark") return added(db, r) ? (await tr.unpark!(t, go), "removed") : "kept";
-  if (r.op === "to_review") await tr.toReview(t, text, go);
+  if (r.op === "park") await tr.park(t, go);
+  else if (r.op === "to_review") await tr.toReview(t, text, go);
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
   else await tr.comment(t, text);
 }
@@ -165,7 +126,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
   });
 }
 
-/** Sends every due outbox row once, after dropping (`outcome` superseded) a holder's park, unpark or to_review whose attempt is no longer the task's, backing off after each try; the 5th failure posts `sync_failed` to the task and alerts the owner, and retries go on. Returns the rows tried. */
+/** Sends every due outbox row once, after dropping (`outcome` superseded) a holder's park or to_review whose attempt no longer holds the task, backing off after each try; the 5th failure posts `sync_failed` to the task and alerts the owner, and retries go on. Returns the rows tried. */
 export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void) {
   for (let tried = 0; ; tried++) {
     const at = now();
@@ -181,9 +142,9 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
       }
     });
     if (!r) return tried;
-    let outcome: string | undefined;
+    let outcome: string | null = null;
     try {
-      outcome = await send(db, now, r, route);
+      await send(db, now, r, route);
     } catch (e) {
       if (!(e instanceof Superseded)) {
         log(`outbox ${r.id} (T-${r.task_id} ${r.op}) failed, try ${r.attempts + 1}: ${(e as Error).message}`);
@@ -193,7 +154,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
       outcome = "superseded";
     }
     tx(db, () => {
-      db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome ?? null, r.id]);
+      db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);
       if (outcome === "superseded") return;
       append(db, { at: now(), actorId: null, kind: "task.tracker_sent", subjectType: "task", subjectId: r.task_id, payload: { outbox_id: r.id, op: r.op } });
     });

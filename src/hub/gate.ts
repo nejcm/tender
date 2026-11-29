@@ -10,11 +10,11 @@ import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
-import { hubMarker, parking, ticketRef, type Route } from "./outbox";
+import { hubMarker, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, PLANNER } from "./tasks";
+import { alert, handedOver, PLANNER } from "./tasks";
 
-/** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, the task it waits to merge after, and whether a park is queued for its ticket. */
+/** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, the task it waits to merge after, and whether it is handed off to a human. */
 export type HubGate = { url: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string; parking?: () => boolean };
 
 const NEXT = {
@@ -267,7 +267,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     try {
       const v = await hit.tracker.view(hit.ticket);
       const t = { ...hit.ticket, repo: slug, labels: v.labels };
-      const parked = !v.open || parking(db, now(), id) || (await hit.tracker.parked(t));
+      const parked = !v.open || handedOver(db, id) || (await hit.tracker.parked(t));
       const ses = r.autoMerge === "off" ? undefined : await load(r).catch((e) => void io.log(`gate T-${id}: .tender/ unavailable, so only a merged PR closes it: ${e.message}`));
       // A parked ticket, a closed one or one without a valid merge mode is only closed once a human merges its PR; a closed one is canceled otherwise.
       const judged = !!ses && prMode(ses) !== "off";
@@ -275,7 +275,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const unloaded = !parked && r.autoMerge !== "off" && !ses;
       const wait = waits.get(id)!;
       const scope = (f = files) => f && trespass(db, now(), repo_id, id, rep.attempt, changed(f));
-      const pr = await autoMerge(cfg, ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([])), t, hit.tracker, io, parked || !judged, undefined, { url, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, parking: () => parking(db, now(), id) });
+      const pr = await autoMerge(cfg, ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([])), t, hit.tracker, io, parked || !judged, undefined, { url, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, parking: () => handedOver(db, id) });
       // Read after the ticket, so a close made by this PR's merge is seen as MERGED here.
       if (!v.open && pr && pr.state !== "MERGED") step("canceled", "ticket closed");
     } catch (e) {

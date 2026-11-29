@@ -114,10 +114,10 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
   // Jira moves an issue only along its workflow, so the target status is reached through the transition that leads to it.
   const move = async (key: string, status: string, go?: () => void) => {
     const i = await api("GET", `${issue(key)}?fields=status&expand=transitions`);
+    go?.();
     if (same(i.fields?.status?.name, status)) return;
     const to = (i.transitions ?? []).find((x: any) => same(x.to?.name, status));
     if (!to) throw new Error(`jira ${key}: no transition to "${status}"`);
-    go?.();
     await api("POST", `${issue(key)}/transitions`, { transition: { id: String(to.id) } });
   };
   const labels = (key: string, op: "add" | "remove", names: string[]) => api("PUT", issue(key), { update: { labels: names.map((n) => ({ [op]: n })) } }).then(() => {});
@@ -164,7 +164,6 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     }),
     done: (t) => move(t.ref, l.done[0]!),
     park: (t) => labels(t.ref, "add", [l.needsHumanLabel]),
-    unpark: (t) => labels(t.ref, "remove", [l.needsHumanLabel]),
     parked: async (t) => hasLabel((await fields(t, "labels")).labels, l.needsHumanLabel),
     comment,
     comments,

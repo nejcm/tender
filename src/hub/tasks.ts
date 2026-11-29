@@ -38,7 +38,7 @@ export type Hold = { taskId: number; attemptId: number; fence: number };
 /** A repo's claim pacing: no claims while `maxInReview` of its agent PRs are in review, and a planner's children start at least `staggerMs` apart. */
 export type Pace = { maxInReview?: number; staggerMs?: number };
 
-const HOLDING: State[] = ["claimed", "working"];
+export const HOLDING: State[] = ["claimed", "working"];
 const REVIEWING: State[] = ["in_review", "verifying"];
 const CLOSED: State[] = ["done", "failed", "canceled"];
 const WORKABLE: State[] = ["open", ...HOLDING, "orphaned"];
@@ -101,6 +101,32 @@ export function held(db: Database, at: number, actor: number, h: Hold, expired =
   if (t.claimed_by !== actor) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
   return t;
 }
+
+// The attempt that holds the task, or that reported it and waits in the gate.
+function handing(db: Database, at: number, actor: number, h: Hold) {
+  const t = must(db, h.taskId);
+  if (!(REVIEWING.includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor)) held(db, at, actor, h);
+}
+
+/** Whether the task's current attempt has a hand-off later than its last resume: the gate holds the task for a human. It ends with the attempt. */
+export const handedOver = (db: Database, taskId: number) =>
+  db.query("SELECT 1 FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ? AND a.handoff_stamp > ifnull(a.resumed_stamp, -1) AND (a.end_reason IS NULL OR a.end_reason = 'completed')").get(taskId) !== null;
+
+/** `tracker` op `handoff`: holds the task back from the gate until a resume of that stamp or later; a resent or older one changes nothing. */
+export const handOff = (db: Database, at: number, actor: number, h: Hold & { stamp: number }) =>
+  tx(db, () => {
+    handing(db, at, actor, h);
+    db.run("UPDATE attempts SET handoff_stamp = max(ifnull(handoff_stamp, ?1), ?1) WHERE id = ?2", [h.stamp, h.attemptId]);
+    return handedOver(db, h.taskId);
+  });
+
+/** `tracker` op `resume`: ends the attempt's hand-offs up to `stamp`, so a later one still holds, or every one so far without it. */
+export const resumeHold = (db: Database, at: number, actor: number, h: Hold & { stamp?: number }) =>
+  tx(db, () => {
+    handing(db, at, actor, h);
+    db.run("UPDATE attempts SET resumed_stamp = max(ifnull(resumed_stamp, -1), ifnull(?1, ifnull(handoff_stamp, -1))) WHERE id = ?2", [h.stamp ?? null, h.attemptId]);
+    return handedOver(db, h.taskId);
+  });
 
 function mustHuman(db: Database, actor: number, what: string) {
   if (db.query<{ kind: string }, [number]>("SELECT kind FROM identities WHERE id = ?").get(actor)?.kind !== "human") throw new HubError("forbidden", 403, `only a human can ${what} a task`);

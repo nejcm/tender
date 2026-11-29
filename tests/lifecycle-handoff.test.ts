@@ -2,23 +2,20 @@ import { expect, test } from "bun:test";
 import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
-import { drain, trackerWrite } from "../src/hub/outbox";
-import { cancel, findTask } from "../src/hub/tasks";
+import { trackerWrite } from "../src/hub/outbox";
+import { cancel, findTask, handedOver, handOff, resumeHold } from "../src/hub/tasks";
 import { fakeTracker, useTempRoot } from "./helpers";
 import { gateSetup, nodeSetup, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
 
-// TakenOverNeverMergedByGate: the node queues the hand-off's park through the hub, so the gate holds it before the label lands.
-test("a hand-off before the gate approves is not merged, before and after its park is delivered", async () => {
+// TakenOverNeverMergedByGate: the node records the hand-off on the hub, which holds it with no tracker write.
+test("a hand-off before the gate approves is not merged, and writes nothing to the tracker", async () => {
   const g = gateSetup();
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" });
+  handOff(g.db, T0, 1, { ...g.hold, stamp: 1 });
   await g.round();
-  expect([g.state(), g.merges()]).toEqual(["in_review", []]);
-  await drain(g.db, () => T0, g.route, () => {});
-  expect(g.f.calls).toEqual(["park gh-1"]);
   await g.round();
-  expect([g.state(), g.merges()]).toEqual(["in_review", []]);
+  expect([g.state(), g.merges(), g.f.calls]).toEqual(["in_review", [], []]);
 });
 
 test("a hand-off while the task is verifying sends it back to in_review with no second merge", async () => {
@@ -27,18 +24,18 @@ test("a hand-off while the task is verifying sends it back to in_review with no 
   await g.round();
   expect(g.state()).toBe("verifying");
   g.gh.onMerge = undefined;
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" });
+  handOff(g.db, T0, 1, { ...g.hold, stamp: 1 });
   await g.round();
   expect([g.state(), g.merges().length]).toEqual(["in_review", 1]);
 });
 
 test("a cancel or park during gh pr merge enqueues nothing on a merge-queue branch", async () => {
-  for (const stop of ["cancel", "park"] as const) {
+  for (const stop of ["cancel", "handoff"] as const) {
     const g = gateSetup();
     g.gh.onMerge = (a) => {
       if (!a.includes("--delete-branch")) return;
       if (stop === "cancel") cancel(g.db, T0, 1, 1);
-      else trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" });
+      else handOff(g.db, T0, 1, { ...g.hold, stamp: 1 });
       return { code: 1, err: QUEUE_ERR };
     };
     await g.round();
@@ -47,7 +44,7 @@ test("a cancel or park during gh pr merge enqueues nothing on a merge-queue bran
   }
 });
 
-test("a node parks its handed-off ticket through the hub once per hand-off and unparks it on resume", async () => {
+test("a node records its hand-off on the hub once per marker and ends it on resume", async () => {
   const h = nodeSetup();
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -56,25 +53,20 @@ test("a node parks its handed-off ticket through the hub once per hand-off and u
   expect(await a.w.handoff("acme/web", "gh-1")).toBe(false);
   writeFileSync(marker, "claude\n");
   expect(await a.w.handoff("acme/web", "gh-1")).toBe(true);
-  // The pass sends it again every pass; the hub replays it.
+  // The pass sends it again every pass; the hub keeps one.
   a.live.wins = [];
   await a.run(fakeTracker({ inProgress: [t1()] }).tr);
-  const rows = () => h.db.query<{ op: string; done: number }, []>("SELECT op, done_at IS NOT NULL AS done FROM outbox ORDER BY id").all();
-  expect(rows()).toEqual([{ op: "park", done: 0 }]);
-  expect(await a.w.handoff("acme/web", "gh-1", statSync(marker).mtimeMs)).toBe(true);
-  expect(rows()).toEqual([{ op: "park", done: 1 }, { op: "unpark", done: 0 }]);
-  expect(findTask(h.db, "T-1")!.state).toBe("claimed");
+  expect(handedOver(h.db, 1)).toBe(true);
+  expect(await a.w.resume("acme/web", "gh-1", statSync(marker).mtimeMs)).toBe(true);
+  expect([handedOver(h.db, 1), findTask(h.db, "T-1")!.state]).toEqual([false, "claimed"]);
+  expect(h.db.query("SELECT count(*) AS n FROM outbox").get()).toEqual({ n: 0 });
 });
 
-test("the attempt in review may park and unpark its ticket; an old attempt or another identity may not", async () => {
+test("the attempt in review may hand off and resume; an old attempt or another identity may not, and it may no longer park the label", () => {
   const g = gateSetup();
-  expect(trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" })).toBeGreaterThan(0);
-  expect(() => trackerWrite(g.db, T0, 1, { ...g.hold, fence: 9, op: "park" })).toThrow("no longer holds");
-  expect(() => trackerWrite(g.db, T0, 1, { ...g.hold, op: "comment", body: "hi" })).toThrow("no longer holds");
-  const unparked: string[] = [];
-  g.f.tr.unpark = async (t) => void unparked.push(t.id);
-  await drain(g.db, () => T0, g.route, () => {});
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "unpark" });
-  await drain(g.db, () => T0, g.route, () => {});
-  expect(unparked).toEqual(["gh-1"]);
+  expect(handOff(g.db, T0, 1, { ...g.hold, stamp: 1 })).toBe(true);
+  expect(() => handOff(g.db, T0, 1, { ...g.hold, fence: 9, stamp: 1 })).toThrow("no longer holds");
+  expect(() => resumeHold(g.db, T0, 2, g.hold)).toThrow();
+  expect(() => trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" })).toThrow("no longer holds");
+  expect(resumeHold(g.db, T0, 1, g.hold)).toBe(false);
 });

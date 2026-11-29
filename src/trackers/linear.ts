@@ -205,10 +205,8 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     const d = await gql(`mutation($id: String!, $l: String!) { issueAddLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: id }, true);
     if (!io.dry && !d.issueAddLabel?.success) throw new Error(`linear issueAddLabel: not successful for ${t.id}`);
   };
-  const removeLabel = async (t: Ticket, name: string, go?: () => void) => {
-    const id = await labelId(name);
-    go?.();
-    const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: id }, true);
+  const removeLabel = async (t: Ticket, name: string) => {
+    const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(name) }, true);
     if (!io.dry && !d.issueRemoveLabel?.success) throw new Error(`linear issueRemoveLabel: not successful for ${t.id}`);
   };
   const hostLabel = `host:${host}`;
@@ -251,7 +249,6 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     }),
     done: (t) => move(t.ref, l.done[0]!),
     park: (t, go) => addLabel(t, l.needsHumanLabel, go),
-    unpark: (t, go) => removeLabel(t, l.needsHumanLabel, go),
     parked: async (t) =>
       hasLabel(labelNames((await gql(`query($id: String!) { issue(id: $id) { labels { nodes { name parent { name } } } } }`, { id: t.ref })).issue?.labels), l.needsHumanLabel),
     comment,

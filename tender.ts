@@ -443,7 +443,7 @@ async function main(argv: string[]) {
     const parked = !cfg.node || io.dry || (await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(h.key, h.id).catch((e) => (err(e.message), false)));
     if (parked) console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back`);
     else {
-      err(`${h.key}/${h.id} is handed off here, but the hub has not parked it, so its gate may still merge the PR; each pass tries again, or add the needs-human label by hand`);
+      err(`${h.key}/${h.id} is handed off here, but the hub has not recorded it, so its gate may still merge the PR; each pass tries again, or add the needs-human label by hand`);
       process.exitCode = 1;
     }
     if (!h.argv.length) return console.log(h.wt);
@@ -456,8 +456,11 @@ async function main(argv: string[]) {
     return (async () => {
       const c = ticketClone(cfg, id!);
       const stamp = mtime(join(c.dir, `${c.id}.handoff`));
-      await resume(cfg, io, c, TENDER_DIR);
-      if (cfg.node && !io.dry && stamp !== undefined) await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(c.key, c.id, stamp).catch((e) => (console.error(`the hub could not unpark ${c.key}/${c.id}, so its gate keeps holding the PR and the label stays: ${e.message}`), (process.exitCode = 1)));
+      // With a hub, a ticket no longer handed off here still has the hub's hold ended, the way out when that failed before.
+      if (stamp !== undefined || !cfg.node) await resume(cfg, io, c, TENDER_DIR);
+      const told = !cfg.node || io.dry || (await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).resume(c.key, c.id, stamp).catch((e) => (console.error(e.message), false)));
+      if (!told) (console.error(`the hub has not ended the hand-off of ${c.key}/${c.id}, so its gate still holds the PR; \`bun tender.ts resume ${c.key}/${c.id}\` again ends every hand-off of its attempt`), (process.exitCode = 1));
+      else if (stamp === undefined && cfg.node) console.error(`${c.key}/${c.id} is not handed off here; the hub's hold on its attempt is ended`);
     })().catch((e) => {
       console.error(e.message);
       process.exit(1);

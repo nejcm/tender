@@ -5,7 +5,7 @@ import { repoDir } from "../src/config/config";
 import { memoryDb } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
 import { drain, notifyOwners, trackerWrite } from "../src/hub/outbox";
-import { cancel, claim, follow, LEASE, propose } from "../src/hub/tasks";
+import { cancel, claim, follow, handOff, LEASE, propose } from "../src/hub/tasks";
 import { fakeTracker, useTempRoot } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
@@ -13,49 +13,19 @@ useTempRoot();
 
 const outcomes = (db: ReturnType<typeof memoryDb>) => db.query<{ op: string; outcome: string | null }, []>("SELECT op, outcome FROM outbox ORDER BY id").all().map((r) => `${r.op}:${r.outcome}`);
 
-test("a park queued while the gate reads the label holds the merge, first try and merge-queue retry", async () => {
+test("a hand-off recorded while the gate reads the label holds the merge, first try and merge-queue retry", async () => {
   const g = gateSetup();
   const read = g.f.tr.parked;
-  g.f.tr.parked = async (t) => (trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" }), read(t));
+  g.f.tr.parked = async (t) => (handOff(g.db, T0, 1, { ...g.hold, stamp: 1 }), read(t));
   await g.round();
   expect([g.state(), g.merges()]).toEqual(["in_review", []]);
 
   const q = gateSetup();
   const qread = q.f.tr.parked;
-  q.f.tr.parked = async (t) => (q.merges().length === 1 && trackerWrite(q.db, T0, 1, { ...q.hold, op: "park" }), qread(t));
+  q.f.tr.parked = async (t) => (q.merges().length === 1 && handOff(q.db, T0, 1, { ...q.hold, stamp: 1 }), qread(t));
   q.gh.onMerge = (a) => (a.includes("--delete-branch") ? { code: 1, err: QUEUE_ERR } : undefined);
   await q.round();
   expect(q.merges().length).toBe(1);
-});
-
-function labeled(labels: string[]) {
-  const g = gateSetup(labels);
-  const { tracker: tr, ticket: t } = g.route("github", "acme/web#1")!;
-  tr.unpark = async (x) => void ((t.labels = (t.labels ?? []).filter((l) => l !== "needs-human")), g.f.calls.push(`unpark ${x.id}`));
-  return { g, t, f: g.f, flush: () => drain(g.db, () => T0, g.route, () => {}) };
-}
-
-test("a resume leaves a needs-human label the hand-off did not add", async () => {
-  const { g, t, f, flush } = labeled(["needs-human"]);
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "park", handoff: 1 });
-  await flush();
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "unpark", handoff: 1 });
-  await flush();
-  expect([t.labels, f.calls]).toEqual([["needs-human"], []]);
-  expect(outcomes(g.db)).toEqual(["park:present", "unpark:kept"]);
-});
-
-test("a resume's unpark that arrives after the next hand-off's park is dropped", async () => {
-  const { g, t, flush } = labeled([]);
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "park", handoff: 1 });
-  await flush();
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "park", handoff: 2 });
-  trackerWrite(g.db, T0, 1, { ...g.hold, op: "unpark", handoff: 1 });
-  await flush();
-  expect(t.labels).toContain("needs-human");
-  expect(outcomes(g.db)).toEqual(["park:added", "park:present", "unpark:superseded"]);
-  await g.round();
-  expect(g.merges()).toEqual([]);
 });
 
 test("a start whose lease ran out before the sweep opens no window", async () => {
@@ -96,7 +66,7 @@ test("a claim recorded but never started (its replay's renew got a 503) is given
   expect(a.rows().map((r) => [r.fence, r.state])).toEqual([[2, "held"]]);
 });
 
-test("a hand-off whose hub park fails is not reported until a later pass parks it", async () => {
+test("a hand-off the hub could not record is not reported until a later pass records it", async () => {
   const h = nodeSetup();
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -129,12 +99,12 @@ test("a park queued before taken then ready is dropped even before the next clai
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded"]]);
 });
 
-test("a park whose attempt is replaced while its delivery reads the tracker is dropped", async () => {
+test("a park whose attempt is replaced inside the adapter, before its mutation, is dropped", async () => {
   const { db, f, flush } = hubOnly();
   const c = claim(db, T0, 1, 1);
   trackerWrite(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, op: "park" });
-  const read = f.tr.parked;
-  f.tr.parked = async (t) => (follow(db, T0, 1, 1, "taken"), follow(db, T0, 1, 1, "ready"), claim(db, T0, 1, 1), read(t));
+  const park = f.tr.park;
+  f.tr.park = async (t, go) => (follow(db, T0, 1, 1, "taken"), follow(db, T0, 1, 1, "ready"), claim(db, T0, 1, 1), go?.(), park(t));
   await flush();
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded"]]);
 });

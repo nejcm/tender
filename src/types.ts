@@ -222,8 +222,6 @@ export interface Tracker {
   park(t: Ticket, go?: () => void): Promise<void>;
   /** Whether the ticket has the needs-human label now, read fresh rather than from a listing. */
   parked(t: Ticket): Promise<boolean>;
-  /** Removes the needs-human label, as `resume` gives a handed-off ticket back. */
-  unpark?(t: Ticket, go?: () => void): Promise<void>;
   comment(t: Ticket, body: string): Promise<void>;
   /** Comments created after `since` (ms epoch); a tracker may return older ones too. */
   comments(t: Ticket, since: number): Promise<TicketComment[]>;
