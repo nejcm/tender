@@ -154,7 +154,8 @@ try {
     nodeProc.kill("SIGTERM");
     await nodeDone;
   }
-  const warm = Math.min(10, Math.floor(minutes / 3));
+  // SQLite's page cache fills its default ~2 MiB per connection first, so fit only after it.
+  const warm = Math.min(60, Math.floor(minutes / 2));
   const fitted = samples.filter((s) => s.minute >= warm);
   const hubTrend = fitted.length > 1 ? trend(fitted.map((s) => [s.minute, s.hubMb])) : undefined;
   const nodeTrend = fitted.length > 1 ? trend(fitted.map((s) => [s.minute, s.nodeMb])) : undefined;
