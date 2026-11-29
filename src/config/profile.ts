@@ -5,7 +5,7 @@ import type { AgentConfig, AgentName, Check, Needs, Profile, TaskType } from "..
 import { hasLabel, TENDER_DIR } from "../util";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const KEYS = ["name", "match", "instructions", "agent", "needs", "output"];
+const KEYS = ["name", "match", "instructions", "agent", "needs", "output", "ends"];
 const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export function agentConfig(a: unknown, at: string, check: Check): AgentConfig {
@@ -55,7 +55,9 @@ export function parseTypes(raw: unknown, at: string, dir: string, check: Check):
     if (o.name === "default") check(m === undefined, `${where}.match: default takes every ticket no other type matches, so it has no match`);
     else check(obj(m) && Object.keys(m).every((k) => k === "labels") && Array.isArray(m.labels) && m.labels.length > 0 && m.labels.length <= 20 && m.labels.every((l: unknown) => typeof l === "string" && l.trim() !== "" && l.length <= 100), `${where}.match: { labels: [label, …] }, 1-20 labels`);
     check(o.output === undefined || o.output === "pr", `${where}.output: "pr"`);
-    return { name: o.name, ...(obj(m) && { match: { labels: m.labels } }), instructions: instructionFile(dir, o.instructions, `${where}.instructions`, check), ...(o.agent !== undefined && { agent: agentConfig(o.agent, `${where}.agent`, check) }), ...(o.needs !== undefined && { needs: parseNeeds(o.needs, `${where}.needs`, check) }), output: "pr" };
+    check(o.ends === undefined || o.ends === "tasks", `${where}.ends: "tasks"`);
+    check(o.ends === undefined || o.output === undefined, `${where}: ends: tasks replaces output: pr`);
+    return { name: o.name, ...(obj(m) && { match: { labels: m.labels } }), instructions: instructionFile(dir, o.instructions, `${where}.instructions`, check), ...(o.agent !== undefined && { agent: agentConfig(o.agent, `${where}.agent`, check) }), ...(o.needs !== undefined && { needs: parseNeeds(o.needs, `${where}.needs`, check) }), output: o.ends === "tasks" ? "tasks" : "pr" };
   });
   check(new Set(types.map((t) => t.name)).size === types.length, `${at}: names must be unique`);
   return types;

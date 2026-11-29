@@ -53,7 +53,7 @@ interface Filed {
 
 const HASH = /^[0-9a-f]{64}$/;
 const issueUrl = (u: string, origin: string) =>
-  u.startsWith(`${origin}/`) && /^\/[\w.-]+\/(?:[\w.-]+\/issues\/\d+|issue\/[A-Za-z0-9]+-\d+(?:\/[\w-]*)?)$/.test(u.slice(origin.length));
+  u.startsWith(`${origin}/`) && /^\/(?:[\w.-]+\/(?:[\w.-]+\/issues\/\d+|issue\/[A-Za-z0-9]+-\d+(?:\/[\w-]*)?)|(?:[\w.-]+\/)*browse\/[A-Z][A-Z0-9_]*-\d+)$/.test(u.slice(origin.length));
 
 // The sidecar is tender-written and outside the sandbox; still, anything off throws, so nothing is filed or posted (fail closed).
 function readFiled(dir: string, id: string, origin: string): Filed[] {

@@ -32,7 +32,8 @@ export interface TaskType {
   instructions: string;
   agent?: AgentConfig;
   needs?: Needs;
-  output: "pr";
+  /** `tasks` for a planner type (`ends: tasks`), which ends in child tasks instead of a PR. */
+  output: "pr" | "tasks";
 }
 /** `ports` loopback TCP ports tender assigns and grants in nono; `compose` a file in the repo tender starts outside the sandbox, from the base commit. */
 export interface Needs {
@@ -63,6 +64,8 @@ export interface RepoConfig {
   tracker?: { linear?: { project: string; team?: string } };
   intake: IntakeRule[];
   feedbackRounds?: number;
+  /** The `scopes:` key: named areas, each a list of globs, that a claim may declare by name. */
+  areas?: Record<string, string[]>;
 }
 
 /** One `intake` entry of a repo's `.tender/config.yaml`; durations are `<n>m|h|d`. */
@@ -118,7 +121,22 @@ export interface LinearSource extends SourceBase {
   done: string[];
 }
 
-export type Source = GitHubSource | LinearSource;
+export interface JiraSource extends SourceBase {
+  tracker: "jira";
+  /** The Jira Cloud site, e.g. https://acme.atlassian.net. */
+  site: string;
+  project: string;
+  todo: string;
+  inProgress: string;
+  inReview: string;
+  /** Unset: tickets stay In Review. */
+  readyToMerge?: string;
+  done: string[];
+  /** The issue type tender files tickets as. */
+  issueType: string;
+}
+
+export type Source = GitHubSource | LinearSource | JiraSource;
 export type Check = (ok: unknown, msg: string) => unknown;
 
 export interface Config {
@@ -141,6 +159,10 @@ export interface Config {
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
   prs: { staleDays: number; digestIssue?: string };
+  /** Set on the hub host: `tender hub serve` listens on `hostname:port`, keeps the hub in `db`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
+  hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string> };
+  /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
+  node?: { hub: string; tokenFile: string };
 }
 
 export interface Ticket {
@@ -149,8 +171,10 @@ export interface Ticket {
   title: string;
   body: string;
   url: string;
+  /** The id hub refs use, set by every adapter's listings: GitHub `owner/name#<n>`, Linear the identifier, Jira the issue key. */
+  externalId?: string;
   labels?: string[];
-  /** GitHub: the allowlisted repo it was listed from. Linear: the untrusted resolved string, if any. */
+  /** GitHub: the allowlisted repo it was listed from. Linear and Jira: the untrusted resolved string, if any. */
   repo?: string;
   /** 1 (urgent) to 4 (low); undefined = no priority, started last. */
   priority?: number;
@@ -165,7 +189,13 @@ export interface TicketComment {
   body: string;
   createdAt: string;
   author?: string;
+  /** The author's immutable tracker user id; trust is looked up by it, never by `author`. */
+  authorId?: string;
 }
+
+/** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
+export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "closed" };
+export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[] };
 
 export interface Tracker {
   /** Ticket ids are unique across the whole tracker, not per repo, so one ticket may name any repo. */
@@ -180,6 +210,7 @@ export interface Tracker {
   listInReview(complete?: boolean): Promise<Ticket[]>;
   /** Done or deleted (cleanup), canceled (stop, keep data) or still open. */
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
+  /** The "picked up" write-back after a session starts; on a node host the hub lease, not this, is the claim. */
   claim(t: Ticket): Promise<void>;
   /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort. */
   toReview(t: Ticket, note: string): Promise<void>;
@@ -210,6 +241,14 @@ export interface Tracker {
   addLabels(t: Ticket, labels: string[]): Promise<void>;
   listPhases(parent: Ticket): Promise<{ ref: string; title: string; body: string }[]>;
   setPhase(parent: Ticket, ref: string, status: "in-progress" | "done"): Promise<void>;
+  /** Whether a webhook request carries this tracker's signature; it reads a clone, so the body stays unread. */
+  verifyWebhook?(req: Request): Promise<boolean>;
+  /** Links a PR in the tracker's own field, where it has one; linking the same URL again changes nothing. */
+  linkPr?(t: Ticket, url: string): Promise<void>;
+  /** Tickets and comments changed since `cursor` (opaque; unset on the first poll), and the cursor for the next call; a source that failed keeps its old place. */
+  changes?(cursor?: string): Promise<Changes & { cursor: string }>;
+  /** A verified webhook request's delivery id, and a read of the changes it names: tickets read fresh, new comments from the body. */
+  webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }
 
 export type Target = { repo: string; project?: string };
@@ -217,7 +256,8 @@ export type Target = { repo: string; project?: string };
 /** `env` replaces the inherited environment; output past `max` bytes on either stream kills the command. */
 export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number }) => Promise<{ code: number; out: string; err: string }>;
 
-export type EventKind = "start" | "claim" | "review" | "ready-to-merge" | "merged" | "done" | "park" | "stall" | "feedback-round" | "gate" | "handoff" | "intake-filed" | "judge" | "recheck" | "pr-closed" | "guardrail";
+export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail"] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];
 
 export interface Io {
   run: Run;
@@ -225,6 +265,6 @@ export interface Io {
   dry: boolean;
   log: (msg: string) => void;
   home: string;
-  /** Appends to `tender.db`'s events, once per `once` key when given; unset in dry runs. Never throws. */
+  /** Appends to `tender.db`'s events (the hub's, on a host with `node`), once per `once` key when given; unset in dry runs. Never throws. */
   event?: (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => void;
 }

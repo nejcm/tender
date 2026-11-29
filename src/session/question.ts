@@ -14,12 +14,13 @@ const MAX_HISTORY_CHARS = 32_000;
 const OWN = /^\s*(aw|tender):\s*/i;
 export const POINTER = "Your question was answered by the operator: read .tender/run/answer.md";
 export const MESSAGE_POINTER = "The operator commented on the ticket: read .tender/run/message.md";
+export const HUB_POINTER = "New messages on this task: read .tender/run/message.md";
 
 export interface QuestionSidecar {
   hash: string;
   postedAt: number;
   answerId?: string;
-  /** Tracker time of the delivered answer: the next round only takes comments after it. */
+  /** Tracker time of the delivered answer (a hub answer's: the question's postedAt): the next round only takes comments after it. */
   answeredAt?: number;
 }
 
@@ -64,8 +65,8 @@ export function openQuestion(dir: string, id: string) {
   }
 }
 
-// Sidecar first: a crash or failed post loses the question rather than posting it twice.
-export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, wt: string) {
+// Sidecar first: a crash or failed post loses the question rather than posting it twice. A hub `ask` comes before it, under a key that replays.
+export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, wt: string, ask?: (question: string, round: string) => Promise<unknown>) {
   const text = readQuestion(wt);
   if (!text) return;
   if (text.length > MAX_QUESTION_CHARS) throw new Error(`question.md: over ${MAX_QUESTION_CHARS} chars, not posted`);
@@ -75,6 +76,7 @@ export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, 
   const prev = readQuestionSidecar(file);
   if (prev?.hash === hash && prev.answerId === undefined) return;
   // Never moves back, however many rewrites: a local clock behind the tracker's must not revive a delivered answer or message.
+  await ask?.(text, String(prev?.postedAt ?? ""));
   const postedAt = Math.max(Date.now(), prev?.postedAt ?? 0, prev?.answeredAt ?? 0, readSteer(join(dir, `${t.id}.steer`)) ?? 0);
   put(io, file, JSON.stringify({ hash, postedAt, ...(prev?.answeredAt !== undefined && { answeredAt: prev.answeredAt }) } satisfies QuestionSidecar));
   await tr.comment(t, `question from agent:\n\n${text}`);
@@ -147,16 +149,17 @@ export function historyFrame(comments: TicketComment[], id: string, authors: str
   return `<history ticket="${id}">\n${omitted}${items.slice(n).join("")}</history>\n`;
 }
 
-// answerId is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys.
-export async function deliverAnswer(r: Repo, t: Ticket, comments: (since: number) => Promise<TicketComment[]>, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>) {
+// answerId is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys. With a `hub`, only its answer (the owner's) counts, never a ticket comment.
+export async function deliverAnswer(r: Repo, t: Ticket, comments: (since: number) => Promise<TicketComment[]>, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub?: (hash: string) => Promise<TicketComment | undefined>) {
   const file = join(dir, `${t.id}.question`);
   const q = readQuestionSidecar(file);
-  if (!q || q.answerId !== undefined || !r.feedbackAuthors.length || !/^@\d+$/.test(win)) return;
-  const a = pickAnswer(await comments(q.postedAt), q.postedAt, r.feedbackAuthors);
+  if (!q || q.answerId !== undefined || (!r.feedbackAuthors.length && !hub) || !/^@\d+$/.test(win)) return;
+  const a = hub ? await hub(q.hash) : pickAnswer(await comments(q.postedAt), q.postedAt, r.feedbackAuthors);
   if (!a || (await state()) !== "idle") return;
   const pane = await deliveryPane(io, agentOf(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
   if (pane === undefined) return;
-  put(io, file, JSON.stringify({ ...q, answerId: a.id, answeredAt: Date.parse(a.createdAt) } satisfies QuestionSidecar));
+  // A hub answer's time is the hub's: operator comments made while the question waited still go out as messages.
+  put(io, file, JSON.stringify({ ...q, answerId: a.id, answeredAt: hub ? q.postedAt : Date.parse(a.createdAt) } satisfies QuestionSidecar));
   const wt = join(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}answer ${t.id} from ${a.author} to ${wt}/.tender/run/answer.md`);
   if (!io.dry) writeRun(wt, "answer.md", answerFrame(a, t.id));
@@ -166,29 +169,36 @@ export async function deliverAnswer(r: Repo, t: Ticket, comments: (since: number
   if (!io.dry && text && hashOf(text) === q.hash) removeRun(wt, "question.md");
 }
 
-/** Operator comments after `<ID>.steer`'s cursor, up to an open question (its answer is deliverAnswer's); true when a delivery was attempted. */
-export async function deliverMessages(r: Repo, t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: (since: number) => Promise<TicketComment[]>) {
+/** Hub task messages waiting for a session's next prompt, as `<hub-message>` envelopes. */
+export type Pending = { list(): { seq: number; text: string }[]; drop(through: number): void };
+
+/** Operator comments after `<ID>.steer`'s cursor, up to an open question (its answer is deliverAnswer's), and the `hub` messages pending; true when a delivery was attempted. */
+export async function deliverMessages(r: Repo, t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: (since: number) => Promise<TicketComment[]>, hub?: Pending) {
   const file = join(dir, `${t.id}.steer`);
-  if (!r.feedbackAuthors.length || !/^@\d+$/.test(win) || !existsSync(file)) return false;
-  const seenAt = readSteer(file)!;
+  const queued = hub?.list() ?? [];
+  const steering = r.feedbackAuthors.length > 0 && existsSync(file);
+  if ((!steering && !queued.length) || !/^@\d+$/.test(win)) return false;
+  const seenAt = steering ? readSteer(file)! : 0;
   const q = readQuestionSidecar(join(dir, `${t.id}.question`));
   const from = Math.max(seenAt, q?.answeredAt ?? 0);
   const until = q && q.answerId === undefined ? q.postedAt : Infinity;
-  if (from >= until || (await state()) !== "idle") return false;
+  const reading = steering && from < until;
+  if ((!reading && !queued.length) || (await state()) !== "idle") return false;
   const ok = byOperator(r.feedbackAuthors);
-  const due = (await comments(from))
-    .filter((c) => Date.parse(c.createdAt) > from && Date.parse(c.createdAt) <= until && ok(c))
-    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  if (!due.length) return false;
+  const due = reading
+    ? (await comments(from)).filter((c) => Date.parse(c.createdAt) > from && Date.parse(c.createdAt) <= until && ok(c)).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    : [];
+  if (!due.length && !queued.length) return false;
   const pane = await deliveryPane(io, agentOf(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
   if (pane === undefined) return false;
   // Cursor first, as answerId: a failure after it loses the delivery, never repeats it.
-  put(io, file, JSON.stringify({ seenAt: Date.parse(due.at(-1)!.createdAt) }));
+  if (due.length) put(io, file, JSON.stringify({ seenAt: Date.parse(due.at(-1)!.createdAt) }));
+  if (queued.length && !io.dry) hub!.drop(queued.at(-1)!.seq);
   const wt = join(dir, t.id);
-  io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author))].join(", ")} to ${wt}/.tender/run/message.md`);
+  io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author)), ...(queued.length ? ["the hub"] : [])].join(", ")} to ${wt}/.tender/run/message.md`);
   try {
-    if (!io.dry) writeRun(wt, "message.md", due.map((c) => answerFrame(c, t.id, "message")).join(""));
-    await nudge(io, t.id, wt, pane, MESSAGE_POINTER);
+    if (!io.dry) writeRun(wt, "message.md", due.map((c) => answerFrame(c, t.id, "message")).join("") + queued.map((m) => `${m.text}\n`).join(""));
+    await nudge(io, t.id, wt, pane, due.length ? MESSAGE_POINTER : HUB_POINTER);
   } catch (e) {
     io.log(`message ${t.id} not delivered: ${(e as Error).message}`);
   }

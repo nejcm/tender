@@ -1,0 +1,92 @@
+import type { Database } from "bun:sqlite";
+import { openDb } from "../db";
+import type { FeedEvent } from "../hub/feed";
+import type { Config, EventKind, Io } from "../types";
+import { call, FEED_WAIT, token } from "./cli";
+
+type Node = NonNullable<Config["node"]>;
+export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
+
+export const NODE_DB = "node.db";
+// Append only, like `MIGRATIONS` in src/db.ts.
+const NODE_MIGRATIONS = [
+  "CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
+  "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, PRIMARY KEY (cli, id)); CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq)",
+  "ALTER TABLE sessions ADD COLUMN busy INTEGER NOT NULL DEFAULT 0; ALTER TABLE sessions ADD COLUMN task TEXT; CREATE TABLE held (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL)",
+  "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), PRIMARY KEY (repo, ticket))",
+  "ALTER TABLE sessions ADD COLUMN cwd TEXT",
+  "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq)",
+];
+export const DEAD_MS = (FEED_WAIT + 10) * 1000;
+const RETRY_MS = 1000;
+const MAX_RETRY_MS = 60_000;
+
+export const openNodeDb = (file: string) => openDb(file, undefined, NODE_MIGRATIONS);
+
+/** The last event this node delivered, or undefined before its first page. */
+export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;
+const save = (db: Database, eventId: number) => db.run("INSERT INTO feed_cursor VALUES (1, ?) ON CONFLICT DO UPDATE SET event_id = excluded.event_id", [eventId]);
+
+const sleep: Sleep = (ms, signal) =>
+  new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
+  });
+
+/** A refusal that retrying will not fix: a 4xx other than 408/429 (bad token, revoked, unknown cursor). */
+export const fatal = (e: unknown) => {
+  const status = (e as { status?: number }).status;
+  return status !== undefined && status < 500 && status !== 408 && status !== 429;
+};
+
+/** Hands each feed event to `deliver` in order, from the cursor in `db`, until `stop` aborts; the cursor is saved and acked only after delivery, and a refused, silent or failed step is retried with backoff. */
+export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Database, deliver: (e: FeedEvent) => unknown, stop = new AbortController().signal, wait: Sleep = sleep) {
+  const bearer = token(node);
+  const request = async (method: "GET" | "POST", path: string, body?: object) => {
+    const ctrl = new AbortController();
+    const relay = () => ctrl.abort(stop.reason);
+    stop.addEventListener("abort", relay, { once: true });
+    void wait(DEAD_MS, ctrl.signal).then(() => ctrl.abort(new Error(`no answer from the hub in ${DEAD_MS / 1000}s`)));
+    try {
+      return await call(io, node, method, path, body, bearer, ctrl.signal);
+    } finally {
+      ctrl.abort();
+      stop.removeEventListener("abort", relay);
+    }
+  };
+  let acked = 0;
+  let retry = RETRY_MS;
+  while (!stop.aborted) {
+    try {
+      const at = cursor(db);
+      if (at !== undefined && at > acked) {
+        await request("POST", "/v1/ack", { event_id: at });
+        acked = at;
+      }
+      const page = await request("GET", `/v1/feed?${new URLSearchParams({ wait: String(FEED_WAIT), ...(at !== undefined && { after: String(at) }) })}`);
+      for (const e of page.events as FeedEvent[]) {
+        await deliver(e);
+        save(db, e.id);
+      }
+      save(db, page.next);
+      retry = RETRY_MS;
+    } catch (e) {
+      if (stop.aborted) break;
+      if (fatal(e)) throw e;
+      io.log(`node: ${(e as Error).message}; retrying in ${retry / 1000}s`);
+      await wait(retry, stop);
+      retry = Math.min(retry * 2, MAX_RETRY_MS);
+    }
+  }
+}
+
+/** The `Io.event` of a host with a hub: each event goes to the hub, with the task this node holds for its ticket; a failed send is logged, never thrown. */
+export function forward(io: Pick<Io, "fetch">, node: Node, file: string, log: (m: string) => void) {
+  let db: Database | undefined;
+  const send = async (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => {
+    db ??= openNodeDb(file);
+    const task = db.query<{ task: string }, [string, string]>("SELECT task FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket)?.task;
+    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task }, undefined, AbortSignal.timeout(DEAD_MS));
+  };
+  return (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => send(kind, repo, ticket, data, once).catch((e) => log(`event ${kind} ${repo}/${ticket} not sent: ${(e as Error).message}`));
+}

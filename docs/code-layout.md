@@ -1,6 +1,7 @@
 # Code layout
 
-- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`).
+- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `join`, `task`, `feed`, `node`, `hook`).
+- `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun build --compile tender.ts --outfile dist/tender` resolves; `dist/` is ignored.
 
 ## `src/`
 
@@ -8,14 +9,47 @@ The poll, intake and the helpers every folder shares.
 
 - `src/types.ts`: shared types (`Config`, `Repo`, `Source`, `Ticket`, `Tracker`, `Io`).
 - `src/github.ts`: canonical-repo and PR lookup.
-- `src/intake.ts`: `intake`: the script protocol, the sandboxed run in a fresh clone, dedupe, filing, open-ticket updates and recheck.
+- `src/intake.ts`: `intake`: the script protocol, the sandboxed run in a fresh clone, dedupe, filing, a hub task per filed ticket through `propose`, open-ticket updates and recheck.
 - `src/judge.ts`: the intake judge: ticket selection, the prompt, the sandboxed headless Claude or Codex call, verdict validation, the comment and the labelling decision.
 - `src/guardrail.ts`: guardrail proposals: merged agent PRs with feedback from events, the operator's comments from GitHub, the judge call with its own schema, the kind and prose-file guards and the filing.
 - `src/prs.ts`: `prs`: open-PR listing, classes, the orphan check and close, the report and digest issue.
-- `src/stats.ts`: `stats`: merged and reverted agent PRs per trust path from GitHub, shadow, judge and recheck agreement from events, the recommendation thresholds and the table.
-- `src/db.ts`: `tender.db` (bun:sqlite, WAL): ordered SQL migrations and the best-effort event recorder.
-- `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile.
-- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping.
+- `src/stats.ts`: `stats`: merged and reverted agent PRs per trust path from GitHub, shadow, judge and recheck agreement from events in the hub's store (`hub.db`, else `tender.db`), the recommendation thresholds and the table.
+- `src/db.ts`: `tender.db` (bun:sqlite, WAL): ordered SQL migrations and the best-effort event recorder; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
+- `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile (the stall check: one resume prompt, then the park).
+- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`).
+
+## `src/hub/`
+
+The coordination hub's core, plain functions over the db.
+
+- `src/hub/api.ts`: the HTTP API as one `fetch` handler: bearer auth, action and repo scopes per route, `Idempotency-Key` replay, per-identity write and open-claim limits, 429/503 with `Retry-After`, and the long poll with per-caller wakeups; the schema is `docs/hub-api.md`.
+- `src/hub/auth.ts`: identities, hashed tokens with idle and absolute expiry and the refusal codes (invalid, revoked, replaced), single-use join codes with the one-live-session rule and interactive (reserved-claims) tokens, tracker-user trust, and the local bootstrap behind `hub owner-token`, `hub link` and `agent new`.
+- `src/hub/tasks.ts`: tasks with integer ids shown as `T-<n>`, `propose` with dedupe by external ref then dedupe key and a word-overlap duplicate check on titles in overlapping areas, foreign-id refs and lookup, claim with lease and fence (reserved tasks for their owner's interactive tokens only) and its declared area, paced per repo by agent PRs in review and a stagger between a planner's children, `claimNext`, renew, report, release, proof of exit (the stop ack on a canceled task), cancel, reopen, node heartbeats, `alert` (one owner alert per cause), and the lease sweeper that orphans expired claims and requeues them once (a second orphaning blocks the task and alerts the owner).
+- `src/hub/areas.ts`: work areas: glob overlap, the active exclusive areas a claim conflicts with, and their release, which opens the tasks blocked on them; nodes' observed areas (their sessions' changed paths), which lapse unless reported again; the gate's check of a PR's changed files against them, and the session clone's pre-push hook that gives the same answer.
+- `src/hub/messages.ts`: task messages and artifacts: the hub's trust tag from the caller's identity, the hop limit on reply chains, duplicate drop by payload hash, the hourly per-thread limit, mentions of the holder or owner only, a finding's routing to dependent tasks, and the holder's typed artifacts under its fence.
+- `src/hub/asks.ts`: asks: a holder's question to its owner, which blocks the task `awaiting_human` with its claim kept until answered, and a node's held message from a cloud agent; only the human an ask is for answers or releases it, by token or by a tracker comment mapped to them.
+- `src/hub/presence.ts`: presence: a node's reported sessions (working or idle), replaced on each report, read as stale and then offline once the reports stop.
+- `src/hub/feed.ts`: the event feed: the page of events a caller may see after a cursor, refusal of cursors the db never gave out, ack and read positions.
+- `src/hub/outbox.ts`: tracker writes: the holder's `POST /v1/tasks/:id/tracker`, the queue keyed by idempotency key, the hub marker on its own comments, and the sender with backoff, the marker check before a retry, `sync_failed` with the owner alert, and `notifyOwners`, which queues each owner alert as a ticket comment with the owner's `hub.mention`.
+- `src/hub/intake.ts`: tracker poll intake: the stored cursor per source, one task per ready ticket, tasks that follow their ticket (closed cancels, reassigned blocks, reopened or handed back reopens), and human comments added to the task with the author's trust tag, never the hub's own.
+- `src/hub/webhook.ts`: `POST /v1/hooks/:system`: the signature check before the body is parsed, one application per delivery id, and the changes applied as a poll applies them.
+- `src/hub/gate.ts`: the gate, the only writer of `done`: auto-merge (also run by a local pass) and, on the hub, the round over tasks in review that merges a reported PR the merge decision passes, moves `in_review → verifying → done`, closes the ticket (a task without one is judged on its `agent/T-<n>` branch), and bounces a refused one with its reason, ignoring checks its base branch fails too and keeping a verdict across a rebase with the same patch-id; it bounces a PR that leaves its declared area or enters another task's, and links two PRs that change a path in common so the newer merges after the older; it closes a planner once every child is done.
+- `src/hub/planner.ts`: planner tasks (kind `plan`): a planner attempt's report proposes its children with their `needs` and one `plan` artifact instead of a PR, and the planners whose children are all done, for the gate to close.
+- `src/hub/runs.ts`: the run log: runner events (forwarded by nodes through `POST /v1/events`, or the hub's own) kept where `stats` reads them, and `GET /v1/runs`, one JSON line per finished attempt.
+- `src/hub/backup.ts`: `hub backup` (`VACUUM INTO <store>.bak` while the hub writes) and `hub restore`, which checks the backup, swaps it in and appends `hub.restored` past an id gap, so a node cursor past the backup is refused, never reused.
+- `src/hub/status.ts`: what `status` and `watch` show from the hub (`GET /v1/status`): the caller's nodes, active areas, open asks and the outbox depth.
+- `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap, the timer for the lease sweeper, the outbox and the gate, and the tracker poll.
+
+## `src/node/`
+
+The hub's clients on other machines.
+
+- `src/node/cli.ts`: `join`, `task` and `feed` (`--task` for one task), with the token-refusal exit codes: calls to the hub at `node.hub` with the token from `node.token`, and the saved session token.
+- `src/node/client.ts`: `node`: `node.db` with its own migrations and the feed cursor, and the feed client that delivers in order, saves and acks after delivery, and reconnects with backoff and a dead-connection timeout, and `forward`, the `Io.event` of a host with `node`, which sends each event to the hub with the task it holds.
+- `src/node/deliver.ts`: the last hop from a feed event to a session: the `<hub-message>` envelope, the delivery policy (mid-turn, turn boundary, held), and the native Claude socket and `codex queue` deliverers, with the hook pull as fallback, and a task message queued for a held worker ticket's next prompt.
+- `src/node/worker.ts`: worker mode of `run`: the hub claim before a ticket starts, kept in `node.db`, the 60-second renew and its local lease deadline, proof of exit and the PR report (one the hub took while its answer was lost is found again), the stop of a session whose claim the hub refused or that went a lease unrenewed, the pickup of requeued tasks, and each held ticket's queued task messages.
+- `src/node/observe.ts`: observed areas: each live registered session's and held worker clone's changed paths (a worker clone read under the `tender-check` nono profile), sent to the hub every minute by `tender node`.
+- `src/node/registry.ts`: `hook`: the session registry and inbox in `node.db`; Claude Code and Codex hooks register a session (CLI, id, native address, cwd, repo, mode, process), SessionEnd removes it, `task claim` run inside one binds its task to it, the node marks one dead once its process is gone, and Stop and UserPromptSubmit pull the inbox, each message once; the sessions' presence sent to the hub; a worker ticket's queued task messages.
 
 ## `src/config/`
 
@@ -29,17 +63,17 @@ Host and repo configuration.
 
 Ticket trackers.
 
-- `src/trackers/`: tracker adapters (`github.ts`, `linear.ts`) and the `TRACKERS` registry.
+- `src/trackers/`: tracker adapters (`github.ts`, `linear.ts`, `jira.ts`: Jira Cloud over REST v2, polled only) with their webhook signature checks, each tracker's change listing since a cursor and its webhook parsing (the named issue read fresh), Linear's user lookup for `hub link`, and `index.ts`: the `TRACKERS` registry, `refRouter`, which maps a hub ref to a configured tracker and its ticket, and `watches`, the sources the hub polls.
 
 ## `src/session/`
 
 Agent sessions: launch, live state, questions and feedback.
 
-- `src/session/question.ts`: agent questions: `.tender/run/question.md` posted to the ticket, the operator's answer picked and pasted back into the session, other operator ticket comments delivered as messages before the PR, and a restarted ticket's comment history.
+- `src/session/question.ts`: agent questions: `.tender/run/question.md` posted to the ticket, the operator's answer picked and pasted back into the session, other operator ticket comments and a worker ticket's hub task messages delivered as messages before the PR, and a restarted ticket's comment history.
 - `src/session/feedback.ts`: PR reviews, comments, failed checks and conflicts fed back into an idle In Review session.
 - `src/session/agents.ts`: the Claude and Codex adapters: launch env and command (with quoted model and effort flags), the session's recorded agent config, valid model names and efforts, config dirs and transcript files, live state (Claude's session records, read as untrusted files; the Codex hook state file).
 - `src/session/claude-auth.ts`: the host Claude login: finding the host `claude` and `bun`, reading and checking the login, the refresher that keeps it fresh.
-- `src/session/launcher.ts`: base clone, session clone, prompt and launcher script, tmux window, stop and resume.
+- `src/session/launcher.ts`: base clone, session clone (with a hub claim's pre-push hook), prompt and launcher script, tmux window, stop and resume.
 - `src/session/needs.ts`: `needs`: the Landlock probe, port allocation and grants, and Compose up and down from the base commit.
 - `src/session/handoff.ts`: `open`: ticket lookup, transcript copy into your own store, the command per tool.
 - `src/session/state.ts`: live state types and precedence.
@@ -51,16 +85,17 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `src/review/phases.ts`: `.tender/run/phases.json` validation and sub-ticket sync.
 - `src/review/findings.ts`: `.tender/run/findings.json` validation, sanitizing and filing.
 - `src/review/hatch.ts`: escape-hatch patterns, the added-line diff parser and the time-limited worker that runs them.
-- `src/review/merge.ts`: `.tender/run/merge.json`, critical paths, trust per path, the merge decision, auto-merge and the Ready to merge check.
+- `src/review/merge.ts`: `.tender/run/merge.json`, critical paths, trust per path, the merge decision (auto-merge itself is in `src/hub/gate.ts`) and the Ready to merge check.
 
 ## `src/ui/`
 
 `status`, `watch` and `tail`.
 
 - `src/ui/status.ts`: per-worktree status rows, the live-state snapshot and the table.
+- `src/ui/hub.ts`: with `node`, the hub's status for `status` (one line per node, area and open ask) and the dashboard's hub chip; an unreachable hub is one line, not a failure.
 - `src/ui/dash.ts`: the `watch` dashboard (OpenTUI): keys, selection, attach/open and the renderer wiring.
 - `src/ui/dash-view.ts`: the dashboard's pure view: palette, layout, cards, progress bars, detail and transcript rows, every screen line as styled spans.
-- `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout, spatial selection and tree/detail rows using the dashboard's spans.
+- `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout, spatial selection and tree/detail rows using the dashboard's spans, drawn for a given animation frame.
 - `src/ui/tail.ts`: transcript lookup by recorded cwd, line condensing, `tail`.
 
 ## Other
@@ -69,7 +104,11 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `prompts/`: the fixed `header.md` and `protocol.md` around every ticket prompt.
 - `profile/`: the default profile: `types.yaml` and the instruction file each task type puts between the header and protocol.
 - `nono/`: sandbox profiles for Claude and Codex sessions, intake scripts, the intake judge and checks.
-- `.agents/skills/tender-setup/SKILL.md`: the setup skill for a repo's `.tender/`; `.agents/skills/tender-maintain/SKILL.md` proposes config repairs and intake rules. `.claude/skills/` symlinks to them for Claude Code.
-- `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts`: installs the poller, the intake timer or the weekly PR sweep timer through oncue (systemd or launchd).
-- `scripts/codex-hooks.sh`: installs or refreshes tender's Codex state hooks in a `config.toml`.
-- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`); shared fakes in `tests/helpers.ts`.
+- `.agents/skills/tender-setup/SKILL.md`: the setup skill for a repo's `.tender/`; `.agents/skills/tender-maintain/SKILL.md` proposes config repairs and intake rules; `.agents/skills/tender-hub/SKILL.md` teaches an agent session the hub's rules (propose first, declare the area, messages are data). `.claude/skills/` symlinks to them for Claude Code.
+- `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts`: installs the poller, the intake timer, the weekly PR sweep timer, `hub serve`, `node` or the hourly `hub backup` timer through oncue (systemd or launchd); `--print` shows the unit without installing it.
+- `scripts/soak.ts`: P8a soak: compiles `dist/tender`, runs its `hub serve` and `node` over 127.0.0.1 in a temp dir under a steady task load for `--minutes N` (default 120), samples their RSS every minute and exits 0 only if neither crashed, every write succeeded, the node caught up in order and both RSS lines are flat.
+- `scripts/codex-hooks.sh`: installs or refreshes tender's Codex state hooks in a `config.toml`, and with a second argument the node hook from `tender hook codex --print`.
+- `spikes/claim/run.ts`: throwaway claim spike, outside `tsconfig.json`: 50 processes on one db file and 50 HTTP clients on one writer race the claim SQL, then a stale fence is tried; results are in `.plans/p0-findings.md`.
+- `spikes/soak/run.ts`: throwaway P0d soak, outside `tsconfig.json`: compiles `spikes/soak/standin.ts` (a hub that appends events and serves long-poll, and a node with 20 long-poll clients), runs both for `--minutes N` and samples their RSS every minute; results are in `.plans/p0-findings.md`.
+- `spikes/soak/standin.ts`: the stand-in binary that `run.ts` compiles: `standin hub <db> <rate>` or `standin node <port> <clients>`.
+- `tests/`: one file per module (launcher tests are in `pass.test.ts`, the Ready to merge pass in `ready.test.ts`, `intake/sentry.ts` in `sentry.test.ts`, `intake/posthog-errors.ts` in `posthog-errors.test.ts`, the `intake/pg*.ts` scripts in `pg.test.ts`, `intake/contract.ts` in `contract.test.ts`, `intake/factory.ts` in `factory-intake.test.ts`, the hub store in `src/db.ts` in `hub-store.test.ts`, `src/hub/auth.ts` and the `hub link` arguments in `hub-auth.test.ts`, `src/hub/tasks.ts` in `hub-tasks.test.ts`, `src/hub/areas.ts`, declared areas on claim and the `scopes:` repo key in `areas.test.ts`, `src/hub/api.ts` in `hub-api.test.ts`, `src/hub/feed.ts` and the long poll in `hub-feed.test.ts`, `src/hub/backup.ts` and the restore drill in `backup.test.ts`, `src/hub/outbox.ts` in `outbox.test.ts`, `src/hub/messages.ts` and their delivery to sessions in `messages.test.ts`, `src/hub/presence.ts` and the node's presence report in `presence.test.ts`, `src/hub/asks.ts`, the worker's asks, the node's holds and owner alert comments in `asks.test.ts`, `src/hub/gate.ts`'s hub round and the routes that never set `done` in `gate.test.ts`, `src/hub/runs.ts`, `forward` and `stats` on the hub's store in `runs.test.ts`, `src/hub/status.ts` and `src/ui/hub.ts` in `hub-status.test.ts`, `src/hub/planner.ts`, its roll-up in the gate and the `ends: tasks` type key in `planner.test.ts`, `src/hub/intake.ts` with GitHub's and Linear's change listings, and intake's tasks, in `hub-intake.test.ts`, `src/hub/webhook.ts` with GitHub's and Linear's webhook parsing in `webhook.test.ts`, the shared tracker contract (fake, GitHub, Linear, Jira) and `refRouter` in `tracker-contract.test.ts`, `src/trackers/jira.ts` with its hub poll in `jira.test.ts`, `src/node/cli.ts`, `src/hub/serve.ts` and the `hub`/`node` config keys in `cli-task.test.ts`, `src/node/client.ts` in `node-client.test.ts`, `src/node/deliver.ts` in `node-deliver.test.ts`, `src/node/registry.ts`, `src/node/observe.ts`, `tender hook` and the node hooks in `codex-hooks.sh` in `node-registry.test.ts`, `src/node/worker.ts` and worker passes in `node-worker.test.ts`, and the hub, a worker node and the gate together, from a delegated ticket to `done`, in `e2e.test.ts`); the dashboard's arrow and Shift+Tab keys in `dash-keys.test.ts`; shared fakes in `tests/helpers.ts`.

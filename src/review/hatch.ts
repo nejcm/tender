@@ -1,4 +1,5 @@
-import { BIDI, INVISIBLE } from "../util";
+import { join } from "node:path";
+import { BIDI, INVISIBLE, TENDER_DIR } from "../util";
 
 const SUPPRESSIONS = ["eslint-disable", "@ts-ignore", "@ts-expect-error", "@ts-nocheck", "# type: ignore", "# noqa", "ruff: noqa", "flake8: noqa", "# mypy: ignore-errors", "# pyright: ignore", "# pylint: disable", "# rubocop:disable", "//nolint", "lint:ignore", "lint:file-ignore", "biome-ignore", "oxlint-disable", "deno-lint-ignore", "shellcheck disable", "#[allow(", "#![allow(", "#[expect(", "@SuppressWarnings", "@Suppress", "@file:Suppress", "SuppressMessage(", "# pragma: no cover", "# pragma: no branch", "istanbul ignore", "c8 ignore", "v8 ignore"];
 const escaped = (p: string) => p.replace(/[^\w ]/g, (c) => ` ${c.replace(/[.*+?^${}()|[\]\\]/, "\\$&")} `).trim().replace(/ +/g, "\\s*");
@@ -58,7 +59,7 @@ export function escapeHatch(diff: string, extra: string[]) {
 
 /** `escapeHatch` in a worker, so a backtracking repo regex is cut off after `ms`; "" when clean, and a cut-off holds the merge back. */
 export function hatchInWorker(diff: string, extra: string[], ms = HATCH_MS) {
-  const w = new Worker(new URL("./hatch.ts", import.meta.url).href);
+  const w = new Worker(join(TENDER_DIR, "src/review/hatch.ts"));
   let timer: Timer | undefined;
   return new Promise<string>((resolve) => {
     timer = setTimeout(() => resolve(`escape-hatch check timed out after ${ms / 1000}s`), ms);

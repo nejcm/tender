@@ -9,7 +9,7 @@ import { parseConfig } from "../src/config/config";
 import { canonCache, labelCache } from "../src/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
-import type { Config, GitHubSource, Io, LinearSource, Ticket, Tracker } from "../src/types";
+import type { Config, GitHubSource, Io, LinearSource, Ticket, TicketComment, Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
 
 export let root: string;
@@ -58,7 +58,7 @@ export const config = (over: object = {}): Config => parseConfig(raw(over), TEND
 export const web = (c: Config) => c.repos["acme/web"]!;
 export const ticket = (n: number, repo = "acme/web"): Ticket => ({ id: `gh-${n}`, ref: String(n), title: `Fix thing ${n}`, body: "body; rm -rf ~ $(whoami)", url: `https://x/${n}`, repo });
 
-export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; globalIds?: boolean; readyToMerge?: boolean; markers?: Record<string, string>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error> }) {
+export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; globalIds?: boolean; readyToMerge?: boolean; markers?: Record<string, string>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]> }) {
   const calls: string[] = [];
   const subs: { ref: string; title: string; body?: string }[] = [];
   const asked: string[] = [];
@@ -90,8 +90,11 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
       for (const x of [...(s.inProgress ?? []), ...(s.inReview ?? [])]) if (x.id === t.id) x.labels = [...(x.labels ?? []), "needs-human"];
     },
     parked: async (t) => [...(s.inProgress ?? []), ...(s.inReview ?? [])].some((x) => x.id === t.id && hasLabel(x.labels, "needs-human")),
-    comment: async (t, b) => void calls.push(`comment ${t.id} ${b}`),
-    comments: async () => [],
+    comment: async (t, b) => {
+      calls.push(`comment ${t.id} ${b}`);
+      if (s.comments) (s.comments[t.id] ??= []).push({ id: `c-${calls.length}`, body: b, createdAt: new Date().toISOString(), author: "tender" });
+    },
+    comments: async (t) => s.comments?.[t.id] ?? [],
     createPhase: async (t, title, body) => (calls.push(`create ${t.id} ${title}`), subs.push({ ref: `sub-${calls.length}`, title, body }), `sub-${calls.length}`),
     createTicket: async (t, title, body) => (calls.push(`file ${t.id} ${title} | ${body}`), `https://x/acme/web/issues/${calls.length}`),
     fileTicket: async (target, title, body, labels) => (calls.push(`intake ${target.repo} ${title} [${labels}] | ${body}`), `https://github.com/${target.repo}/issues/${100 + calls.length}`),

@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { combine, parseRepoConfig, repoConfig } from "./config/repo-config";
-import { DB_FILE } from "./db";
+import { hubFile } from "./db";
 import { baseBranch, canonical, sameRepo } from "./github";
 import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
@@ -200,10 +199,10 @@ function history(file: string, since: string): { evs: Ev[]; seen: Seen } {
   }
 }
 
-/** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, `tender.db` for decisions. */
+/** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, the hub's store (`hub.db`, else `tender.db`) for decisions. */
 export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now() } = {}) {
   const since = now - days * DAY;
-  const { evs, seen } = history(join(cfg.workspaceRoot, DB_FILE), new Date(since).toISOString());
+  const { evs, seen } = history(hubFile(cfg), new Date(since).toISOString());
   const repos: RepoStats[] = [];
   for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, since));
   return { host: cfg.host, days, since: new Date(since).toISOString(), limit: LIMIT, shadowAssumes: SHADOW_ASSUMES, repos, recommendations: repos.flatMap((r) => r.paths.flatMap((p) => advice(r.repo, p) ?? [])) };

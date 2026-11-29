@@ -1,0 +1,546 @@
+import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { GLOB_RULES, validGlob } from "../config/config";
+import { tx } from "../db";
+import { MAX_MERGE_BYTES } from "../review/merge";
+import { EVENT_KINDS, type EventKind } from "../types";
+import { type Area, observe, taken } from "./areas";
+import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
+import { authenticate, type Caller, HubError, join, Limited } from "./auth";
+import { ack, feed, type Page, position } from "./feed";
+import type { Watch } from "./intake";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, type Post, post } from "./messages";
+import { type Op, trackerWrite } from "./outbox";
+import { type Child, plan, type Plan } from "./planner";
+import { presence, type Reported, report as reportPresence } from "./presence";
+import { record, runs } from "./runs";
+import { status } from "./status";
+import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { webhook } from "./webhook";
+
+export const WRITES_PER_MINUTE = 120;
+export const OPEN_CLAIMS = 8;
+export const MAX_WAIT = 30;
+export const MAX_AREA_PATHS = 100;
+export const MAX_OBSERVED_SESSIONS = 100;
+
+const MINUTE = 60_000;
+const KEEP_KEYS = 24 * 60 * MINUTE;
+const KEY = /^[\x21-\x7e]{1,200}$/;
+const SYSTEM = /^[a-z][a-z0-9_-]{0,31}$/;
+const REF_KINDS = ["ticket", "error", "pr", "other"];
+const JSON_TYPE = { "content-type": "application/json" };
+// GitHub caps a comment at 65,536 characters; the marker and prefix need the rest.
+const MAX_NOTE = 60_000;
+const MAX_EVENT_DATA = 4096;
+
+type Body = Record<string, unknown>;
+type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]> };
+type Route = { method: "GET" | "POST"; path: string; action?: string; run: (c: Ctx) => unknown };
+type Waiter = { caller: Caller; after: number; done: (p: Page) => void };
+
+const bad = (message: string) => new HubError("bad_request", 400, message);
+const str = (b: Body, k: string) => {
+  const v = b[k];
+  if (typeof v !== "string") throw bad(`${k} must be a string`);
+  return v;
+};
+const optStr = (b: Body, k: string) => (b[k] === undefined ? undefined : str(b, k));
+const int = (b: Body, k: string) => {
+  const v = b[k];
+  if (typeof v !== "number" || !Number.isSafeInteger(v)) throw bad(`${k} must be an integer`);
+  return v;
+};
+const obj = (v: unknown, what: string) => {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad(`${what} must be a JSON object`);
+  return v as Body;
+};
+const NOTHING = Symbol("204");
+const list = (b: Body, k: string) => {
+  if (b[k] !== undefined && !Array.isArray(b[k])) throw bad(`${k} must be an array`);
+  return (b[k] ?? []) as unknown[];
+};
+const taskId = (v: unknown) => {
+  const n = typeof v === "string" ? /^T-(\d+)$/.exec(v)?.[1] : undefined;
+  if (!n) throw bad(`${JSON.stringify(v)} is not a task id like T-12`);
+  return Number(n);
+};
+const ref = (v: unknown): Ref => {
+  const r = obj(v, "a ref");
+  const system = str(r, "system");
+  const kind = optStr(r, "kind");
+  if (!SYSTEM.test(system)) throw bad(`system ${JSON.stringify(system)} must be lowercase letters, digits, '_' or '-'`);
+  if (kind !== undefined && !REF_KINDS.includes(kind)) throw bad(`kind must be one of ${REF_KINDS.join(", ")}`);
+  return { system, externalId: str(r, "external_id"), kind: kind as Ref["kind"], url: optStr(r, "url") };
+};
+const note = (b: Body, k: string) => {
+  const v = str(b, k);
+  if (!v.trim() || v.length > MAX_NOTE) throw bad(`${k} must be 1-${MAX_NOTE} characters`);
+  return v;
+};
+const trackerOp = (b: Body): Op => {
+  const op = str(b, "op");
+  if (op === "park") return { op };
+  if (op === "comment") return { op, body: note(b, "body") };
+  if (op === "to_review") return { op, note: note(b, "note") };
+  if (op !== "link_pr") throw bad("op must be one of comment, park, to_review, link_pr");
+  const url = str(b, "url");
+  if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
+  return { op, url };
+};
+const prUrl = (b: Body) => {
+  const v = optStr(b, "pr");
+  if (v !== undefined && !/^https:\/\/\S{1,2000}$/.test(v)) throw bad("pr must be an https URL");
+  return v;
+};
+const mergeFile = (b: Body) => {
+  const v = optStr(b, "merge");
+  if (v !== undefined && v.length > MAX_MERGE_BYTES) throw bad(`merge must be at most ${MAX_MERGE_BYTES} characters`);
+  return v;
+};
+// `for: "me"` names the caller's human: itself, or an agent's owner.
+const forMe = (c: Caller, v: unknown) => {
+  if (v === undefined || v === null) return undefined;
+  if (v !== "me") throw bad('for must be "me"');
+  if (c.kind !== "human" && c.kind !== "agent") throw bad(`a ${c.kind} token has no owner to reserve for`);
+  return c.kind === "human" ? c.identityId : c.ownerId!;
+};
+const since = (q: URLSearchParams) => {
+  const v = q.get("since");
+  const at = v === null ? 0 : /^\d+$/.test(v) ? Number(v) : Date.parse(v);
+  if (Number.isNaN(at)) throw bad("since must be epoch milliseconds or an ISO date");
+  return at;
+};
+// `schema=1` marks each line as the factory preset's run-log format, schema 1 (docs/using-factory.md).
+const runSchema = (q: URLSearchParams) => {
+  const v = q.get("schema");
+  if (v !== null && v !== "1") throw bad("schema must be 1");
+  return v === null ? {} : { schema: 1 };
+};
+// `areas` names the repo's `.tender/` scopes, `paths` adds globs; exclusive unless `mode` says shared.
+const area = (c: Ctx): Area | undefined => {
+  const names = list(c.body, "areas");
+  const paths = list(c.body, "paths");
+  const mode = optStr(c.body, "mode") ?? "exclusive";
+  if (mode !== "exclusive" && mode !== "shared") throw bad("mode must be exclusive or shared");
+  for (const n of names) if (typeof n !== "string" || !c.named || !Object.hasOwn(c.named, n)) throw bad(c.named ? `no area ${JSON.stringify(n)} in the repo's .tender/ scopes` : "the repo's named areas could not be read; declare paths");
+  if (!paths.every(validGlob)) throw bad(`paths must be globs (${GLOB_RULES})`);
+  const all = [...new Set([...names.flatMap((n) => c.named![n as string]!), ...(paths as string[])])];
+  if (all.length > MAX_AREA_PATHS) throw bad(`an area is at most ${MAX_AREA_PATHS} globs`);
+  return all.length ? { paths: all, mode } : undefined;
+};
+const SESSION_REF = /^[\w.:-]{1,160}$/;
+const reported = (v: unknown): Reported => {
+  const s = obj(v, "a session");
+  const ref = str(s, "session_ref");
+  const state = str(s, "state");
+  if (!SESSION_REF.test(ref)) throw bad("session_ref must be 1-160 letters, digits, '_', '.', ':' or '-'");
+  if (state !== "working" && state !== "idle") throw bad("state must be working or idle");
+  return { ref, state };
+};
+const changedPaths = (v: unknown) => {
+  const s = obj(v, "a session");
+  const paths = list(s, "paths");
+  if (paths.length > MAX_AREA_PATHS || !paths.every((p) => typeof p === "string" && /^[^/\0][^\0]{0,1023}$/.test(p))) throw bad(`paths must be at most ${MAX_AREA_PATHS} repo-relative paths`);
+  return { repo: str(s, "repo"), paths: paths as string[] };
+};
+const oneOf = <T extends string>(b: Body, k: string, allowed: readonly T[]) => {
+  const v = str(b, k);
+  if (!allowed.includes(v as T)) throw bad(`${k} must be one of ${allowed.join(", ")}`);
+  return v as T;
+};
+// Only these fields are read: a `trust`, `author` or anything else a sender adds is ignored.
+const message = (b: Body): Post => {
+  const body = str(b, "body");
+  if (!body.trim() || body.length > MAX_MESSAGE) throw bad(`body must be 1-${MAX_MESSAGE} characters`);
+  const mentions = list(b, "mentions");
+  if (!mentions.every((m) => MENTIONS.includes(m as never))) throw bad(`mentions may name only ${MENTIONS.join(" and ")}`);
+  return { kind: oneOf(b, "kind", MESSAGE_KINDS), body, replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
+};
+const artifact = (b: Body) => {
+  const body = obj(b.body, "body");
+  if (JSON.stringify(body).length > MAX_ARTIFACT) throw bad(`body must be at most ${MAX_ARTIFACT} characters of JSON`);
+  return { kind: oneOf(b, "kind", ARTIFACT_KINDS), body };
+};
+const child = (v: unknown): Child => {
+  const c = obj(v, "a child");
+  const paths = list(c, "paths");
+  const needs = list(c, "needs");
+  if (paths.length > MAX_AREA_PATHS || !paths.every(validGlob)) throw bad(`a child's paths must be at most ${MAX_AREA_PATHS} globs (${GLOB_RULES})`);
+  if (!needs.every(Number.isSafeInteger)) throw bad("a child's needs must be indexes of earlier children");
+  return { title: str(c, "title"), body: optStr(c, "body"), paths: paths as string[], needs: needs as number[] };
+};
+// A plan opens no PR: it is reported as in_review with its children.
+const planned = (b: Body): Plan => {
+  if (b.outcome !== "in_review" || b.pr !== undefined || b.merge !== undefined) throw bad("a plan is reported with outcome in_review and no pr or merge");
+  const p = obj(b.plan, "plan");
+  return { summary: optStr(p, "summary"), children: list(p, "children").map(child) };
+};
+const hold = (c: Ctx, taskId = c.task.id) => ({ taskId, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
+const bounded = (b: Body, k: string, max: number) => {
+  const v = str(b, k);
+  if (!v.trim() || v.length > max) throw bad(`${k} must be 1-${max} characters`);
+  return v;
+};
+const decode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
+const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
+
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit` and claims paced per repo by `pace`; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({})) {
+  const waiters = new Set<Waiter>();
+  const writes = new Map<number, { window: number; n: number }>();
+  const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
+  const wire = (t: Task) => ({ ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}` });
+  const inScope = (c: Caller, repo: string) => {
+    if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
+  };
+
+  const notify = () => {
+    for (const w of waiters) {
+      try {
+        const page = feed(db, w.caller, w.after);
+        if (page.events.length) w.done(page);
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  };
+
+  const limit = (identityId: number, at: number) => {
+    const window = Math.floor(at / MINUTE);
+    const w = writes.get(identityId);
+    const n = w?.window === window ? w.n + 1 : 1;
+    writes.set(identityId, { window, n });
+    if (n > WRITES_PER_MINUTE) throw new Limited(Math.ceil(((window + 1) * MINUTE - at) / 1000), `more than ${WRITES_PER_MINUTE} writes a minute`);
+  };
+
+  const poll = (c: Ctx) => {
+    const raw = c.query.get("after");
+    if (raw !== null && !/^\d+$/.test(raw)) throw new HubError("cursor_unknown", 400, `after must be an event id, got ${JSON.stringify(raw)}`);
+    const wait = Number(c.query.get("wait") ?? 0);
+    if (!(wait >= 0 && wait <= MAX_WAIT)) throw bad(`wait must be 0 to ${MAX_WAIT} seconds`);
+    const after = raw === null ? position(db, c.caller.identityId) : Number(raw);
+    const page = feed(db, c.caller, after);
+    if (page.events.length || wait === 0 || c.signal.aborted) return page;
+    return new Promise<Page>((resolve) => {
+      const abort = () => w.done(page);
+      const w: Waiter = {
+        caller: c.caller,
+        after,
+        done: (p) => {
+          clearTimeout(timer);
+          c.signal.removeEventListener("abort", abort);
+          waiters.delete(w);
+          resolve(p);
+        },
+      };
+      const timer = setTimeout(abort, wait * 1000);
+      c.signal.addEventListener("abort", abort, { once: true });
+      waiters.add(w);
+    });
+  };
+
+  const room = (c: Ctx) => {
+    const open = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ('claimed', 'working')").get(c.caller.identityId)!.n;
+    if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
+  };
+  const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
+
+  const found = (ref: string) => {
+    const t = findTask(db, ref);
+    if (!t) throw new HubError("not_found", 404, `no task ${ref}`);
+    return t;
+  };
+
+  const routes: Route[] = [
+    { method: "GET", path: "/v1/feed", action: "feed:read", run: poll },
+    { method: "POST", path: "/v1/ack", action: "feed:read", run: (c) => ack(db, c.caller, int(c.body, "event_id")) },
+    {
+      method: "POST",
+      path: "/v1/tasks/propose",
+      action: "tasks:propose",
+      run: (c) => {
+        const repo = str(c.body, "repo");
+        inScope(c.caller, repo);
+        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: list(c.body, "refs").map(ref), needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
+        const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
+        inScope(c.caller, slug(task.repo_id));
+        return { task: wire(task), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`) }) };
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/tasks",
+      action: "tasks:read",
+      run: (c) => {
+        const repos = c.caller.scopes.repos;
+        const rows = db
+          .query<Task, [string | null, string | null, number, string, number | null]>(
+            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500",
+          )
+          .all(c.query.get("state"), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null);
+        return { tasks: rows.map(wire) };
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/tasks/:id",
+      action: "tasks:read",
+      run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
+    },
+    { method: "POST", path: "/v1/tasks/:id/refs", action: "tasks:link", run: (c) => linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body)) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/claim",
+      action: "tasks:claim",
+      run: (c) => {
+        room(c);
+        try {
+          const declared = area(c);
+          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id))), declared);
+        } catch (e) {
+          if (e instanceof HubError && e.code === "scope_conflict") return e;
+          throw e;
+        }
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/claim-next",
+      action: "tasks:claim",
+      run: (c) => {
+        room(c);
+        const repo = optStr(c.body, "repo");
+        if (repo !== undefined) inScope(c.caller, repo);
+        const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
+        if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
+        const r = claimNext(db, c.at, c.caller.identityId, { repos: c.caller.scopes.repos, repo, kinds: kinds as string[] | undefined, reservedOnly: c.caller.scopes.claim === "reserved", pace });
+        return r ? granted(c.at, r) : NOTHING;
+      },
+    },
+    { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/report",
+      action: "tasks:claim",
+      run: (c) => (c.body.plan === undefined ? report(db, c.at, c.caller.identityId, { ...hold(c), outcome: str(c.body, "outcome"), pr: prUrl(c.body), merge: mergeFile(c.body) }) : plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) })),
+    },
+    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },
+    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c)) },
+    { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },
+    { method: "POST", path: "/v1/tasks/:id/reopen", action: "tasks:cancel", run: (c) => reopen(db, c.at, c.caller.identityId, c.task.id) },
+    {
+      method: "POST",
+      path: "/v1/events",
+      action: "events:write",
+      run: (c) => {
+        const kind = str(c.body, "kind");
+        if (!(EVENT_KINDS as readonly string[]).includes(kind)) throw bad(`kind must be one of ${EVENT_KINDS.join(", ")}`);
+        const repo = str(c.body, "repo");
+        inScope(c.caller, repo);
+        const ticket = str(c.body, "ticket");
+        if (!ticket || ticket.length > 200) throw bad("ticket must be 1-200 characters");
+        const data = c.body.data === undefined ? undefined : obj(c.body.data, "data");
+        if (data && JSON.stringify(data).length > MAX_EVENT_DATA) throw bad(`data must be at most ${MAX_EVENT_DATA} characters of JSON`);
+        const once = optStr(c.body, "once");
+        if (once !== undefined && once.length > 2000) throw bad("once must be at most 2000 characters");
+        const ref = optStr(c.body, "task");
+        const t = ref === undefined ? undefined : findTask(db, ref);
+        // Only the holder's events count in a task's run log.
+        const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo ? t.id : undefined;
+        const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
+        record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId });
+        if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null }, `T-${taskId}@${t!.attempt_id}`);
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/runs",
+      action: "runs:read",
+      run: (c) => {
+        const head = runSchema(c.query);
+        return new Response(runs(db, since(c.query), c.caller.scopes.repos).map((r) => `${JSON.stringify({ ...head, ...r })}\n`).join(""), { headers: { "content-type": "application/x-ndjson" } });
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/scopes/observed",
+      action: "scopes:observe",
+      run: (c) => {
+        const seen = list(c.body, "sessions");
+        if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
+        const known = seen.map(changedPaths).flatMap(({ repo, paths }) => {
+          inScope(c.caller, repo);
+          const id = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(repo)?.id;
+          return id === undefined || !paths.length ? [] : [{ repoId: id, paths }];
+        });
+        observe(db, c.at, c.caller.identityId, known);
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/presence",
+      action: "presence:write",
+      run: (c) => {
+        const seen = list(c.body, "sessions");
+        if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
+        reportPresence(db, c.at, c.caller.identityId, seen.map(reported));
+      },
+    },
+    { method: "GET", path: "/v1/presence", action: "presence:read", run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId) }) },
+    { method: "GET", path: "/v1/status", action: "status:read", run: (c) => status(db, c.at, c.caller, new Set([...waiters].map((w) => w.caller.identityId))) },
+    { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
+    { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
+    { method: "POST", path: "/v1/tasks/:id/artifacts", action: "tasks:claim", run: (c) => attach(db, c.at, c.caller.identityId, { ...hold(c), ...artifact(c.body) }) },
+    {
+      method: "GET",
+      path: "/v1/asks",
+      action: "asks:read",
+      run: (c) => {
+        const ref = c.query.get("task");
+        const state = c.query.get("state") ?? undefined;
+        if (state !== undefined && !["open", "answered", "dismissed"].includes(state)) throw bad("state must be open, answered or dismissed");
+        const t = ref === null ? undefined : findTask(db, ref);
+        // Out of scope reads as unknown, so a token cannot probe other repos' tasks.
+        if (ref !== null && (!t || !grants(c.caller.scopes.repos, slug(t.repo_id)))) throw new HubError("not_found", 404, `no task ${ref}`);
+        return { asks: asks(db, c.caller.identityId, c.caller.scopes.repos, t?.id, state) };
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/asks",
+      action: "asks:write",
+      run: (c) => {
+        const t = found(str(c.body, "task"));
+        inScope(c.caller, slug(t.repo_id));
+        const kind = optStr(c.body, "kind") ?? "question";
+        if (kind !== "question" && kind !== "hold") throw bad("kind must be question or hold");
+        const question = bounded(c.body, "question", kind === "hold" ? MAX_HOLD : MAX_ASK);
+        if (kind === "question") return ask(db, c.at, c.caller.identityId, { ...hold(c, t.id), question });
+        const session = str(c.body, "session");
+        if (!SESSION_REF.test(session)) throw bad("session must be 1-160 letters, digits, '_', '.', ':' or '-'");
+        return holdMessage(db, c.at, c.caller.identityId, t.id, session, question);
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/asks/:id/answer",
+      action: "asks:answer",
+      run: (c) => {
+        const id = /^\d+$/.test(c.id!) ? Number(c.id) : undefined;
+        const taskId = id === undefined ? undefined : db.query<{ task_id: number }, [number]>("SELECT task_id FROM asks WHERE id = ?").get(id)?.task_id;
+        if (taskId === undefined) throw new HubError("not_found", 404, `no ask ${c.id}`);
+        inScope(c.caller, slug(found(`T-${taskId}`).repo_id));
+        return answer(db, c.at, c.caller.identityId, id!, c.body.answer === undefined ? undefined : bounded(c.body, "answer", MAX_ANSWER));
+      },
+    },
+  ];
+
+  const match = (method: string, path: string) => {
+    const parts = path.split("/");
+    for (const r of routes) {
+      const want = r.path.split("/");
+      if (r.method !== method || want.length !== parts.length) continue;
+      if (want.every((w, i) => w === ":id" || w === parts[i])) return { route: r, id: want.includes(":id") ? decode(parts[want.indexOf(":id")]!) : undefined };
+    }
+  };
+
+  // Every write runs once per (identity, Idempotency-Key): a retry replays the stored answer; a 429 or 5xx is not stored.
+  const write = (c: Ctx, key: string, request: string, run: () => unknown) => {
+    const res = tx(db, () => {
+      db.run("DELETE FROM idempotency WHERE created_at < ?", [c.at - KEEP_KEYS]);
+      const prior = db.query<{ request_hash: string; status: number; body: string }, [number, string]>("SELECT request_hash, status, body FROM idempotency WHERE identity_id = ? AND key = ?").get(c.caller.identityId, key);
+      if (prior && prior.request_hash !== request) throw new HubError("idempotency_conflict", 409, `Idempotency-Key ${key} was used for a different request`);
+      if (prior) return prior;
+      limit(c.caller.identityId, c.at);
+      let status = 200;
+      let body: string;
+      try {
+        const out = db.transaction(run)();
+        // A refusal returned, not thrown, keeps its writes: a claim refused for its area leaves the task blocked.
+        if (out instanceof HubError) (status = out.status), (body = failure(out));
+        else if (out === NOTHING) (status = 204), (body = "");
+        else body = JSON.stringify(out ?? { ok: true });
+      } catch (e) {
+        if (!(e instanceof HubError) || e instanceof Limited || e.status >= 500) throw e;
+        status = e.status;
+        body = failure(e);
+      }
+      db.run("INSERT INTO idempotency (identity_id, key, request_hash, status, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", [c.caller.identityId, key, request, status, body, c.at]);
+      return { status, body };
+    });
+    notify();
+    return new Response(res.status === 204 ? null : res.body, { status: res.status, headers: JSON_TYPE });
+  };
+
+  const handle = async (req: Request) => {
+    const at = now();
+    const url = new URL(req.url);
+    if (req.method === "GET" && url.pathname === "/v1/health") return Response.json({ ok: true });
+    const system = req.method === "POST" ? /^\/v1\/hooks\/([^/]+)$/.exec(url.pathname)?.[1] : undefined;
+    if (system !== undefined) {
+      const ws = watches.filter((x) => x.system === system && x.tracker.webhook);
+      if (!ws.length) throw new HubError("not_found", 404, `no webhook for ${system}`);
+      const res = await webhook(db, now, ws, req, log);
+      notify();
+      return Response.json(res);
+    }
+    const text = req.method === "POST" ? await req.text() : "";
+    const body = () => {
+      try {
+        return obj(text ? JSON.parse(text) : {}, "the body");
+      } catch (e) {
+        throw e instanceof HubError ? e : bad("the body is not JSON");
+      }
+    };
+    if (req.method === "POST" && url.pathname === "/v1/join") {
+      // Exempt from Idempotency-Key: a stored replay would keep the session token in clear, and the code works once anyway.
+      const joined = join(db, at, str(body(), "code"));
+      notify();
+      return Response.json({ token: joined.token, agent_id: joined.agentId });
+    }
+    const m = match(req.method, url.pathname);
+    if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);
+    const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+    if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
+    const caller = authenticate(db, at, bearer);
+    heartbeat(db, at, caller.identityId);
+    if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
+    const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
+    if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
+    if (task) inScope(caller, slug(task.repo_id));
+    const b = body();
+    const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
+    const named = areaRepo && Array.isArray(b.areas) && b.areas.length ? await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`)) : undefined;
+    const c: Ctx = { caller, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal, named };
+    if (req.method === "GET") {
+      const out = await m.route.run(c);
+      return out instanceof Response ? out : Response.json(out);
+    }
+    const key = req.headers.get("idempotency-key");
+    if (!key || !KEY.test(key)) throw new HubError("idempotency_key_required", 400, "a write needs an Idempotency-Key header of 1-200 printable characters");
+    return write(c, key, createHash("sha256").update(`${req.method} ${url.pathname}\n${text}`).digest("hex"), () => m.route.run(c));
+  };
+
+  const fetch = async (req: Request) => {
+    try {
+      return await handle(req);
+    } catch (e) {
+      if (e instanceof Limited) return new Response(failure(e), { status: 429, headers: { ...JSON_TYPE, "retry-after": String(e.retryAfter) } });
+      if (e instanceof HubError) return new Response(failure(e), { status: e.status, headers: JSON_TYPE });
+      if ((e as { code?: string }).code?.startsWith("SQLITE_BUSY")) return Response.json({ error: "busy", message: "the store is busy; retry" }, { status: 503, headers: { "retry-after": "1" } });
+      console.error(e);
+      return Response.json({ error: "internal", message: "internal error" }, { status: 500 });
+    }
+  };
+
+  return { fetch, notify, routes: routes.map(({ method, path, action }) => ({ method, path, action: action! })) };
+}

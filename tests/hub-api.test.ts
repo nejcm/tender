@@ -1,0 +1,211 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join as path } from "node:path";
+import { memoryDb } from "../src/db";
+import { hub, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
+import { hold } from "../src/hub/asks";
+import { authenticate, join, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
+import { LEASE, propose, sweep } from "../src/hub/tasks";
+
+const T0 = Date.UTC(2026, 10, 1);
+
+const setup = () => {
+  let clock = T0;
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const agent = join(db, T0, newAgent(db, T0, "claude")).token;
+  const api = hub(db, () => clock);
+  let n = 0;
+  const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`) => {
+    const headers: Record<string, string> = {};
+    if (token) headers.authorization = `Bearer ${token}`;
+    if (method === "POST" && key) headers["idempotency-key"] = key;
+    const res = await api.fetch(new Request(`http://hub${url}`, { method, headers, body: body && JSON.stringify(body) }));
+    // GET /v1/runs answers JSON lines, none here.
+    return { status: res.status, body: JSON.parse((await res.text()) || "{}"), retryAfter: res.headers.get("retry-after") };
+  };
+  const scoped = (token: string, scopes: Scopes) => db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify(scopes), authenticate(db, T0, token).tokenId]);
+  const count = (table: string) => db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get()!.n;
+  return { db, api, owner, agent, call, scoped, count, step: (ms: number) => (clock += ms) };
+};
+
+const SAMPLE: Record<string, object | undefined> = {
+  "GET /v1/feed": undefined,
+  "POST /v1/ack": { event_id: 1 },
+  "POST /v1/tasks/propose": { repo: "acme/web", title: "Another" },
+  "GET /v1/tasks": undefined,
+  "GET /v1/tasks/:id": undefined,
+  "POST /v1/tasks/:id/refs": { system: "linear", external_id: "ENG-1" },
+  "POST /v1/tasks/:id/claim": {},
+  "POST /v1/claim-next": {},
+  "POST /v1/tasks/:id/renew": { attempt_id: 1, fence: 1 },
+  "POST /v1/tasks/:id/report": { attempt_id: 1, fence: 1, outcome: "working" },
+  "POST /v1/tasks/:id/release": { attempt_id: 1, fence: 1, reason: "done for now" },
+  "POST /v1/tasks/:id/exited": { attempt_id: 1, fence: 1 },
+  "POST /v1/tasks/:id/cancel": {},
+  "POST /v1/tasks/:id/reopen": {},
+  "POST /v1/events": { kind: "start", repo: "acme/web", ticket: "gh-1" },
+  "GET /v1/runs": undefined,
+  "POST /v1/scopes/observed": { sessions: [] },
+  "POST /v1/presence": { sessions: [] },
+  "GET /v1/presence": undefined,
+  "GET /v1/status": undefined,
+  "POST /v1/tasks/:id/tracker": { attempt_id: 1, fence: 1, op: "park" },
+  "POST /v1/tasks/:id/messages": { kind: "status", body: "on it" },
+  "POST /v1/tasks/:id/artifacts": { attempt_id: 1, fence: 1, kind: "plan", body: {} },
+  "GET /v1/asks": undefined,
+  "POST /v1/asks": { task: "T-1", kind: "hold", question: "held", session: "claude:s1" },
+  "POST /v1/asks/:id/answer": {},
+};
+
+test("every route refuses a missing, revoked or under-scoped token and accepts a full one", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  hold(h.db, T0, authenticate(h.db, T0, h.agent).identityId, 1, "claude:s1", "held");
+  const doc = readFileSync(path(import.meta.dir, "../docs/hub-api.md"), "utf8");
+  expect(h.api.routes.map((r) => `${r.method} ${r.path}`)).toEqual(Object.keys(SAMPLE));
+  const actions = [...new Set(h.api.routes.map((r) => r.action))];
+  const revoked = ownerToken(h.db, T0, "nejc");
+  const me = authenticate(h.db, T0, revoked);
+  revokeToken(h.db, T0, me.identityId, me.tokenId);
+  for (const r of h.api.routes) {
+    const name = `${r.method} ${r.path}`;
+    const url = r.path.replace(":id", r.path.startsWith("/v1/asks/") ? "1" : "T-1");
+    const send = (token?: string) => h.call(token, r.method, url, SAMPLE[name]).then((res) => `${name}: ${res.status} ${res.body.error ?? "ok"}`);
+    expect(doc).toContain(`\`${name}\``);
+    expect(await send()).toBe(`${name}: 401 token_invalid`);
+    expect(await send("tdr_unknown")).toBe(`${name}: 401 token_invalid`);
+    expect(await send(revoked)).toBe(`${name}: 401 token_revoked`);
+    const noAction = ownerToken(h.db, T0, "nejc");
+    h.scoped(noAction, { repos: ["*"], actions: actions.filter((a) => a !== r.action) });
+    expect(await send(noAction)).toBe(`${name}: 403 scope_denied`);
+    if (r.path.includes(":id") || r.path.endsWith("/propose")) {
+      const otherRepo = ownerToken(h.db, T0, "nejc");
+      h.scoped(otherRepo, { repos: ["acme/api"], actions: [r.action] });
+      expect(await send(otherRepo)).toBe(`${name}: 403 scope_denied`);
+    }
+    expect(await send(h.owner)).not.toMatch(/: 40[13] /);
+  }
+  const narrow = ownerToken(h.db, T0, "nejc");
+  h.scoped(narrow, { repos: ["acme/api"], actions: ["tasks:read"] });
+  expect((await h.call(narrow, "GET", "/v1/tasks")).body).toEqual({ tasks: [] });
+});
+
+test("the same Idempotency-Key replays the first answer; a different payload under it is 409", async () => {
+  const h = setup();
+  const first = await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it" }, "p1");
+  expect(first.status).toBe(200);
+  const events = h.count("events");
+  expect(await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it" }, "p1")).toEqual(first);
+  expect([h.count("tasks"), h.count("events")]).toEqual([1, events]);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other" }, "p1")).body.error).toBe("idempotency_conflict");
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {}, "p1")).body.error).toBe("idempotency_conflict");
+  expect((await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it" }, null)).body.error).toBe("idempotency_key_required");
+  expect(h.count("tasks")).toBe(1);
+
+  const claimed = await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {}, "c1");
+  expect([claimed.status, claimed.body.fence, claimed.body.task.id]).toEqual([200, 1, "T-1"]);
+  expect(await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {}, "c1")).toEqual(claimed);
+  const refused = await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {}, "c2");
+  expect([refused.status, refused.body.error]).toEqual([409, "not_claimable"]);
+  h.step(1000);
+  expect(await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {}, "c2")).toEqual(refused);
+  expect(h.count("attempts")).toBe(1);
+  expect((await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other" }, "p1")).status).toBe(200);
+});
+
+test("over the write or open-claim limit the answer is 429 with Retry-After, and it is not replayed", async () => {
+  const h = setup();
+  h.step(15_000);
+  for (let i = 0; i < WRITES_PER_MINUTE; i++) expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 }, `a${i}`)).status).toBe(200);
+  const over = await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 });
+  expect([over.status, over.body.error, over.retryAfter]).toEqual([429, "rate_limited", "45"]);
+  expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 }, "a0")).status).toBe(200);
+  expect((await h.call(h.owner, "POST", "/v1/ack", { event_id: 1 })).status).toBe(200);
+  h.step(45_000);
+  expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 })).status).toBe(200);
+
+  for (let i = 0; i <= OPEN_CLAIMS; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `t${i}` });
+  const holds = [];
+  for (let i = 1; i <= OPEN_CLAIMS; i++) holds.push((await h.call(h.agent, "POST", `/v1/tasks/T-${i}/claim`, {})).body);
+  const busy = await h.call(h.agent, "POST", `/v1/tasks/T-${OPEN_CLAIMS + 1}/claim`, {}, "last");
+  expect([busy.status, busy.retryAfter]).toEqual([429, "60"]);
+  const { attempt_id, fence } = holds[0];
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/release", { attempt_id, fence, reason: "make room" })).status).toBe(200);
+  expect((await h.call(h.agent, "POST", `/v1/tasks/T-${OPEN_CLAIMS + 1}/claim`, {}, "last")).status).toBe(200);
+});
+
+test("join, health, foreign-id paths and malformed requests", async () => {
+  const h = setup();
+  expect(await h.call(undefined, "GET", "/v1/health")).toMatchObject({ status: 200, body: { ok: true } });
+  const code = newAgent(h.db, T0, "codex");
+  const joined = await h.call(undefined, "POST", "/v1/join", { code }, null);
+  expect(joined.status).toBe(200);
+  expect((await h.call(joined.body.token, "GET", "/v1/tasks")).status).toBe(200);
+  expect((await h.call(undefined, "POST", "/v1/join", { code }, null)).body.error).toBe("join_code_invalid");
+  expect(JSON.stringify(h.db.query("SELECT * FROM idempotency").all())).not.toContain(joined.body.token);
+
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it", refs: [{ system: "github", external_id: "acme/web#12", kind: "ticket" }] });
+  expect((await h.call(h.owner, "GET", `/v1/tasks/${encodeURIComponent("github:acme/web#12")}`)).body).toMatchObject({ task: { id: "T-1", repo: "acme/web" }, refs: [{ system: "github", external_id: "acme/web#12", role: "origin" }] });
+  const bad = async (method: string, url: string, body?: object) => {
+    const r = await h.call(h.owner, method, url, body);
+    return `${r.status} ${r.body.error}`;
+  };
+  expect(await bad("GET", "/v1/tasks/T-99")).toBe("404 not_found");
+  expect(await bad("GET", "/v1/tasks/%E0%A4%A")).toBe("404 not_found");
+  expect(await bad("GET", "/v1/nope")).toBe("404 not_found");
+  expect(await bad("POST", "/v1/tasks/propose", [])).toBe("400 bad_request");
+  expect(await bad("POST", "/v1/tasks/propose", { repo: "acme/web", title: 7 })).toBe("400 bad_request");
+  expect(await bad("POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", needs: ["12"] })).toBe("400 bad_request");
+  expect(await bad("POST", "/v1/tasks/T-1/refs", { system: "GitHub:x", external_id: "1" })).toBe("400 bad_request");
+  expect(await bad("POST", "/v1/tasks/T-1/renew", { attempt_id: "1", fence: 1 })).toBe("400 bad_request");
+  expect(await bad("POST", "/v1/tasks/T-1/report", { attempt_id: 1, fence: 1, outcome: "done" })).toBe("400 bad_outcome");
+  const raw = await h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.owner}`, "idempotency-key": "x" }, body: "{" }));
+  expect(raw.status).toBe(400);
+});
+
+test("propose never returns a task outside the caller's repos, and auth comes before the body", async () => {
+  const h = setup();
+  const origin = { system: "github", external_id: "acme/api#3" };
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/api", title: "Secret", refs: [origin] });
+  const web = ownerToken(h.db, T0, "nejc");
+  h.scoped(web, { repos: ["acme/web"], actions: ["tasks:propose"] });
+  const probe = await h.call(web, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Probe", refs: [origin] });
+  expect(probe).toMatchObject({ status: 403, body: { error: "scope_denied" } });
+  expect(JSON.stringify(probe.body)).not.toContain("Secret");
+  expect(h.count("tasks")).toBe(1);
+  expect(await h.call(web, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Needs", needs: ["T-1"] })).toMatchObject({ status: 403, body: { error: "scope_denied" } });
+  expect(h.count("tasks")).toBe(1);
+  const garbled = (token?: string) => h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { ...(token && { authorization: `Bearer ${token}` }), "idempotency-key": "x" }, body: "{" })).then((r) => r.status);
+  expect(await garbled()).toBe(401);
+  expect(await garbled(h.owner)).toBe(400);
+});
+
+test("propose declares named areas and globs, answers a possible duplicate with its match, and reads areas only for a repo in scope", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const asked: string[] = [];
+  const api = hub(db, () => T0, [], () => {}, async (repo) => (asked.push(repo), { auth: ["src/auth/**"] }));
+  const call = async (body: object, key: string, token = owner) =>
+    (await api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": key }, body: JSON.stringify(body) }))).json() as Promise<Record<string, any>>;
+  const first = await call({ repo: "acme/web", title: "Fix login redirect loop", areas: ["auth"] }, "k1");
+  expect([first.result, first.task.paths]).toEqual(["created", '["src/auth/**"]']);
+  expect(await call({ repo: "acme/web", title: "fix the login redirect loop", paths: ["src/auth/session.ts"] }, "k2")).toMatchObject({ result: "possible_duplicate", task: { state: "blocked" }, duplicate_of: ["T-1"] });
+  expect((await call({ repo: "acme/web", title: "x", paths: ["../x"] }, "k3")).error).toBe("bad_request");
+  const web = ownerToken(db, T0, "nejc");
+  db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["acme/web"], actions: ["*"] }), authenticate(db, T0, web).tokenId]);
+  expect((await call({ repo: "acme/api", title: "x", areas: ["auth"] }, "k4", web)).error).toBe("scope_denied");
+  expect(asked).toEqual(["acme/web"]);
+});
+
+test("any authenticated request is its identity's heartbeat, so an orphaned task waits while its holder still calls", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Held" });
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).status).toBe(200);
+  h.step(LEASE);
+  expect(sweep(h.db, T0 + LEASE).orphaned).toEqual([1]);
+  h.step(2 * LEASE);
+  expect((await h.call(h.agent, "GET", "/v1/feed")).status).toBe(200);
+  expect(sweep(h.db, T0 + 3 * LEASE).requeued).toEqual([]);
+  expect(sweep(h.db, T0 + 5 * LEASE).requeued).toEqual([1]);
+});

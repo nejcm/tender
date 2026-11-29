@@ -8,6 +8,7 @@ import { canonical, sameRepo } from "../github";
 import { typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import type { AgentConfig, Config, Io, Repo, Session, Source, TaskType, Ticket, Tracker } from "../types";
+import { type Bounds, prePush } from "../hub/areas";
 import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { byOperator, historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
@@ -376,7 +377,7 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
 /** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid. */
-export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string) {
+export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
   // Can be slow after downtime; per-poll fetches keep the 60 s default so one hang cannot stall a pass.
@@ -404,8 +405,8 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const history = rerun ? historyFrame(cs, t.id, host.feedbackAuthors) : undefined;
   // Past every included operator comment, so none is re-sent as a message even when the tracker's clock is ahead.
   const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);
-  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt);
-  io.event?.("start", host.key, t.id, { agent: ses.agent, source: s.name });
+  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds);
+  io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, source: s.name });
   await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   return true;
 }
@@ -451,8 +452,8 @@ async function again(cfg: Config, io: Io, r: Session, id: string, note: string, 
 
 export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
 
-// `source` marks a fresh start: it records the owner, clears the end markers and the last question, starts the message cursor at `seenAt`, writes `history` on a restart and `<ID>.claim` for the caller's claim; `feedback` becomes `.tender/run/feedback.md`.
-async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seenAt = Date.now(), feedback?: string) {
+// `source` marks a fresh start: it records the owner, clears the end markers and the last question, starts the message cursor at `seenAt`, writes `history` on a restart and `<ID>.claim` for the caller's claim; `feedback` becomes `.tender/run/feedback.md`; `bounds` (a hub claim's) become the clone's pre-push hook.
+async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seenAt = Date.now(), feedback?: string, bounds?: Bounds) {
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);
   const branch = `agent/${id}`;
@@ -497,6 +498,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     remove(io, join(dir, `${id}.ended`));
     remove(io, join(dir, `${id}.reassigned`));
     remove(io, join(dir, `${id}.question`));
+    remove(io, join(dir, `${id}.resumed`));
     remove(io, join(dir, `${id}.prfile`));
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seenAt }));
   }
@@ -520,6 +522,15 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     if (source !== undefined) inRun(wt, (d) => ["question.md", "answer.md", "message.md", "history.md", "pr.md"].forEach((f) => rmSync(`${d}/${f}`, { recursive: true, force: true })));
     if (source !== undefined && history) writeRun(wt, "history.md", history);
     if (feedback !== undefined) writeRun(wt, "feedback.md", feedback);
+  }
+  if (bounds) {
+    io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".git", "hooks", "pre-push")}`);
+    try {
+      // A reused clone's .git is the last session's, so pinned like .tender/run.
+      if (!io.dry) inDir(join(wt, ".git"), (g) => (mkdirSync(`${g}/hooks`, { recursive: true }), inDir(`${g}/hooks`, (d) => (rmSync(`${d}/pre-push`, { recursive: true, force: true }), writeFileSync(`${d}/pre-push`, prePush(r.baseBranch, bounds), { flag: "wx", mode: 0o755 })))));
+    } catch (e) {
+      io.log(`${id}: pre-push hook not written, so only the gate checks its areas: ${(e as Error).message}`);
+    }
   }
   put(io, promptFile, text);
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services), 0o755);

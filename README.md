@@ -64,6 +64,11 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 **[Intake](docs/intake.md)**
 - `intake`: repo scripts that print JSON lines become deduped, sanitized tickets, carrying the rule's `labels`, without the ready label until its `autoLabel` trusts them, and rechecked after they are Done. Runs on one host, on a 15-minute timer, in nono. A key that names a period gives [recurring tickets](docs/intake.md#recurring-tickets).
 
+**[Hub and nodes](docs/config.md#hub-and-node)**
+- `hub serve`: one machine coordinates several: it holds the tasks, leases a ticket to one node at a time, keeps declared and observed areas apart, runs the merge gate and writes to trackers ([Hub API](docs/hub-api.md)).
+- `join`, `task`, `feed`, `asks`: a node registers with the hub, claims and reports tasks and answers agents' asks; `status` and `watch` show the hub's nodes, areas and open asks, and `watch`'s intake view (`i`) shows each rule's last and next run ([Watching sessions](docs/watching.md#watching-sessions), [Intake](docs/intake.md)).
+- With the [factory](docs/using-factory.md) preset: its jobs file recurring tickets and its weekly analytics read the hub's run log.
+
 ## How it works
 
 Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label plus `host:<host>`) in the repos you allowlist, and for each one:
@@ -75,7 +80,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 
 ## History: `tender.db`
 
-`run`, `once` and `open` append an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff; `intake` adds intake-filed, judge, recheck; `prs` adds pr-closed) to `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. It is history for later stats, never state: the tracker stays the truth. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. Safe to delete at any time (with its `-wal` and `-shm` files); the next event creates a fresh one. [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
+`run`, `once` and `open` append an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff; `intake` adds intake-filed, judge, recheck; `prs` adds pr-closed) to `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. It is history for later stats, never state: the tracker stays the truth. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. Safe to delete at any time (with its `-wal` and `-shm` files); the next event creates a fresh one, though deleting it also drops the hub's owners, agents and tokens made by `hub owner-token` and `agent new` ([CLI](docs/config.md#cli)). [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
 
 ## Docs
 
@@ -89,7 +94,9 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 - [Clones, sandbox and cleanup](docs/sandbox.md): isolation details
 - [Factory](docs/factory.md): what only tender does, the session environment rungs, what is left to skills, and the research behind it
 - [Intake](docs/intake.md): scripts that file tickets from signals
+- [Using tender with the factory](docs/using-factory.md): the agents factory preset's external-runner settings, recurring tickets from its jobs, and its run-log analytics
 - [PR sweep](docs/prs.md): `tender prs`, orphan agent PRs and the weekly report
+- [Hub API](docs/hub-api.md): the coordination hub's HTTP routes, auth, idempotency, limits and feed
 - [Trust signals](docs/stats.md): `tender stats`, per-path merge, revert and shadow numbers and recommendations
 - [Code layout](docs/code-layout.md)
 - Design notes: [agent questions](docs/agent-questions.md)

@@ -1,0 +1,284 @@
+import type { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseRepoConfig } from "../src/config/repo-config";
+import { memoryDb, openHubDb } from "../src/db";
+import { hub, MAX_AREA_PATHS } from "../src/hub/api";
+import { type Area, OBSERVED_MS, observe, overlaps, prePush, trespass } from "../src/hub/areas";
+import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { gate } from "../src/hub/gate";
+import { cancel, claim, exited, findTask, follow, LEASE, propose, release, report, sweep } from "../src/hub/tasks";
+import { globRe } from "../src/review/merge";
+import type { Ticket } from "../src/types";
+import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const T0 = Date.UTC(2026, 10, 1);
+const PR = "https://github.com/acme/web/pull/7";
+const ex = (...paths: string[]): Area => ({ paths, mode: "exclusive" });
+const refusal = (f: () => unknown) => {
+  try {
+    f();
+  } catch (e) {
+    if (e instanceof HubError) return `${e.status} ${e.code}`;
+    throw e;
+  }
+  return "accepted";
+};
+const state = (db: Database, id: number) => findTask(db, `T-${id}`)!.state;
+const setup = () => {
+  const db = memoryDb();
+  const owner = createIdentity(db, T0, "human", "nejc");
+  const agent = createIdentity(db, T0, "agent", "claude", owner);
+  const task = (title: string) => propose(db, T0, owner, { repo: "acme/web", title }).task.id;
+  return { db, owner, agent, task };
+};
+
+test("overlap is decided on globs as globRe reads them, and never misses a path both match", () => {
+  const pairs: [string, string, boolean][] = [
+    ["src/**", "src/api/x.ts", true],
+    ["src/api", "src/api/x.ts", true],
+    ["src/api/**", "src/**/*.ts", true],
+    ["/src/**", "src/x.ts", true],
+    ["SRC/**", "src/x.ts", true],
+    ["*.md", "docs/a/b.md", true],
+    ["**/*.test.ts", "src/api/**", true],
+    ["src/api/**", "src/web/**", false],
+    ["src/a.ts", "src/b.ts", false],
+    ["src/api/x.ts", "web/**", false],
+  ];
+  for (const [a, b, want] of pairs) expect([a, b, overlaps(a, b), overlaps(b, a)]).toEqual([a, b, want, want]);
+  const globs = ["src/**", "src/api", "src/api/*.ts", "src/*/x.ts", "**/x.ts", "*.md", "api", "/web/**", "src/a?.ts", "docs/", "src/**/b/*.md"];
+  const paths = ["src/api/x.ts", "src/web/x.ts", "web/a/b.md", "a.md", "src/ab.ts", "docs/x", "x/api/y", "src/b/c.md", "src/q/b/r.md"];
+  for (const a of globs) for (const b of globs) for (const p of paths) if (globRe(a).test(p) && globRe(b).test(p)) expect([a, b, p, overlaps(a, b)]).toEqual([a, b, p, true]);
+});
+
+test("only two overlapping exclusive areas conflict: the second claim is refused and its task waits blocked", () => {
+  const h = setup();
+  const [a, b, c, d] = ["api", "x", "shared", "web"].map(h.task) as [number, number, number, number];
+  claim(h.db, T0, h.agent, a, false, ex("src/**"));
+  expect(refusal(() => claim(h.db, T0, h.agent, b, false, ex("src/api/x.ts")))).toBe("409 scope_conflict");
+  expect(findTask(h.db, `T-${b}`)).toMatchObject({ state: "blocked", fence: 0, claimed_by: null, attempt_id: null });
+  expect(h.db.query("SELECT json_extract(data, '$.cause') AS cause, json_extract(data, '$.held_by') AS held FROM events WHERE kind = 'task.blocked'").all()).toEqual([{ cause: "scope", held: `[${a}]` }]);
+  expect(refusal(() => claim(h.db, T0, h.agent, c, false, { paths: ["src/api/**"], mode: "shared" }))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.agent, d, false, ex("web/**", "docs/**")))).toBe("accepted");
+  expect(h.db.query("SELECT task_id, paths, mode FROM areas ORDER BY id").all()).toEqual([
+    { task_id: a, paths: '["src/**"]', mode: "exclusive" },
+    { task_id: c, paths: '["src/api/**"]', mode: "shared" },
+    { task_id: d, paths: '["web/**","docs/**"]', mode: "exclusive" },
+  ]);
+});
+
+test("two processes racing to claim tasks with overlapping exclusive areas: one wins and the other is refused, every round", async () => {
+  const file = join(root, "tender.db");
+  const db = openHubDb(file);
+  const ROUNDS = 100;
+  const ids = Array.from({ length: 2 * ROUNDS }, (_, i) => propose(db, T0, 1, { repo: "acme/web", title: `t${i}` }).task.id);
+  const src = (m: string) => JSON.stringify(join(import.meta.dir, `../src/${m}.ts`));
+  const worker = (n: number) => `const { openHubDb } = await import(${src("db")}); const { claim } = await import(${src("hub/tasks")}); const db = openHubDb(${JSON.stringify(file)});
+    process.on("message", (m) => { try { process.send({ fence: claim(db, ${T0}, ${n + 1}, m.task, false, { paths: [m.path], mode: "exclusive" }).fence }); } catch (e) { process.send({ code: e.code ?? String(e) }); } }); process.send({});`;
+  type Reply = { fence?: number; code?: string };
+  let replies: Reply[] = [];
+  let settle = () => {};
+  const all = () => new Promise<void>((res) => (settle = () => replies.filter(Boolean).length === 2 && res()));
+  const ready = all();
+  const procs = [0, 1].map((n) => Bun.spawn(["bun", "-e", worker(n)], { stdio: ["ignore", "inherit", "inherit"], ipc: (m: Reply) => ((replies[n] = m), settle()) }));
+  const tally = { oneWinner: 0, loserBlocked: 0, other: [] as string[] };
+  try {
+    await ready;
+    for (let r = 0; r < ROUNDS; r++) {
+      replies = [];
+      const done = all();
+      const [first, second] = r % 2 ? [1, 0] : [0, 1];
+      procs[first]!.send({ task: ids[2 * r], path: `r${r}/**` });
+      procs[second]!.send({ task: ids[2 * r + 1], path: `r${r}/api/x.ts` });
+      await done;
+      const won = replies.filter((x) => x.fence === 1);
+      const lost = replies.filter((x) => x.code === "scope_conflict");
+      if (won.length === 1 && lost.length === 1) tally.oneWinner++;
+      if ([ids[2 * r]!, ids[2 * r + 1]!].map((id) => state(db, id)).sort().join() === "blocked,claimed") tally.loserBlocked++;
+      tally.other.push(...replies.flatMap((x) => (x.code && x.code !== "scope_conflict" ? [x.code] : [])));
+    }
+  } finally {
+    for (const p of procs) p.kill();
+    await Promise.all(procs.map((p) => p.exited));
+  }
+  expect(tally).toEqual({ oneWinner: ROUNDS, loserBlocked: ROUNDS, other: [] });
+  expect(db.query("SELECT count(*) AS n FROM areas").get()).toEqual({ n: ROUNDS });
+  db.close();
+}, 60_000);
+
+test("the waiting task opens when the holder fails, is canceled, ends its session, is requeued or releases; in review or orphaned it still waits", () => {
+  const ends: Record<string, (h: ReturnType<typeof setup>, a: number, hold: { taskId: number; attemptId: number; fence: number }) => number> = {
+    failed: (h, _, hold) => (report(h.db, T0, h.agent, { ...hold, outcome: "failed" }), T0),
+    canceled: (h, a) => (cancel(h.db, T0, h.owner, a), T0),
+    "session ended": (h, _, hold) => (exited(h.db, T0, h.agent, hold), T0),
+    "lease requeued": (h) => {
+      sweep(h.db, T0 + LEASE);
+      sweep(h.db, T0 + 3 * LEASE);
+      return T0 + 3 * LEASE;
+    },
+    released: (h, _, hold) => (release(h.db, T0, h.agent, { ...hold, reason: "not mine" }), T0),
+    "ticket taken": (h, a) => (follow(h.db, T0, h.owner, a, "taken"), T0),
+  };
+  for (const [why, end] of Object.entries(ends)) {
+    const h = setup();
+    const [a, b, c] = ["a", "b", "c"].map(h.task) as [number, number, number];
+    const won = claim(h.db, T0, h.agent, a, false, ex("src/**"));
+    const hold = { taskId: a, attemptId: won.attemptId, fence: won.fence };
+    claim(h.db, T0, h.agent, c, false, ex("lib/**"));
+    expect(refusal(() => claim(h.db, T0, h.agent, b, false, ex("src/api/x.ts", "lib/x.ts")))).toBe("409 scope_conflict");
+    const at = end(h, a, hold);
+    expect([why, state(h.db, b), h.db.query("SELECT kind, json_extract(data, '$.released_by') AS by FROM events WHERE subject_id = ? ORDER BY id DESC LIMIT 1").get(b)]).toEqual([why, "open", { kind: "task.unblocked", by: a }]);
+    expect([why, refusal(() => claim(h.db, at, h.agent, b, false, ex("src/api/x.ts")))]).toEqual([why, "accepted"]);
+  }
+
+  const h = setup();
+  const [a, b, c] = ["a", "b", "c"].map(h.task) as [number, number, number];
+  const won = claim(h.db, T0, h.agent, a, false, ex("src/**"));
+  report(h.db, T0, h.agent, { taskId: a, attemptId: won.attemptId, fence: won.fence, outcome: "in_review", pr: PR });
+  expect(refusal(() => claim(h.db, T0, h.agent, b, false, ex("src/x.ts")))).toBe("409 scope_conflict");
+  const d = h.task("d");
+  claim(h.db, T0, h.agent, d, false, ex("web/**"));
+  sweep(h.db, T0 + LEASE);
+  expect([state(h.db, b), state(h.db, d), refusal(() => claim(h.db, T0 + LEASE, h.agent, c, false, ex("web/x.ts")))]).toEqual(["blocked", "orphaned", "409 scope_conflict"]);
+});
+
+test("the waiting task opens when the gate moves the holder to done", async () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
+  const waiter = propose(db, T0, 1, { repo: "acme/web", title: "Fix api" }).task.id;
+  const c = claim(db, T0, 1, 1, false, ex("src/**"));
+  report(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR });
+  expect(refusal(() => claim(db, T0, 1, waiter, false, ex("src/api/**")))).toBe("409 scope_conflict");
+  const t1: Ticket = { ...ticket(1), externalId: "acme/web#1", labels: [] };
+  const f = fakeTracker({ inReview: [t1], views: { "gh-1": { labels: [] } } });
+  const merged = { number: 7, url: PR, state: "MERGED", mergedAt: new Date(T0).toISOString(), isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 1, deletions: 1, changedFiles: 1, statusCheckRollup: [], labels: [] };
+  const { io } = fakeIo((a) => (a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(merged) } : undefined));
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "off" }] });
+  await gate(db, () => T0, cfg, io, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: f.tr, ticket: t1 } : undefined));
+  expect([state(db, 1), state(db, waiter)]).toEqual(["done", "open"]);
+});
+
+test("the claim route declares named areas and globs; a conflict answers 409 and keeps the task blocked, also on replay", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const agent = redeem(db, T0, newAgent(db, T0, "claude")).token;
+  for (const title of ["a", "b", "c"]) propose(db, T0, 1, { repo: "acme/web", title });
+  const asked: string[] = [];
+  const api = hub(db, () => T0, [], () => {}, async (repo) => (asked.push(repo), { api: ["src/api/**", "docs/api.md"] }));
+  const call = async (token: string, url: string, body: object, key: string) => {
+    const res = await api.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": key }, body: JSON.stringify(body) }));
+    return [res.status, ((await res.json()) as { error?: string }).error ?? "ok"];
+  };
+  expect(await call(agent, "/v1/tasks/T-1/claim", { areas: ["api"], paths: ["lib/**"] }, "k1")).toEqual([200, "ok"]);
+  expect(db.query("SELECT paths, mode FROM areas").all()).toEqual([{ paths: '["src/api/**","docs/api.md","lib/**"]', mode: "exclusive" }]);
+  expect(asked).toEqual(["acme/web"]);
+  expect(await call(owner, "/v1/tasks/T-2/claim", { paths: ["docs/**"] }, "k2")).toEqual([409, "scope_conflict"]);
+  expect(await call(owner, "/v1/tasks/T-2/claim", { paths: ["docs/**"] }, "k2")).toEqual([409, "scope_conflict"]);
+  expect(state(db, 2)).toBe("blocked");
+  expect(await call(owner, "/v1/tasks/T-3/claim", { areas: ["web"] }, "k3")).toEqual([400, "bad_request"]);
+  expect(await call(owner, "/v1/tasks/T-3/claim", { paths: ["../x"] }, "k4")).toEqual([400, "bad_request"]);
+  expect(await call(owner, "/v1/tasks/T-3/claim", { paths: ["docs/**"], mode: "shared" }, "k5")).toEqual([200, "ok"]);
+
+  const none = hub(db, () => T0);
+  const res = await none.fetch(new Request("http://hub/v1/tasks/T-2/claim", { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": "k6" }, body: JSON.stringify({ areas: ["api"] }) }));
+  expect([res.status, ((await res.json()) as { message: string }).message]).toEqual([400, "the repo's named areas could not be read; declare paths"]);
+});
+
+test("a claim answers its declared area and the other tasks' active exclusive ones; its pre-push hook gives the gate's answer before the push", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  for (const title of ["a", "b", "c"]) propose(db, T0, 1, { repo: "acme/web", title });
+  const api = hub(db, () => T0);
+  const claimed = async (id: number, body: object) => (await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": `k${id}` }, body: JSON.stringify(body) }))).json();
+  expect(await claimed(1, { paths: ["src/api/**"] })).toMatchObject({ taken: [] });
+  await claimed(2, { paths: ["docs/**"], mode: "shared" });
+  const c = await claimed(3, { paths: ["lib/**", "docs/**"] });
+  expect([c.area, c.taken]).toEqual([ex("lib/**", "docs/**"), [{ task: "T-1", paths: ["src/api/**"] }]]);
+
+  const wt = join(root, "clone");
+  mkdirSync(join(wt, "lib"), { recursive: true });
+  const git = (...a: string[]) => Bun.spawnSync(["git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { env: { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: "1" } });
+  const commit = () => (git("add", "-A"), git("commit", "-qm", "x"), git("rev-parse", "HEAD").stdout.toString().trim());
+  git("init", "-q");
+  writeFileSync(join(wt, "README.md"), "a\n");
+  git("update-ref", "refs/remotes/origin/main", commit());
+  writeFileSync(join(wt, "lib/a.ts"), "x\n");
+  const inside = commit();
+  for (const f of ["src/api", "Ünï"]) mkdirSync(join(wt, f), { recursive: true });
+  writeFileSync(join(wt, "src/api/x.ts"), "x\n");
+  writeFileSync(join(wt, "Ünï/ä.md"), "x\n");
+  renameSync(join(wt, "README.md"), join(wt, "lib/README.md"));
+  const outside = commit();
+  const hook = join(root, "pre-push");
+  writeFileSync(hook, prePush("main", { area: c.area.paths, taken: c.taken }));
+  const push = (sha: string) => {
+    const r = Bun.spawnSync(["sh", hook, "origin", "url"], { cwd: wt, stdin: Buffer.from(`refs/heads/agent/T-3 ${sha} refs/heads/agent/T-3 ${"0".repeat(40)}\n`), stderr: "pipe" });
+    return [r.exitCode, r.stderr.toString()];
+  };
+  expect(push(inside)).toEqual([0, ""]);
+  expect(push("0".repeat(40))).toEqual([0, ""]);
+  const [code, err] = push(outside);
+  expect(code).toBe(1);
+  expect(err).toContain("tender: outside this task's declared area: README.md\nsrc/api/x.ts\nÜnï/ä.md\n");
+  expect(err).toContain("tender: inside T-1's area: src/api/x.ts\n");
+  const files = git("diff", "--no-renames", "--name-only", "-z", "refs/remotes/origin/main...HEAD").stdout.toString().split("\0").filter(Boolean);
+  expect(trespass(db, T0, 1, 3, c.attempt_id, files)).toBe("outside its declared area: README.md, src/api/x.ts, Ünï/ä.md; inside T-1's area: src/api/x.ts");
+});
+
+test("scopes: in .tender/config.yaml names areas of globs; bad names, empty lists and bad globs are refused", () => {
+  const cfg = (yaml: string) => parseRepoConfig([{ name: "config.yaml", regular: true, size: yaml.length, text: yaml }]);
+  expect(cfg('scopes:\n  api: ["src/api/**"]\n  web-app: [web/**, "*.css"]\n').areas).toEqual({ api: ["src/api/**"], "web-app": ["web/**", "*.css"] });
+  expect(cfg("agent: claude\n").areas).toBeUndefined();
+  for (const bad of ["scopes: [src/**]", "scopes:\n  Api: [src/**]", "scopes:\n  api: []", 'scopes:\n  api: ["../x"]', "scopes:\n  api: src/**"]) expect(() => cfg(bad)).toThrow("scopes: mapping of area names");
+});
+
+test("a node's observed changes refuse an overlapping exclusive claim of an unreserved task, which stays open, until a newer report or OBSERVED_MS clears them", () => {
+  const h = setup();
+  const node = createIdentity(h.db, T0, "agent", "laptop", h.owner);
+  const [api, docs, lib, mine] = ["api", "docs", "lib", "mine"].map(h.task) as [number, number, number, number];
+  const repoId = findTask(h.db, `T-${api}`)!.repo_id;
+  const reserved = propose(h.db, T0, h.owner, { repo: "acme/web", title: "mine too", reservedFor: h.owner }).task.id;
+  observe(h.db, T0, node, [{ repoId, paths: ["src/api/x.ts", "README.md", "new/"] }]);
+  expect(refusal(() => claim(h.db, T0, h.agent, api, false, ex("src/api/**")))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0, h.agent, api, false, ex("new/a/b.ts")))).toBe("409 scope_conflict");
+  expect(state(h.db, api)).toBe("open");
+  expect(refusal(() => claim(h.db, T0, h.agent, docs, false, ex("docs/README.md")))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.agent, mine, false, { paths: ["src/**"], mode: "shared" }))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.owner, reserved, false, ex("new/**")))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0 + OBSERVED_MS - 1, h.agent, api, false, ex("src/api/**")))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0 + OBSERVED_MS, h.agent, api, false, ex("src/api/**")))).toBe("accepted");
+
+  observe(h.db, T0, node, [{ repoId, paths: ["lib/a.ts"] }]);
+  expect(refusal(() => claim(h.db, T0, h.agent, lib, false, ex("lib/**")))).toBe("409 scope_conflict");
+  observe(h.db, T0, node, []);
+  expect(refusal(() => claim(h.db, T0, h.agent, lib, false, ex("lib/**")))).toBe("accepted");
+  expect(h.db.query("SELECT count(*) AS n FROM areas WHERE source = 'observed'").get()).toEqual({ n: 0 });
+});
+
+test("the observed route replaces the caller's report and refuses bad paths and repos outside its token", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const node = redeem(db, T0, newAgent(db, T0, "laptop")).token;
+  propose(db, T0, 1, { repo: "acme/web", title: "a" });
+  db.run("UPDATE tokens SET scopes = ? WHERE id = (SELECT max(id) FROM tokens)", [JSON.stringify({ repos: ["acme/web"], actions: ["*"] })]);
+  const api = hub(db, () => T0);
+  const send = async (sessions: unknown, token = node) => {
+    const res = await api.fetch(new Request("http://hub/v1/scopes/observed", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sessions }) }));
+    return [res.status, ((await res.json()) as { error?: string }).error ?? "ok"];
+  };
+  const rows = () => db.query<{ paths: string }, []>("SELECT paths FROM areas ORDER BY id").all().map((r) => r.paths);
+  expect(await send([{ repo: "acme/web", paths: ["src/a.ts"] }, { repo: "acme/web", paths: [] }])).toEqual([200, "ok"]);
+  expect(await send([{ repo: "acme/web", paths: ["lib/b.ts"] }], owner)).toEqual([200, "ok"]);
+  expect(rows()).toEqual(['["/src/a.ts"]', '["/lib/b.ts"]']);
+  expect(await send([{ repo: "acme/web", paths: ["/etc/x"] }])).toEqual([400, "bad_request"]);
+  expect(await send([{ repo: "acme/web", paths: Array.from({ length: MAX_AREA_PATHS + 1 }, (_, i) => `f${i}`) }])).toEqual([400, "bad_request"]);
+  expect(await send([{ repo: "acme/api", paths: ["x"] }])).toEqual([403, "scope_denied"]);
+  expect(rows()).toEqual(['["/src/a.ts"]', '["/lib/b.ts"]']);
+  expect(await send([{ repo: "acme/web", paths: ["src/c.ts"] }])).toEqual([200, "ok"]);
+  expect(rows()).toEqual(['["/lib/b.ts"]', '["/src/c.ts"]']);
+});

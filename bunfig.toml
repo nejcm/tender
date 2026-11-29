@@ -1,0 +1,3 @@
+# @opentui/core picks its musl build from OPENTUI_LIBC at runtime; pinning glibc lets `bun build --compile` resolve it.
+[define]
+"process.env.OPENTUI_LIBC" = "\"glibc\""

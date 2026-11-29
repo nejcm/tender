@@ -1,5 +1,5 @@
-import type { Check, Io, LinearSource, Ticket, Tracker } from "../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours } from "../util";
+import type { Changes, Check, Io, LinearSource, Seen, Ticket, Tracker } from "../types";
+import { hasLabel, hasMarker, Kept, nonEmpty, ours, signed } from "../util";
 
 export function parseLinear(r: Record<string, any>, at: string, check: Check) {
   const s = { team: r.team, todo: r.todo ?? "Todo", inProgress: r.inProgress ?? "In Progress", inReview: r.inReview ?? "In Review", readyToMerge: r.readyToMerge, done: r.done ?? ["Done"] };
@@ -53,29 +53,44 @@ const labelNames = (c: any): string[] => (c?.nodes ?? []).map((x: any) => (x.par
 
 export const LINEAR_ISSUES = `query($f: IssueFilter, $after: String) { issues(filter: $f, first: 100, after: $after) { nodes { id identifier title description url priority labels { nodes { name parent { name } } } project { id name } assignee { id name } } pageInfo { hasNextPage endCursor } } }`;
 const LIST_PAGES = 10;
+const FIELDS = "id identifier title description url priority updatedAt trashed state { name type } team { key } labels { nodes { name parent { name } } } project { id name } assignee { id name }";
+export const LINEAR_CHANGED = `query($f: IssueFilter, $after: String) { issues(filter: $f, first: 100, after: $after, includeArchived: true, sort: [{ updatedAt: { order: Ascending } }]) { nodes { ${FIELDS} } pageInfo { hasNextPage endCursor } } }`;
+export const LINEAR_COMMENTS = `query($f: CommentFilter, $after: String) { comments(filter: $f, first: 100, after: $after) { nodes { id body createdAt user { id email } issue { identifier } } pageInfo { hasNextPage endCursor } } }`;
+// A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
+const OVERLAP = 60_000;
+const IDENTIFIER = /^[A-Z0-9]+-\d+$/;
 const isOpen = (i: any) => !i.trashed && !["completed", "canceled", "duplicate"].includes(i.state?.type);
 
 export function linearTicket(i: any): Ticket {
   const labels = labelNames(i.labels);
   const priority = [1, 2, 3, 4].includes(i.priority) ? i.priority : undefined;
-  return { id: i.identifier, ref: i.id, title: i.title ?? "", body: i.description ?? "", url: i.url ?? "", labels, repo: linearRepo(labels, i.description), priority };
+  return { id: i.identifier, ref: i.id, externalId: i.identifier, title: i.title ?? "", body: i.description ?? "", url: i.url ?? "", labels, repo: linearRepo(labels, i.description), priority };
 }
 
-export function linear(l: LinearSource, host: string, io: Io, defaultHost = false, _repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): Tracker {
-  const gql = async (query: string, variables: object, mutate = false) => {
-    if (mutate) io.log(`${io.dry ? "dry: " : ""}linear ${/\{\s*(\w+)/.exec(query)?.[1]} ${JSON.stringify(variables)}`);
-    if (mutate && io.dry) return {};
-    const key = process.env.LINEAR_API_KEY;
-    if (!key) throw new Error("LINEAR_API_KEY not set");
-    const r = await io.fetch("https://api.linear.app/graphql", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: key },
-      body: JSON.stringify({ query, variables }),
-    });
-    const j: any = await r.json().catch(() => ({}));
-    if (!r.ok || j.errors) throw new Error(`linear ${r.status}: ${JSON.stringify(j.errors ?? j).slice(0, 300)}`);
-    return j.data;
-  };
+async function graphql(io: Io, query: string, variables: object, mutate = false): Promise<any> {
+  if (mutate) io.log(`${io.dry ? "dry: " : ""}linear ${/\{\s*(\w+)/.exec(query)?.[1]} ${JSON.stringify(variables)}`);
+  if (mutate && io.dry) return {};
+  const key = process.env.LINEAR_API_KEY;
+  if (!key) throw new Error("LINEAR_API_KEY not set");
+  const r = await io.fetch("https://api.linear.app/graphql", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: key },
+    body: JSON.stringify({ query, variables }),
+  });
+  const j: any = await r.json().catch(() => ({}));
+  if (!r.ok || j.errors) throw new Error(`linear ${r.status}: ${JSON.stringify(j.errors ?? j).slice(0, 300)}`);
+  return j.data;
+}
+
+/** The immutable id of the Linear user with `email`, which trust is keyed on. */
+export async function linearUserId(io: Io, email: string) {
+  const nodes: any[] = (await graphql(io, `query($e: String!) { users(filter: { email: { eqIgnoreCase: $e } }) { nodes { id } } }`, { e: email })).users?.nodes ?? [];
+  if (nodes.length !== 1 || typeof nodes[0].id !== "string" || !nodes[0].id) throw new Error(`linear user ${email}: ${nodes.length} found, need exactly one`);
+  return nodes[0].id as string;
+}
+
+export function linear(l: LinearSource, host: string, io: Io, defaultHost = false, repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): Tracker {
+  const gql = (query: string, variables: object, mutate = false) => graphql(io, query, variables, mutate);
   let states: Map<string, string> | undefined;
   let teamId = "";
   const stateId = async (name: string) => {
@@ -133,6 +148,25 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
         return t;
       }),
     );
+  };
+  // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo; project claims need the repos' clones.
+  const seen = async (i: any): Promise<Seen> => {
+    const t = linearTicket(i);
+    t.repo = repos.find((r) => r.toLowerCase() === t.repo?.toLowerCase());
+    if (typeof i.assignee?.id === "string" && i.assignee.id !== (await viewer())) t.otherAssignee = String(i.assignee.name || i.assignee.id);
+    const ready = i.state?.name === l.todo && hasLabel(t.labels, l.readyLabel) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
+    return { ...t, externalId: i.identifier, state: !isOpen(i) ? "closed" : ready ? "ready" : "open" };
+  };
+  const note = (identifier: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.user?.email ?? undefined, authorId: c.user?.id ?? undefined, externalId: identifier });
+  const pages = async (query: string, f: object) => {
+    const all: any[] = [];
+    for (let page = 0, after: string | null = null; page < LIST_PAGES; page++) {
+      const c: any = Object.values(await gql(query, { f, after }))[0];
+      all.push(...c.nodes);
+      if (!c.pageInfo?.hasNextPage) return { all, more: false };
+      after = c.pageInfo.endCursor;
+    }
+    return { all, more: true };
   };
   const comment = async (t: Ticket, body: string) => {
     const d = await gql(`mutation($i: CommentCreateInput!) { commentCreate(input: $i) { success } }`, { i: { issueId: t.ref, body: `tender: ${body}` } }, true);
@@ -262,5 +296,42 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     listPhases: async (parent) =>
       (await gql(`query($id: String!) { issue(id: $id) { children(first: 100) { nodes { id title description } } } }`, { id: parent.ref })).issue.children.nodes.map((i: any) => ({ ref: i.id, title: i.title, body: String(i.description ?? "") })),
     setPhase: (_parent, ref, status) => move(ref, status === "done" ? l.done[0]! : l.inProgress),
+    verifyWebhook: async (req) => signed(process.env.LINEAR_WEBHOOK_SECRET, await req.clone().text(), req.headers.get("linear-signature")),
+    // Linear keys attachments by issue and URL, so a repeat updates the first.
+    async linkPr(t, url) {
+      const d = await gql(`mutation($i: AttachmentCreateInput!) { attachmentCreate(input: $i) { success } }`, { i: { issueId: t.ref, url, title: "Pull request" } }, true);
+      if (!io.dry && !d.attachmentCreate?.success) throw new Error(`linear attachmentCreate: not successful for ${t.id}`);
+    },
+    async changes(cursor) {
+      const team = { key: { eq: l.team } };
+      const from = cursor && new Date(Date.parse(cursor) - OVERLAP).toISOString();
+      try {
+        // The first poll lists open tickets only; comments start with the second.
+        const issues = await pages(LINEAR_CHANGED, from ? { team, updatedAt: { gt: from } } : { team, state: { type: { nin: ["completed", "canceled", "duplicate"] } } });
+        const notes = from ? await pages(LINEAR_COMMENTS, { createdAt: { gt: from }, issue: { team } }) : { all: [], more: false };
+        if (notes.more) io.log(`linear ${l.team}: over ${notes.all.length} new comments, the older ones skipped`);
+        const tickets = await Promise.all(issues.all.filter((i) => IDENTIFIER.test(i.identifier)).map(seen));
+        // Issues come oldest change first, so a listing cut short resumes after its last one; comments come newest first.
+        const comments = notes.all.filter((c) => IDENTIFIER.test(c.issue?.identifier ?? "")).map((c) => note(c.issue.identifier, c)).reverse();
+        const last = [...issues.all.map((i) => String(i.updatedAt ?? "")), ...(issues.more ? [] : notes.all.map((c) => String(c.createdAt ?? "")))].sort().at(-1);
+        return { tickets, comments, cursor: last && !(cursor! >= last) ? last : (cursor ?? "") };
+      } catch (e) {
+        io.log(`linear ${l.team}: changes skipped: ${(e as Error).message}`);
+        return { tickets: [], comments: [], cursor: cursor ?? "" };
+      }
+    },
+    async webhook(req) {
+      const p = await req.json();
+      const issueId = p?.type === "Issue" ? p.data?.id : p?.type === "Comment" ? p.data?.issueId : undefined;
+      const c = p?.type === "Comment" && p.action === "create" ? p.data : undefined;
+      const changes = async (): Promise<Changes> => {
+        if (typeof issueId !== "string" || !issueId) return { tickets: [], comments: [] };
+        // Read fresh, so a late delivery cannot roll the ticket back; a deleted one answers 200, since Linear disables a hook that keeps failing.
+        const i = (await gql(`query($id: String!) { issue(id: $id) { ${FIELDS} } }`, { id: issueId }).catch((e) => (/Entity not found/.test(e.message) ? {} : Promise.reject(e)))).issue;
+        if (i?.team?.key !== l.team || !IDENTIFIER.test(i.identifier)) return { tickets: [], comments: [] };
+        return { tickets: [await seen(i)], comments: c ? [note(i.identifier, { ...c, user: { id: c.userId ?? c.user?.id, email: c.user?.email } })] : [] };
+      };
+      return { delivery: req.headers.get("linear-delivery") ?? "", changes };
+    },
   };
 }

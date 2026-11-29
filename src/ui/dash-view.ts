@@ -26,6 +26,7 @@ const COLORS = {
   blue: "#58a6ff",
   ok: "#7ee787",
   warn: "#e3b341",
+  ember: "#7a6223",
   bad: "#f47067",
   idle: "#9aa5b1",
   orphan: "#b08a3e",
@@ -35,14 +36,14 @@ const COLORS = {
   track: "#2d333b",
   badge: "#262c36",
 };
-type Tone = keyof typeof COLORS;
+export type Tone = keyof typeof COLORS;
 export type Palette = { mono: boolean } & Partial<Record<Tone, string>>;
 
 /** Truecolor palette, or none at all (bold/dim/reverse only) under NO_COLOR. */
 export const palette = (env: Record<string, string | undefined> = process.env): Palette => (env.NO_COLOR ? { mono: true } : { mono: false, ...COLORS });
 
 export const TONE: Record<Look, Tone> = { working: "accent", waiting: "warn", question: "warn", idle: "idle", unknown: "bad", handoff: "idle", orphan: "orphan", ended: "gone" };
-const GLYPH: Record<Look, string> = { working: "●", waiting: "◆", question: "◇", idle: "○", unknown: "?", handoff: "◐", orphan: "◌", ended: "✕" };
+export const GLYPH: Record<Look, string> = { working: "●", waiting: "◆", question: "◇", idle: "○", unknown: "?", handoff: "◐", orphan: "◌", ended: "✕" };
 const ORDER: Look[] = ["waiting", "question", "working", "idle", "unknown", "handoff", "orphan", "ended"];
 
 export const s = (P: Palette, tone: Tone, t: string, x: Omit<Span, "t"> = {}): Span => ({ t, fg: P[tone], d: P.mono && (tone === "dim" || tone === "faint" || tone === "gone") ? true : undefined, ...x });
@@ -114,7 +115,7 @@ export function bar(done: number, total: number, width: number) {
   return "█".repeat(full) + part + " ".repeat(width - full - (part ? 1 : 0));
 }
 
-const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", idle: "idle", unknown: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
+export const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", idle: "idle", unknown: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
 
 function barSpan(P: Palette, r: Row, width: number, bg?: string): Span {
   const p = r.phases ?? { done: 0, total: 0 };
@@ -163,13 +164,14 @@ interface Box {
   foot?: Line;
   focused: boolean;
   pad: boolean;
+  tone?: Tone;
 }
 
 /** A rounded box `n`×`h` around `content`; borderless when too small for one. */
 export function box(b: Box, content: Line[], n: number, h: number, P: Palette): Line[] {
   if (h <= 0 || n <= 0) return [];
   if (n < 6 || h < 3) return Array.from({ length: h }, (_, i) => clip(content[i] ?? [], n));
-  const tone: Tone = b.focused ? "accent" : "faint";
+  const tone: Tone = b.tone ?? (b.focused ? "accent" : "faint");
   const e = (t: string) => s(P, tone, t, b.focused && P.mono ? { b: true } : {});
   const title = clip(b.title, Math.min(w(b.title), n - 6));
   const foot = b.foot ? clip(b.foot, Math.min(w(b.foot), n - 6)) : [];
@@ -272,12 +274,13 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
 const HELP: [string, string][] = [
   ["j k ↓ ↑", "select ticket / scroll transcript"],
   ["g G", "first / last"],
-  ["tab", "switch list ↔ transcript"],
+  ["tab  ← →", "switch list ↔ transcript"],
   ["enter", "maximise / restore transcript"],
   ["a", "attach to the ticket's tmux window"],
   ["o", "open the PR in a browser"],
   ["r", "refresh now"],
   ["i", "intake rules and timer"],
+  ["→ ←", "intake: open error / back"],
   ["?  esc", "close this help"],
   ["q  ctrl-c", "quit"],
 ];
@@ -286,7 +289,7 @@ const TREE_HELP: [string, string][] = [
   ["t", "switch list ↔ tree"],
   ["↓ ↑ ← →", "select tree card by position"],
   ["enter", "open / close tree card detail"],
-  ["tab", "next ticket in tree view"],
+  ["tab  ⇧tab", "next ticket in tree view / previous"],
 ];
 
 /** The key help box drawn over the middle of `screen` rows 1..n-2. */
@@ -468,6 +471,8 @@ export interface Model {
   events: string[];
   empty: string;
   ctx: DetailCtx;
+  /** The tree's animation frame; unset draws every live card still. */
+  frame?: number;
 }
 
 /** Every screen row for `m` on a `n`×`h` terminal, each exactly `n` columns. */

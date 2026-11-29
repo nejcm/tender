@@ -1,0 +1,223 @@
+import type { Check, Io, JiraSource, Seen, Ticket, TicketComment, Tracker } from "../types";
+import { hasLabel, hasMarker, Kept, nonEmpty, ours } from "../util";
+import { linearRepo } from "./linear";
+
+export function parseJira(r: Record<string, any>, at: string, check: Check) {
+  const s = { site: r.site, project: r.project, todo: r.todo ?? "To Do", inProgress: r.inProgress ?? "In Progress", inReview: r.inReview ?? "In Review", readyToMerge: r.readyToMerge, done: r.done ?? ["Done"], issueType: r.issueType ?? "Task" };
+  for (const k of ["todo", "inProgress", "inReview", "issueType"] as const) check(nonEmpty(s[k]), `${at}.${k}: non-empty string`);
+  check(s.readyToMerge === undefined || nonEmpty(s.readyToMerge), `${at}.readyToMerge: non-empty string`);
+  check(Array.isArray(s.done) && s.done.length > 0 && s.done.every(nonEmpty), `${at}.done: non-empty string array`);
+  check(typeof s.site === "string" && /^https:\/\/[A-Za-z0-9.-]+$/.test(s.site), `${at}.site: the Jira site, e.g. https://acme.atlassian.net`);
+  // Issue keys become ticket ids, which allow no underscore.
+  check(typeof s.project === "string" && /^[A-Z][A-Z0-9]+$/.test(s.project), `${at}.project: Jira project key without underscores, e.g. ENG`);
+  return s;
+}
+
+export const JIRA_FIELDS = ["summary", "description", "labels", "status", "assignee", "priority", "updated"];
+const LIST_PAGES = 10;
+// JQL takes the window relative to now on the hub's clock, so the look-back also covers skew against Jira's.
+const OVERLAP = 5 * 60_000;
+const KEY = /^[A-Z][A-Z0-9]+-\d+$/;
+const PRIORITY: Record<string, number> = { highest: 1, high: 2, medium: 3, low: 4, lowest: 4 };
+const isDone = (i: any) => i?.fields?.status?.statusCategory?.key === "done";
+const iso = (s: unknown) => {
+  const t = Date.parse(String(s ?? ""));
+  return Number.isNaN(t) ? "" : new Date(t).toISOString();
+};
+const jql = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
+const same = (a: unknown, b: string) => String(a).toLowerCase() === b.toLowerCase();
+
+async function rest(io: Io, site: string, method: string, path: string, body?: object, mutate = method !== "GET"): Promise<any> {
+  if (mutate) io.log(`${io.dry ? "dry: " : ""}jira ${method} ${path}${body ? ` ${JSON.stringify(body)}` : ""}`);
+  if (mutate && io.dry) return {};
+  const user = process.env.JIRA_EMAIL;
+  const token = process.env.JIRA_API_TOKEN;
+  if (!user || !token) throw new Error("JIRA_EMAIL and JIRA_API_TOKEN must be set");
+  const r = await io.fetch(`${site}/rest/api/2/${path}`, {
+    method,
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}` },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`jira ${r.status}: ${text.slice(0, 300)}`);
+  return text ? JSON.parse(text) : {};
+}
+
+export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, repos: string[] = []): Tracker {
+  const api = (method: string, path: string, body?: object, mutate?: boolean) => rest(io, l.site, method, path, body, mutate);
+  const issue = (key: string) => `issue/${encodeURIComponent(key)}`;
+  const url = (key: string) => key && `${l.site}/browse/${key}`;
+  let me: Promise<string> | undefined;
+  // A failed lookup is dropped, so the next call asks again.
+  const viewer = () =>
+    (me ??= api("GET", "myself").then(
+      (d) => {
+        if (!nonEmpty(d?.accountId)) throw new Error("jira myself: no accountId");
+        return d.accountId as string;
+      },
+      (e) => {
+        me = undefined;
+        throw e;
+      },
+    ));
+  const search = async (q: string, fields = JIRA_FIELDS) => {
+    const all: any[] = [];
+    for (let page = 0, next: string | undefined; page < LIST_PAGES; page++) {
+      const r = await api("POST", "search/jql", { jql: q, fields, maxResults: 100, ...(next && { nextPageToken: next }) }, false);
+      all.push(...(r.issues ?? []));
+      if (!r.nextPageToken) return { all, more: false };
+      next = r.nextPageToken;
+    }
+    return { all, more: true };
+  };
+  const ticket = async (i: any): Promise<Ticket> => {
+    const f = i.fields ?? {};
+    const labels: string[] = Array.isArray(f.labels) ? f.labels.map(String) : [];
+    const t: Ticket = { id: i.key, ref: i.key, externalId: i.key, title: String(f.summary ?? ""), body: String(f.description ?? ""), url: url(i.key), labels, repo: linearRepo(labels, f.description), priority: PRIORITY[String(f.priority?.name).toLowerCase()] };
+    if (nonEmpty(f.assignee?.accountId) && f.assignee.accountId !== (await viewer())) t.otherAssignee = String(f.assignee.displayName || f.assignee.accountId);
+    return t;
+  };
+  const hostLabel = `host:${host}`;
+  // Delegated by the ready label or by assigning the ticket to the API user.
+  const delegated = `(labels = ${jql(l.readyLabel)} OR assignee = currentUser())`;
+  const list = async (status: string, complete = false) => {
+    const { all, more } = await search(`project = ${l.project} AND status = ${jql(status)} AND ${delegated}${defaultHost ? "" : ` AND labels = ${jql(hostLabel)}`} ORDER BY key`);
+    if (more) {
+      const msg = `jira ${l.project} ${status}: ${all.length} issues listed, the rest unknown`;
+      if (complete) throw new Error(msg);
+      io.log(msg);
+    }
+    const ts = await Promise.all(all.filter((i) => KEY.test(i.key)).map(ticket));
+    return defaultHost ? ts.filter((t) => ours(t, host, true)) : ts;
+  };
+  // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo.
+  const seen = async (i: any): Promise<Seen> => {
+    const t = await ticket(i);
+    t.repo = repos.find((r) => same(r, t.repo ?? ""));
+    const mine = nonEmpty(i.fields?.assignee?.accountId) && !t.otherAssignee;
+    const ready = same(i.fields?.status?.name, l.todo) && (hasLabel(t.labels, l.readyLabel) || mine) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
+    return { ...t, externalId: i.key, state: isDone(i) ? "closed" : ready ? "ready" : "open" };
+  };
+  const comment = async (t: Ticket, body: string) => void (await api("POST", `${issue(t.ref)}/comment`, { body: `tender: ${body}` }));
+  // Callers treat the list as complete, so past 20 pages it throws rather than return part of it.
+  const comments = async (t: Ticket): Promise<(TicketComment & { externalId: string })[]> => {
+    const all: any[] = [];
+    for (let page = 0; page < 20; page++) {
+      const r = await api("GET", `${issue(t.ref)}/comment?orderBy=created&maxResults=100&startAt=${all.length}`);
+      const cs: any[] = r.comments ?? [];
+      all.push(...cs);
+      if (!cs.length || all.length >= (r.total ?? 0))
+        return all.map((c) => ({ id: String(c.id), body: String(c.body ?? ""), createdAt: iso(c.created), author: c.author?.displayName ?? c.author?.emailAddress ?? undefined, authorId: c.author?.accountId ?? undefined, externalId: t.ref }));
+    }
+    throw new Error(`jira comments: more than 2000 on ${t.id}`);
+  };
+  // Jira moves an issue only along its workflow, so the target status is reached through the transition that leads to it.
+  const move = async (key: string, status: string) => {
+    const i = await api("GET", `${issue(key)}?fields=status&expand=transitions`);
+    if (same(i.fields?.status?.name, status)) return;
+    const to = (i.transitions ?? []).find((x: any) => same(x.to?.name, status));
+    if (!to) throw new Error(`jira ${key}: no transition to "${status}"`);
+    await api("POST", `${issue(key)}/transitions`, { transition: { id: String(to.id) } });
+  };
+  const labels = (key: string, op: "add" | "remove", names: string[]) => api("PUT", issue(key), { update: { labels: names.map((n) => ({ [op]: n })) } }).then(() => {});
+  const subtaskType = async () => {
+    const t = ((await api("GET", `project/${l.project}`)).issueTypes ?? []).find((x: any) => x.subtask === true);
+    if (!t) throw new Error(`jira project ${l.project}: no subtask issue type`);
+    return { id: String(t.id) };
+  };
+  const create = async (fields: object, subtask = false): Promise<string> => {
+    const d = await api("POST", "issue", { fields: { project: { key: l.project }, issuetype: subtask ? await subtaskType() : { name: l.issueType }, ...fields } });
+    if (io.dry) return "";
+    if (!nonEmpty(d?.key) || !KEY.test(d.key)) throw new Error("jira create: no issue key returned");
+    return d.key;
+  };
+  const fields = async (t: Ticket, names: string) => (await api("GET", `${issue(t.ref)}?fields=${names}`)).fields ?? {};
+  return {
+    globalIds: true,
+    restartHint: () => `move it to ${l.todo}`,
+    describe: () => `jira ${l.project}`,
+    listReady: async () => (await list(l.todo)).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
+    listInProgress: () => list(l.inProgress),
+    listInReview: async (complete) => [...(await list(l.inReview, complete)), ...(l.readyToMerge ? (await list(l.readyToMerge, complete)).map((t) => ({ ...t, readyToMerge: true })) : [])],
+    // Jira answers 404 for a deleted issue and for one out of reach alike, so neither counts as deleted.
+    async closed(id) {
+      const i = await api("GET", `${issue(id)}?fields=status`).catch((e) => Promise.reject(/^jira 404:/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e));
+      if (!isDone(i)) return;
+      return l.done.some((d) => same(i.fields.status.name, d)) ? "done" : "canceled";
+    },
+    async claim(t) {
+      await api("PUT", `${issue(t.ref)}/assignee`, { accountId: await viewer() });
+      await move(t.ref, l.inProgress);
+      // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
+      await comment(t, `picked up on ${host}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+    },
+    async toReview(t, note) {
+      await move(t.ref, l.inReview);
+      await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
+    },
+    ...(l.readyToMerge && {
+      async toReadyToMerge(t: Ticket, note: string) {
+        await move(t.ref, l.readyToMerge!);
+        await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
+      },
+    }),
+    done: (t) => move(t.ref, l.done[0]!),
+    park: (t) => labels(t.ref, "add", [l.needsHumanLabel]),
+    parked: async (t) => hasLabel((await fields(t, "labels")).labels, l.needsHumanLabel),
+    comment,
+    comments,
+    createPhase: (parent, title, description) => create({ summary: title, description, parent: { key: parent.ref } }, true),
+    createTicket: async (_from, title, description) => url(await create({ summary: title, description })),
+    fileTicket: async (_target, title, description, ls) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) })),
+    // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.
+    async findMarker(_target, marker) {
+      const words = marker.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+      const { all, more } = await search(`project = ${l.project} AND description ~ ${jql(`"${words}"`)}`, ["description"]);
+      const key = all.find((i) => typeof i.fields?.description === "string" && hasMarker(i.fields.description, marker))?.key;
+      if (!key && more) throw new Error(`jira: over ${all.length} issues mention ${marker}, none exactly; cannot rule out a duplicate`);
+      return key && url(key);
+    },
+    // Label and bot assignee first: a ticket back in To Do with either could be claimed before the removal lands.
+    async reopen(t) {
+      await labels(t.ref, "remove", [l.readyLabel]);
+      await api("PUT", `${issue(t.ref)}/assignee`, { accountId: null });
+      await move(t.ref, l.todo);
+    },
+    async view(t) {
+      const i = await api("GET", `${issue(t.ref)}?fields=summary,description,labels,status`);
+      return { title: String(i.fields?.summary ?? ""), body: String(i.fields?.description ?? ""), labels: (i.fields?.labels ?? []).map(String), open: !isDone(i) };
+    },
+    // On the blocked issue, a Blocks link names its blocker as the inward issue.
+    async blockers(t) {
+      const links = (await fields(t, "issuelinks")).issuelinks;
+      if (!Array.isArray(links)) throw new Error(`jira blockers of ${t.id}: unreadable`);
+      const bs = links.filter((x: any) => x?.type?.name === "Blocks" && x.inwardIssue);
+      if (bs.some((x: any) => !x.inwardIssue.fields?.status?.statusCategory)) throw new Error(`jira blockers of ${t.id}: a blocker is unreadable`);
+      return bs.filter((x: any) => !isDone(x.inwardIssue)).map((x: any) => String(x.inwardIssue.key));
+    },
+    addLabels: (t, ls) => labels(t.ref, "add", ls),
+    listPhases: async (parent) => (await search(`parent = ${jql(parent.ref)} ORDER BY key`, ["summary", "description"])).all.map((i) => ({ ref: String(i.key), title: String(i.fields?.summary ?? ""), body: String(i.fields?.description ?? "") })),
+    setPhase: (_parent, ref, status) => move(ref, status === "done" ? l.done[0]! : l.inProgress),
+    // A remote link with the same global id is updated, not added again.
+    linkPr: async (t, u) => void (await api("POST", `${issue(t.ref)}/remotelink`, { globalId: u, object: { url: u, title: "Pull request" } })),
+    async changes(cursor) {
+      const from = cursor ? Date.parse(cursor) - OVERLAP : undefined;
+      try {
+        // The first poll lists open tickets only; comments start with the second.
+        const window = from === undefined ? "statusCategory != Done" : `updated >= -${Math.max(1, Math.ceil((Date.now() - from) / 60_000))}m`;
+        const { all, more } = await search(`project = ${l.project} AND ${window} ORDER BY updated ASC`);
+        const issues = all.filter((i) => KEY.test(i.key));
+        const tickets = await Promise.all(issues.map(seen));
+        // A new comment bumps its issue's `updated`, so only listed issues can have one.
+        const notes = from === undefined ? [] : (await Promise.all(tickets.map(comments))).flat().filter((c) => Date.parse(c.createdAt) > from);
+        if (more) io.log(`jira ${l.project}: ${issues.length} changed issues listed, the rest next poll`);
+        // Issues come oldest change first, so a listing cut short resumes after its last one.
+        const last = issues.map((i) => iso(i.fields?.updated)).sort().at(-1);
+        return { tickets, comments: notes, cursor: last && !(cursor! >= last) ? last : (cursor ?? "") };
+      } catch (e) {
+        io.log(`jira ${l.project}: changes skipped: ${(e as Error).message}`);
+        return { tickets: [], comments: [], cursor: cursor ?? "" };
+      }
+    },
+  };
+}

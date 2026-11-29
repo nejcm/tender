@@ -1,0 +1,37 @@
+import type { Database } from "bun:sqlite";
+import { type Caller, HubError } from "./auth";
+
+export const PAGE = 100;
+
+export type FeedEvent = { id: number; at: string; kind: string; actor_id: number | null; subject_type: string; subject_id: number; payload: unknown };
+export type Page = { events: FeedEvent[]; next: number };
+
+const head = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
+const known = (db: Database, id: number) => Number.isSafeInteger(id) && (id === 0 || db.query("SELECT 1 FROM events WHERE id = ?").get(id) !== null);
+
+// Task events need the task's repo in the caller's scopes; identity events go to that identity and its owner.
+const VISIBLE = `SELECT e.id, e.at, e.kind, e.actor_id, e.subject_type, e.subject_id, e.data FROM events e
+  LEFT JOIN tasks t ON e.subject_type = 'task' AND t.id = e.subject_id
+  LEFT JOIN repos r ON r.id = t.repo_id
+  LEFT JOIN identities i ON e.subject_type = 'identity' AND i.id = e.subject_id
+  WHERE e.id > ?1 AND e.id <= ?2 AND ((e.subject_type = 'task' AND (?3 OR r.slug IN (SELECT value FROM json_each(?4)))) OR (e.subject_type = 'identity' AND ?5 IN (i.id, i.owner_id)))
+  ORDER BY e.id LIMIT ${PAGE}`;
+
+/** Up to `PAGE` events after cursor `after` that `caller` may see; `next` is the cursor for the following call. Refuses a cursor this db never gave out. */
+export function feed(db: Database, caller: Caller, after: number): Page {
+  if (!known(db, after)) throw new HubError("cursor_unknown", 400, `no event ${after}: resume from a cursor this hub gave out, or 0`);
+  const top = head(db);
+  const rows = db
+    .query<Omit<FeedEvent, "payload"> & { data: string | null }, [number, number, number, string, number]>(VISIBLE)
+    .all(after, top, caller.scopes.repos.includes("*") ? 1 : 0, JSON.stringify(caller.scopes.repos), caller.identityId);
+  return { events: rows.map(({ data, ...e }) => ({ ...e, payload: data === null ? null : JSON.parse(data) })), next: rows.length === PAGE ? rows.at(-1)!.id : top };
+}
+
+/** Moves the caller's read position forward to `eventId`; it never moves back. */
+export function ack(db: Database, caller: Caller, eventId: number) {
+  if (eventId === 0 || !known(db, eventId)) throw new HubError("cursor_unknown", 400, `no event ${eventId}`);
+  db.run("INSERT INTO read_positions (identity_id, scope, event_id) VALUES (?, 'feed', ?) ON CONFLICT DO UPDATE SET event_id = max(event_id, excluded.event_id)", [caller.identityId, eventId]);
+}
+
+/** The caller's read position, 0 before its first ack. */
+export const position = (db: Database, identityId: number) => db.query<{ event_id: number }, [number]>("SELECT event_id FROM read_positions WHERE identity_id = ? AND scope = 'feed'").get(identityId)?.event_id ?? 0;

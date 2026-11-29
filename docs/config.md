@@ -33,7 +33,7 @@ Unknown keys are errors in both files.
 | key | type | default | |
 |---|---|---|---|
 | `host` | string `[A-Za-z0-9._-]` | required | this machine's name; it takes tickets labeled `host:<host>` |
-| `defaultHost` | boolean | `false` | also take tickets with no `host:` label (never other hosts') |
+| `defaultHost` | boolean | `false`; `true` with `node` | also take tickets with no `host:` label (never other hosts'); an error to set with `node`, where the hub lease decides who starts a ticket and `host:<host>` only routes it |
 | `pollIntervalMs` | integer ≥ 5000 | `60000` | time between tracker polls |
 | `workspaceRoot` | path | `~/agent-ws` | session clones (`<owner>/<name>/<ID>`), prompts, launchers, sidecars, `tender.db`, intake state |
 | `reposRoot` | path | `~/agent-repos` | `tender`-managed clones (`<owner>/<name>`), cloned when `run` or `once` starts |
@@ -48,6 +48,8 @@ Unknown keys are errors in both files.
 | `intake` | object | none | which [intake](intake.md) rules run, and where |
 | `judge` | object | none | turns on the [judge](intake.md#judge) for intake tickets and, opt-in, [guardrails](intake.md#guardrails); needs `intake` |
 | `prs` | object | `{ "staleDays": 14 }` | the [PR sweep](prs.md) |
+| `hub` | object | none | makes this machine the coordination hub, see [`hub` and `node`](#hub-and-node) |
+| `node` | object | none | lets `join`, `task`, `feed` and `node` reach a hub, and `status` and `watch` show it, see [`hub` and `node`](#hub-and-node) |
 
 ### `repos` and `defaults`
 
@@ -59,7 +61,7 @@ A `repos` entry is `"owner/name"` or `{ "name": "owner/name", …settings }`. Ea
 | `baseBranch` | branch name | the remote's default branch | where `.tender/` is read and PRs target |
 | `sandbox` | `nono` \| `none` | required in the entry or `defaults` | see [Sandbox](sandbox.md) |
 | `maxConcurrent` | positive integer | unlimited | sessions for this repo, within the global `maxConcurrent`; relaunched sessions count |
-| `maxInReview` | positive integer | unlimited | no new starts in the repo while it has this many In Review plus Ready to merge tickets on this host |
+| `maxInReview` | positive integer | unlimited | no new starts in the repo while it has this many In Review plus Ready to merge tickets on this host; on the hub host, also no [claims](hub-api.md#routes) of the repo's unreserved tasks while it has this many tasks in review with a PR, across all nodes |
 | `autoMerge` | `off` \| `shadow` \| `intelligent` \| `all` | `off` | the ceiling for the repo's own `autoMerge` and `trust` rules, see [Auto-merge](auto-merge.md#auto-merge) |
 | `criticalPaths` | array of globs | `[]` | a floor of paths never auto-merged, added to the built-in and the repo's own |
 | `feedbackAuthors` | array of strings | `[]` | GitHub logins / Linear emails (case-insensitive) whose replies answer agent questions, whose other ticket comments reach the session before the PR, whose PR reviews and comments go back to the session, and whose comments a restarted session gets as history, see [Questions](lifecycle.md#questions), [Operator messages](lifecycle.md#operator-messages), [Restarts](lifecycle.md#restarts) and [PR feedback](lifecycle.md#pr-feedback) |
@@ -76,7 +78,7 @@ Keys every source has:
 | key | type | default | |
 |---|---|---|---|
 | `name` | string `[a-z0-9-]`, ≤ 32, unique | required | |
-| `tracker` | `github` \| `linear` | required | |
+| `tracker` | `github` \| `linear` \| `jira` | required | |
 | `readyLabel` | string | `agent` | the label that hands a ticket to tender |
 | `needsHumanLabel` | string | `needs-human` | the park label, see [Parked](lifecycle.md) |
 
@@ -99,6 +101,19 @@ A Linear source polls one team and tracks status with workflow states:
 | `readyToMerge` | state name | unset | unset keeps tickets In Review, see [Ready to merge](lifecycle.md#ready-to-merge) |
 | `done` | non-empty array of state names | `["Done"]` | a Canceled- or Duplicate-type state counts as canceled even if listed here |
 
+A Jira source polls one project of a Jira Cloud site and tracks status with workflow statuses, which it reaches through the workflow's transitions. A ticket is handed to tender by the ready label or by assigning it to the `JIRA_EMAIL` user. It names its repo the way a Linear ticket does: a `repo:owner/name` label or a `repo: owner/name` line in its description. A status listed in `done` is done; any other status in Jira's Done category counts as canceled.
+
+| key | type | default | |
+|---|---|---|---|
+| `site` | `https://<host>` | required | e.g. `https://acme.atlassian.net` |
+| `project` | project key `[A-Z][A-Z0-9]+` | required | e.g. `ENG`; a key with `_` is rejected |
+| `todo` | status name | `To Do` | |
+| `inProgress` | status name | `In Progress` | |
+| `inReview` | status name | `In Review` | |
+| `readyToMerge` | status name | unset | unset keeps tickets In Review |
+| `done` | non-empty array of status names | `["Done"]` | |
+| `issueType` | issue type name | `Task` | the type of tickets tender files; phases use the project's subtask type |
+
 A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejected at startup.
 
 ### `intake`
@@ -107,6 +122,24 @@ A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejec
 |---|---|---|---|
 | `intake.enabled` | array of `"owner/name:rule"` | required with `intake` | only these repo rules run; the repo must be in `repos` |
 | `intake.host` | string | required with `intake` | the one host that runs intake; on any other host `tender intake` does nothing |
+
+### `hub` and `node`
+
+Both are optional; a machine can hold either, both, or neither (one host, as before).
+
+| key | type | default | |
+|---|---|---|---|
+| `hub.listen` | `"host:port"`, `[ipv6]:port` | `"127.0.0.1:7420"` | where `tender hub serve` listens; plain HTTP, so keep it on loopback or a private network such as a tailnet |
+| `hub.db` | path | `<workspaceRoot>/tender.db` | the hub's store; `hub serve`, `hub owner-token`, `hub backup`, `hub restore`, `agent new` and `stats` use it, and it holds what `tender.db` would: this host's events and intake's state (`tender.db` is then not read, so set it before the first run) |
+| `hub.limits.hopLimit` | integer 1-100 | `4` | the most replies a chain of [task messages](hub-api.md#task-messages) may hold |
+| `hub.limits.staggerSeconds` | integer 1-3600 | none | the least time between the starts of a planner's unreserved children |
+| `hub.mention` | object of `github`, `linear`, `jira` to a string of 1-200 characters on one line | none | how an [owner alert](hub-api.md#owner-alerts) comment mentions you on that tracker, e.g. `{"github": "@nejcm", "jira": "[~accountid:<id>]"}`; a Linear mention is your profile URL; unset, the comment mentions no one |
+| `node.hub` | `"http(s)://host:port"` | required with `node` | the hub's URL, no path |
+| `node.token` | `"file:<path>"` | required with `node` | the file holding this machine's hub token: `tender join` writes it (mode 600), or save an owner token there; with `node`, every command but `intake` sends its events (start, feedback rounds, stalls, parks, handoffs) to the hub's [run log](hub-api.md#run-log) instead of `tender.db` (the token needs `events:write`) |
+
+```json
+{ "hub": { "listen": "127.0.0.1:7420" }, "node": { "hub": "http://127.0.0.1:7420", "token": "file:~/.config/tender/node.token" } }
+```
 
 ### `judge`
 
@@ -154,6 +187,9 @@ tracker:
   linear:
     project: Web app
     team: ENG
+scopes:
+  api: ["src/api/**", "docs/api.md"]
+  web: ["web/**"]
 intake:
   - name: sentry-web
     run: .tender/intake/sentry.ts
@@ -176,6 +212,7 @@ intake:
 | `tracker.linear.project` | Linear project name | none | the project whose tickets come here when they name no repo themselves, see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to) |
 | `tracker.linear.team` | team key `[A-Z0-9]+` | none | only checked: a ticket routed here from another team's source is logged once |
 | `intake` | list of rules, ≤ 20 | `[]` | see below |
+| `scopes` | mapping of area names (`[a-z][a-z0-9-]`, ≤ 32 chars) to non-empty lists of globs | `{}` | named work areas a hub claim may declare instead of globs, see [Hub API](hub-api.md#routes) |
 
 ### Intake rules
 
@@ -229,6 +266,7 @@ types:
 | `types[].instructions` | relative path to a `.md` file | required | resolved inside the profile, symlinks included; `..` or a path that leaves it is rejected |
 | `types[].agent` | like the repo's `agent` | the repo's `agent` | replaces the repo's `agent` whole, so a provider switch never keeps the repo's model or effort |
 | `types[].output` | `pr` | `pr` | every type must end in a PR: the lifecycle after a session (In Review, feedback, merge) assumes one, so a type whose work only posts a comment or changes nothing does not fit yet |
+| `types[].ends` | `tasks` | none | a planner type, which ends in child tasks on the hub instead of a PR (see the planner in [Routes](hub-api.md#routes)); not with `output`. Validated only so far: sessions do not report plans yet, so such a type still runs as a PR type |
 | `types[].needs` | `{ ports: 1-10, compose?: <path in the repo> }` | none | TCP ports the session may listen on and connect to, as `TENDER_PORT_0`…, and a Compose file `tender` starts for it from the base commit; nono grants a port on every host, so the session (which holds `GH_TOKEN`) can reach that port anywhere, see [Ports and services](sandbox.md#ports-and-services) |
 
 The last type must be `default`, with no `match`: it takes every ticket no other type matches. A repo's own `types` replace a profile type of the same name in place and add new ones just before `default`; their `instructions` still name files in the host's profile, so a repo cannot point the agent at a file of its own. A type never changes a merge decision: those stay per repo. `tender` reads `types.yaml` at startup (restart it after editing, or after fixing an instruction file a repo's `types` names) and each instruction file when a ticket starts, refusing the start if the file was replaced by a symlink or moved under one since; it records the chosen type and file in `<ID>.type` for `tender watch`.
@@ -246,6 +284,8 @@ A session's prompt is tender's `prompts/header.md` (the ticket and the rules tha
 | variable | where | |
 |---|---|---|
 | `LINEAR_API_KEY` | `.env` in tender's working directory | required with a Linear source, see [Auth](auth.md) |
+| `JIRA_EMAIL`, `JIRA_API_TOKEN` | `.env` in tender's working directory | required with a Jira source: the bot user's email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) |
+| `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET` | `.env` on the hub host | the webhook signing secrets the trackers check; without one, every webhook from that tracker is refused, so [webhooks](hub-api.md#webhooks) are off until it is set |
 | intake `secrets` (e.g. `SENTRY_TOKEN`, `PG_INTAKE_URL`) | `.env` | passed only to the rules that declare them |
 
 GitHub uses `gh`'s own login; see [Auth](auth.md).
@@ -264,6 +304,19 @@ bun tender.ts <command> [--config tender.json]
   prs [--dry-run]
   stats [--days 90] [--json]
   check [path] [--config tender.json]
+  hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
+  agent new <name> [--owner <name>] [--force] [--interactive]
+  join <code>
+  task new <owner/repo> <title> [--body <text>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
+  task ls [--state <state>] [--repo <owner/repo>] [--for me]
+  task show | cancel | reopen <T-12 | system:id>
+  task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
+  task renew <task> --attempt <n> --fence <n>
+  task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
+  feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
+  asks [answer <id> <answer> | release <id>]
+  node
+  hook claude | codex [--print]
 ```
 
 | flag | | |
@@ -274,7 +327,43 @@ bun tender.ts <command> [--config tender.json]
 | `--interval` | `watch`, seconds ≥ 1 | refresh interval, default `2` |
 | `--plain` | `watch` | plain text instead of the TUI |
 | `-n` | `tail`, 1–10000 | lines of history, default `20` |
-| `--no-follow` | `tail` | print and exit |
+| `--no-follow` | `tail`, `feed` | print and exit |
 | `--tool` | `open` | where to open the session, see [Hand-off](hand-off.md) |
 | `--exec` | `open` | run the command instead of printing it |
 | `--days` | `stats`, 1–3650 | how many days back to look, default `90`, see [Trust signals](stats.md) |
+| `--owner` | `agent new` | the human who owns the agent; needed once the hub has more than one |
+| `--force` | `agent new` | the join code replaces the agent's live session instead of being refused |
+| `--interactive` | `agent new` | the session token claims only tasks reserved for the agent's owner (a laptop's node) |
+| `--for me` | `task new`, `task ls` | reserve the new task for your human (yourself, or the token's owner); list only tasks reserved so |
+| `--body`, `--ref` | `task new` | the task's text; a foreign id such as `github:acme/web#12` that links it, and that `propose` dedupes on |
+| `--areas`, `--paths` | `task new`, `task claim`, comma-separated | the [area](hub-api.md#routes) to declare: names from the repo's `.tender/` `scopes`, and globs |
+| `--state`, `--repo` | `task ls` | filter by state or repo |
+| `--attempt`, `--fence` | `task renew`, `task report`, positive integers | the claim to act on, as `task claim` printed them |
+| `--pr` | `task report` | a PR URL to link to the task |
+| `--after` | `feed`, event id ≥ 0 | resume after this event; default the caller's read position |
+| `--task` | `feed` | print only this task's events |
+| `--print` | `hook` | print what to install instead of running the hook |
+
+`hub owner-token <name>` and `agent new <name>` run on the hub host and write the hub's store (`hub.db`, default `<workspaceRoot>/tender.db`) directly. The first creates the human `<name>` if missing and prints a new owner token (idle expiry 90 days, absolute 365). The second creates the agent under its owner if missing and prints a join code that works once, within one hour, for a session token (idle expiry 1 day, absolute 30). While the agent has a live session, a join is refused unless the code was made with `--force`, which revokes that session. Only hashes of tokens and codes are stored.
+
+`hub link <name> <tracker> <user> <trust>` maps a tracker user (a GitHub login, stored as its numeric user id looked up with `gh api users/<login>` so a renamed login keeps no trust; a Linear email, stored as that user's immutable id looked up with `LINEAR_API_KEY`; or a Jira accountId, stored as given) to the human `<name>`, created if missing, with the trust its ticket comments carry in the hub: `owner`, `allowlisted` or `other`. An unmapped user is `other`. Linking the same user again replaces the trust. See [Tracker intake](hub-api.md#tracker-intake).
+
+`hub serve` runs the [hub API](hub-api.md) on `hub.listen` until stopped, and every 10 seconds orphans claims whose lease expired, queues new [owner alerts](hub-api.md#owner-alerts) as ticket comments and sends queued [tracker writes](hub-api.md#tracker-writes) through the `sources` in `tender.json`; on start and every 20 seconds it polls the GitHub, Linear and Jira sources for [new and changed tickets](hub-api.md#tracker-intake). `join`, `task`, `feed`, `asks` and `node` call the hub at `node.hub` with the token in `node.token`. `join <code>` trades a code from `agent new` for a session token and saves it there. `task` prints the hub's JSON answer (`task ls`: one tab-separated line per task); a refused call prints `hub: <code>: <message>` and exits 1, or, when the hub refused the token, 3 (`token_invalid`: unknown or expired), 4 (`token_revoked`) or 6 (`token_replaced`: a forced join took the agent's session). `feed` prints each event the token may see as one JSON line; it long-polls for more until stopped, or with `--no-follow` exits once caught up. `feed --task T-12` prints only that task's events, one line each, for a watcher such as Claude Code's Monitor tool; any failure ends it. `asks` lists the open [asks](hub-api.md#asks-and-holds) for you or from you, one tab-separated line each (`id`, `kind`, `task`, `from`, the question); `asks answer <id> <answer>` answers a question and `asks release <id>` delivers a held message, both only with the token of the human the ask is for (`403 forbidden` otherwise).
+
+`hub serve` holds a kernel lock on `<store>.lock` while it lives, so a second `hub serve` or a `hub restore` on the same store exits with an error. `hub backup` writes a consistent copy of the store to `<store>.bak` with SQLite's `VACUUM INTO` while the hub keeps serving; it writes `<store>.bak.tmp` first, so the last good copy stays until the new one is complete. Copy that file off the host. `hub restore <file>` needs the hub stopped: it checks the backup (`PRAGMA integrity_check`, and that it is a tender store), migrates it, appends a `hub.restored` event one billion ids past the backup's newest, then replaces the store with it and removes the old store's `-wal` and `-shm`. Everything written after the backup is lost. A node whose cursor is in the backup resumes from it; one that saw an event after the backup gets `cursor_unknown` and exits, and stays refused, since those ids are never given out again. To reconnect it, delete its cursor (`DELETE FROM feed_cursor` in `<workspaceRoot>/node.db`) and start it: it resumes from its token's read position in the backup, so events between that ack and the backup can be delivered twice.
+
+Interactive mode (a laptop): mint the laptop's join code with `agent new <name> --interactive` and `join` it there. That token claims only tasks reserved for the agent's owner (`409 not_reserved` otherwise), whether by `task claim` or by `run`; reserve one with `task new <repo> <title> --for me` and find yours with `task ls --for me`. A reserved task is claimed only by its human or that human's interactive agents, so workers leave it alone (`409 reserved`). Only a newly created task can be reserved; `propose` returning an existing task (for example one intake already made from the ticket) does not reserve it.
+
+With `node`, `run` is a worker (`once` refuses, except with `--dry-run`, since nothing would renew the claims of the sessions it starts): a ready ticket starts only after this machine claims its hub task (`POST /v1/tasks/<system>:<external id>/claim`, so the hub must already have a task for the ticket; the token needs `tasks:claim` and `tasks:read`), and the claim is kept in `<workspaceRoot>/node.db`. A pass acts only on in-progress and in-review tickets this machine claimed, and reads the hub task of every in-progress ticket first (`GET /v1/tasks/:id`): one whose attempt the hub no longer counts as this machine's is stopped before it looks for, opens or syncs a PR. After the PR is reported, the ticket stays this machine's only while its hub task is `in_review` or `verifying`; a canceled or blocked one is stopped. A report the hub took whose answer was lost (or not recorded before tender stopped) is found by the next pass or renew: the task is `in_review` on this attempt, so the session is kept and the ticket moves to In Review. A ticket another machine holds, or with no hub task yet, is skipped (`skip <ID>: not claimed: …`); a start that fails releases the claim, and a claim whose answer was lost is sent again with the same idempotency key within the lease, so the hub replays it. Before each pass and every 60 seconds the worker renews each claim whose window lives, that is handed off, or whose session is still starting; a session whose window is gone is left to expire. A session whose claim went a whole lease (5 minutes) without an accepted renew, because the hub is unreachable or the token is refused, is stopped, so it never runs beside the hub's next holder. The token file is read on every hub call. A pass that finds the window gone reports proof of exit (`exited`), which requeues the task at once, then posts the usual ended notice. An in-progress ticket that is not parked and whose hub task waits for a node (requeued after a dead session or a dead node, or reopened by hand) starts again like a ready one, on whichever worker claims it first, in a fresh or existing clone with the restart note. A task is requeued once: its second orphaning blocks it (`cause: "orphaned_twice"`) and alerts the owner, and only `task reopen <T-12>` (which resets the count) lets it start again; moving the ticket back to ready does not; a PR is reported as `in_review`, with the session's `.tender/run/merge.json`, before the ticket moves to In Review, and each in-review pass sends that file again once it changed. A worker never merges or closes a ticket: the hub's [gate](hub-api.md#routes) merges the PR, closes the ticket and sets `done`, so the hub host needs `gh` and the tracker credentials; the worker keeps feedback and Ready to merge. When the hub refuses a renew or report (`fence_stale`, `forbidden`, `not_found`: the lease expired and the task went to someone else, or it was canceled), the session is stopped (clone and files kept), then, once tmux listed its windows, proof of exit is sent so a task still on that attempt is requeued at once (a canceled one records it as the stop's ack, `task.stopped`), and no tracker write of that attempt goes out. So `task cancel` stops a working session within one renew (60 seconds). Hub calls from the pass and the renew timer run one at a time, so a renew never races a report. Labels still route: with `node`, `defaultHost` is on, so a worker takes unlabelled tickets and its own `host:<host>`, never another host's. The ticket's id stays the session key and branch (`agent/<ID>`). Workers use the hub's tracker account (the same `gh` login, `LINEAR_API_KEY`): a start assigns the ticket to that account, and the hub reads any other assignee as `taken`, which blocks the task and stops the session. Upgrading a host to a node does not adopt its running sessions: drain them first (let them reach review or stop them), since a session started without a claim is never renewed.
+
+`node` runs this machine's node until stopped, one per `workspaceRoot` (it holds `.node.lock`). It follows the feed from the cursor in `<workspaceRoot>/node.db`, else from the token's read position, prints each event as one JSON line, and delivers the messages it carries (see below). Only after an event is delivered does it save the cursor and ack it, so a restart resumes where it stopped and an event that could not be delivered is retried, not skipped. A refused connection, a 5xx, a 408/429, or a hub silent for 35 seconds is retried with backoff from 1 second doubling to 60; any other refusal, such as a bad token or an unknown cursor, prints `hub: <code>: <message>` and exits 1. On start and every minute it also sends the hub the changed paths of each live registered session and each held worker clone ([`POST /v1/scopes/observed`](hub-api.md#routes), the token needs `scopes:observe`), so a claim elsewhere does not take an area you are editing: uncommitted and untracked files (`git status`) and, for a session, commits on its branch since `origin/HEAD`. A session's checkout is read with plain git (hooks and fsmonitor off); a worker clone, whose `.git` the session controls, under the `tender-check` nono profile on `nono` lanes, as cleanup reads it. Over 100 paths a session reports its top-level directories, then the whole repo. A failed read skips that session and is logged; a failed send is logged and retried a minute later. With them it sends the live registered sessions' [presence](hub-api.md#routes) (`POST /v1/presence`, the token needs `presence:write`): `working` mid-turn, else `idle`.
+
+`hook claude` and `hook codex` are the session hooks of this machine's node, run by Claude Code or Codex with the hook's JSON on stdin; they read and write `<workspaceRoot>/node.db` directly, so the node need not be running. Every hook call registers the session: its CLI, session id, native address (Claude: `CLAUDE_CODE_MESSAGING_SOCKET`; Codex: the session id), cwd, repo (`owner/name` from the `origin` remote of its cwd), permission mode, and the CLI's process (the first non-shell ancestor of the hook, with its start time). `SessionEnd` removes it, and `node`, on start and every minute, marks dead a session whose process is gone without one. On `Stop` and `UserPromptSubmit` the hook takes the session's pending inbox messages, oldest first and up to 10,000 characters (always at least one), and prints them as `additionalContext` (Codex `Stop`: as `{"decision":"block","reason":…}`, its continuation prompt), so each is handed over once; nothing pending prints nothing. A failure prints `tender hook: <message>` and exits 1, which neither CLI treats as blocking. `--print` prints what to install, with this bun, `tender.ts` and `--config` as absolute paths: for Claude Code a `hooks` object to merge into your `~/.claude/settings.json` (`SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Stop`); for Codex the command, to pass as the second argument of `scripts/codex-hooks.sh ~/.codex/config.toml "<command>"`, which adds it to the same four events in its managed block. tender never edits these files itself. Sandboxed (`nono`) sessions cannot reach `node.db`, so the node hooks are for your own sessions, not tender's worker sessions, which keep their `.tender/run/inbox` hook.
+
+Delivery to a session. The feed's messages are [task messages](hub-api.md#task-messages) (`task.message`, with the `from`, `trust` and `kind` the hub set), tracker comments (`task.tracker_comment`, trust `owner` → `owner`, `allowlisted` → `allowlisted-human`, else `external`, kind `tracker`) and the gate's refusals (`task.bounced`, from `gate`, trust `external`, kind `gate`, body `not merged: <reason> (<PR>)`); each goes to every live registered session that holds that task (`sessions.task`: the task last claimed by a `tender task claim` run inside that session, matched by the session's CLI process as the hooks record it), and a task message also to each one holding a task in its `to` (a finding's dependent tasks). A task message or gate refusal for a task this machine's worker holds or has in review (or, for a message, one in its `to`) is also queued in `node.db` (`ticket_inbox`) for that ticket's session, which gets it in its next prompt through `.tender/run/message.md` (see [Lifecycle](lifecycle.md)), with no hold; in review, while its window lives and a pass after any PR feedback it was just sent. The session sees `<hub-message from="…" trust="…" task="T-12" kind="…">…</hub-message>`; `&`, `<`, `>` and `"` in the fields, and `&`, `<` and `>` in the body, are escaped, so no text can close or rewrite the tag. The hooks mark a session busy on `UserPromptSubmit` and idle on `Stop` and `SessionStart`. Policy:
+- `kind` `status` or `system` from the owner, or any message for the session's own task, goes now: natively into a busy turn, or as a wake of an idle session.
+- Anything else goes natively only to an idle session; a busy one gets it through its inbox at the turn boundary (the `Stop` hook pull).
+- A `cloud-agent` message to a session in `bypassPermissions` mode, or one whose mode no hook has reported, is not delivered: it is held on the hub as an [ask](hub-api.md#asks-and-holds) of kind `hold` for the token's owner, listed by `tender asks` and delivered only once that owner runs `tender asks release <id>` (to a session no longer registered, it is logged and dropped). A hub that refuses the hold (an old hub, a token without `asks:write`) leaves it in `node.db` (`held`).
+- A native hop that fails is logged and the message goes to the inbox, so the hook pull always gets it.
+
+Native hops, both unverified against a live CLI: Claude Code gets one JSON line `{"type":"message","text":…}` on the session's `CLAUDE_CODE_MESSAGING_SOCKET` (the line format is a guess; the socket accepts the connection without an auth line on Linux and macOS, and Claude's own inbound rules may hold a message to a bypass-mode session for your approval); Codex gets `codex queue --thread <session id> --message <text>`, with `--resume` for an idle session.

@@ -220,3 +220,12 @@ test("findings: a marker quoted in another tender comment, such as an agent ques
   await fileFindings(ticket(1), tr, io, dir());
   expect(calls.filter((c) => c.startsWith("comment"))).toEqual([`${HEAD}- https://x/acme/web/issues/1 Bug 1${mark(1)}`]);
 });
+
+test("findings: a Jira issue URL counts as filed", async () => {
+  const { tr, calls } = fakeTracker({});
+  tr.createTicket = async () => "https://x/browse/ENG-4";
+  const { io } = fakeIo();
+  writeFindings("gh-1", [f(1)]);
+  await fileFindings(ticket(1), tr, io, dir());
+  expect(calls.filter((c) => c.startsWith("comment"))).toEqual([`${HEAD}- https://x/browse/ENG-4 Bug 1${mark(1)}`]);
+});

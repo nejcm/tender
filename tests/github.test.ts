@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { github } from "../src/trackers/github";
+import { github, githubUserId } from "../src/trackers/github";
 import { LINEAR_ISSUES, linear, linearTicket } from "../src/trackers/linear";
 import { byPriority, Kept, labelPriority } from "../src/util";
 import { makeTracker, pass } from "../src/pass";
@@ -407,4 +407,11 @@ test("prText: title from the first non-empty line, controls and mentions neutral
   expect(t.body.length).toBe(PR_BODY_MAX);
   expect(t.body.startsWith("@​b")).toBe(true);
   expect(prText("")).toEqual({ title: "", body: "" });
+});
+
+test("githubUserId resolves a login to its numeric id and refuses an answer without one", async () => {
+  const { io, cmds } = fakeIo((a) => ({ out: a[2] === "users/NejcM" ? "1001\n" : "\n" }));
+  expect(await githubUserId(io, "NejcM")).toBe("1001");
+  expect(cmds).toEqual(["gh api users/NejcM --jq .id"]);
+  await expect(githubUserId(io, "nobody")).rejects.toThrow("no user id");
 });

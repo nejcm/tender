@@ -1,0 +1,74 @@
+import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { append } from "../db";
+import { type Caller, HubError, Limited } from "./auth";
+import { held, type Hold, type Task } from "./tasks";
+
+export const MESSAGE_KINDS = ["question", "finding", "handoff", "status"] as const;
+export const ARTIFACT_KINDS = ["plan", "finding", "contract"] as const;
+/** The default `hub.limits.hopLimit`: the most replies a chain of `reply_to` may hold. */
+export const HOP_LIMIT = 4;
+export const MESSAGES_PER_HOUR = 30;
+export const MAX_MESSAGE = 8000;
+export const MAX_ARTIFACT = 16_000;
+export const MAX_ARTIFACTS = 100;
+export const MENTIONS = ["holder", "owner"] as const;
+
+const HOUR = 3_600_000;
+
+export type Post = { kind: (typeof MESSAGE_KINDS)[number]; body: string; replyTo?: number; mentions?: (typeof MENTIONS)[number][] };
+
+/** The trust a caller's messages on a task with human `owner` carry: an interactive (reserved-claims) agent runs on its owner's machine. */
+export const callerTrust = (c: Caller, owner: number | null) =>
+  c.kind === "human" ? (c.identityId === owner ? "owner" : "allowlisted-human") : c.kind === "agent" ? (c.scopes.claim === "reserved" ? "local-agent" : "cloud-agent") : "external";
+
+const human = (db: Database, id: number | null) => (id === null ? null : (db.query<{ id: number | null }, [number]>("SELECT iif(kind = 'human', id, owner_id) AS id FROM identities WHERE id = ?").get(id)?.id ?? null));
+
+/** Adds a message to `task`'s thread with the hub's trust tag; it moves nothing. An author's repeat of a kind, body and reply_to already in the thread is dropped; a reply past `hopLimit`, or the author's `MESSAGES_PER_HOUR`-th in the thread within an hour, is refused. A mention goes only to the task's holder or its human owner. */
+export function post(db: Database, at: number, c: Caller, task: Task, p: Post, hopLimit = HOP_LIMIT) {
+  const parent = p.replyTo === undefined ? undefined : db.query<{ task_id: number; hops: number }, [number]>("SELECT task_id, hops FROM messages WHERE id = ?").get(p.replyTo);
+  if (p.replyTo !== undefined && parent?.task_id !== task.id) throw new HubError("bad_request", 400, `reply_to ${p.replyTo} is not a message on T-${task.id}`);
+  const hops = parent ? parent.hops + 1 : 0;
+  if (hops > hopLimit) throw new HubError("hop_limit", 409, `T-${task.id}: a reply chain holds at most ${hopLimit} replies; start a new message`);
+  const hash = createHash("sha256").update(`${c.identityId}\n${p.replyTo ?? ""}\n${p.kind}\n${p.body}`).digest("hex");
+  const dupe = db.query<{ id: number }, [number, string]>("SELECT id FROM messages WHERE task_id = ? AND payload_hash = ?").get(task.id, hash);
+  if (dupe) return { message_id: dupe.id, dropped: "duplicate" };
+  const recent = db.query<{ n: number; first: number }, [number, number, number]>("SELECT count(*) AS n, min(created_at) AS first FROM messages WHERE task_id = ? AND author_id = ? AND created_at > ?").get(task.id, c.identityId, at - HOUR)!;
+  if (recent.n >= MESSAGES_PER_HOUR) throw new Limited(Math.ceil((recent.first + HOUR - at) / 1000), `more than ${MESSAGES_PER_HOUR} messages an hour on T-${task.id}`);
+  const owner = human(db, task.claimed_by) ?? task.reserved_for ?? human(db, task.created_by);
+  const roles = [...new Set(p.mentions ?? [])];
+  const to = roles.map((m) => {
+    const id = m === "holder" ? task.claimed_by : owner;
+    if (id === null) throw new HubError("bad_request", 400, `T-${task.id} has no ${m} to mention`);
+    return id;
+  });
+  const trust = callerTrust(c, owner);
+  const me = db.query<{ name: string; owner: string | null }, [number]>("SELECT i.name, o.name AS owner FROM identities i LEFT JOIN identities o ON o.id = i.owner_id WHERE i.id = ?").get(c.identityId)!;
+  const from = me.owner ? `${me.name} via ${me.owner}` : me.name;
+  const id = Number(db.run("INSERT INTO messages (task_id, reply_to, author_id, kind, body, trust, payload_hash, hops, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [task.id, p.replyTo ?? null, c.identityId, p.kind, p.body, trust, hash, hops, at]).lastInsertRowid);
+  // A finding also reaches the sessions on the tasks that need this one.
+  const needing = p.kind === "finding" ? db.query<{ task_id: number }, [number]>("SELECT task_id FROM task_needs WHERE needs_task_id = ? ORDER BY task_id").all(task.id).map((r) => `T-${r.task_id}`) : [];
+  const said = { message_id: id, kind: p.kind, body: p.body, trust, from, reply_to: p.replyTo ?? null, hops };
+  append(db, { at, actorId: c.identityId, kind: "task.message", subjectType: "task", subjectId: task.id, payload: { ...said, mentions: roles, to: [`T-${task.id}`, ...needing] } });
+  for (const who of new Set(to)) {
+    db.run("INSERT INTO mentions (message_id, identity_id) VALUES (?, ?)", [id, who]);
+    append(db, { at, actorId: c.identityId, kind: "message.mentioned", subjectType: "identity", subjectId: who, payload: { task: `T-${task.id}`, ...said } });
+  }
+  return { message_id: id, trust };
+}
+
+/** Attaches the holder's typed artifact to its task, up to `MAX_ARTIFACTS` a task. */
+export function attach(db: Database, at: number, actor: number, h: Hold & { kind: (typeof ARTIFACT_KINDS)[number]; body: object }) {
+  held(db, at, actor, h);
+  if (db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM artifacts WHERE task_id = ?").get(h.taskId)!.n >= MAX_ARTIFACTS) throw new HubError("bad_request", 400, `T-${h.taskId} holds at most ${MAX_ARTIFACTS} artifacts`);
+  const id = Number(db.run("INSERT INTO artifacts (task_id, kind, body, author_id, attempt_id, fence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [h.taskId, h.kind, JSON.stringify(h.body), actor, h.attemptId, h.fence, at]).lastInsertRowid);
+  append(db, { at, actorId: actor, kind: "task.artifact", subjectType: "task", subjectId: h.taskId, payload: { artifact_id: id, kind: h.kind, attempt_id: h.attemptId, fence: h.fence } });
+  return { artifact_id: id };
+}
+
+/** The task's artifacts, oldest first. */
+export const artifacts = (db: Database, taskId: number) =>
+  db
+    .query<{ id: number; kind: string; body: string; author_id: number; attempt_id: number; created_at: number }, [number]>("SELECT id, kind, body, author_id, attempt_id, created_at FROM artifacts WHERE task_id = ? ORDER BY id")
+    .all(taskId)
+    .map((a) => ({ ...a, body: JSON.parse(a.body) }));

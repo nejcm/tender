@@ -1,0 +1,205 @@
+import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { repoDir } from "../config/config";
+import type { Bounds } from "../hub/areas";
+import { LEASE } from "../hub/tasks";
+import { handedOff, stopSession, windows, winName } from "../session/launcher";
+import type { Config, Io, Ticket, TicketComment } from "../types";
+import { call, token } from "./cli";
+import { ticketInbox } from "./registry";
+
+type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
+type HubTask = { attempt_id: number | null; fence: number; state: string; requeue_ok: number; awaiting_human?: true };
+
+export const RENEW_MS = 60_000;
+const CALL_MS = 30_000;
+const LOST = ["fence_stale", "forbidden", "not_found"];
+const HOLDING = ["claimed", "working"];
+const REVIEWING = ["in_review", "verifying"];
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** A worker node's hub claims in `node.db`: a session starts only under a lease, which `tick` renews; one that loses its lease is stopped. */
+export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database) {
+  token(cfg.node);
+  // The token is read per call, so one saved by a new join is used without a restart.
+  const send = (method: "GET" | "POST", path: string, body?: object, key?: string) => call(io, cfg.node, method, path, body, undefined, AbortSignal.timeout(CALL_MS), key);
+  const post = (path: string, body?: object, key?: string) => send("POST", path, body, key);
+  const row = (repo: string, ticket: string) => db.query<Row, [string, string]>("SELECT * FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket) ?? undefined;
+  const mark = (r: Row, state: Row["state"]) => db.run("UPDATE attempts SET state = ? WHERE repo = ? AND ticket = ? AND attempt_id = ?", [state, r.repo, r.ticket, r.attempt_id]);
+  const at = (r: Row, op: string) => `/v1/tasks/${r.task}/${op}`;
+  const hold = (r: Row) => ({ attempt_id: r.attempt_id, fence: r.fence });
+  const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
+  const same = (r: Row, t: HubTask) => t.attempt_id === r.attempt_id && t.fence === r.fence;
+  // A held row whose report the hub took, but whose answer was lost or never recorded.
+  const reported = (r: Row) => send("GET", `/v1/tasks/${r.task}`).then(({ task }) => same(r, task) && REVIEWING.includes(task.state), (e) => (refused(e) ? false : Promise.reject(e)));
+  // When each held claim was last claimed or renewed, by this clock.
+  const since = new Map<string, number>();
+  // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
+  const starting = new Set<string>();
+  const claims = new Map<string, { key: string; at: number }>();
+  const merges = new Map<string, string | undefined>();
+  // One hub call at a time per node, so the renew timer never races a pass's report, release or exit.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T>(f: () => Promise<T>): Promise<T> => {
+    const p = queue.then(f);
+    queue = p.catch(() => {});
+    return p;
+  };
+  // Marked lost only once stopped, so a failed stop is tried again; the exit proof then lets the hub requeue at once.
+  const lose = async (r: Row, why: string) => {
+    const wins = await windows(cfg, io);
+    await stopSession(cfg, io, r.repo, r.ticket, wins);
+    if (!wins.listed) throw new Error(`tmux windows unknown, so ${winName(r.repo, r.ticket)} may still run`);
+    await post(at(r, "exited"), hold(r)).catch((e) => {
+      if (!refused(e)) throw e;
+    });
+    mark(r, "lost");
+    io.log(`stopped ${r.repo}/${r.ticket}: ${r.task} ${why}; clone and files kept`);
+  };
+  // False when the hub refused the attempt, which is then stopped; true when written, or when no live claim of this node backs the session.
+  const end = (repo: string, ticket: string, op: string, body: object = {}) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      if (r?.state !== "held") return r?.state !== "lost";
+      try {
+        await post(at(r, op), { ...hold(r), ...body });
+      } catch (e) {
+        if (!refused(e)) throw e;
+        await lose(r, `refused: ${(e as Error).message}`);
+        return false;
+      }
+      mark(r, "ended");
+      return true;
+    });
+
+  let ticking = false;
+  const renewAll = async () => {
+    const wins = await windows(cfg, io);
+    for (const { repo, ticket, attempt_id } of db.query<Row, []>("SELECT * FROM attempts WHERE state = 'held'").all()) {
+      const k = winName(repo, ticket);
+      if (wins.listed && !wins.has(k) && !starting.has(k) && !handedOff(repoDir(cfg, repo), ticket)) continue;
+      await serial(async () => {
+        const r = row(repo, ticket);
+        if (r?.state !== "held" || r.attempt_id !== attempt_id) return;
+        const sent = Date.now();
+        if (!since.has(k)) since.set(k, sent);
+        try {
+          await post(at(r, "renew"), hold(r));
+          return void since.set(k, sent);
+        } catch (e) {
+          const why = (e as Error).message;
+          if (!refused(e) && sent - since.get(k)! < LEASE) return io.log(`renew ${r.task} failed: ${why}`);
+          if (refused(e) && (await reported(r))) return void mark(r, "ended");
+          await lose(r, refused(e) ? `lease lost: ${why}` : `lease ran out unrenewed: ${why}`).catch((x) => io.log(`stop ${r.repo}/${r.ticket} failed: ${x.message}`));
+        }
+      });
+    }
+  };
+
+  return {
+    /** Claims the hub task linked to `t` before its session starts, answering the areas its PR must keep to; false when it has none yet or another holder has it. */
+    lease: (system: string, t: Ticket & { repo: string }) =>
+      serial(async () => {
+        if (!t.externalId) return void io.log(`skip ${t.id}: no external id to find its hub task by`), false;
+        const k = winName(t.repo, t.id);
+        const prior = claims.get(k);
+        // A claim whose answer was lost is sent again with its key, so the hub replays it; within a lease it still holds.
+        const c = prior && Date.now() - prior.at < LEASE ? prior : { key: crypto.randomUUID(), at: Date.now() };
+        claims.set(k, c);
+        try {
+          const r = await post(`/v1/tasks/${encodeURIComponent(`${system}:${t.externalId}`)}/claim`, undefined, c.key);
+          db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held')", [t.repo, t.id, r.task.id, r.attempt_id, r.fence]);
+          claims.delete(k);
+          since.set(k, c.at);
+          starting.add(k);
+          return { area: r.area?.paths, taken: r.taken } as Bounds;
+        } catch (e) {
+          const status = (e as { status?: number }).status;
+          if (status !== undefined) claims.delete(k);
+          if (status !== 404 && status !== 409 && status !== 429) throw e;
+          return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
+        }
+      }),
+    /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
+    started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
+    /** Gives back a claim whose session did not start. */
+    release: (repo: string, ticket: string, reason: string) => end(repo, ticket, "release", { reason }),
+    /** "mine" while the hub counts this node's attempt on `t` current; "free" when its task waits for any node (requeued, or reopened by hand); a session of this node that is neither is stopped. */
+    check: (system: string, t: Ticket & { repo: string }) =>
+      serial(async (): Promise<"mine" | "free" | undefined> => {
+        const r = row(t.repo, t.id);
+        const live = r && r.state !== "lost" ? r : undefined;
+        const ref = live?.task ?? (t.externalId && encodeURIComponent(`${system}:${t.externalId}`));
+        if (!ref) return;
+        let task: HubTask;
+        try {
+          task = (await send("GET", `/v1/tasks/${ref}`)).task;
+        } catch (e) {
+          if (!refused(e)) throw e;
+          if (live) await lose(live, `refused: ${(e as Error).message}`);
+          return;
+        }
+        const free = (task.state === "orphaned" && task.requeue_ok === 1) || (task.state === "open" && task.attempt_id !== null);
+        if (live && same(live, task) && ((live.state === "ended" ? REVIEWING : [...HOLDING, ...REVIEWING]).includes(task.state) || (live.state === "held" && task.awaiting_human))) {
+          if (live.state === "held" && REVIEWING.includes(task.state)) mark(live, "ended");
+          return "mine";
+        }
+        // An ended attempt left no session to stop.
+        if (live && (live.state === "held" || !free)) await lose(live, `no longer held: ${task.state}, fence ${task.fence}`);
+        return free ? "free" : undefined;
+      }),
+    /** Whether a session is this node's and not lost; false for one started without a claim. */
+    mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
+    /** Forgets the claim of a closed ticket; the hub follows the tracker's close itself. */
+    drop: (repo: string, ticket: string) => void (db.run("DELETE FROM attempts WHERE repo = ? AND ticket = ?", [repo, ticket]), db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ?", [repo, ticket])),
+    /** The task messages `tender node` queued for the ticket's session. */
+    inbox: (repo: string, ticket: string) => ticketInbox(db, repo, ticket),
+    /** Opens the session's question as a hub ask, once per `round`, which blocks its task `awaiting_human` until the owner answers; a lost attempt asks nothing. */
+    ask: (repo: string, ticket: string, question: string, round = "") =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        if (r?.state !== "held") return;
+        await post("/v1/asks", { task: r.task, question, ...hold(r) }, `ask:${r.attempt_id}:${sha(`${round}\n${question}`)}`).catch((e) => {
+          if (!refused(e)) throw e;
+          io.log(`ask ${r.task}: not opened: ${(e as Error).message}`);
+        });
+      }),
+    /** The owner's hub answer to the latest ask of the session's question with sha256 `hash`, as the comment `deliverAnswer` takes. */
+    answer: (repo: string, ticket: string, hash: string) =>
+      serial(async (): Promise<TicketComment | undefined> => {
+        const r = row(repo, ticket);
+        if (!r) return;
+        const { asks } = await send("GET", `/v1/asks?${new URLSearchParams({ task: r.task })}`);
+        const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
+        return a?.state === "answered" ? { id: `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
+      }),
+    report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
+    exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),
+    /** Sends a reported session's merge file again when it changed, so the gate judges its later heads on the current one. */
+    sendMerge: (repo: string, ticket: string, merge?: string) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        const k = winName(repo, ticket);
+        if (r?.state !== "ended" || (merges.has(k) && merges.get(k) === merge)) return;
+        try {
+          await post(at(r, "report"), { ...hold(r), outcome: "in_review", merge });
+          merges.set(k, merge);
+        } catch (e) {
+          if (!refused(e)) throw e;
+          io.log(`merge ${ticket}: not sent: ${(e as Error).message}`);
+        }
+      }),
+    /** Renews every held claim whose session lives (or whose windows are unknown); a refused renew stops its session. */
+    async tick() {
+      if (ticking) return;
+      ticking = true;
+      try {
+        await renewAll();
+      } finally {
+        ticking = false;
+      }
+    },
+  };
+}
+
+export type Worker = ReturnType<typeof worker>;
