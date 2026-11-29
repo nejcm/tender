@@ -141,7 +141,7 @@ const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 function card(node: TreeCard, rect: CardRect, selected: boolean, P: Palette, frame?: number): Line[] {
   const [glyph, text, color] = face(node);
   const pulse = node.motion === "pulse";
-  const lit = !pulse || frame === undefined || frame % 8 < 4;
+  const lit = !pulse || frame === undefined || frame % 16 < 8;
   const mark = node.motion === "spin" && frame !== undefined ? SPIN[frame % SPIN.length] : glyph;
   const pill = s(P, color, ` ${mark} ${text} `, { bg: P.badge, b: lit, r: pulse && lit && P.mono ? true : undefined });
   const n = Math.max(0, rect.width - 4);

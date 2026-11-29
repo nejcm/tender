@@ -211,13 +211,13 @@ test("waiting tickets pulse border and pill; NO_COLOR toggles only the pill", ()
   const P = palette({});
   const spans = (frame: number, Q = P, sel = 1) => treeScreen(model({ frame, ...waiting }), 120, 24, Q, { sel, detail: false }).lines[1]!;
   expect(spans(0).find((s) => s.t.startsWith("╭"))?.fg).toBe(P.warn);
-  expect(spans(4).find((s) => s.t.startsWith("╭"))?.fg).toBe(P.ember);
-  expect(spans(4, P, 0).find((s) => s.t.startsWith("╭"))?.fg).toBe(P.accent);
+  expect(spans(8).find((s) => s.t.startsWith("╭"))?.fg).toBe(P.ember);
+  expect(spans(8, P, 0).find((s) => s.t.startsWith("╭"))?.fg).toBe(P.accent);
   const pill = (frame: number, Q: typeof P) => treeScreen(model({ frame, ...waiting }), 120, 24, Q, { sel: 1, detail: false }).lines.flat().find((s) => s.t === " ◆ Waiting ")!;
-  expect([pill(0, P).b, pill(4, P).b]).toEqual([true, false]);
+  expect([pill(0, P).b, pill(8, P).b]).toEqual([true, false]);
   const mono = palette({ NO_COLOR: "1" });
-  expect([pill(0, mono).r, pill(4, mono).r]).toEqual([true, undefined]);
-  expect(spans(0, mono)).toEqual(spans(4, mono));
+  expect([pill(0, mono).r, pill(8, mono).r]).toEqual([true, undefined]);
+  expect(spans(0, mono)).toEqual(spans(8, mono));
 });
 
 test("edges take the tone of the phase they lead to", () => {
