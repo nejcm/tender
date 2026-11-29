@@ -82,10 +82,11 @@ export function nodeSetup() {
       return res;
     }) as typeof fetch;
     const ndb = openNodeDb(join(ws, NODE_DB));
-    const w = worker({ ...cfg, node: cfg.node! }, f.io, ndb);
-    const run = (tr: Tracker) => pass(cfg, f.io, () => tr, "/tender", undefined, w);
+    const make = () => worker({ ...cfg, node: cfg.node! }, f.io, ndb);
+    const n = { w: make() };
+    const run = (tr: Tracker) => pass(cfg, f.io, () => tr, "/tender", undefined, n.w);
     const rows = () => ndb.query<{ attempt_id: number; fence: number; state: string }, []>("SELECT attempt_id, fence, state FROM attempts").all();
-    return { ...f, cfg, ws, w, ndb, live, run, token, rows, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
+    return { ...f, cfg, ws, get w() { return n.w; }, restart: () => void (n.w = make()), ndb, live, run, token, rows, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };
   const count = (kind: string) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(kind)!.n;
   return { db, api, owner, send, node, count, state: () => stateOf(db), step: (ms: number) => (clock += ms), now: () => clock, sweep: () => sweep(db, clock) };

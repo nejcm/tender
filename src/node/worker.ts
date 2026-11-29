@@ -38,7 +38,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const since = new Map<string, number>();
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
   const starting = new Set<string>();
-  const claims = new Map<string, { key: string; at: number }>();
   const merges = new Map<string, string | undefined>();
   // One hub call at a time per node, so the renew timer never races a pass's report, release or exit.
   let queue: Promise<unknown> = Promise.resolve();
@@ -104,20 +103,33 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       serial(async () => {
         if (!t.externalId) return void io.log(`skip ${t.id}: no external id to find its hub task by`), false;
         const k = winName(t.repo, t.id);
-        const prior = claims.get(k);
-        // A claim whose answer was lost is sent again with its key, so the hub replays it; within a lease it still holds.
-        const c = prior && Date.now() - prior.at < LEASE ? prior : { key: crypto.randomUUID(), at: Date.now() };
-        claims.set(k, c);
+        const prior = db.query<{ key: string; at: number }, [string, string]>("SELECT key, at FROM claim_keys WHERE repo = ? AND ticket = ?").get(t.repo, t.id);
+        // A claim whose answer was lost, even before a restart, is sent again with its key, so the hub replays it.
+        const c = prior ?? { key: crypto.randomUUID(), at: Date.now() };
+        if (!prior) db.run("INSERT INTO claim_keys VALUES (?, ?, ?, ?)", [t.repo, t.id, c.key, c.at]);
+        const forget = () => db.run("DELETE FROM claim_keys WHERE repo = ? AND ticket = ?", [t.repo, t.id]);
         try {
           const r = await post(`/v1/tasks/${encodeURIComponent(`${system}:${t.externalId}`)}/claim`, undefined, c.key);
-          db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held')", [t.repo, t.id, r.task.id, r.attempt_id, r.fence]);
-          claims.delete(k);
+          db.transaction(() => {
+            db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held')", [t.repo, t.id, r.task.id, r.attempt_id, r.fence]);
+            forget();
+          })();
           since.set(k, c.at);
+          if (prior) {
+            const held = row(t.repo, t.id)!;
+            // A replayed grant may be older than its lease: renewed, or given back so the hub requeues it now.
+            const live = await post(at(held, "renew"), hold(held)).then(() => true, (e) => (refused(e) ? false : Promise.reject(e)));
+            if (!live) {
+              await lose(held, "replayed with its lease run out").catch((x) => io.log(`stop ${t.repo}/${t.id} failed: ${x.message}`));
+              return false;
+            }
+            since.set(k, Date.now());
+          }
           starting.add(k);
           return { area: r.area?.paths, taken: r.taken } as Bounds;
         } catch (e) {
           const status = (e as { status?: number }).status;
-          if (status !== undefined) claims.delete(k);
+          if (status !== undefined) forget();
           if (status !== 404 && status !== 409 && status !== 429) throw e;
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }

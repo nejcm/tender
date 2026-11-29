@@ -49,8 +49,10 @@ export function answer(db: Database, at: number, actor: number, askId: number, t
     db.run("UPDATE asks SET state = 'answered', answer = ?, answered_by = ?, answered_at = ? WHERE id = ?", [text ?? null, actor, at, askId]);
     if (a.kind === "hold") return void append(db, { at, actorId: actor, kind: "hold.released", subjectType: "identity", subjectId: a.from_id, payload: { ask_id: askId, task: `T-${a.task_id}`, session: a.session, text: a.question } });
     append(db, { at, actorId: actor, kind: "ask.answered", subjectType: "task", subjectId: a.task_id, payload: { ask_id: askId, answer: text, via } });
-    if (db.run("UPDATE tasks SET state = ?, updated_at = ? WHERE id = ? AND state = 'blocked' AND attempt_id = ?", [a.from_state, at, a.task_id, a.attempt_id]).changes)
-      append(db, { at, actorId: actor, kind: "task.unblocked", subjectType: "task", subjectId: a.task_id, payload: { by: "owner", ask_id: askId, state: a.from_state } });
+    // A lease that ran out while it waited orphans the task, as the sweep would have.
+    const t = db.query<{ state: string; fence: number }, [string | null, number, number, number | null]>("UPDATE tasks SET state = iif(lease_expires_at > ?2, ?1, 'orphaned'), updated_at = ?2 WHERE id = ?3 AND state = 'blocked' AND attempt_id = ?4 RETURNING state, fence").get(a.from_state, at, a.task_id, a.attempt_id);
+    if (t) append(db, { at, actorId: actor, kind: "task.unblocked", subjectType: "task", subjectId: a.task_id, payload: { by: "owner", ask_id: askId, state: t.state } });
+    if (t?.state === "orphaned") append(db, { at, actorId: null, kind: "task.orphaned", subjectType: "task", subjectId: a.task_id, payload: { attempt_id: a.attempt_id, fence: t.fence } });
   });
 }
 
