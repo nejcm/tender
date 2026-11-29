@@ -33,3 +33,16 @@ test("a state change does not reorder tickets while the tree is open", () => {
   expect(reduce(tree.view, "tab", tree.rs.length).sel).toBe(1);
   expect(refreshed(v, before, after).rs.map((r) => r.id)).toEqual(["D", "B", "A", "C"]);
 });
+
+test("right keeps a maximised transcript; left in intake closes help first", () => {
+  const max = { ...v, max: true, pane: "tail" as const };
+  expect(reduce(max, "right", 3)).toEqual(max);
+  const help = { ...v, help: true, intake: { sel: 0 } };
+  expect(reduce(help, "left", 3, 0, [], 2)).toEqual({ ...help, help: false });
+});
+
+test("leaving the tree re-sorts the kept order", () => {
+  const row = (id: string, state: string) => ({ id, repo: "acme/web", state, session: "running" }) as unknown as Row;
+  const kept = [row("A", "unknown"), row("B", "waiting")];
+  expect(refreshed(v, kept, kept).rs.map((r) => r.id)).toEqual(["B", "A"]);
+});

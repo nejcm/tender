@@ -74,7 +74,7 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
     return v;
   }
   if (v.intake) {
-    if (a === "left") return { ...v, intake: undefined };
+    if (a === "left") return v.help ? { ...v, help: false } : { ...v, intake: undefined };
     if (a === "focus" || a === "right") return errored ? { ...v, help: false, intake: { ...v.intake, detail: 0, of: errored } } : v;
     const pick = (sel: number) => ({ ...v, intake: { sel: Math.max(0, Math.min(rules - 1, sel)) } });
     const cur = Math.min(v.intake.sel, rules - 1);
@@ -110,7 +110,8 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
   if (a === "last") return tail ? scrollTo(0) : move(last);
   if (a === "focus") return v.max ? { ...v, max: false, pane: "list" } : { ...v, max: true, pane: "tail" };
   if (a === "tab" || a === "prev") return { ...v, max: false, pane: tail ? "list" : "tail" };
-  if (a === "left" || a === "right") return { ...v, max: false, pane: a === "left" ? "list" : "tail" };
+  if (a === "right") return v.max ? v : { ...v, pane: "tail" };
+  if (a === "left") return { ...v, max: false, pane: "list" };
   if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list" } : v;
   if (a === "help") return { ...v, help: !v.help };
   return v;
@@ -392,7 +393,9 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
     const row = rs[view.sel];
     const cards = view.tree && row ? treeFit(ticketTree(row), r.width).cards : [];
+    const wasTree = !!view.tree;
     view = reduce(view, a, rs.length, maxBack, cards, info?.rules.length ?? 0, errorOf(info, view.intake?.sel ?? 0));
+    if (wasTree && !view.tree) ({ rs, view } = refreshed(view, rs, rs));
     paint();
   });
   r.on("resize", paint);

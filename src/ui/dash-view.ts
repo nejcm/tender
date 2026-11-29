@@ -279,7 +279,8 @@ const HELP: [string, string][] = [
   ["a", "attach to the ticket's tmux window"],
   ["o", "open the PR in a browser"],
   ["r", "refresh now"],
-  ["i", "intake rules and timer (→ full error, ← back)"],
+  ["i", "intake rules and timer"],
+  ["→ ←", "intake: open error / back"],
   ["?  esc", "close this help"],
   ["q  ctrl-c", "quit"],
 ];
