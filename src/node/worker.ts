@@ -73,13 +73,17 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return true;
     });
 
+  // A fresh key each send: the hub keeps one hand-off per stamp, and a refusal an older hub cached must not answer the next try.
   const handing = (repo: string, ticket: string, op: "handoff" | "resume", stamp?: number) =>
     serial(async () => {
       const r = row(repo, ticket);
       if (!r || r.state === "lost") return false;
       try {
-        await post(at(r, "tracker"), { ...hold(r), op, stamp }, `${op}:${r.attempt_id}:${stamp ?? "all"}`);
-        return true;
+        // A resume with no marker left ends the hand-off the hub records now.
+        const s = stamp ?? (await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`)).handoff_stamp;
+        if (s === null || s === undefined) return op === "resume";
+        const { handed_off } = await post(at(r, "tracker"), { ...hold(r), op, stamp: s });
+        return op === "handoff" ? true : !handed_off;
       } catch (e) {
         if (!refused(e)) throw e;
         io.log(`${op} ${r.task}: not recorded: ${(e as Error).message}`);
@@ -238,7 +242,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const marked = mtime(join(repoDir(cfg, repo), `${ticket}.handoff`));
       return marked === undefined ? Promise.resolve(false) : handing(repo, ticket, "handoff", Math.floor(marked));
     },
-    /** Ends the hub's hold on `resume`: the hand-off of `stamp` and those before it, or every one of the attempt without it. */
+    /** Ends the hub's hold on `resume`: the hand-off of `stamp` and those before it, or without it the one the hub holds now; true once no hand-off holds. */
     resume: (repo: string, ticket: string, stamp?: number) => handing(repo, ticket, "resume", stamp === undefined ? undefined : Math.floor(stamp)),
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),

@@ -459,8 +459,8 @@ async function main(argv: string[]) {
       // With a hub, a ticket no longer handed off here still has the hub's hold ended, the way out when that failed before.
       if (stamp !== undefined || !cfg.node) await resume(cfg, io, c, TENDER_DIR);
       const told = !cfg.node || io.dry || (await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).resume(c.key, c.id, stamp).catch((e) => (console.error(e.message), false)));
-      if (!told) (console.error(`the hub has not ended the hand-off of ${c.key}/${c.id}, so its gate still holds the PR; \`bun tender.ts resume ${c.key}/${c.id}\` again ends every hand-off of its attempt`), (process.exitCode = 1));
-      else if (stamp === undefined && cfg.node) console.error(`${c.key}/${c.id} is not handed off here; the hub's hold on its attempt is ended`);
+      if (!told) (console.error(`the hub has not ended the hand-off of ${c.key}/${c.id}, so its gate still holds the PR; \`bun tender.ts resume ${c.key}/${c.id}\` again ends the hand-off the hub holds now`), (process.exitCode = 1));
+      else if (stamp === undefined && cfg.node) console.error(`${c.key}/${c.id} is not handed off here; the hub's hand-off of its attempt is ended`);
     })().catch((e) => {
       console.error(e.message);
       process.exit(1);

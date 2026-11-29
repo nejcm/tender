@@ -66,7 +66,7 @@ test("the attempt in review may hand off and resume; an old attempt or another i
   const g = gateSetup();
   expect(handOff(g.db, T0, 1, { ...g.hold, stamp: 1 })).toBe(true);
   expect(() => handOff(g.db, T0, 1, { ...g.hold, fence: 9, stamp: 1 })).toThrow("no longer holds");
-  expect(() => resumeHold(g.db, T0, 2, g.hold)).toThrow();
+  expect(() => resumeHold(g.db, T0, 2, { ...g.hold, stamp: 1 })).toThrow();
   expect(() => trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" })).toThrow("no longer holds");
-  expect(resumeHold(g.db, T0, 1, g.hold)).toBe(false);
+  expect(resumeHold(g.db, T0, 1, { ...g.hold, stamp: 1 })).toBe(false);
 });

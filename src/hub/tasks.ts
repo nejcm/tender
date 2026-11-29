@@ -110,7 +110,7 @@ function handing(db: Database, at: number, actor: number, h: Hold) {
 
 /** Whether the task's current attempt has a hand-off later than its last resume: the gate holds the task for a human. It ends with the attempt. */
 export const handedOver = (db: Database, taskId: number) =>
-  db.query("SELECT 1 FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ? AND a.handoff_stamp > ifnull(a.resumed_stamp, -1) AND (a.end_reason IS NULL OR a.end_reason = 'completed')").get(taskId) !== null;
+  db.query("SELECT 1 FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ? AND t.state IN ('claimed', 'working', 'blocked', 'in_review', 'verifying') AND a.handoff_stamp > ifnull(a.resumed_stamp, -1) AND (a.end_reason IS NULL OR a.end_reason = 'completed')").get(taskId) !== null;
 
 /** `tracker` op `handoff`: holds the task back from the gate until a resume of that stamp or later; a resent or older one changes nothing. */
 export const handOff = (db: Database, at: number, actor: number, h: Hold & { stamp: number }) =>
@@ -120,11 +120,11 @@ export const handOff = (db: Database, at: number, actor: number, h: Hold & { sta
     return handedOver(db, h.taskId);
   });
 
-/** `tracker` op `resume`: ends the attempt's hand-offs up to `stamp`, so a later one still holds, or every one so far without it. */
-export const resumeHold = (db: Database, at: number, actor: number, h: Hold & { stamp?: number }) =>
+/** `tracker` op `resume`: ends the attempt's hand-offs up to `stamp`, so a later one still holds. */
+export const resumeHold = (db: Database, at: number, actor: number, h: Hold & { stamp: number }) =>
   tx(db, () => {
     handing(db, at, actor, h);
-    db.run("UPDATE attempts SET resumed_stamp = max(ifnull(resumed_stamp, -1), ifnull(?1, ifnull(handoff_stamp, -1))) WHERE id = ?2", [h.stamp ?? null, h.attemptId]);
+    db.run("UPDATE attempts SET resumed_stamp = max(ifnull(resumed_stamp, -1), ?1) WHERE id = ?2", [h.stamp, h.attemptId]);
     return handedOver(db, h.taskId);
   });
 
