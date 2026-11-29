@@ -83,7 +83,7 @@ test("a delegated ticket becomes one task a worker claims and opens a PR for, wh
   expect(await h.round()).toBe(2);
   expect(h.state()).toEqual(["done"]);
   expect(h.kinds()).toEqual(["task.created", "task.claimed", "task.in_review", "task.verifying", "task.done"]);
-  expect(h.f.calls).toEqual(["claim gh-1", `review gh-1 PR: ${PR}`, `comment gh-1 auto-merged ${PR}: autoMerge all`, "done gh-1"]);
+  expect(h.f.calls).toEqual(["claim gh-1", `review gh-1 PR: ${PR}`, `comment gh-1 auto-merged ${PR}: autoMerge all\n\ntender-hub: T-1 gate:1`, "done gh-1"]);
   expect(await h.round()).toBe(0);
 });
 

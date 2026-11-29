@@ -40,7 +40,7 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 | `POST /v1/tasks/:id/tracker` | `tasks:tracker` | `{attempt_id, fence, op: "comment", body}` \| `{..., op: "park"}` \| `{..., op: "to_review", note}` \| `{..., op: "link_pr", url}` | `{outbox_id}` |
 | `POST /v1/tasks/:id/messages` | `messages:write` | `{kind: "question" \| "finding" \| "handoff" \| "status", body, reply_to?, mentions?: ("holder" \| "owner")[]}` | `{message_id, trust}` \| `{message_id, dropped: "duplicate"}`; `409 hop_limit` |
 | `POST /v1/tasks/:id/artifacts` | `tasks:claim` | `{attempt_id, fence, kind: "plan" \| "finding" \| "contract", body: object}` | `{artifact_id}` |
-| `GET /v1/asks` | `asks:read` | query `task`, `state` | `{asks: [{id, task, kind, from, question, session, state, answer, answered_by, answered_at, created_at}]}` |
+| `GET /v1/asks` | `asks:read` | query `task`, `state` | `{asks: [{id, task, kind, from, question, session, state, answer, answered_by, answered_at, created_at}]}`; a `task` outside the token's repos is `404 not_found`, as an unknown one |
 | `POST /v1/asks` | `asks:write` | `{task, question, attempt_id, fence}` \| `{task, kind: "hold", question, session}` | `{ask_id}` |
 | `POST /v1/asks/:id/answer` | `asks:answer` | `{answer?}` | `{ok: true}`; `403 forbidden` unless the caller is the ask's owner |
 

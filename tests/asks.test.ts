@@ -92,7 +92,7 @@ test("an open ask blocks the task awaiting_human and keeps its claim; only its o
   expect((await h.call(h.stranger, "/v1/asks")).body.asks).toEqual([]);
   expect((await h.call(h.agent, "/v1/tasks/T-1/renew", { attempt_id, fence })).status).toBe(200);
   h.db.run(`UPDATE tokens SET scopes = '{"repos":["acme/api"],"actions":["*"]}'`);
-  expect([(await h.call(h.agent, "/v1/asks?task=T-1")).body.asks, (await h.call(h.owner, "/v1/asks")).body.asks]).toEqual([[], []]);
+  expect([(await h.call(h.agent, "/v1/asks?task=T-1")).status, (await h.call(h.owner, "/v1/asks")).body.asks]).toEqual([404, []]);
 });
 
 test("a tracker comment answers only when its author is allowlisted and mapped to the owner, after the ask", async () => {
@@ -340,4 +340,12 @@ test("parseArgs: asks lists bare, answers and releases by a numeric id", () => {
   expect(parseArgs(["asks", "release", "T-3"])).toEqual({ error: "T-3: an ask id is a number" });
   expect(parseArgs(["asks", "answer", "3"])).toEqual({ error: "usage: asks answer <id> <answer>" });
   expect(parseArgs(["asks", "later"])).toMatchObject({ error: expect.stringContaining("usage: asks answer <id> <answer> | asks release <id>") });
+});
+
+test("GET /v1/asks?task= answers a task outside the token's repos as an unknown one", async () => {
+  const h = setup();
+  h.db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["acme/api"], actions: ["*"] }), authenticate(h.db, T0, h.peer).tokenId]);
+  const [hidden, unknown] = [await h.call(h.peer, "/v1/asks?task=T-1"), await h.call(h.peer, "/v1/asks?task=T-99")];
+  expect(hidden).toEqual({ status: 404, body: { error: "not_found", message: "no task T-1" } });
+  expect(unknown).toEqual({ status: 404, body: { error: "not_found", message: "no task T-99" } });
 });

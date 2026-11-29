@@ -10,12 +10,12 @@ import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
-import { ticketRef, type Route } from "./outbox";
+import { hubMarker, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, PLANNER } from "./tasks";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-export type HubGate = { url: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string };
+export type HubGate = { url: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -70,6 +70,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   const n = url && /\/pull\/(\d+)$/.exec(url)?.[1];
   if (!n) return;
   const view = (fields = PR_FIELDS) => viewPr(io, r.key, n, fields);
+  const signed = (text: string) => (hub?.mark ? `${text}\n\n${hub.mark}` : text);
   const ours = async () => {
     const name = await canonical(io, r.key, true);
     return !!name && sameRepo(name, r.key);
@@ -160,7 +161,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     const state = io.dry ? "MERGED" : (await view("state")).state;
     if (state !== "MERGED") return io.log(`merge ${t.id}: ${pr.url} is ${state} after gh pr merge, rechecking next poll`);
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
-    await tr.comment(t, `auto-merged ${pr.url}: ${d.reason}`);
+    await tr.comment(t, signed(`auto-merged ${pr.url}: ${d.reason}`));
     if (!(await close(tr, t, hub?.step))) return;
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
@@ -169,7 +170,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   const before = held ? marker : [hub ? `${pr.headRefOid} ${id ?? (await patchId(io, r.key, pr)) ?? ""}`.trimEnd() : pr.headRefOid];
   put(io, f, [...before, line].join("\n"));
   try {
-    await tr.comment(t, `${d.merge ? "would auto-merge" : "not auto-merged"}: ${d.reason}`);
+    await tr.comment(t, signed(`${d.merge ? "would auto-merge" : "not auto-merged"}: ${d.reason}`));
   } catch (e) {
     if (held) put(io, f, before.join("\n"));
     else remove(io, f);
@@ -270,7 +271,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const unloaded = !parked && r.autoMerge !== "off" && !ses;
       const wait = waits.get(id)!;
       const scope = (f = files) => f && trespass(db, now(), repo_id, id, rep.attempt, changed(f));
-      const pr = await autoMerge(cfg, ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([])), t, hit.tracker, io, parked || !judged, undefined, { url, merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined });
+      const pr = await autoMerge(cfg, ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([])), t, hit.tracker, io, parked || !judged, undefined, { url, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined });
       // Read after the ticket, so a close made by this PR's merge is seen as MERGED here.
       if (!v.open && pr && pr.state !== "MERGED") step("canceled", "ticket closed");
     } catch (e) {

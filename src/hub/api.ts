@@ -408,7 +408,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const ref = c.query.get("task");
         const state = c.query.get("state") ?? undefined;
         if (state !== undefined && !["open", "answered", "dismissed"].includes(state)) throw bad("state must be open, answered or dismissed");
-        return { asks: asks(db, c.caller.identityId, c.caller.scopes.repos, ref === null ? undefined : found(ref).id, state) };
+        const t = ref === null ? undefined : findTask(db, ref);
+        // Out of scope reads as unknown, so a token cannot probe other repos' tasks.
+        if (ref !== null && (!t || !grants(c.caller.scopes.repos, slug(t.repo_id)))) throw new HubError("not_found", 404, `no task ${ref}`);
+        return { asks: asks(db, c.caller.identityId, c.caller.scopes.repos, t?.id, state) };
       },
     },
     {
