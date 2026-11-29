@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { action, attachCmd, exclusive, installed, openable, reduce, refreshed, reselect, settled, type View, watch } from "../src/ui/dash";
+import { action, animates, attachCmd, exclusive, installed, openable, reduce, refreshed, reselect, settled, type View, watch } from "../src/ui/dash";
 import { statusRow as row } from "./helpers";
 import { ticketTree, treeLayout } from "../src/ui/tree";
 
@@ -198,12 +198,12 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
     expect(pane()).toContain("PER-2");
     expect(pane()).toContain("Verify behavior");
     tmux("send-keys", "Down", "Left", "Enter");
-    expect(await until(() => pane().includes("phase · verify · Working"))).toBe(true);
+    expect(await until(() => pane().includes("phase · verify · Active"))).toBe(true);
     expect(pane()).toContain("[Enter Close]");
     tmux("send-keys", "Right");
-    expect(await until(() => pane().includes("phase · review · Idle"))).toBe(true);
+    expect(await until(() => pane().includes("phase · review · Todo"))).toBe(true);
     tmux("send-keys", "Left");
-    expect(await until(() => pane().includes("phase · verify · Working"))).toBe(true);
+    expect(await until(() => pane().includes("phase · verify · Active"))).toBe(true);
     tmux("send-keys", "Enter", "Tab");
     expect(await until(() => pane().includes("PER-1 · acme/web"))).toBe(true);
     expect(pane()).not.toContain("[Enter Close]");
@@ -261,4 +261,17 @@ test("installed walks up to a hoisted node_modules without resolving the package
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the frame clock runs only for a live ticket in the focused tree, and never with TENDER_MOTION=off", () => {
+  const tree = v({ tree: { sel: 0, detail: false } });
+  expect(animates(tree, row(), true, {})).toBe(true);
+  expect(animates(tree, row({ state: "waiting" }), true, {})).toBe(true);
+  expect(animates(tree, row({ state: "idle" }), true, {})).toBe(false);
+  expect(animates(tree, row({ state: "unknown" }), true, {})).toBe(false);
+  expect(animates(tree, undefined, true, {})).toBe(false);
+  expect(animates(tree, row(), true, { TENDER_MOTION: "off" })).toBe(false);
+  expect(animates(tree, row(), false, {})).toBe(false);
+  expect(animates({ ...tree, help: true }, row(), true, {})).toBe(false);
+  expect(animates(v(), row(), true, {})).toBe(false);
 });

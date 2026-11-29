@@ -82,14 +82,14 @@ test("tree cards have rounded borders, shared connectors, status colors and phas
   expect(capture).toContain("1 / 3");
   expect(capture).toContain("✓ Done");
   expect(capture).toContain("Working");
-  expect(capture).toContain("Idle");
+  expect(capture).toContain("Todo");
   expect(capture).toContain("╭");
   expect(capture).toContain("┬");
   expect(capture).toContain("┴");
   expect(capture).toContain("╰");
-  expect(lines.flat().find((s) => s.t === " Working ")?.fg).toBe(P.blue);
+  expect(lines.flat().find((s) => s.t === " ● Working ")?.fg).toBe(P.accent);
   expect(lines.flat().find((s) => s.t === " ✓ Done ")?.fg).toBe(P.ok);
-  expect(lines.flat().find((s) => s.t === " Idle ")?.fg).toBe(P.idle);
+  expect(lines.flat().find((s) => s.t === " ○ Todo ")?.fg).toBe(P.dim);
 });
 
 test("tree view fits tiny terminals, keeps the selected wrapped card visible and honors NO_COLOR", () => {
@@ -111,7 +111,7 @@ test("tree view fits tiny terminals, keeps the selected wrapped card visible and
 
 test("detail panel describes the selected phase with real session stats and available actions", () => {
   const capture = treeScreen(model(), 120, 24, palette({}), { sel: 2, detail: true }).lines.map(text).join("\n");
-  expect(capture).toContain("phase · b · Working");
+  expect(capture).toContain("phase · b · Active");
   expect(capture).toContain("Session runtime 1h00m");
   expect(capture).toContain("[a Attach]");
   expect(capture).toContain("[o Open PR]");
@@ -180,4 +180,85 @@ test("NO_COLOR keeps empty progress tracks visible and secondary text dim", () =
   expect(spans.some((s) => s.t.includes("░"))).toBe(true);
   expect(spans.find((s) => s.t === "claude · ticket")?.d).toBe(true);
   expect(spans.find((s) => s.t.includes("1 / 3"))?.d).toBe(true);
+});
+
+test("phases read Todo / Active / Done, an unknown ticket's bar is not red and working matches the list colour", () => {
+  const P = palette({});
+  const spans = treeScreen(model({ rs: [row({ state: "unknown" })] }), 120, 24, P, { sel: 0, detail: false }).lines.flat();
+  const capture = spans.map((s) => s.t).join("");
+  expect(capture).toContain("◐ Active");
+  expect(capture).not.toContain("Working");
+  expect(spans.find((s) => s.t.startsWith("███████▍"))?.fg).toBe(P.idle);
+  const working = treeScreen(model(), 120, 24, P, { sel: 0, detail: false }).lines;
+  expect(working[0]!.find((s) => s.t === "1 working")?.fg).toBe(P.accent);
+});
+
+test("working tickets spin their pill, active phase and edge dot only while a frame is given", () => {
+  const P = palette({});
+  const at = (frame?: number, over = {}) => treeScreen(model({ frame, ...over }), 120, 24, P, { sel: 0, detail: false }).lines.map(text).join("\n");
+  expect(at(0)).toContain("⠋ Working");
+  expect(at(0)).toContain("⠋ Active");
+  expect(at(1)).toContain("⠙ Working");
+  expect(at(0)).toContain("•");
+  expect(at(0)).not.toBe(at(3));
+  expect(at()).toContain("● Working");
+  expect(at()).not.toContain("•");
+  expect(at(0, { rs: [row({ state: "idle" })] })).toBe(at(5, { rs: [row({ state: "idle" })] }));
+});
+
+test("waiting tickets pulse border and pill; NO_COLOR toggles only the pill", () => {
+  const waiting = { rs: [row({ state: "waiting", waitingFor: "permission" })] };
+  const P = palette({});
+  const spans = (frame: number, Q = P, sel = 1) => treeScreen(model({ frame, ...waiting }), 120, 24, Q, { sel, detail: false }).lines[1]!;
+  expect(spans(0).find((s) => s.t.startsWith("╭"))?.fg).toBe(P.warn);
+  expect(spans(4).find((s) => s.t.startsWith("╭"))?.fg).toBe(P.ember);
+  expect(spans(4, P, 0).find((s) => s.t.startsWith("╭"))?.fg).toBe(P.accent);
+  const pill = (frame: number, Q: typeof P) => treeScreen(model({ frame, ...waiting }), 120, 24, Q, { sel: 1, detail: false }).lines.flat().find((s) => s.t === " ◆ Waiting ")!;
+  expect([pill(0, P).b, pill(4, P).b]).toEqual([true, false]);
+  const mono = palette({ NO_COLOR: "1" });
+  expect([pill(0, mono).r, pill(4, mono).r]).toEqual([true, undefined]);
+  expect(spans(0, mono)).toEqual(spans(4, mono));
+});
+
+test("edges take the tone of the phase they lead to", () => {
+  const P = palette({});
+  const lines = treeScreen(model(), 120, 24, P, { sel: 0, detail: false }).lines;
+  const tones = (y: number) => new Set(lines[y]!.filter((s) => /[─│╭╮┴┼]/.test(s.t)).map((s) => s.fg));
+  expect(tones(10)).toEqual(new Set([P.ok, P.accent, P.faint]));
+  expect(lines[11]!.find((s) => s.t.includes("┴"))?.fg).toBe(P.ok);
+});
+
+test("the header lists every ticket with the current one marked, and spare rows show the transcript or why there are no phases", () => {
+  const P = palette({});
+  const rs = [row(), row({ id: "PER-2", state: "waiting" }), row({ id: "PER-3", state: "ended", session: "ended" })];
+  const header = treeScreen(model({ rs, sel: 1 }), 120, 24, P, { sel: 0, detail: false }).lines[0]!;
+  expect(text(header)).toContain("2/3  ● PER-1  ◆ PER-2  ✕ PER-3");
+  expect(header.find((s) => s.t === "PER-2 ")?.bg).toBe(P.sel);
+  const narrow = text(treeScreen(model({ rs, sel: 1 }), 50, 24, P, { sel: 0, detail: false }).lines[0]!);
+  expect(narrow).toContain("PER-2 · acme/web   2/3 ");
+  expect(narrow).not.toContain("…");
+  const events = ["12:00:01 say      hello there", "12:00:02 Bash     ls"];
+  const bare = treeScreen(model({ rs: [row({ phases: null })], events }), 120, 30, P, { sel: 0, detail: false }).lines.map(text).join("\n");
+  expect(bare).toContain("no phases reported yet (.tender/run/phases.json)");
+  expect(bare).toContain(" transcript ");
+  expect(bare).toContain("hello there");
+  expect(treeScreen(model(), 120, 40, P, { sel: 0, detail: false }).lines.map(text).join("\n")).toContain("no transcript yet");
+});
+
+test("live layout: the panel prefers the space below the tree, small screens hint hidden cards and keep the parent, edges stay off column 0", () => {
+  const P = palette({});
+  const closed = treeScreen(model(), 180, 45, P, { sel: 0, detail: false }).lines.map(text);
+  const opened = treeScreen(model(), 180, 45, P, { sel: 0, detail: true }).lines.map(text);
+  expect(opened.slice(0, 19)).toEqual(closed.slice(0, 19));
+  expect(opened.join("\n")).toContain("[Enter Close]");
+  const phases = { done: 0, total: 4, items: Array.from({ length: 4 }, (_, i) => ({ key: `p${i}`, title: `Step ${i}`, status: "todo" as const })) };
+  const top = treeScreen(model({ rs: [row({ phases })] }), 60, 20, P, { sel: 0, detail: false }).lines.map(text);
+  expect(top.at(-1)).toContain("↓ 3 more");
+  const down = treeScreen(model({ rs: [row({ phases })] }), 60, 20, P, { sel: 3, detail: false }).lines.map(text);
+  expect(down[1]).toContain("↑ PER-1 · Working · 0/4");
+  for (const width of [40, 100]) for (const line of treeScreen(model({ rs: [row({ phases })] }), width, 80, P, { sel: 0, detail: false }).lines) expect(text(line)[0]).toBe(" ");
+  const mono = treeScreen(model(), 120, 24, palette({ NO_COLOR: "1" }), { sel: 0, detail: false }).lines.flat();
+  expect(mono.find((s) => s.t === "┬")?.b).toBe(true);
+  const ready = treeScreen(model({ rs: [row({ ready: true })] }), 120, 24, P, { sel: 0, detail: false }).lines.flat();
+  expect(ready.find((s) => s.t === "#4 ready")?.fg).toBe(P.ok);
 });

@@ -10,7 +10,7 @@ import { PR_URL } from "../github";
 import { type Row, reviewLimit, snapshot } from "./status";
 import { follower } from "./tail";
 import { clean } from "../util";
-import { ticketTree, treeLayout, treeMove, treeScreen, type TreeSelection } from "./tree";
+import { ticketTree, treeFit, treeLive, treeMove, treeScreen, type TreeSelection } from "./tree";
 import type { Config, Io } from "../types";
 
 export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "back" | "attach" | "open" | "refresh" | "help" | "quit" | "tree" | "intake";
@@ -57,7 +57,7 @@ export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?
 export const settled = (v: View, errored?: string): View => (v.intake?.detail !== undefined && v.intake.of !== errored ? { ...v, intake: { sel: v.intake.sel } } : v);
 
 /** Applies `a` on `n` tickets, laid-out `cards`, `rules` intake rows (`errored`: see settled), or transcript scroll bounded by `maxBack`. */
-export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards: ReturnType<typeof treeLayout>["cards"] = [], rules = 0, errored?: string): View {
+export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards: ReturnType<typeof treeFit>["cards"] = [], rules = 0, errored?: string): View {
   v = settled(v, errored);
   const last = Math.max(0, n - 1);
   if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, tree: undefined };
@@ -112,6 +112,9 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
   if (a === "help") return { ...v, help: !v.help };
   return v;
 }
+
+/** Whether the tree's frame clock runs: tree shown, help closed, terminal focused, motion on and the ticket live. */
+export const animates = (v: View, r: Row | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) => !!v.tree && !v.help && focused && env.TENDER_MOTION !== "off" && !!r && treeLive(r);
 
 const key = (r: Row | undefined) => (r ? `${r.repo}/${r.id}` : undefined);
 
@@ -184,6 +187,7 @@ export function installed(from = import.meta.dir) {
 export async function dashboard(cfg: Config, io: Io, interval: number) {
   let exiting = false;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let anim: ReturnType<typeof setInterval> | undefined;
   let msgTimer: ReturnType<typeof setTimeout> | undefined;
   let child: Bun.Subprocess | undefined;
   if (!installed()) throw new Error("@opentui/core is not installed (run bun install)");
@@ -194,6 +198,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     if (exiting) return;
     exiting = true;
     clearInterval(timer);
+    clearInterval(anim);
     clearTimeout(msgTimer);
     setTimeout(() => process.exit(code), 2000);
     // Let an attached tmux client restore its own terminal state before OpenTUI tears down.
@@ -224,6 +229,10 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
   const P = palette();
   const home = homedir();
   const memo = new Map<string, Line[]>();
+  const motion = process.env.TENDER_MOTION !== "off";
+  let frame = 0;
+  let focused = true;
+  let held = false;
 
   r.root.flexDirection = "column";
   const pool: InstanceType<typeof TextRenderable>[] = [];
@@ -259,10 +268,28 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
   function paint() {
     if (exiting) return;
     pump();
+    draw();
+  }
+
+  function animate() {
+    const on = !exiting && !held && animates(view, rs[view.sel], focused);
+    if (on && !anim)
+      anim = setInterval(() => {
+        frame++;
+        draw();
+      }, 125);
+    if (!on && anim) {
+      clearInterval(anim);
+      anim = undefined;
+    }
+  }
+
+  function draw() {
+    if (exiting) return;
     if (memo.size > 4 * MAX_TAIL) memo.clear();
     const { width, height } = r;
     const sel = rs[view.sel];
-    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" } };
+    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" }, frame: motion ? frame : undefined };
     const out = view.intake
       ? ((o) => ({ ...o, lines: view.help ? helpOverlay(o.lines, width, P) : o.lines }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
       : view.tree
@@ -284,6 +311,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
         t.content = styled(l);
       }
     });
+    animate();
   }
 
   const refresh = exclusive(async () => {
@@ -312,6 +340,8 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
       return say(res.code ? `tmux: ${res.err || `exit ${res.code}`}` : `switched to ${row.repo}/${row.id}`);
     }
     clearInterval(timer);
+    held = true;
+    animate();
     await r.suspend();
     let failed = "";
     try {
@@ -322,6 +352,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
       failed = `tmux: ${(e as Error).message}`;
     } finally {
       child = undefined;
+      held = false;
       if (!exiting) {
         await r.resume();
         startTimer();
@@ -351,11 +382,13 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     if (a === "open") return open();
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
     const row = rs[view.sel];
-    const cards = view.tree && row ? treeLayout(ticketTree(row), r.width).cards : [];
+    const cards = view.tree && row ? treeFit(ticketTree(row), r.width).cards : [];
     view = reduce(view, a, rs.length, maxBack, cards, info?.rules.length ?? 0, errorOf(info, view.intake?.sel ?? 0));
     paint();
   });
   r.on("resize", paint);
+  r.on("focus", () => ((focused = true), draw()));
+  r.on("blur", () => ((focused = false), draw()));
 
   paint();
   startTimer();

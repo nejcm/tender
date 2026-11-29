@@ -95,7 +95,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `src/ui/hub.ts`: with `node`, the hub's status for `status` (one line per node, area and open ask) and the dashboard's hub chip; an unreachable hub is one line, not a failure.
 - `src/ui/dash.ts`: the `watch` dashboard (OpenTUI): keys, selection, attach/open and the renderer wiring.
 - `src/ui/dash-view.ts`: the dashboard's pure view: palette, layout, cards, progress bars, detail and transcript rows, every screen line as styled spans.
-- `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout, spatial selection and tree/detail rows using the dashboard's spans.
+- `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout, spatial selection and tree/detail rows using the dashboard's spans, drawn for a given animation frame.
 - `src/ui/tail.ts`: transcript lookup by recorded cwd, line condensing, `tail`.
 
 ## Other
