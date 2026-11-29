@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { repoConfig } from "../config/repo-config";
-import { DB_FILE } from "../db";
+import { hubFile } from "../db";
 import { HEARTBEAT, ms, SLACK_MS } from "../intake";
 import type { Config, IntakeRule, Io } from "../types";
 import { clean, GIT, mtime, read } from "../util";
@@ -118,9 +118,9 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
   let problem: string | undefined;
   if (here)
     try {
-      h = history(join(cfg.workspaceRoot, DB_FILE));
+      h = history(hubFile(cfg));
     } catch (e) {
-      problem = `${DB_FILE} unreadable: ${clean((e as Error).message)}`;
+      problem = `${basename(hubFile(cfg))} unreadable: ${clean((e as Error).message)}`;
     }
   const defs = await definitions(cfg, io);
   const enabled = new Set(cfg.intake.enabled);

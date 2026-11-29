@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DB_FILE, hubFile, memoryDb, openDb, openHubDb, tx } from "./db";
+import { hubFile, memoryDb, openDb, openHubDb, tx } from "./db";
 import { adapterIdentity } from "./hub/intake";
 import { propose } from "./hub/tasks";
 import { sanitized, unmention } from "./review/findings";
@@ -188,15 +188,14 @@ export async function intake(cfg: Config, io: Io, tenderDir: string, { only, now
   if (cfg.intake.host !== cfg.host) return io.log(`intake: runs on ${cfg.intake.host}, not ${cfg.host}`);
   const ids = cfg.intake.enabled.filter((id) => only === undefined || only === id || only === id.slice(id.lastIndexOf(":") + 1));
   if (only !== undefined && !ids.length) return io.log(`intake: ${only} is not enabled in tender.json`);
-  const file = join(cfg.workspaceRoot, DB_FILE);
-  if (!io.dry) mkdirSync(cfg.workspaceRoot, { recursive: true });
+  const file = hubFile(cfg);
+  if (!io.dry) for (const d of [cfg.workspaceRoot, dirname(file)]) mkdirSync(d, { recursive: true });
   if (!io.dry && only === undefined) heartbeat(cfg, now);
   const db = io.dry ? memoryDb() : openDb(file);
   let work: string | undefined;
   let hub: Database | undefined;
   try {
-    if (!io.dry) mkdirSync(dirname(hubFile(cfg)), { recursive: true });
-    hub = io.dry ? db : openHubDb(hubFile(cfg));
+    hub = io.dry ? db : openHubDb(file);
     // A dry run gets its own clones, so it cannot disturb a live run.
     work = io.dry ? mkdtempSync(join(tmpdir(), "tender-intake-dry-")) : join(cfg.workspaceRoot, ".intake");
     const vis = new Map<string, string>();

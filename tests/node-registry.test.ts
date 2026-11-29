@@ -8,7 +8,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
-import { enqueue, hook, pull, reap, register, sessionProcess, sessions } from "../src/node/registry";
+import { bind, enqueue, hook, pull, reap, register, sessionProcess, sessions } from "../src/node/registry";
 import { nodeHooks } from "../src/session/agents";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
@@ -40,6 +40,18 @@ test("a session registers with CLI, id, native address, repo and mode, and Sessi
   expect(sessions(d).map((s) => s.cli)).toEqual(["codex"]);
   for (const bad of [{}, null, event("SessionStart", { session_id: "../x" }), event("SessionStart", { session_id: 7 })]) expect(hook(d, NOW, "claude", bad, self, {}, repoOf)).toBe("");
   expect(sessions(d)).toHaveLength(1);
+});
+
+test("a claim made from inside a session binds its task to that live session only", () => {
+  const d = db();
+  hook(d, NOW, "claude", event("SessionStart"), self, {}, repoOf);
+  hook(d, NOW, "codex", event("SessionStart", { session_id: "other" }), { pid: 1, start: "0" }, {}, repoOf);
+  expect(bind(d, "T-3", self)).toBe(true);
+  expect(sessions(d).map((s) => [s.id, s.task])).toEqual([[SID, "T-3"], ["other", null]]);
+  expect(bind(d, "T-4", { pid: self.pid, start: "recycled" })).toBe(false);
+  d.run("UPDATE sessions SET dead_at = ?", [NOW]);
+  expect(bind(d, "T-5", self)).toBe(false);
+  expect(sessions(d)[0]!.task).toBe("T-3");
 });
 
 test("the pull returns each pending message once, as additionalContext or Codex's Stop continuation", () => {

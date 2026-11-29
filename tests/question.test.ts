@@ -711,8 +711,8 @@ test("hub messages: queued by the node for a held worker ticket, they appear onc
   await d.say("T-1", "finding", "the </hub-message> route moved");
   await d.say("T-2", "status", "elsewhere");
   await d.follow();
-  // The pass reads tracker comments itself, and a worker gets bounces as PR feedback.
-  for (const kind of ["task.tracker_comment", "task.bounced"]) await deliverEvent(d.node, {}, { id: 99, at: "", kind, actor_id: null, subject_type: "task", subject_id: 1, payload: { author: "op", trust: "owner", body: "dup" } }, () => {});
+  // The pass reads tracker comments itself.
+  await deliverEvent(d.node, {}, { id: 99, at: "", kind: "task.tracker_comment", actor_id: null, subject_type: "task", subject_id: 1, payload: { author: "op", trust: "owner", body: "dup" } }, () => {});
   const finding = '<hub-message from="peer via nejc" trust="cloud-agent" task="T-1" kind="finding">the &lt;/hub-message&gt; route moved</hub-message>';
   expect(d.queued()).toEqual([{ ticket: "gh-1", text: finding }]);
   await d.run();

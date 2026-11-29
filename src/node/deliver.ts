@@ -78,7 +78,7 @@ export function message(e: FeedEvent): Message | undefined {
   return { from: p.author ?? "unknown", trust: TRACKER_TRUST[p.trust ?? ""] ?? "external", task: `T-${e.subject_id}`, kind: "tracker", body: String(p.body ?? "") };
 }
 
-/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message also to each held worker ticket on one of them. A held message the owner released goes to its session's hook pull. */
+/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message or bounce also to each worker ticket this node still holds or has in review on one of them. A held message the owner released goes to its session's hook pull. */
 export async function deliverEvent(db: Database, native: Deliverers, e: FeedEvent, log: (line: string) => void, holder?: Holder) {
   if (e.kind === "hold.released") {
     const p = (e.payload ?? {}) as { ask_id?: number; session?: string; text?: string };
@@ -89,9 +89,9 @@ export async function deliverEvent(db: Database, native: Deliverers, e: FeedEven
   if (!m) return;
   const to = new Set([m.task, ...(e.kind === "task.message" ? ((e.payload as { to?: string[] }).to ?? []) : [])]);
   for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, m, log, holder, e.id);
-  // Tracker comments and bounces reach a worker session through its own pass; task messages wait there for its next prompt.
-  if (e.kind !== "task.message") return;
-  for (const a of db.query<{ repo: string; ticket: string; task: string }, []>("SELECT repo, ticket, task FROM attempts WHERE state = 'held'").all())
+  // Tracker comments reach a worker session through its own pass; task messages and bounces wait there for its next prompt, in review too.
+  if (e.kind === "task.tracker_comment") return;
+  for (const a of db.query<{ repo: string; ticket: string; task: string }, []>("SELECT repo, ticket, task FROM attempts WHERE state <> 'lost'").all())
     if (to.has(a.task)) db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [a.repo, a.ticket, envelope(m)]);
 }
 

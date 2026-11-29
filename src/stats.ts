@@ -199,7 +199,7 @@ function history(file: string, since: string): { evs: Ev[]; seen: Seen } {
   }
 }
 
-/** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, the hub's store (`tender.db` without `hub.db`) for decisions. */
+/** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, the hub's store (`hub.db`, else `tender.db`) for decisions. */
 export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now() } = {}) {
   const since = now - days * DAY;
   const { evs, seen } = history(hubFile(cfg), new Date(since).toISOString());

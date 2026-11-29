@@ -43,8 +43,8 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string) {
   return r.agent_id as number;
 }
 
-/** Runs `tender task <sub> <args>` against the hub and returns what to print. */
-export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts) {
+/** Runs `tender task <sub> <args>` against the hub and returns what to print; a granted claim's task id goes to `claimed`. */
+export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts, claimed?: (task: string) => void) {
   const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
   const [id = "", arg] = args;
   const area = { areas: opts["--areas"]?.split(","), paths: opts["--paths"]?.split(",") };
@@ -55,7 +55,11 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
     return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}\t${t.repo}\t${t.title}`).join("\n");
   }
   if (sub === "show") return show(await call(io, node, "GET", at(id)));
-  if (sub === "claim") return show(await call(io, node, "POST", `${at(id)}/claim`, area));
+  if (sub === "claim") {
+    const r = await call(io, node, "POST", `${at(id)}/claim`, area);
+    claimed?.(r.task.id);
+    return show(r);
+  }
   if (sub === "cancel" || sub === "reopen") return show(await call(io, node, "POST", `${at(id)}/${sub}`));
   if (sub === "renew") return show(await call(io, node, "POST", `${at(id)}/renew`, hold));
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));

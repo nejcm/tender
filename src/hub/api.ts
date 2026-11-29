@@ -15,7 +15,7 @@ import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, cancel, claim, claimNext, exited, findTask, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -264,6 +264,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const repo = str(c.body, "repo");
         inScope(c.caller, repo);
         const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: list(c.body, "refs").map(ref), needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
         const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
         inScope(c.caller, slug(task.repo_id));
         return { task: wire(task), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`) }) };
@@ -494,6 +495,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
     const caller = authenticate(db, at, bearer);
+    heartbeat(db, at, caller.identityId);
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
     const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
     if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);

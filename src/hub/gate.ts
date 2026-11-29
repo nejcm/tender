@@ -27,6 +27,10 @@ const NEXT = {
 
 const checkName = (c: any): string => c.name ?? c.context;
 
+// A task with no ticket is judged as its own `T-<n>` ticket, on branch `agent/T-<n>`, with nothing to label, park, comment on or close.
+const NO_TRACKER = { view: async () => ({ title: "", body: "", labels: [], open: true }), parked: async () => false, comment: async () => {}, done: async () => {} } as Partial<Tracker> as Tracker;
+const hubOnly = (id: number, repo: string) => ({ tracker: NO_TRACKER, ticket: { id: `T-${id}`, ref: `T-${id}`, title: "", body: "", url: "", repo } satisfies Ticket });
+
 // The URL is the agent's claim, like findPr's filter: only the ticket's own branch.
 const foreign = (pr: any, url: string, id: string) => !sameRepo(pr.url, url) || pr.isCrossRepository || pr.headRefName !== `agent/${id}`;
 
@@ -229,7 +233,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       .get(id);
   const open = tasks.map((t) => {
     const ref = ticketRef(db, t.id);
-    return { ...t, rep: reported(t.id), hit: ref && route(ref.system, ref.external_id), n: 0, files: undefined as PrFacts["files"] };
+    return { ...t, rep: reported(t.id), hit: ref ? route(ref.system, ref.external_id) : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFacts["files"] };
   });
   for (const t of open) {
     const n = /\/pull\/(\d+)$/.exec(t.rep?.pr ?? "")?.[1];

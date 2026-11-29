@@ -5,7 +5,7 @@ import { memoryDb } from "../src/db";
 import { hub, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
 import { hold } from "../src/hub/asks";
 import { authenticate, join, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
-import { propose } from "../src/hub/tasks";
+import { LEASE, propose, sweep } from "../src/hub/tasks";
 
 const T0 = Date.UTC(2026, 10, 1);
 
@@ -174,6 +174,8 @@ test("propose never returns a task outside the caller's repos, and auth comes be
   expect(probe).toMatchObject({ status: 403, body: { error: "scope_denied" } });
   expect(JSON.stringify(probe.body)).not.toContain("Secret");
   expect(h.count("tasks")).toBe(1);
+  expect(await h.call(web, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Needs", needs: ["T-1"] })).toMatchObject({ status: 403, body: { error: "scope_denied" } });
+  expect(h.count("tasks")).toBe(1);
   const garbled = (token?: string) => h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { ...(token && { authorization: `Bearer ${token}` }), "idempotency-key": "x" }, body: "{" })).then((r) => r.status);
   expect(await garbled()).toBe(401);
   expect(await garbled(h.owner)).toBe(400);
@@ -194,4 +196,16 @@ test("propose declares named areas and globs, answers a possible duplicate with 
   db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["acme/web"], actions: ["*"] }), authenticate(db, T0, web).tokenId]);
   expect((await call({ repo: "acme/api", title: "x", areas: ["auth"] }, "k4", web)).error).toBe("scope_denied");
   expect(asked).toEqual(["acme/web"]);
+});
+
+test("any authenticated request is its identity's heartbeat, so an orphaned task waits while its holder still calls", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Held" });
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).status).toBe(200);
+  h.step(LEASE);
+  expect(sweep(h.db, T0 + LEASE).orphaned).toEqual([1]);
+  h.step(2 * LEASE);
+  expect((await h.call(h.agent, "GET", "/v1/feed")).status).toBe(200);
+  expect(sweep(h.db, T0 + 3 * LEASE).requeued).toEqual([]);
+  expect(sweep(h.db, T0 + 5 * LEASE).requeued).toEqual([1]);
 });

@@ -60,6 +60,9 @@ export function register(db: Database, now: number, s: Pick<Session, "cli" | "id
   );
 }
 
+/** Makes `task` the task of the live registered session this process runs under, if any, so the node delivers that task's messages to it. */
+export const bind = (db: Database, task: string, proc = sessionProcess()) => !!proc && db.run("UPDATE sessions SET task = ? WHERE pid = ? AND proc_start = ? AND dead_at IS NULL", [task, proc.pid, proc.start]).changes > 0;
+
 export const unregister = (db: Database, cli: Cli, id: string) => db.run("DELETE FROM sessions WHERE cli = ? AND id = ?", [cli, id]);
 
 /** Marks dead every live session whose process is gone. */

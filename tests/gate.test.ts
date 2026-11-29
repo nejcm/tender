@@ -61,6 +61,16 @@ test("green checks and a passing merge decision move a task in_review → verify
   expect(h.f.calls).toHaveLength(2);
 });
 
+test("a task with no ticket is judged on its own agent/T-<n> branch and reaches done with no tracker write", async () => {
+  const h = setup();
+  h.db.run("DELETE FROM external_refs");
+  await h.round();
+  expect([h.state(), h.merges(), h.logs.at(-1)]).toEqual(["in_review", [], `merge T-1: ${PR} is not this attempt's PR`]);
+  h.gh.pr = facts({ headRefName: "agent/T-1" });
+  expect(await h.round()).toBe(2);
+  expect([h.state(), h.steps(), h.f.calls]).toEqual(["done", [["task.verifying", "autoMerge all"], ["task.done", "merged"]], []]);
+});
+
 test("a failing decision keeps the task in review and bounces it once per head with a reason its session receives", async () => {
   const h = setup();
   h.gh.pr = facts({ statusCheckRollup: [ok, red] });

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
-import { append, memoryDb, openHubDb, tx } from "../src/db";
+import { append, DB_FILE, events, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken, type Scopes } from "../src/hub/auth";
 import { cancel, propose } from "../src/hub/tasks";
@@ -184,4 +184,14 @@ test("a node forwards its events to the hub with the task it holds, and stats on
   db.run("UPDATE events SET at = ? WHERE kind = 'feedback-round'", [new Date(now - HOUR).toISOString()]);
   expect((await stats(cfg, io, { now })).repos[0]!.paths.map((p) => p.rounds)).toEqual([3]);
   db.close();
+});
+
+test("with a separate hub.db, this host's own events (intake's judge, a local run's) land in it, where stats and guardrails read", () => {
+  const file = path(root, "hub.db");
+  const cfg = config({ hub: { listen: "127.0.0.1:7999", db: file } });
+  events(cfg, false, () => {})!("judge", "acme/web", "gh-1", { verdict: "ready" });
+  const db = openHubDb(file);
+  expect(db.query("SELECT kind, ticket FROM events WHERE repo = 'acme/web'").all()).toEqual([{ kind: "judge", ticket: "gh-1" }]);
+  db.close();
+  expect(existsSync(path(cfg.workspaceRoot, DB_FILE))).toBe(false);
 });

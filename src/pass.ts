@@ -333,6 +333,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       const relaunchable = !win && loaded && room(key) && lstatSync(join(dir, t.id), { throwIfNoEntry: false })?.isDirectory() && lstatSync(join(dir, `${t.id}.prompt.md`), { throwIfNoEntry: false })?.isFile() && !existsSync(join(dir, `${t.id}.ended`));
       const again = relaunchable ? async (text: string) => void (await relaunch(cfg, io, loaded, t.id, tenderDir, text), wins.set(winName(key, t.id), "new")) : undefined;
       await step(io, `feedback ${t.id}`, async () => void (clear = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, t.id), () => state(dir, t.id), warned, share, again)));
+      // The gate's bounces and task messages, a pass behind any feedback just delivered.
+      if (worker && win && clear !== false) await step(io, `message ${t.id}`, async () => void (await deliverMessages(r, w, io, dir, win, scopeUnit(cfg, key, t.id), () => state(dir, t.id), async () => [], worker.inbox(key, t.id))));
       pr &&= share!.pr;
       // Never from the live state, which the session writes: ended is a listing without the window, idle is tmux's own output clock.
       // Listed again with its clock at the decision, since a pass can outlast IDLE_SECS.

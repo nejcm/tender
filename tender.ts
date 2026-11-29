@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { mkdirSync, openSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { hostLogin } from "./src/session/claude-auth";
@@ -16,7 +16,7 @@ import { asks, feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { claudeSocket, codexQueue, deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
-import { type Cli, hook, reap, reportPresence } from "./src/node/registry";
+import { bind, type Cli, hook, reap, reportPresence } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { nodeHooks } from "./src/session/agents";
 import { handoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
@@ -380,7 +380,21 @@ async function main(argv: string[]) {
         return out && console.log(out);
       }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
-      const out = await task({ fetch }, node, id!, rest, opts);
+      const nodeDb = join(cfg.workspaceRoot, NODE_DB);
+      const claimed = (t: string) => {
+        if (!existsSync(nodeDb)) return;
+        try {
+          const db = openNodeDb(nodeDb);
+          try {
+            bind(db, t);
+          } finally {
+            db.close();
+          }
+        } catch (e) {
+          console.error(`claimed, but not bound to this session: ${(e as Error).message}`);
+        }
+      };
+      const out = await task({ fetch }, node, id!, rest, opts, claimed);
       return out && console.log(out);
     } catch (e) {
       console.error((e as Error).message);
@@ -445,7 +459,7 @@ async function main(argv: string[]) {
     }
     for (const key of new Set(cfg.intake?.host === cfg.host ? cfg.intake.enabled.map((e) => e.slice(0, e.lastIndexOf(":"))) : []))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    // Intake runs beside the hub and reads its own events back from tender.db (judge verdicts, guardrails).
+    // Intake runs beside the hub and reads its own events back from the hub's store (judge verdicts, guardrails).
     return intake(cfg, { ...io, event: events(cfg, dry, log) }, TENDER_DIR, { only: id });
   }
   if (cmd === "prs") {
