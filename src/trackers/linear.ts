@@ -201,6 +201,10 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     const d = await gql(`mutation($id: String!, $l: String!) { issueAddLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(name) }, true);
     if (!io.dry && !d.issueAddLabel?.success) throw new Error(`linear issueAddLabel: not successful for ${t.id}`);
   };
+  const removeLabel = async (t: Ticket, name: string) => {
+    const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(name) }, true);
+    if (!io.dry && !d.issueRemoveLabel?.success) throw new Error(`linear issueRemoveLabel: not successful for ${t.id}`);
+  };
   const hostLabel = `host:${host}`;
   const listMine = (state: string, labels: string[], complete = false) => defaultHost ? list(state, labels, complete).then((r) => r.filter((t) => ours(t, host, true))) : list(state, [...labels, hostLabel], complete);
   return {
@@ -241,6 +245,7 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     }),
     done: (t) => move(t.ref, l.done[0]!),
     park: (t) => addLabel(t, l.needsHumanLabel),
+    unpark: (t) => removeLabel(t, l.needsHumanLabel),
     parked: async (t) =>
       hasLabel(labelNames((await gql(`query($id: String!) { issue(id: $id) { labels { nodes { name parent { name } } } } }`, { id: t.ref })).issue?.labels), l.needsHumanLabel),
     comment,
@@ -272,8 +277,7 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     },
     // Label first: a ticket back in Todo that still had it could be claimed before the removal lands.
     async reopen(t) {
-      const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(l.readyLabel) }, true);
-      if (!io.dry && !d.issueRemoveLabel?.success) throw new Error(`linear issueRemoveLabel: not successful for ${t.id}`);
+      await removeLabel(t, l.readyLabel);
       await move(t.ref, l.todo);
     },
     async view(t) {

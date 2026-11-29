@@ -1,10 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
 import { LEASE } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket, TicketComment } from "../types";
+import { mtime } from "../util";
 import { call, token } from "./cli";
 import { ticketInbox } from "./registry";
 
@@ -172,6 +174,22 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const { asks } = await send("GET", `/v1/asks?${new URLSearchParams({ task: r.task })}`);
         const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
         return a?.state === "answered" ? { id: `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
+      }),
+    /** Has the hub park the ticket of a hand-off (`tender open`), keyed by its marker so a resend queues nothing new, or unpark it (`back`, on `resume`); false when no claim of this node names it. */
+    handoff: (repo: string, ticket: string, back = false) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        const stamp = back ? Date.now() : mtime(join(repoDir(cfg, repo), `${ticket}.handoff`));
+        if (!r || r.state === "lost" || stamp === undefined) return false;
+        const op = back ? "unpark" : "park";
+        try {
+          await post(at(r, "tracker"), { ...hold(r), op }, `handoff:${r.attempt_id}:${stamp}:${op}`);
+          return true;
+        } catch (e) {
+          if (!refused(e)) throw e;
+          io.log(`handoff ${r.task}: ${op} not queued: ${(e as Error).message}`);
+          return false;
+        }
       }),
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),

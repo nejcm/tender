@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { alert, held, type Hold } from "./tasks";
+import { alert, held, type Hold, type Task } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -12,7 +12,7 @@ const MAX_BACKOFF = 3_600_000;
 // Linear filters comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "to_review"; note: string } | { op: "link_pr"; url: string };
+export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "unpark" } | { op: "to_review"; note: string } | { op: "link_pr"; url: string };
 export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket } | undefined;
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number };
 
@@ -42,13 +42,20 @@ export function enqueue(db: Database, at: number, actor: number | null, taskId: 
   return row.id;
 }
 
-/** `POST /v1/tasks/:id/tracker`: the holder queues a write to its task's tracker ticket. */
+/** `POST /v1/tasks/:id/tracker`: the holder queues a write to its task's tracker ticket; `park` and `unpark` (a hand-off and its `resume`) also come from the attempt that reported it, and each supersedes an undelivered write the other way. */
 export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & Op) =>
   tx(db, () => {
     const { taskId, attemptId, fence, ...op } = h;
-    held(db, at, actor, { taskId, attemptId, fence });
+    const label = op.op === "park" || op.op === "unpark";
+    const t = db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(taskId);
+    const reported = !!t && ["in_review", "verifying"].includes(t.state) && t.attempt_id === attemptId && t.fence === fence && t.claimed_by === actor;
+    if (!(label && reported)) held(db, at, actor, { taskId, attemptId, fence });
+    if (label) db.run("UPDATE outbox SET done_at = ? WHERE task_id = ? AND op = ? AND done_at IS NULL", [at, taskId, op.op === "park" ? "unpark" : "park"]);
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID());
   });
+
+/** Whether a `park` for the task is queued and not yet delivered: the gate holds it as if the label were already on. */
+export const parking = (db: Database, taskId: number) => db.query("SELECT 1 FROM outbox WHERE task_id = ? AND op = 'park' AND done_at IS NULL").get(taskId) !== null;
 
 async function send(db: Database, r: Row, route: Route) {
   const p = JSON.parse(r.payload);
@@ -63,6 +70,10 @@ async function send(db: Database, r: Row, route: Route) {
   if (note !== undefined && r.attempts > 0 && (await tr.comments(t, r.created_at - SKEW)).some((c) => hasMarker(c.body, marker))) return;
   const text = `${defang(note ?? "")}\n\n${marker}`;
   if (r.op === "park") await tr.park(t);
+  else if (r.op === "unpark") {
+    if (!tr.unpark) throw new Error(`${r.adapter_id} cannot remove the needs-human label`);
+    await tr.unpark(t);
+  }
   else if (r.op === "to_review") await tr.toReview(t, text);
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
   else await tr.comment(t, text);

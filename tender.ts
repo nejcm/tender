@@ -440,6 +440,7 @@ async function main(argv: string[]) {
       console.error(e.message);
       process.exit(1);
     });
+    if (cfg.node && !io.dry) await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(h.key, h.id).catch((e) => err(`the hub is not told yet, the next pass retries: ${e.message}`));
     console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back`);
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
@@ -447,7 +448,11 @@ async function main(argv: string[]) {
     process.exit(await Bun.spawn(h.argv, { cwd: h.wt, env: rest, stdio: ["inherit", "inherit", "inherit"] }).exited);
   }
   if (cmd === "resume")
-    return (async () => resume(cfg, io, ticketClone(cfg, id!), TENDER_DIR))().catch((e) => {
+    return (async () => {
+      const c = ticketClone(cfg, id!);
+      await resume(cfg, io, c, TENDER_DIR);
+      if (cfg.node && !io.dry) await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(c.key, c.id, true).catch((e) => console.error(`the hub could not unpark ${c.key}/${c.id}; remove its needs-human label by hand: ${e.message}`));
+    })().catch((e) => {
       console.error(e.message);
       process.exit(1);
     });

@@ -80,10 +80,10 @@ const note = (b: Body, k: string) => {
 };
 const trackerOp = (b: Body): Op => {
   const op = str(b, "op");
-  if (op === "park") return { op };
+  if (op === "park" || op === "unpark") return { op };
   if (op === "comment") return { op, body: note(b, "body") };
   if (op === "to_review") return { op, note: note(b, "note") };
-  if (op !== "link_pr") throw bad("op must be one of comment, park, to_review, link_pr");
+  if (op !== "link_pr") throw bad("op must be one of comment, park, unpark, to_review, link_pr");
   const url = str(b, "url");
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
