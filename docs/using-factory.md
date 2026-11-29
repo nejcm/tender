@@ -66,7 +66,7 @@ intake:
     recheck: false
 ```
 
-`labels` comes from the spec's `Labels` line: scripts print no labels, and tender refuses its own (ready, `host:`) there. `autoLabel` on `kind: recurring` makes each ticket ready; leave it out to review each one first. Create the labels first (`gh label create factory-daily-test-coverage`), since tender files nothing with a missing label, and enable the rule on the intake host (`"intake": { "enabled": ["owner/repo:factory-daily-test-coverage"] }` in `tender.json`). `.factory/tickets/` is not a critical path by default; add `.factory/tickets/**` to `criticalPaths` if an agent PR must not change what tender files. Every tender ticket ends in a PR, so entries that end in a report stay factory jobs.
+`labels` comes from the spec's `Labels` line: scripts print no labels, and tender refuses its own (ready, `host:`) there. `autoLabel` on `kind: recurring` makes each ticket ready; leave it out to review each one first. Create the labels first (`gh label create factory-daily-test-coverage`), since tender files nothing with a missing label, and enable the rule on the intake host (`"intake": { "enabled": ["owner/repo:factory-daily-test-coverage"] }` in `tender.json`). `.factory/tickets/` is not a critical path by default; add `.factory/tickets/**` to `criticalPaths` if an agent PR must not change what tender files. Every tender ticket ends in a PR, so entries that end in a report stay factory jobs. Commit the spec to the base branch: intake reads it from a fresh clone, so an uncommitted spec fails every run.
 
 ## Weekly analytics
 
