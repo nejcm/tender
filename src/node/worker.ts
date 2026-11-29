@@ -122,6 +122,24 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }
       }),
+    /** Runs `open` (the session's window) right after the hub confirms this node's attempt still holds the task, with no hub call between; false, with the claim given up, when it no longer does or the hub could not say. */
+    held: (repo: string, ticket: string, open: () => Promise<unknown>) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        if (r?.state !== "held") return false;
+        let task: HubTask | undefined;
+        try {
+          task = (await send("GET", `/v1/tasks/${r.task}`)).task;
+        } catch (e) {
+          if (!refused(e)) return io.log(`start ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
+        }
+        if (!task || !same(r, task) || !HOLDING.includes(task.state)) {
+          await lose(r, `no longer held at start: ${task?.state ?? "refused"}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
+          return false;
+        }
+        await open();
+        return true;
+      }),
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
     /** Gives back a claim whose session did not start. */

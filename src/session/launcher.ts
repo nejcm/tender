@@ -377,7 +377,7 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
 /** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid. */
-export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds) {
+export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds, held?: Held) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
   // Can be slow after downtime; per-poll fetches keep the 60 s default so one hang cannot stall a pass.
@@ -405,7 +405,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const history = rerun ? historyFrame(cs, t.id, host.feedbackAuthors) : undefined;
   // Past every included operator comment, so none is re-sent as a message even when the tracker's clock is ahead.
   const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);
-  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds);
+  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, source: s.name });
   await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   return true;
@@ -452,8 +452,11 @@ async function again(cfg: Config, io: Io, r: Session, id: string, note: string, 
 
 export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
 
-// `source` marks a fresh start: it records the owner, clears the end markers and the last question, starts the message cursor at `seenAt`, writes `history` on a restart and `<ID>.claim` for the caller's claim; `feedback` becomes `.tender/run/feedback.md`; `bounds` (a hub claim's) become the clone's pre-push hook.
-async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seenAt = Date.now(), feedback?: string, bounds?: Bounds) {
+/** Opens the session's window through `open` only while its hub claim still holds; false when it no longer does. */
+export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
+
+// `source` marks a fresh start: it records the owner, clears the end markers and the last question, starts the message cursor at `seenAt`, writes `history` on a restart and `<ID>.claim` for the caller's claim; `feedback` becomes `.tender/run/feedback.md`; `bounds` (a hub claim's) become the clone's pre-push hook, and `held` opens its window.
+async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seenAt = Date.now(), feedback?: string, bounds?: Bounds, held?: Held) {
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);
   const branch = `agent/${id}`;
@@ -490,7 +493,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     rmSync(tmpHome(wt), { recursive: true, force: true });
     mkdirSync(join(tmpHome(wt), "cache"), { recursive: true, mode: 0o700 });
   }
-  if (existsSync(wt)) io.log(`reuse ${wt}`);
+  const fresh = !existsSync(wt);
+  if (!fresh) io.log(`reuse ${wt}`);
   else await cloneSession(io, r, wt, branch);
   // After the clone: a lone `<ID>.source` would route a Linear ticket to this repo with nothing to clean it up.
   if (source !== undefined) {
@@ -536,7 +540,14 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives.
   if (source !== undefined) put(io, join(dir, `${id}.claim`), new Date().toISOString());
-  await write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);
+  const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);
+  if (!held) return void (await open());
+  if (await held(open)) return;
+  remove(io, join(dir, `${id}.claim`));
+  // A clone made for this start goes too, so the next one is not taken for a rerun.
+  if (fresh && !io.dry) rmSync(wt, { recursive: true, force: true });
+  if (fresh) remove(io, join(dir, `${id}.source`));
+  throw new Error(`${id}: its hub claim no longer holds, so no session started`);
 }
 
 /** Claims a started session's ticket; `<ID>.claim` marks it unclaimed until the claim succeeds. */

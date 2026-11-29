@@ -128,7 +128,7 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
     if (bounds === false) return;
     let started = false;
     try {
-      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, bounds);
+      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, bounds, worker && ((open) => worker.held(key, t.id, open)));
     } finally {
       worker?.started(key, t.id);
       if (!started) await worker?.release(key, t.id, "session not started").catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
