@@ -29,6 +29,7 @@ import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { makeTracker, pass } from "./src/pass";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
+import { hubLines, hubStatus } from "./src/ui/hub";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { refRouter, TRACKERS, watches } from "./src/trackers";
@@ -39,13 +40,15 @@ import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
+  const [hub, rows] = await Promise.all([cfg.node && hubStatus(io, cfg.node), snapshot(cfg, io)]);
   return [
     `max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`,
     ...(full ? [full] : []),
     ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)).describe()}`),
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
+    ...(hub ? hubLines(cfg.node!.hub, hub) : []),
     "",
-    table(await snapshot(cfg, io)),
+    table(rows),
   ].join("\n");
 }
 
@@ -392,7 +395,12 @@ async function main(argv: string[]) {
     const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days });
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
-  if (cmd === "status") return console.log(argv.includes("--json") ? JSON.stringify(await snapshot(cfg, io), null, 2) : await status(cfg, io));
+  if (cmd === "status") {
+    if (!argv.includes("--json")) return console.log(await status(cfg, io));
+    const node = cfg.node;
+    const [worktrees, hub] = await Promise.all([snapshot(cfg, io), node && hubStatus(io, node)]);
+    return console.log(JSON.stringify(hub ? { worktrees, hub } : worktrees, null, 2));
+  }
   if (cmd === "watch")
     return watch({
       plain: argv.includes("--plain"),

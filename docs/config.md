@@ -49,7 +49,7 @@ Unknown keys are errors in both files.
 | `judge` | object | none | turns on the [judge](intake.md#judge) for intake tickets and, opt-in, [guardrails](intake.md#guardrails); needs `intake` |
 | `prs` | object | `{ "staleDays": 14 }` | the [PR sweep](prs.md) |
 | `hub` | object | none | makes this machine the coordination hub, see [`hub` and `node`](#hub-and-node) |
-| `node` | object | none | lets `join`, `task`, `feed` and `node` reach a hub, see [`hub` and `node`](#hub-and-node) |
+| `node` | object | none | lets `join`, `task`, `feed` and `node` reach a hub, and `status` and `watch` show it, see [`hub` and `node`](#hub-and-node) |
 
 ### `repos` and `defaults`
 

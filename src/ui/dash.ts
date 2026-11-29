@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type { KeyEvent } from "@opentui/core";
 import { repoDir } from "../config/config";
 import { helpOverlay, type Line, type Pane, palette, screen, sortRows } from "./dash-view";
+import { hubChip, hubStatus, type HubView } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "./intake";
 import { PR_URL } from "../github";
 import { type Row, reviewLimit, snapshot } from "./status";
@@ -217,6 +218,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
   let msg = "";
   let note: string | undefined;
   let info: IntakeInfo | undefined;
+  let hub: HubView | undefined;
   let tail: { path: string | null; lines: string[] } = { path: null, lines: [] };
   const read = follower();
   const P = palette();
@@ -260,7 +262,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     if (memo.size > 4 * MAX_TAIL) memo.clear();
     const { width, height } = r;
     const sel = rs[view.sel];
-    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: intakeChip(info, P), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" } };
+    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" } };
     const out = view.intake
       ? ((o) => ({ ...o, lines: view.help ? helpOverlay(o.lines, width, P) : o.lines }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
       : view.tree
@@ -291,6 +293,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
       at = new Date().toTimeString().slice(0, 8);
       note = reviewLimit(cfg);
       info = await intakeInfo(cfg, io);
+      if (cfg.node) hub = await hubStatus(io, cfg.node);
       view = settled(view, errorOf(info, view.intake?.sel ?? 0));
     } catch (e) {
       say(`refresh failed: ${(e as Error).message}`);
