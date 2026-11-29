@@ -231,8 +231,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         const w = { ...t, repo: key };
         if (t.otherAssignee) return stopReassigned(cfg, tr, io, w, wins);
         const dir = repoDir(cfg, key);
-        // Every pass, so a hand-off `tender open` could not tell the hub reaches the gate.
-        if (worker && handedOff(dir, t.id)) await step(io, `handoff ${t.id}`, () => worker.handoff(key, t.id));
+        // Every pass, so a hand-off `tender open` could not tell the hub reaches the gate; its PR is not reported until the hub parked it.
+        if (worker && handedOff(dir, t.id) && !(await worker.handoff(key, t.id).catch((e) => void io.log(`handoff ${t.id} failed: ${e.message}`)))) return;
         const parked = hasLabel(t.labels, s.needsHumanLabel) || handedOff(dir, t.id);
         let pr = await findPr(key, t.id, io, dir);
         // A PR file that could still become a PR holds back the ended notice for that poll.

@@ -103,6 +103,16 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       serial(async () => {
         if (!t.externalId) return void io.log(`skip ${t.id}: no external id to find its hub task by`), false;
         const k = winName(t.repo, t.id);
+        const stale = row(t.repo, t.id);
+        // A claim recorded but never started (a restart, a failed renew of its replay) is given back before a new one.
+        if (stale?.state === "held" && !starting.has(k) && !handedOff(repoDir(cfg, t.repo), t.id)) {
+          const wins = await windows(cfg, io);
+          if (!wins.listed || wins.has(k)) return void io.log(`skip ${t.id}: ${stale.task} is held here with its window open or unknown`), false;
+          await post(at(stale, "release"), { ...hold(stale), reason: "never started" }).then(
+            () => void mark(stale, "ended"),
+            (e) => (refused(e) ? lose(stale, `refused: ${e.message}`) : Promise.reject(e)),
+          );
+        }
         const prior = db.query<{ key: string; at: number }, [string, string]>("SELECT key, at FROM claim_keys WHERE repo = ? AND ticket = ?").get(t.repo, t.id);
         // A claim whose answer was lost, even before a restart, is sent again with its key, so the hub replays it.
         const c = prior ?? { key: crypto.randomUUID(), at: Date.now() };
@@ -129,7 +139,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return { area: r.area?.paths, taken: r.taken } as Bounds;
         } catch (e) {
           const status = (e as { status?: number }).status;
-          if (status !== undefined) forget();
+          // A 5xx (a gateway's too) or no answer may hide a grant, so its key is kept for the replay.
+          if (status !== undefined && status < 500 && status !== 408) forget();
           if (status !== 404 && status !== 409 && status !== 429) throw e;
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }
@@ -139,14 +150,15 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       serial(async () => {
         const r = row(repo, ticket);
         if (r?.state !== "held") return false;
-        let task: HubTask | undefined;
+        let got: Record<string, any> | undefined;
         try {
-          task = (await send("GET", `/v1/tasks/${r.task}`)).task;
+          got = await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`);
         } catch (e) {
           if (!refused(e)) return io.log(`start ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
         }
-        if (!task || !same(r, task) || !HOLDING.includes(task.state)) {
-          await lose(r, `no longer held at start: ${task?.state ?? "refused"}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
+        // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
+        if (got?.holds !== true) {
+          await lose(r, `no longer held at start: ${got?.task.state ?? "refused"}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
           return false;
         }
         await open();
@@ -205,15 +217,16 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
         return a?.state === "answered" ? { id: `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
       }),
-    /** Has the hub park the ticket of a hand-off (`tender open`), keyed by its marker so a resend queues nothing new, or unpark it (`back`, on `resume`); false when no claim of this node names it. */
-    handoff: (repo: string, ticket: string, back = false) =>
+    /** Has the hub park the ticket of a hand-off (`tender open`), keyed by its marker so a resend queues nothing new, or unpark it on `resume` (`resumed`, that marker's stamp); false when no claim of this node names it. */
+    handoff: (repo: string, ticket: string, resumed?: number) =>
       serial(async () => {
         const r = row(repo, ticket);
-        const stamp = back ? Date.now() : mtime(join(repoDir(cfg, repo), `${ticket}.handoff`));
-        if (!r || r.state === "lost" || stamp === undefined) return false;
-        const op = back ? "unpark" : "park";
+        const marked = resumed ?? mtime(join(repoDir(cfg, repo), `${ticket}.handoff`));
+        if (!r || r.state === "lost" || marked === undefined) return false;
+        const stamp = Math.floor(marked);
+        const op = resumed === undefined ? "park" : "unpark";
         try {
-          await post(at(r, "tracker"), { ...hold(r), op }, `handoff:${r.attempt_id}:${stamp}:${op}`);
+          await post(at(r, "tracker"), { ...hold(r), op, handoff: stamp }, `handoff:${r.attempt_id}:${stamp}:${op}`);
           return true;
         } catch (e) {
           if (!refused(e)) throw e;

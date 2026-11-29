@@ -152,8 +152,8 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     if (now.headRefOid !== pr.headRefOid) return remove(io, f);
     if (now.baseRefOid !== pr.baseRefOid) return;
     if (mergeDecision(now, a, r, t.labels).merge !== true) return;
-    // The listing may predate a human parking it; a failed read throws, so no merge.
-    const stopped = async () => !!hub?.parking?.() || (await tr.parked(t)) || (!!hub && !hub.step("verifying", d.reason));
+    // The listing may predate a human parking it; a failed read throws, so no merge. The hub's own checks follow the read, with no await before the merge call.
+    const stopped = async () => (await tr.parked(t)) || !!hub?.parking?.() || (!!hub && !hub.step("verifying", d.reason));
     if (await stopped()) return;
     const merge = (...del: string[]) => write(io, ["gh", "pr", "merge", n, "--repo", r.key, "--squash", ...del, "--match-head-commit", pr.headRefOid]);
     // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge); without it, gh enqueues the PR, so it is held again first.

@@ -15,7 +15,7 @@ import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, held, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -80,13 +80,23 @@ const note = (b: Body, k: string) => {
 };
 const trackerOp = (b: Body): Op => {
   const op = str(b, "op");
-  if (op === "park" || op === "unpark") return { op };
+  if (op === "park" || op === "unpark") return { op, ...(b.handoff !== undefined && { handoff: int(b, "handoff") }) };
   if (op === "comment") return { op, body: note(b, "body") };
   if (op === "to_review") return { op, note: note(b, "note") };
   if (op !== "link_pr") throw bad("op must be one of comment, park, unpark, to_review, link_pr");
   const url = str(b, "url");
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
+};
+// `?attempt_id=&fence=`: whether that attempt of the caller holds the task under a live lease, as a renew would check, with no write.
+const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
+  if (!q.has("attempt_id")) return {};
+  try {
+    return held(db, at, actor, { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) }), { holds: true };
+  } catch (e) {
+    if (e instanceof HubError && e.status !== 404) return { holds: false };
+    throw e;
+  }
 };
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
@@ -294,7 +304,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "GET",
       path: "/v1/tasks/:id",
       action: "tasks:read",
-      run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
+      run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, ...holdsOf(db, c.at, c.caller.identityId, c.task, c.query), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
     },
     { method: "POST", path: "/v1/tasks/:id/refs", action: "tasks:link", run: (c) => linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body)) },
     {

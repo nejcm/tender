@@ -36,7 +36,7 @@ import { refRouter, TRACKERS, watches } from "./src/trackers";
 import { githubUserId } from "./src/trackers/github";
 import { linearUserId } from "./src/trackers/linear";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
+import { COMPILED, mtime, passLocked, quote, TENDER_DIR } from "./src/util";
 
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
@@ -440,8 +440,12 @@ async function main(argv: string[]) {
       console.error(e.message);
       process.exit(1);
     });
-    if (cfg.node && !io.dry) await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(h.key, h.id).catch((e) => err(`the hub is not told yet, the next pass retries: ${e.message}`));
-    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back`);
+    const parked = !cfg.node || io.dry || (await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(h.key, h.id).catch((e) => (err(e.message), false)));
+    if (parked) console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back`);
+    else {
+      err(`${h.key}/${h.id} is handed off here, but the hub has not parked it, so its gate may still merge the PR; each pass tries again, or add the needs-human label by hand`);
+      process.exitCode = 1;
+    }
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
     const { LINEAR_API_KEY: _, ...rest } = env;
@@ -450,8 +454,9 @@ async function main(argv: string[]) {
   if (cmd === "resume")
     return (async () => {
       const c = ticketClone(cfg, id!);
+      const stamp = mtime(join(c.dir, `${c.id}.handoff`));
       await resume(cfg, io, c, TENDER_DIR);
-      if (cfg.node && !io.dry) await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(c.key, c.id, true).catch((e) => console.error(`the hub could not unpark ${c.key}/${c.id}; remove its needs-human label by hand: ${e.message}`));
+      if (cfg.node && !io.dry && stamp !== undefined) await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(c.key, c.id, stamp).catch((e) => console.error(`the hub could not unpark ${c.key}/${c.id}; remove its needs-human label by hand: ${e.message}`));
     })().catch((e) => {
       console.error(e.message);
       process.exit(1);

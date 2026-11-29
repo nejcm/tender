@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { drain, trackerWrite } from "../src/hub/outbox";
@@ -61,18 +61,20 @@ test("a node parks its handed-off ticket through the hub once per hand-off and u
   await a.run(fakeTracker({ inProgress: [t1()] }).tr);
   const rows = () => h.db.query<{ op: string; done: number }, []>("SELECT op, done_at IS NOT NULL AS done FROM outbox ORDER BY id").all();
   expect(rows()).toEqual([{ op: "park", done: 0 }]);
-  expect(await a.w.handoff("acme/web", "gh-1", true)).toBe(true);
+  expect(await a.w.handoff("acme/web", "gh-1", statSync(marker).mtimeMs)).toBe(true);
   expect(rows()).toEqual([{ op: "park", done: 1 }, { op: "unpark", done: 0 }]);
   expect(findTask(h.db, "T-1")!.state).toBe("claimed");
 });
 
 test("the attempt in review may park and unpark its ticket; an old attempt or another identity may not", async () => {
   const g = gateSetup();
-  expect(trackerWrite(g.db, T0, 1, { ...g.hold, op: "unpark" })).toBeGreaterThan(0);
+  expect(trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" })).toBeGreaterThan(0);
   expect(() => trackerWrite(g.db, T0, 1, { ...g.hold, fence: 9, op: "park" })).toThrow("no longer holds");
   expect(() => trackerWrite(g.db, T0, 1, { ...g.hold, op: "comment", body: "hi" })).toThrow("no longer holds");
   const unparked: string[] = [];
   g.f.tr.unpark = async (t) => void unparked.push(t.id);
+  await drain(g.db, () => T0, g.route, () => {});
+  trackerWrite(g.db, T0, 1, { ...g.hold, op: "unpark" });
   await drain(g.db, () => T0, g.route, () => {});
   expect(unparked).toEqual(["gh-1"]);
 });
