@@ -119,7 +119,7 @@ export function alert(db: Database, at: number, who: number | null, taskId: numb
 function requeue(db: Database, at: number, actor: number | null, t: Task, cause: string) {
   endAttempt(db, at, t.attempt_id, "orphaned");
   const before = db
-    .query<{ n: number }, [number]>("SELECT count(*) AS n FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.requeued' AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.reopened'), 0)")
+    .query<{ n: number }, [number]>("SELECT count(*) AS n FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.requeued' AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.reopened' AND json_extract(data, '$.by') = 'owner'), 0)")
     .get(t.id)!.n;
   if (before + 1 < MAX_ORPHANED) {
     db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1, updated_at = ? WHERE id = ?", [at, t.id]);
