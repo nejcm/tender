@@ -51,13 +51,20 @@ export function openDb(file: string, busyMs = BUSY_MS, migrations = MIGRATIONS) 
   try {
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
     walMode(db);
-    // IMMEDIATE: a second process migrating at the same time waits, then finds nothing left to run.
+    let current = false;
+    try {
+      current = schemaVersion(db) >= migrations.length;
+    } catch {}
+    if (current) return db;
+    // IMMEDIATE: a second process migrating at the same time waits (long, once per upgrade), then finds nothing left to run.
+    db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
     db.transaction(() => {
       db.run("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
       const v = schemaVersion(db);
       for (const sql of migrations.slice(v)) db.run(sql);
       if (v < migrations.length) db.run("INSERT INTO schema_version VALUES (?)", [migrations.length]);
     }).immediate();
+    db.run(`PRAGMA busy_timeout = ${busyMs}`);
     return db;
   } catch (e) {
     db.close();
