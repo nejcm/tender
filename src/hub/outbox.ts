@@ -14,7 +14,7 @@ const SKEW = 10 * 60_000;
 
 export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "unpark" } | { op: "to_review"; note: string } | { op: "link_pr"; url: string };
 export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket } | undefined;
-type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number };
+type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null };
 
 /** The line that marks a tracker comment as the hub's own write for `key`. */
 export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskId} ${key}`;
@@ -27,16 +27,16 @@ const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_
 export const ticketRef = (db: Database, taskId: number) =>
   db.query<{ system: string; external_id: string }, [number]>("SELECT system, external_id FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
 
-/** Queues `op` for the task's tracker ticket inside the caller's transaction; a key queued before is a no-op. Returns the row id. */
-export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string) {
+/** Queues `op` for the task's tracker ticket inside the caller's transaction, as attempt `by`'s when set; a key queued before is a no-op. Returns the row id. */
+export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold) {
   const ref = ticketRef(db, taskId);
   if (!ref) throw new HubError("no_tracker", 409, `T-${taskId} has no tracker ticket`);
   const { op: name, ...args } = op;
   const row = db
-    .query<{ id: number }, [string, number, string, string, string, number | null, number, number]>(
-      "INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, requested_by, next_try_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?8) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
+    .query<{ id: number }, [string, number, string, string, string, number | null, number, number, number | null, number | null]>(
+      "INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, requested_by, next_try_at, created_at, attempt_id, fence) VALUES (?, ?, ?, ?, ?, ?, ?, ?8, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
     )
-    .get(ref.system, taskId, name, JSON.stringify({ external_id: ref.external_id, ...args }), key, actor, at, at);
+    .get(ref.system, taskId, name, JSON.stringify({ external_id: ref.external_id, ...args }), key, actor, at, at, by?.attemptId ?? null, by?.fence ?? null);
   if (!row) return db.query<{ id: number }, [string]>("SELECT id FROM outbox WHERE idempotency_key = ?").get(key)!.id;
   append(db, { at, actorId: actor, kind: "task.tracker_queued", subjectType: "task", subjectId: taskId, payload: { outbox_id: row.id, op: name } });
   return row.id;
@@ -50,8 +50,8 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
     const t = db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(taskId);
     const reported = !!t && ["in_review", "verifying"].includes(t.state) && t.attempt_id === attemptId && t.fence === fence && t.claimed_by === actor;
     if (!(label && reported)) held(db, at, actor, { taskId, attemptId, fence });
-    if (label) db.run("UPDATE outbox SET done_at = ? WHERE task_id = ? AND op = ? AND done_at IS NULL", [at, taskId, op.op === "park" ? "unpark" : "park"]);
-    return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID());
+    if (label) db.run("UPDATE outbox SET done_at = ?, outcome = 'superseded' WHERE task_id = ? AND op = ? AND done_at IS NULL", [at, taskId, op.op === "park" ? "unpark" : "park"]);
+    return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
 /** Whether a `park` for the task is queued and not yet delivered: the gate holds it as if the label were already on. */
@@ -121,15 +121,23 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
   });
 }
 
-/** Sends every due outbox row once, backing off after each try; the 5th failure posts `sync_failed` to the task and alerts the owner, and retries go on. Returns the rows tried. */
+// A holder's label or status write whose attempt is no longer the task's, which would act on a later claim; its comments stay a true record and still go.
+const superseded = (db: Database, r: Row) => r.attempt_id !== null && ["park", "unpark", "to_review"].includes(r.op) && db.query("SELECT 1 FROM tasks WHERE id = ? AND attempt_id = ? AND fence = ?").get(r.task_id, r.attempt_id, r.fence) === null;
+
+/** Sends every due outbox row once, after dropping (`outcome` superseded) a holder's park, unpark or to_review whose attempt is no longer the task's, backing off after each try; the 5th failure posts `sync_failed` to the task and alerts the owner, and retries go on. Returns the rows tried. */
 export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void) {
   for (let tried = 0; ; tried++) {
     const at = now();
     // The try is recorded before the send, so a hub that dies mid-send retries after the backoff, never at once.
     const r = tx(db, () => {
-      const due = db.query<Row, [number]>("SELECT * FROM outbox WHERE done_at IS NULL AND next_try_at <= ? ORDER BY next_try_at, id LIMIT 1").get(at);
-      if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);
-      return due;
+      for (;;) {
+        const due = db.query<Row, [number]>("SELECT * FROM outbox WHERE done_at IS NULL AND next_try_at <= ? ORDER BY next_try_at, id LIMIT 1").get(at);
+        if (!due || !superseded(db, due)) {
+          if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);
+          return due;
+        }
+        db.run("UPDATE outbox SET done_at = ?, outcome = 'superseded' WHERE id = ?", [at, due.id]);
+      }
     });
     if (!r) return tried;
     try {
