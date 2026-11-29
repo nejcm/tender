@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { statSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { trackerWrite } from "../src/hub/outbox";
@@ -57,16 +57,17 @@ test("a node records its hand-off on the hub once per marker and ends it on resu
   a.live.wins = [];
   await a.run(fakeTracker({ inProgress: [t1()] }).tr);
   expect(handedOver(h.db, 1)).toBe(true);
-  expect(await a.w.resume("acme/web", "gh-1", statSync(marker).mtimeMs)).toBe(true);
+  expect(Number(readFileSync(marker, "utf8").split("\n")[1])).toBe(1);
+  expect(await a.w.resume("acme/web", "gh-1")).toBe(true);
   expect([handedOver(h.db, 1), findTask(h.db, "T-1")!.state]).toEqual([false, "claimed"]);
   expect(h.db.query("SELECT count(*) AS n FROM outbox").get()).toEqual({ n: 0 });
 });
 
 test("the attempt in review may hand off and resume; an old attempt or another identity may not, and it may no longer park the label", () => {
   const g = gateSetup();
-  expect(handOff(g.db, T0, 1, { ...g.hold, stamp: 1 })).toBe(true);
+  expect(handOff(g.db, T0, 1, { ...g.hold, stamp: 1 })).toEqual({ handed_off: true, stamp: 1 });
   expect(() => handOff(g.db, T0, 1, { ...g.hold, fence: 9, stamp: 1 })).toThrow("no longer holds");
   expect(() => resumeHold(g.db, T0, 2, { ...g.hold, stamp: 1 })).toThrow();
   expect(() => trackerWrite(g.db, T0, 1, { ...g.hold, op: "park" })).toThrow("no longer holds");
-  expect(resumeHold(g.db, T0, 1, { ...g.hold, stamp: 1 })).toBe(false);
+  expect(resumeHold(g.db, T0, 1, { ...g.hold, stamp: 1 })).toEqual({ handed_off: false });
 });

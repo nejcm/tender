@@ -417,13 +417,18 @@ const CONTINUE = "You are taking ticket {{id}} back after a human worked on it o
 
 const RELAUNCH = "Your earlier session on ticket {{id}} ended while its PR had feedback waiting. Before changing anything, read `.tender/run/feedback.md`, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (`gh api 'repos/{{repo}}/pulls?head={{owner}}:{{branch}}&state=all'`), then address the feedback and push; the original task follows.\n\n";
 
-/** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note. */
-export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir));
+/** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note, once the `hub` (when set) has ended its hold; a ticket no longer handed off here only has the hub's hold ended. Returns whether it started one. */
+export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, hub?: (key: string, id: string) => Promise<boolean>) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, hub));
 
-async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id: string }, tenderDir: string) {
+async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id: string }, tenderDir: string, hub?: (key: string, id: string) => Promise<boolean>) {
   const dir = repoDir(cfg, key);
   const host = Object.hasOwn(cfg.repos, key) ? cfg.repos[key]! : undefined;
   if (!host) throw new Error(`${key} is not in tender.json`);
+  const unheld = () => new Error(`the hub has not ended the hand-off of ${key}/${id} (canceled or reassigned there, or unreachable), so its gate still holds the PR; not resumed`);
+  if (!handedOff(dir, id) && hub) {
+    if (!(await hub(key, id))) throw unheld();
+    return false;
+  }
   if (!handedOff(dir, id)) throw new Error(`${key}/${id} is not handed off`);
   if (existsSync(join(dir, `${id}.ended`))) throw new Error(`${key}/${id} ended (canceled or reassigned) while handed off; not resumed`);
   const wins = await windows(cfg, io);
@@ -431,8 +436,11 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   if (wins.has(winName(key, id))) throw new Error(`${key}/${id} already has a tmux window`);
   const r = await loadSession(io, host, SLOW_SECS);
   if (!r) throw new Error(`${key}'s .tender/ on its base branch is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
+  // The hub's acceptance is the start check: it refuses an attempt canceled or taken meanwhile, and no hub call follows before the window.
+  if (hub && !(await hub(key, id))) throw unheld();
   await again(cfg, io, r, id, CONTINUE, tenderDir);
   remove(io, join(dir, `${id}.handoff`));
+  return true;
 }
 
 /** Starts a new session in `<ID>`'s existing clone whose window is gone, with `feedback` as `.tender/run/feedback.md` and the original prompt behind a relaunch note. */

@@ -36,7 +36,7 @@ import { refRouter, TRACKERS, watches } from "./src/trackers";
 import { githubUserId } from "./src/trackers/github";
 import { linearUserId } from "./src/trackers/linear";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { COMPILED, mtime, passLocked, quote, TENDER_DIR } from "./src/util";
+import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
@@ -436,11 +436,12 @@ async function main(argv: string[]) {
     const env = process.env;
     const stores = { claude: env.CLAUDE_CONFIG_DIR || join(io.home, ".claude"), codex: env.CODEX_HOME || join(io.home, ".codex") };
     const err = (m: string) => console.error(m);
-    const h = await handoff(cfg, { ...io, log: err, event: record(err) }, id!, tool, stores, env.VISUAL || env.EDITOR).catch((e) => {
+    const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
+    const h = await handoff(cfg, { ...io, log: err, event: record(err) }, id!, tool, stores, env.VISUAL || env.EDITOR, node && ((k, i) => node.handoff(k, i).catch((e) => (err(e.message), false)))).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
-    const parked = !cfg.node || io.dry || (await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(h.key, h.id).catch((e) => (err(e.message), false)));
+    const parked = h.parked ?? true;
     if (parked) console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back`);
     else {
       err(`${h.key}/${h.id} is handed off here, but the hub has not recorded it, so its gate may still merge the PR; each pass tries again, or add the needs-human label by hand`);
@@ -455,12 +456,9 @@ async function main(argv: string[]) {
   if (cmd === "resume")
     return (async () => {
       const c = ticketClone(cfg, id!);
-      const stamp = mtime(join(c.dir, `${c.id}.handoff`));
-      // With a hub, a ticket no longer handed off here still has the hub's hold ended, the way out when that failed before.
-      if (stamp !== undefined || !cfg.node) await resume(cfg, io, c, TENDER_DIR);
-      const told = !cfg.node || io.dry || (await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).resume(c.key, c.id, stamp).catch((e) => (console.error(e.message), false)));
-      if (!told) (console.error(`the hub has not ended the hand-off of ${c.key}/${c.id}, so its gate still holds the PR; \`bun tender.ts resume ${c.key}/${c.id}\` again ends the hand-off the hub holds now`), (process.exitCode = 1));
-      else if (stamp === undefined && cfg.node) console.error(`${c.key}/${c.id} is not handed off here; the hub's hand-off of its attempt is ended`);
+      const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
+      const hub = node && ((k: string, i: string) => node.resume(k, i).catch((e) => (console.error(e.message), false)));
+      if (!(await resume(cfg, io, c, TENDER_DIR, hub))) console.error(`${c.key}/${c.id} is not handed off here; the hub's hand-off of its attempt is ended`);
     })().catch((e) => {
       console.error(e.message);
       process.exit(1);

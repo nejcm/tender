@@ -112,12 +112,13 @@ function handing(db: Database, at: number, actor: number, h: Hold) {
 export const handedOver = (db: Database, taskId: number) =>
   db.query("SELECT 1 FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ? AND t.state IN ('claimed', 'working', 'blocked', 'in_review', 'verifying') AND a.handoff_stamp > ifnull(a.resumed_stamp, -1) AND (a.end_reason IS NULL OR a.end_reason = 'completed')").get(taskId) !== null;
 
-/** `tracker` op `handoff`: holds the task back from the gate until a resume of that stamp or later; a resent or older one changes nothing. */
-export const handOff = (db: Database, at: number, actor: number, h: Hold & { stamp: number }) =>
+/** `tracker` op `handoff`: holds the task back from the gate until a resume of its stamp or later. Without `stamp` the hub gives the next one, past every stamp of the attempt; a resent one changes nothing, and one already resumed holds nothing. */
+export const handOff = (db: Database, at: number, actor: number, h: Hold & { stamp?: number }) =>
   tx(db, () => {
     handing(db, at, actor, h);
-    db.run("UPDATE attempts SET handoff_stamp = max(ifnull(handoff_stamp, ?1), ?1) WHERE id = ?2", [h.stamp, h.attemptId]);
-    return handedOver(db, h.taskId);
+    const stamp = h.stamp ?? db.query<{ next: number }, [number]>("SELECT max(ifnull(handoff_stamp, 0), ifnull(resumed_stamp, 0)) + 1 AS next FROM attempts WHERE id = ?").get(h.attemptId)!.next;
+    db.run("UPDATE attempts SET handoff_stamp = max(ifnull(handoff_stamp, ?1), ?1) WHERE id = ?2", [stamp, h.attemptId]);
+    return { handed_off: stamp > (db.query<{ r: number }, [number]>("SELECT ifnull(resumed_stamp, 0) AS r FROM attempts WHERE id = ?").get(h.attemptId)!.r) && handedOver(db, h.taskId), stamp };
   });
 
 /** `tracker` op `resume`: ends the attempt's hand-offs up to `stamp`, so a later one still holds. */
@@ -125,7 +126,7 @@ export const resumeHold = (db: Database, at: number, actor: number, h: Hold & { 
   tx(db, () => {
     handing(db, at, actor, h);
     db.run("UPDATE attempts SET resumed_stamp = max(ifnull(resumed_stamp, -1), ?1) WHERE id = ?2", [h.stamp, h.attemptId]);
-    return handedOver(db, h.taskId);
+    return { handed_off: handedOver(db, h.taskId) };
   });
 
 function mustHuman(db: Database, actor: number, what: string) {

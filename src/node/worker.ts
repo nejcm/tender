@@ -1,12 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
 import { LEASE } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket, TicketComment } from "../types";
-import { mtime } from "../util";
 import { call, token } from "./cli";
 import { ticketInbox } from "./registry";
 
@@ -73,17 +73,34 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return true;
     });
 
-  // A fresh key each send: the hub keeps one hand-off per stamp, and a refusal an older hub cached must not answer the next try.
-  const handing = (repo: string, ticket: string, op: "handoff" | "resume", stamp?: number) =>
+  // The hub's stamp for a hand-off, kept as the marker's second line once the hub gave it.
+  const marker = (repo: string, ticket: string) => join(repoDir(cfg, repo), `${ticket}.handoff`);
+  const stampOf = (repo: string, ticket: string) => {
+    const n = Number(readFileSync(marker(repo, ticket), "utf8").split("\n")[1]);
+    return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  };
+  // A fresh key each send: the hub keeps one hand-off per stamp, and a refusal an older hub cached must not answer the next try. Only an explicit answer counts.
+  const handing = (repo: string, ticket: string, op: "handoff" | "resume") =>
     serial(async () => {
       const r = row(repo, ticket);
-      if (!r || r.state === "lost") return false;
+      const marked = existsSync(marker(repo, ticket));
+      if (!r || r.state === "lost" || (op === "handoff" && !marked)) return false;
       try {
-        // A resume with no marker left ends the hand-off the hub records now.
-        const s = stamp ?? (await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`)).handoff_stamp;
-        if (s === null || s === undefined) return op === "resume";
-        const { handed_off } = await post(at(r, "tracker"), { ...hold(r), op, stamp: s });
-        return op === "handoff" ? true : !handed_off;
+        let stamp = marked ? stampOf(repo, ticket) : undefined;
+        if (op === "handoff") {
+          const got = await post(at(r, "tracker"), { ...hold(r), op, stamp });
+          if (got.handed_off !== true || !Number.isSafeInteger(got.stamp)) return io.log(`handoff ${r.task}: the hub did not confirm it holds`), false;
+          if (stamp === undefined) writeFileSync(marker(repo, ticket), `${readFileSync(marker(repo, ticket), "utf8").split("\n")[0]}\n${got.stamp}\n`);
+          return true;
+        }
+        // A resume whose hand-off the hub never confirmed here ends the one the hub records now.
+        if (stamp === undefined) {
+          const got = await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`);
+          if (!("handoff_stamp" in got)) return io.log(`resume ${r.task}: the hub does not answer handoff_stamp; upgrade it`), false;
+          if (got.handoff_stamp === null) return true;
+          stamp = got.handoff_stamp;
+        }
+        return (await post(at(r, "tracker"), { ...hold(r), op, stamp })).handed_off === false;
       } catch (e) {
         if (!refused(e)) throw e;
         io.log(`${op} ${r.task}: not recorded: ${(e as Error).message}`);
@@ -237,13 +254,10 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
         return a?.state === "answered" ? { id: `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
       }),
-    /** Has the hub hold a hand-off (`tender open`) back from its gate, keyed by its marker so a resend changes nothing; false when no claim of this node names it. */
-    handoff: (repo: string, ticket: string) => {
-      const marked = mtime(join(repoDir(cfg, repo), `${ticket}.handoff`));
-      return marked === undefined ? Promise.resolve(false) : handing(repo, ticket, "handoff", Math.floor(marked));
-    },
-    /** Ends the hub's hold on `resume`: the hand-off of `stamp` and those before it, or without it the one the hub holds now; true once no hand-off holds. */
-    resume: (repo: string, ticket: string, stamp?: number) => handing(repo, ticket, "resume", stamp === undefined ? undefined : Math.floor(stamp)),
+    /** Has the hub hold a hand-off (`tender open`) back from its gate under the stamp it gives, kept in the marker so a resend changes nothing; true only once the hub confirms it holds. */
+    handoff: (repo: string, ticket: string) => handing(repo, ticket, "handoff"),
+    /** Ends the hub's hold on `resume`: the marker's hand-off, or without one the hand-off the hub records now; true only once the hub confirms none holds. */
+    resume: (repo: string, ticket: string) => handing(repo, ticket, "resume"),
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),
     /** Sends a reported session's merge file again when it changed, so the gate judges its later heads on the current one. */

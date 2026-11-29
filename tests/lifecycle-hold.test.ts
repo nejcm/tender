@@ -5,7 +5,7 @@ import { drain, trackerWrite } from "../src/hub/outbox";
 import { cancel, claim, exited, handOff, handedOver, propose, resumeHold } from "../src/hub/tasks";
 import { jira } from "../src/trackers/jira";
 import type { JiraSource } from "../src/types";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { config, fakeIo, fakeTracker, src, useTempRoot } from "./helpers";
@@ -35,7 +35,7 @@ test("a park or to_review queued before its attempt exited is not sent", async (
 
 test("a hand-off holds the gate on the hub alone, with no label write, until its resume", async () => {
   const g = gateSetup();
-  expect(handOff(g.db, T0, 1, { ...g.hold, stamp: 1 })).toBe(true);
+  expect(handOff(g.db, T0, 1, { ...g.hold, stamp: 1 }).handed_off).toBe(true);
   await g.round();
   expect([g.state(), g.merges(), outcomes(g.db)]).toEqual(["in_review", [], []]);
   resumeHold(g.db, T0, 1, { ...g.hold, stamp: 1 });
@@ -71,11 +71,13 @@ async function handedOffNode() {
   expect(await a.w.handoff("acme/web", "gh-1")).toBe(true);
   const t = () => h.db.query<{ attempt_id: number; fence: number; claimed_by: number }, []>("SELECT attempt_id, fence, claimed_by FROM tasks").get()!;
   const later = () => handOff(h.db, T0, t().claimed_by, { taskId: 1, attemptId: t().attempt_id, fence: t().fence, stamp: 9e12 });
-  return { h, a, later };
+  const recover = () => rmSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"));
+  return { h, a, later, recover };
 }
 
 test("a recovery resume ends the hand-off the hub holds now, each time it is run", async () => {
-  const { h, a, later } = await handedOffNode();
+  const { h, a, later, recover } = await handedOffNode();
+  recover();
   expect(await a.w.resume("acme/web", "gh-1")).toBe(true);
   expect(handedOver(h.db, 1)).toBe(false);
   later();
@@ -84,7 +86,8 @@ test("a recovery resume ends the hand-off the hub holds now, each time it is run
 });
 
 test("a recovery resume leaves a hand-off that arrives after it read the hub, and says so", async () => {
-  const { h, a, later } = await handedOffNode();
+  const { h, a, later, recover } = await handedOffNode();
+  recover();
   const real = a.io.fetch;
   a.io.fetch = (async (r: Request) => {
     if (r.method === "POST" && new URL(r.url).pathname.endsWith("/tracker")) later();

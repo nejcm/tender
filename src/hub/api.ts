@@ -90,8 +90,8 @@ const trackerOp = (b: Body): Op => {
 };
 // A hand-off is held on the hub, not written to the tracker: `handoff` sets it, `resume` ends it.
 const handoffOp = (db: Database, at: number, actor: number, h: Hold, b: Body) =>
-  b.op === "handoff" ? { handed_off: handOff(db, at, actor, { ...h, stamp: int(b, "stamp") }) }
-  : b.op === "resume" ? { handed_off: resumeHold(db, at, actor, { ...h, stamp: int(b, "stamp") }) }
+  b.op === "handoff" ? handOff(db, at, actor, { ...h, ...(b.stamp !== undefined && { stamp: int(b, "stamp") }) })
+  : b.op === "resume" ? resumeHold(db, at, actor, { ...h, stamp: int(b, "stamp") })
   : undefined;
 // `?attempt_id=&fence=`: whether that attempt of the caller holds the task under a live lease, as a renew would check, with no write.
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
