@@ -179,7 +179,7 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is not done; a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. */
+/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. */
 export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}) {
   // SQLite's busy wait backs off to 100 ms sleeps, so 50 racing processes queue for seconds under BEGIN IMMEDIATE: losers that can
   // already see the claim refuse without the write lock, and a deferred transaction whose first statement is the CAS waits less.
@@ -191,12 +191,12 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   const out = db.transaction(() => {
     const won = db
       .query<{ fence: number }, [number, number, number, number]>(
-        "UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND (state = 'open' OR (state = 'orphaned' AND requeue_ok)) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ?4 AND d.state <> 'done') RETURNING fence",
+        "UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND (state = 'open' OR (state = 'orphaned' AND requeue_ok)) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ?4 AND d.state NOT IN ('done', 'failed', 'canceled')) RETURNING fence",
       )
       .get(actor, at + LEASE, at, taskId);
     if (!won) {
       const t = must(db, taskId);
-      if (claimable(t)) throw new HubError("needs_open", 409, `T-${taskId} needs a task that is not done`);
+      if (claimable(t)) throw new HubError("needs_open", 409, `T-${taskId} needs a task that is not done, failed or canceled`);
       throw new HubError("not_claimable", 409, `T-${taskId} is ${t.state}`);
     }
     if (seen.reserved_for === null) paced(db, at, seen, pace);
@@ -214,6 +214,8 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
     db.run("UPDATE tasks SET attempt_id = ? WHERE id = ?", [attemptId, taskId]);
     if (area) holdArea(db, seen.repo_id, taskId, attemptId, won.fence, area);
     event(db, at, actor, "task.claimed", taskId, { attempt_id: attemptId, fence: won.fence, lease_expires_at: at + LEASE, ...(area && { area }) });
+    const unmet = db.query<{ task: string; state: string }, [number]>("SELECT 'T-' || d.id AS task, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state IN ('failed', 'canceled') ORDER BY d.id").all(taskId);
+    if (unmet.length) alert(db, at, actor, taskId, "need_closed", { needs: unmet }, `T-${taskId}`);
     return { task: get(db, taskId)!, attemptId, fence: won.fence };
   })();
   if (Array.isArray(out)) throw new HubError("scope_conflict", 409, `T-${taskId} is blocked: its area overlaps one held by ${out.map((id) => `T-${id}`).join(", ")}`);
@@ -232,7 +234,7 @@ function paced(db: Database, at: number, t: Task, pace: Pace) {
 export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace }) {
   const rows = db
     .query<{ id: number; slug: string }, [string | null, number, string, string | null, number]>(
-      "SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state = 'open' OR (t.state = 'orphaned' AND t.requeue_ok)) AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id AND d.state <> 'done') ORDER BY t.id",
+      "SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state = 'open' OR (t.state = 'orphaned' AND t.requeue_ok)) AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id AND d.state NOT IN ('done', 'failed', 'canceled')) ORDER BY t.id",
     )
     .all(o.repo ?? null, o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), o.kinds ? JSON.stringify(o.kinds) : null, o.reservedOnly ? 1 : 0);
   const full = new Set<string>();
