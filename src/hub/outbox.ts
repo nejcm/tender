@@ -50,9 +50,7 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
   tx(db, () => {
     const { taskId, attemptId, fence, ...op } = h;
     const label = op.op === "park" || op.op === "unpark";
-    const t = db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(taskId);
-    const reported = !!t && ["in_review", "verifying"].includes(t.state) && t.attempt_id === attemptId && t.fence === fence && t.claimed_by === actor;
-    if (!(label && reported)) held(db, at, actor, { taskId, attemptId, fence });
+    writable(db, at, actor, { taskId, attemptId, fence }, op.op);
     const id = enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
     if (!label) return id;
     const mine = `(SELECT ${SEQ} FROM outbox WHERE id = ?3)`;
@@ -64,14 +62,41 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
     return id;
   });
 
-// The last delivered label write was a park that added the label.
-const owned = (db: Database, taskId: number) =>
-  db.query<{ op: string; outcome: string | null }, [number]>(`SELECT op, outcome FROM outbox WHERE task_id = ? AND ${LABEL} AND done_at IS NOT NULL AND ifnull(outcome, '') NOT IN ('superseded', 'present', 'kept') ORDER BY done_at DESC, id DESC LIMIT 1`).get(taskId)?.op === "park";
+// Throws unless the attempt may queue `op` now: while it holds the task, or for a label write also once it reported; `sending` lets a label write outlive a lapsed lease.
+function writable(db: Database, at: number, actor: number, h: Hold, op: string, sending = false) {
+  const t = db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(h.taskId);
+  const reported = !!t && ["in_review", "verifying"].includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor;
+  const label = ["park", "unpark"].includes(op);
+  if (!(label && reported)) held(db, at, actor, h, sending && label);
+}
 
-/** Whether a `park` for the task is queued and not yet delivered: the gate holds it as if the label were already on. */
-export const parking = (db: Database, taskId: number) => db.query("SELECT 1 FROM outbox WHERE task_id = ? AND op = 'park' AND done_at IS NULL").get(taskId) !== null;
+// A holder's label or status write goes out only while its attempt could still queue it, so it never acts on a later claim or an ended one; its comments stay a true record and still go.
+const superseded = (db: Database, at: number, r: Row) => {
+  if (r.attempt_id === null || !["park", "unpark", "to_review"].includes(r.op)) return false;
+  try {
+    writable(db, at, r.requested_by!, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! }, r.op, true);
+    return false;
+  } catch (e) {
+    if (e instanceof HubError) return true;
+    throw e;
+  }
+};
 
-async function send(db: Database, r: Row, route: Route): Promise<string | undefined> {
+/** Whether the task's last label write is a park its attempt still stands behind, sent or not: the gate holds the task as parked until its unpark. */
+export const parking = (db: Database, at: number, taskId: number) => {
+  const r = db.query<Row, [number]>(`SELECT * FROM outbox WHERE task_id = ? AND ${LABEL} AND ifnull(outcome, '') <> 'superseded' ORDER BY id DESC LIMIT 1`).get(taskId);
+  return r?.op === "park" && !superseded(db, at, r);
+};
+
+// Whether this hand-off's own park added the label; one already on before it (a stall, a human) is left on by its unpark.
+const added = (db: Database, r: Row) =>
+  db
+    .query<{ outcome: string | null }, [number, number | null, string, number]>("SELECT outcome FROM outbox WHERE task_id = ?1 AND attempt_id IS ?2 AND op = 'park' AND json_extract(payload, '$.handoff') IS json_extract(?3, '$.handoff') AND id < ?4 AND done_at IS NOT NULL ORDER BY id DESC LIMIT 1")
+    .get(r.task_id, r.attempt_id, r.payload, r.id)?.outcome === "added";
+
+class Superseded extends Error {}
+
+async function send(db: Database, now: () => number, r: Row, route: Route): Promise<string | undefined> {
   const p = JSON.parse(r.payload);
   const hit = route(r.adapter_id, p.external_id);
   if (!hit) throw new Error(`no configured tracker for ${r.adapter_id}:${p.external_id}`);
@@ -84,14 +109,15 @@ async function send(db: Database, r: Row, route: Route): Promise<string | undefi
   if (note !== undefined && r.attempts > 0 && (await tr.comments(t, r.created_at - SKEW)).some((c) => hasMarker(c.body, marker))) return;
   const text = `${defang(note ?? "")}\n\n${marker}`;
   if (r.op === "unpark" && !tr.unpark) throw new Error(`${r.adapter_id} cannot remove the needs-human label`);
-  // Whether the label on the ticket is a hand-off's: one already there before it (a stall, a human) is left on.
-  const ours = r.op === "park" || r.op === "unpark" ? owned(db, r.task_id) : false;
-  const present = r.op === "park" && !ours && (await tr.parked(t));
-  // Checked again after the reads; what is left is the tracker call itself.
-  if (superseded(db, r)) return "superseded";
-  if (r.op === "park") return present ? "present" : (await tr.park(t), "added");
-  if (r.op === "unpark") return ours ? (await tr.unpark!(t), "removed") : "kept";
-  if (r.op === "to_review") await tr.toReview(t, text);
+  const present = r.op === "park" && (await tr.parked(t));
+  // Checked again after every read, the adapter's own lookups too; what is left is the mutation already sent.
+  const go = () => {
+    if (superseded(db, now(), r)) throw new Superseded();
+  };
+  go();
+  if (r.op === "park") return present ? "present" : (await tr.park(t, go), "added");
+  if (r.op === "unpark") return added(db, r) ? (await tr.unpark!(t, go), "removed") : "kept";
+  if (r.op === "to_review") await tr.toReview(t, text, go);
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
   else await tr.comment(t, text);
 }
@@ -139,17 +165,6 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
   });
 }
 
-// A holder's label or status write whose attempt no longer holds the task (another claim, or ended other than by its report), which would act on a later claim; its comments stay a true record and still go.
-// A row queued before attempts were recorded on it is read as its requester's attempt at the time.
-const superseded = (db: Database, r: Row) =>
-  ["park", "unpark", "to_review"].includes(r.op) &&
-  (r.attempt_id !== null || r.requested_by !== null) &&
-  db
-    .query(
-      "SELECT 1 FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?1 AND (a.end_reason IS NULL OR a.end_reason = 'completed') AND (?2 IS NOT NULL AND t.attempt_id = ?2 AND t.fence = ?3 OR ?2 IS NULL AND a.agent_id = ?4 AND a.started_at <= ?5)",
-    )
-    .get(r.task_id, r.attempt_id, r.fence, r.requested_by, r.created_at) === null;
-
 /** Sends every due outbox row once, after dropping (`outcome` superseded) a holder's park, unpark or to_review whose attempt is no longer the task's, backing off after each try; the 5th failure posts `sync_failed` to the task and alerts the owner, and retries go on. Returns the rows tried. */
 export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void) {
   for (let tried = 0; ; tried++) {
@@ -158,7 +173,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     const r = tx(db, () => {
       for (;;) {
         const due = db.query<Row, [number]>("SELECT * FROM outbox WHERE done_at IS NULL AND next_try_at <= ? ORDER BY next_try_at, id LIMIT 1").get(at);
-        if (!due || !superseded(db, due)) {
+        if (!due || !superseded(db, at, due)) {
           if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);
           return due;
         }
@@ -168,11 +183,14 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     if (!r) return tried;
     let outcome: string | undefined;
     try {
-      outcome = await send(db, r, route);
+      outcome = await send(db, now, r, route);
     } catch (e) {
-      log(`outbox ${r.id} (T-${r.task_id} ${r.op}) failed, try ${r.attempts + 1}: ${(e as Error).message}`);
-      failed(db, now(), r, (e as Error).message);
-      continue;
+      if (!(e instanceof Superseded)) {
+        log(`outbox ${r.id} (T-${r.task_id} ${r.op}) failed, try ${r.attempts + 1}: ${(e as Error).message}`);
+        failed(db, now(), r, (e as Error).message);
+        continue;
+      }
+      outcome = "superseded";
     }
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome ?? null, r.id]);

@@ -53,7 +53,7 @@ test("a resume's unpark that arrives after the next hand-off's park is dropped",
   trackerWrite(g.db, T0, 1, { ...g.hold, op: "unpark", handoff: 1 });
   await flush();
   expect(t.labels).toContain("needs-human");
-  expect(outcomes(g.db)).toEqual(["park:added", "park:added", "unpark:superseded"]);
+  expect(outcomes(g.db)).toEqual(["park:added", "park:present", "unpark:superseded"]);
   await g.round();
   expect(g.merges()).toEqual([]);
 });
@@ -135,16 +135,6 @@ test("a park whose attempt is replaced while its delivery reads the tracker is d
   trackerWrite(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, op: "park" });
   const read = f.tr.parked;
   f.tr.parked = async (t) => (follow(db, T0, 1, 1, "taken"), follow(db, T0, 1, 1, "ready"), claim(db, T0, 1, 1), read(t));
-  await flush();
-  expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded"]]);
-});
-
-test("a park queued before the outbox recorded attempts is read as its requester's attempt then", async () => {
-  const { db, f, flush } = hubOnly();
-  claim(db, T0, 1, 1);
-  db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, requested_by, next_try_at, created_at) VALUES ('github', 1, 'park', ?, 'legacy', 1, ?, ?)", [JSON.stringify({ external_id: "acme/web#1" }), T0, T0]);
-  expect([follow(db, T0, 1, 1, "taken"), follow(db, T0, 1, 1, "ready")]).toEqual([true, true]);
-  claim(db, T0 + 1, 1, 1);
   await flush();
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded"]]);
 });

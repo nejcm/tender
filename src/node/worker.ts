@@ -156,6 +156,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         } catch (e) {
           if (!refused(e)) return io.log(`start ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
         }
+        // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
+        if (got && got.holds === undefined) return io.log(`start ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
         // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
         if (got?.holds !== true) {
           await lose(r, `no longer held at start: ${got?.task.state ?? "refused"}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));

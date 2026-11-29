@@ -449,14 +449,15 @@ async function main(argv: string[]) {
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
     const { LINEAR_API_KEY: _, ...rest } = env;
-    process.exit(await Bun.spawn(h.argv, { cwd: h.wt, env: rest, stdio: ["inherit", "inherit", "inherit"] }).exited);
+    const code = await Bun.spawn(h.argv, { cwd: h.wt, env: rest, stdio: ["inherit", "inherit", "inherit"] }).exited;
+    process.exit(code || (parked ? 0 : 1));
   }
   if (cmd === "resume")
     return (async () => {
       const c = ticketClone(cfg, id!);
       const stamp = mtime(join(c.dir, `${c.id}.handoff`));
       await resume(cfg, io, c, TENDER_DIR);
-      if (cfg.node && !io.dry && stamp !== undefined) await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(c.key, c.id, stamp).catch((e) => console.error(`the hub could not unpark ${c.key}/${c.id}; remove its needs-human label by hand: ${e.message}`));
+      if (cfg.node && !io.dry && stamp !== undefined) await worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))).handoff(c.key, c.id, stamp).catch((e) => (console.error(`the hub could not unpark ${c.key}/${c.id}, so its gate keeps holding the PR and the label stays: ${e.message}`), (process.exitCode = 1)));
     })().catch((e) => {
       console.error(e.message);
       process.exit(1);

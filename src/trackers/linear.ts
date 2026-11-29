@@ -172,8 +172,10 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     const d = await gql(`mutation($i: CommentCreateInput!) { commentCreate(input: $i) { success } }`, { i: { issueId: t.ref, body: `tender: ${body}` } }, true);
     if (!io.dry && !d.commentCreate?.success) throw new Error(`linear commentCreate: not successful for ${t.id}`);
   };
-  const move = async (ref: string, state: string, more: object = {}) => {
-    const d = await gql(`mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }`, { id: ref, i: { stateId: await stateId(state), ...more } }, true);
+  const move = async (ref: string, state: string, more: object = {}, go?: () => void) => {
+    const id = await stateId(state);
+    go?.();
+    const d = await gql(`mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }`, { id: ref, i: { stateId: id, ...more } }, true);
     if (!io.dry && !d.issueUpdate?.success) throw new Error(`linear issueUpdate: not successful for ${ref}`);
   };
   const create = async (input: object): Promise<{ id: string; url: string }> => {
@@ -197,12 +199,16 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     if (nodes.length !== 1) throw new Error(`linear project ${JSON.stringify(name)}: ${nodes.length} found, need exactly one`);
     return nodes[0].id as string;
   };
-  const addLabel = async (t: Ticket, name: string) => {
-    const d = await gql(`mutation($id: String!, $l: String!) { issueAddLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(name) }, true);
+  const addLabel = async (t: Ticket, name: string, go?: () => void) => {
+    const id = await labelId(name);
+    go?.();
+    const d = await gql(`mutation($id: String!, $l: String!) { issueAddLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: id }, true);
     if (!io.dry && !d.issueAddLabel?.success) throw new Error(`linear issueAddLabel: not successful for ${t.id}`);
   };
-  const removeLabel = async (t: Ticket, name: string) => {
-    const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(name) }, true);
+  const removeLabel = async (t: Ticket, name: string, go?: () => void) => {
+    const id = await labelId(name);
+    go?.();
+    const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: id }, true);
     if (!io.dry && !d.issueRemoveLabel?.success) throw new Error(`linear issueRemoveLabel: not successful for ${t.id}`);
   };
   const hostLabel = `host:${host}`;
@@ -233,8 +239,8 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
       await comment(t, `picked up on ${host}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
-    async toReview(t, note) {
-      await move(t.ref, l.inReview);
+    async toReview(t, note, go) {
+      await move(t.ref, l.inReview, {}, go);
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
@@ -244,8 +250,8 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       },
     }),
     done: (t) => move(t.ref, l.done[0]!),
-    park: (t) => addLabel(t, l.needsHumanLabel),
-    unpark: (t) => removeLabel(t, l.needsHumanLabel),
+    park: (t, go) => addLabel(t, l.needsHumanLabel, go),
+    unpark: (t, go) => removeLabel(t, l.needsHumanLabel, go),
     parked: async (t) =>
       hasLabel(labelNames((await gql(`query($id: String!) { issue(id: $id) { labels { nodes { name parent { name } } } } }`, { id: t.ref })).issue?.labels), l.needsHumanLabel),
     comment,
