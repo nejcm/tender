@@ -298,7 +298,7 @@ export function treeScreen(m: Model, width: number, height: number, P: Palette, 
   if (m.rs.length > 1 && stripW >= 5) left.push({ t: "  " }, ...tabs(m, stripW, P));
   const header = spread(left, counts, width);
   const more: Line = hidden ? [s(P, "warn", ` ↓ ${hidden} more `, { b: true })] : [];
-  const footer: Line = [...more, s(P, m.msg ? "warn" : "dim", m.msg ? ` ${clean(m.msg, 300)} ` : " ↑/↓/←/→ select  Enter detail  Tab ticket  t list  ? help  q quit")];
+  const footer: Line = [...more, s(P, m.msg ? "warn" : "dim", m.msg ? ` ${clean(m.msg, 300)} ` : " ↑/↓/←/→ select  Enter detail  Tab/⇧Tab ticket  t list  ? help  q quit")];
   const lines = [clip(header, width), ...body];
   if (height >= 2) lines.push(clip(footer, width));
   return { lines: m.help ? helpOverlay(lines, width, P, true) : lines, maxBack: 0 };

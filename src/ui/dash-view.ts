@@ -274,12 +274,12 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
 const HELP: [string, string][] = [
   ["j k ↓ ↑", "select ticket / scroll transcript"],
   ["g G", "first / last"],
-  ["tab", "switch list ↔ transcript"],
+  ["tab  ← →", "switch list ↔ transcript"],
   ["enter", "maximise / restore transcript"],
   ["a", "attach to the ticket's tmux window"],
   ["o", "open the PR in a browser"],
   ["r", "refresh now"],
-  ["i", "intake rules and timer"],
+  ["i", "intake rules and timer (→ full error, ← back)"],
   ["?  esc", "close this help"],
   ["q  ctrl-c", "quit"],
 ];
@@ -288,7 +288,7 @@ const TREE_HELP: [string, string][] = [
   ["t", "switch list ↔ tree"],
   ["↓ ↑ ← →", "select tree card by position"],
   ["enter", "open / close tree card detail"],
-  ["tab", "next ticket in tree view"],
+  ["tab  ⇧tab", "next ticket in tree view / previous"],
 ];
 
 /** The key help box drawn over the middle of `screen` rows 1..n-2. */

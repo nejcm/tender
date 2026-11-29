@@ -13,7 +13,7 @@ import { clean } from "../util";
 import { ticketTree, treeFit, treeLive, treeMove, treeScreen, type TreeSelection } from "./tree";
 import type { Config, Io } from "../types";
 
-export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "back" | "attach" | "open" | "refresh" | "help" | "quit" | "tree" | "intake";
+export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "attach" | "open" | "refresh" | "help" | "quit" | "tree" | "intake";
 export interface View {
   sel: number;
   pane: Pane;
@@ -50,6 +50,7 @@ export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?
   if (k.ctrl) return k.name === "c" ? "quit" : undefined;
   if (k.meta) return undefined;
   if (k.name === "g") return k.shift ? "last" : "first";
+  if (k.name === "tab" && k.shift) return "prev";
   return KEYS.get(k.name);
 }
 
@@ -69,11 +70,12 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
     if (a === "up") return to(d - 1);
     if (a === "first") return to(0);
     if (a === "last") return to(maxBack);
-    if (a === "focus" || a === "back") return { ...v, intake: { sel: v.intake.sel } };
+    if (a === "focus" || a === "back" || a === "left") return { ...v, intake: { sel: v.intake.sel } };
     return v;
   }
   if (v.intake) {
-    if (a === "focus") return errored ? { ...v, help: false, intake: { ...v.intake, detail: 0, of: errored } } : v;
+    if (a === "left") return { ...v, intake: undefined };
+    if (a === "focus" || a === "right") return errored ? { ...v, help: false, intake: { ...v.intake, detail: 0, of: errored } } : v;
     const pick = (sel: number) => ({ ...v, intake: { sel: Math.max(0, Math.min(rules - 1, sel)) } });
     const cur = Math.min(v.intake.sel, rules - 1);
     if (a === "down") return pick(cur + 1);
@@ -91,7 +93,7 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
     if (a === "first") return moveNode(0);
     if (a === "last") return moveNode(cards.length - 1);
     if (a === "focus") return { ...v, tree: { ...t, detail: !t.detail } };
-    if (a === "tab") return { ...v, sel: n ? (v.sel + 1) % n : 0, tree: { sel: 0, detail: false } };
+    if (a === "tab" || a === "prev") return { ...v, sel: n ? (v.sel + (a === "tab" ? 1 : n - 1)) % n : 0, tree: { sel: 0, detail: false } };
     if (a === "back") return v.help ? { ...v, help: false } : { ...v, tree: t.detail ? { ...t, detail: false } : undefined };
     if (a === "help") return { ...v, help: !v.help };
     return v;
@@ -107,7 +109,8 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
   if (a === "first") return tail ? scrollTo(maxBack) : move(0);
   if (a === "last") return tail ? scrollTo(0) : move(last);
   if (a === "focus") return v.max ? { ...v, max: false, pane: "list" } : { ...v, max: true, pane: "tail" };
-  if (a === "tab") return { ...v, max: false, pane: tail ? "list" : "tail" };
+  if (a === "tab" || a === "prev") return { ...v, max: false, pane: tail ? "list" : "tail" };
+  if (a === "left" || a === "right") return { ...v, max: false, pane: a === "left" ? "list" : "tail" };
   if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list" } : v;
   if (a === "help") return { ...v, help: !v.help };
   return v;

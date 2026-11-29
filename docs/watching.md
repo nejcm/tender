@@ -21,11 +21,11 @@ Colours are truecolor; `NO_COLOR` (set and non-empty) switches to bold, dim and 
 | key | |
 |---|---|
 | `t` | switch list/tree; the list is the default |
-| `i` | switch list/intake; in intake `j`/`k` select a rule, `g`/`G` first/last, `Enter` opens the selected rule's full error (`j`/`k`/`g`/`G` scroll it, `Enter`/`Esc` close it), `Esc` or `i` returns to the list |
+| `i` | switch list/intake; in intake `j`/`k` select a rule, `g`/`G` first/last, `Enter` or `→` opens the selected rule's full error (`j`/`k`/`g`/`G` scroll it, `Enter`/`Esc`/`←` close it), `Esc`, `←` or `i` returns to the list |
 | `j`/`k`, `↓`/`↑` | select; scroll the focused transcript; in the tree, nearest card in the row below/above |
-| `←`/`→` | in the tree, select within the current row |
+| `←`/`→` | in the list, focus the list/transcript; in the tree, select within the current row |
 | `g` / `G` | first / last ticket or tree card; top / follow in the focused transcript |
-| `Tab` | switch list/transcript focus; in the tree, next ticket (wraps) |
+| `Tab` / `Shift-Tab` | switch list/transcript focus; in the tree, next/previous ticket (wraps) |
 | `Enter` | maximise/restore the transcript; in the tree, open/close card details |
 | `Esc` | close help, then tree details, then return to the list; leave a maximised transcript |
 | `a` | show the ticket's tmux window: outside tmux the dashboard suspends and runs `tmux attach` (detach with `Ctrl-b d` to come back); inside tmux it runs `tmux switch-client` so your client switches to the `tender` session without nesting (switch back with `Ctrl-b (`/`)` or `L`). Needs a `running` window. |
