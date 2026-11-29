@@ -111,6 +111,12 @@ const since = (q: URLSearchParams) => {
   if (Number.isNaN(at)) throw bad("since must be epoch milliseconds or an ISO date");
   return at;
 };
+// `schema=1` marks each line as the factory preset's run-log format, schema 1 (docs/using-factory.md).
+const runSchema = (q: URLSearchParams) => {
+  const v = q.get("schema");
+  if (v !== null && v !== "1") throw bad("schema must be 1");
+  return v === null ? {} : { schema: 1 };
+};
 // `areas` names the repo's `.tender/` scopes, `paths` adds globs; exclusive unless `mode` says shared.
 const area = (c: Ctx): Area | undefined => {
   const names = list(c.body, "areas");
@@ -355,7 +361,15 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null }, `T-${taskId}@${t!.attempt_id}`);
       },
     },
-    { method: "GET", path: "/v1/runs", action: "runs:read", run: (c) => new Response(runs(db, since(c.query), c.caller.scopes.repos).map((r) => `${JSON.stringify(r)}\n`).join(""), { headers: { "content-type": "application/x-ndjson" } }) },
+    {
+      method: "GET",
+      path: "/v1/runs",
+      action: "runs:read",
+      run: (c) => {
+        const head = runSchema(c.query);
+        return new Response(runs(db, since(c.query), c.caller.scopes.repos).map((r) => `${JSON.stringify({ ...head, ...r })}\n`).join(""), { headers: { "content-type": "application/x-ndjson" } });
+      },
+    },
     {
       method: "POST",
       path: "/v1/scopes/observed",

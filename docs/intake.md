@@ -46,6 +46,7 @@ Example scripts live in tender's [`intake/`](../intake) dir; copy one into the r
 - `posthog-errors.ts`: one ticket per active PostHog error tracking issue, most frequent first, keyed `posthog:<issue id>`. See [PostHog](#posthog).
 - `pg-lint.ts` and `pg-slow.ts`: one ticket per Supabase database lint, and one per query that got slow since the last run. See [Postgres and Supabase](#postgres-and-supabase).
 - `contract.ts`: one ticket per broken piece of the repo's tender contract. See [Contract](#contract).
+- `factory.ts`: one ticket per period from a factory preset ticket spec (`.factory/tickets/<entry>.md`), keyed `<entry>:<first day of the period>`. See [Using tender with the factory](using-factory.md#recurring-tickets-from-factory-jobs).
 - Recurring tickets need no script of tender's: see [Recurring tickets](#recurring-tickets).
 
 The plan named a shell script for the contract; it is TypeScript like the others, so it is tested.

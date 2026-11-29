@@ -195,3 +195,20 @@ test("with a separate hub.db, this host's own events (intake's judge, a local ru
   db.close();
   expect(existsSync(path(cfg.workspaceRoot, DB_FILE))).toBe(false);
 });
+
+test("schema=1 marks each line as the factory run-log format and changes nothing else", async () => {
+  const h = setup();
+  ticketed(h.db, 1);
+  const c = await h.claim("T-1");
+  await h.post(h.worker, "/v1/tasks/T-1/report", { ...h.hold(c), outcome: "in_review", pr: PR });
+  h.step(MIN);
+  h.done(1);
+  const plain = JSON.parse((await h.lines()).text);
+  const [line, ...rest] = (await h.lines("?schema=1")).text.trimEnd().split("\n").map((l) => JSON.parse(l));
+  expect(rest).toEqual([]);
+  expect(line).toEqual({ schema: 1, ...plain });
+  expect(Object.keys(line)[0]).toBe("schema");
+  expect(line.finished_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  expect([line.repo, line.merged, line.parked, line.cost_usd]).toEqual(["acme/web", true, false, null]);
+  for (const q of ["?schema=2", "?schema="]) expect(JSON.parse((await h.send(h.owner, "GET", `/v1/runs${q}`)).text).error).toBe("bad_request");
+});
