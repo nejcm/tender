@@ -3,7 +3,7 @@
 `tender stats` shows how agent PRs fared per repo and per trust path, so you can decide when to raise a path's [`autoMerge`](auto-merge.md#auto-merge). It only reads: no GitHub, tracker or config writes. It recommends; it never changes `autoMerge`, which stays a human edit.
 
 ```bash
-bun tender.ts stats [--days 90] [--json]
+bun tender.ts stats [--days 90] [--by type] [--json]
 ```
 
 `--json` prints the same data as the table. Log lines go to stderr. It reads the hub's store: [`hub.db`](config.md#hub-and-node) when set, else `<workspaceRoot>/tender.db`, opened read-only: its content is never written, and it is never created or migrated (SQLite may create its `-wal` and `-shm` sidecars). A missing file, or tables an older schema lacks, count as no history.
@@ -33,6 +33,10 @@ Per repo, also from events:
 
 - `judge`: each verdict (not one adopted from a comment) against what happened next. *Worked*: the ticket had a `start` event after the verdict. *Closed*: no start, and intake last saw the ticket `closed` or `done` (a `reopened` or `reopening` ticket is not closed). Agreed: the judge added the ready label and it was worked, or held it in shadow and it was closed. Disagreed: labelled but closed without work, or held but labelled by hand and worked. Neither is *not acted on*, outside the ratio.
 - `recheck`: reopens out of rechecks, from the `recheck` event intake records per ticket: `gone` when the recheck closes it, `still` only once the reopen has landed (or a later sweep finds the ticket open again after a reopen that reported failure), so a failed or dropped reopen is not counted.
+
+## By task type
+
+`--by type` adds one table of repo × [task type](config.md#repo-config), to see which type's instructions produce feedback rounds, parks and reverts. Each ticket counts under the type its latest `start` event in the window names; tickets whose `start` predates the type field, or has none in the window, go under `(unknown)`. `merged`, `reverted`, `rounds` and `hours` are as above, over that type's agent PRs. `parks` is tickets tender parked at least once (a `park` event) out of tickets started, e.g. `3/12`; a park label a human added is not counted, as the note under the table says. `--json` adds `byType` per repo (`started` and `parked` give the ratio). No recommendations are made per type. Without the flag the output is unchanged.
 
 ## Recommendations
 

@@ -303,7 +303,7 @@ bun tender.ts <command> [--config tender.json]
   resume <ID | owner/repo/ID>
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
-  stats [--days 90] [--json]
+  stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive]

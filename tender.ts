@@ -111,7 +111,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   resume <ID | owner/repo/ID>
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
-  stats [--days 90] [--json]
+  stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive]
@@ -126,7 +126,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   asks [answer <id> <answer> | release <id>]
   node
   hook claude | codex [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
   once: ["--dry-run"],
@@ -137,7 +137,7 @@ const CMD_FLAGS: Record<string, string[]> = {
   resume: [],
   intake: ["--dry-run"],
   prs: ["--dry-run"],
-  stats: ["--days", "--json"],
+  stats: ["--days", "--by", "--json"],
   check: [],
   hub: [],
   agent: ["--owner", "--force", "--interactive"],
@@ -253,6 +253,7 @@ export function parseArgs(argv: string[]) {
   if (!Number.isInteger(n) || n < 1 || n > 10_000) return fail("-n must be an integer from 1 to 10000");
   const days = Number(vals.get("--days") ?? DEFAULT_DAYS);
   if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("--days must be an integer from 1 to 3650");
+  if (vals.has("--by") && vals.get("--by") !== "type") return fail("--by takes type");
   return { cmd, id, interval, n, days, tool: tool as Tool | undefined, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), path: resolve(vals.get("--config") ?? "tender.json"), configured: vals.has("--config") };
 }
 
@@ -410,7 +411,7 @@ async function main(argv: string[]) {
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch, dry, log, home: homedir(), event: record(log) };
   if (cmd === "stats") {
-    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days });
+    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type" });
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
   if (cmd === "status") {

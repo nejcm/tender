@@ -174,7 +174,7 @@ test("a start records start and claim events; a failed event write still starts 
   };
   const events: string[] = [];
   expect(await run((kind, repo, id, data) => void events.push(`${kind} ${repo}/${id} ${JSON.stringify(data ?? {})}`))).toEqual(["claim gh-1"]);
-  expect(events).toEqual(['start acme/web/gh-1 {"agent":"claude","source":"web"}', "claim acme/web/gh-1 {}"]);
+  expect(events).toEqual(['start acme/web/gh-1 {"agent":"claude","source":"web","type":"default"}', "claim acme/web/gh-1 {}"]);
   rmSync(join(root, "acme"), { recursive: true });
   mkdirSync(join(root, "tender.db"));
   const logs: string[] = [];
@@ -442,10 +442,10 @@ test("agent-model: and agent-effort: labels override the type's agent; an invali
     return { agent: recordedAgentConfig(join(root, "acme/web"), "gh-1"), events, comments: calls.filter((c) => c.startsWith("comment ")) };
   };
   const over = await start(["Agent-Model:sonnet", "AGENT-EFFORT: Low"]);
-  expect(over).toEqual({ agent: { name: "claude", model: "sonnet", effort: "low" }, events: [{ agent: "claude", model: "sonnet", source: "web" }], comments: [] });
+  expect(over).toEqual({ agent: { name: "claude", model: "sonnet", effort: "low" }, events: [{ agent: "claude", model: "sonnet", source: "web", type: "default" }], comments: [] });
   expect((await start(["big", "agent-model:gpt-5"])).agent).toEqual({ name: "codex", model: "gpt-5" });
   expect((await start(["big", "agent-model:opus"])).agent).toEqual({ name: "codex", model: "opus" });
-  expect(await start([])).toEqual({ agent: { name: "claude", model: "opus[1m]", effort: "high" }, events: [{ agent: "claude", model: "opus[1m]", source: "web" }], comments: [] });
+  expect(await start([])).toEqual({ agent: { name: "claude", model: "opus[1m]", effort: "high" }, events: [{ agent: "claude", model: "opus[1m]", source: "web", type: "default" }], comments: [] });
   expect(await start(["effort:high", "effort:low", "model:sonnet"])).toEqual(await start([]));
   for (const labels of [["agent-model:evil one"], ["agent-model:sonnet", "agent-model:opus"], ["agent-effort:low", "agent-effort:high"], ["agent-model:"], ["big", "agent-effort:max"]]) {
     const bad = await start(labels);
