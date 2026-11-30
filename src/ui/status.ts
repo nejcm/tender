@@ -30,7 +30,7 @@ export interface Row {
   startedAt: number | null;
   phases: { done: number; total: number; items: PhaseItem[] } | null;
   pr: string | null;
-  /** tender's last auto-merge comment on the PR's head (the `<ID>.merge` marker): "would" in shadow would merge, "held" refused. */
+  /** tender's last auto-merge verdict on the PR's head (the `<ID>.merge` marker): "would" in shadow would merge, "held" refused. */
   merge: "would" | "held" | null;
   /** tender moved the ticket to Ready to merge (the `<ID>.ready` marker, once the move is confirmed). */
   ready: boolean;
