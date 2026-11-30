@@ -112,8 +112,9 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     throw new Error(`jira comments: more than 2000 on ${t.id}`);
   };
   // Jira moves an issue only along its workflow, so the target status is reached through the transition that leads to it.
-  const move = async (key: string, status: string) => {
+  const move = async (key: string, status: string, go?: () => void) => {
     const i = await api("GET", `${issue(key)}?fields=status&expand=transitions`);
+    go?.();
     if (same(i.fields?.status?.name, status)) return;
     const to = (i.transitions ?? []).find((x: any) => same(x.to?.name, status));
     if (!to) throw new Error(`jira ${key}: no transition to "${status}"`);
@@ -151,8 +152,8 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
       await comment(t, `picked up on ${host}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
-    async toReview(t, note) {
-      await move(t.ref, l.inReview);
+    async toReview(t, note, go) {
+      await move(t.ref, l.inReview, go);
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
@@ -162,7 +163,7 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
       },
     }),
     done: (t) => move(t.ref, l.done[0]!),
-    park: (t) => labels(t.ref, "add", [l.needsHumanLabel]),
+    park: (t, _go, label = l.needsHumanLabel) => labels(t.ref, "add", [label]),
     parked: async (t) => hasLabel((await fields(t, "labels")).labels, l.needsHumanLabel),
     comment,
     comments,

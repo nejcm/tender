@@ -6,6 +6,7 @@ import { stopSession, windows } from "./launcher";
 import { transcript, withFile } from "../ui/tail";
 import type { AgentName, Config, Io } from "../types";
 import { diskRepos, passLocked, put, SAFE_ID } from "../util";
+import { refRouter } from "../trackers";
 
 export const TOOLS = ["claude", "codex", "t3", "editor"] as const;
 export type Tool = (typeof TOOLS)[number];
@@ -64,19 +65,30 @@ export function toolArgv(tool: Tool, session: string | undefined, prompt: string
 }
 
 const word = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+/** Adds the label the hub's gate reads to the ticket it parks the task on, as `target` (the hub) names them, with this host's adapter for that tracker; it throws when it cannot. */
+export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: string) => Promise<{ system: string; external_id: string; label: string; site?: string } | undefined>) => async (key: string, id: string) => {
+  const fail = (why: string) => new Error(`could not add the hub gate's label to ${key}/${id} (${why}), so the gate could still merge its PR; not handed off`);
+  const p = await target(key, id).catch((e) => Promise.reject(fail(e.message)));
+  if (!p) throw fail("the hub names no ticket to park it on");
+  const hit = refRouter(cfg, io)(p.system, p.external_id);
+  if (!hit || hit.site !== p.site) throw fail(`no configured source here for ${p.system}:${p.external_id}${p.site ? ` on ${p.site}` : ""}`);
+  await hit.tracker.park(hit.ticket, undefined, p.label).catch((e) => Promise.reject(fail(e.message)));
+};
+
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */
 export const shellLine = (cwd: string, argv: string[]) => `cd ${word(cwd)} && ${argv.map(word).join(" ")}`;
 
-/** Parks `<ID>` with `<ID>.handoff`, stops its session and returns what to run to continue it in `tool` (default: the agent it ran). */
-export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string) =>
-  passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor));
+/** Parks `<ID>` with `<ID>.handoff` (after `park`, when set, labels the ticket), stops its session and returns what to run to continue it in `tool` (default: the agent it ran). */
+export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) =>
+  passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor, park));
 
-async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string) {
+async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) {
   const { key, dir, id, wt } = ticketClone(cfg, target);
   const agent = agentOf(dir, id);
   const use = tool ?? agent;
   // A missing editor fails before anything is stopped.
   if (use === "editor") toolArgv(use, undefined, "", editor);
+  await park?.(key, id);
   put(io, join(dir, `${id}.handoff`), `${use}\n`);
   io.event?.("handoff", key, id, { tool: use });
   const wins = await windows(cfg, io);

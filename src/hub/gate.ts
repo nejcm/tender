@@ -10,7 +10,7 @@ import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
-import { hubMarker, ticketRef, type Route } from "./outbox";
+import { hubMarker, routed, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, PLANNER } from "./tasks";
 
@@ -152,12 +152,16 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     if (now.headRefOid !== pr.headRefOid) return remove(io, f);
     if (now.baseRefOid !== pr.baseRefOid) return;
     if (mergeDecision(now, a, r, t.labels).merge !== true) return;
-    // The listing may predate a human parking it; a failed read throws, so no merge.
-    if (await tr.parked(t)) return;
-    if (hub && !hub.step("verifying", d.reason)) return;
+    // The listing may predate a human parking it; a failed read throws, so no merge. The hub's own checks follow the read, with no await before the merge call.
+    const stopped = async () => (await tr.parked(t)) || (!!hub && !hub.step("verifying", d.reason));
+    if (await stopped()) return;
     const merge = (...del: string[]) => write(io, ["gh", "pr", "merge", n, "--repo", r.key, "--squash", ...del, "--match-head-commit", pr.headRefOid]);
-    // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge); without it, gh enqueues the PR.
-    await merge("--delete-branch").catch((e) => (/^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` when merge queue enabled$/.test(e.message) ? merge() : Promise.reject(e)));
+    // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge); without it, gh enqueues the PR, so it is held again first.
+    const queued = await merge("--delete-branch").then(
+      () => true,
+      async (e) => (/^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` when merge queue enabled$/.test(e.message) ? !(await stopped()) && (await merge(), true) : Promise.reject(e)),
+    );
+    if (!queued) return io.log(`merge ${t.id}: parked or closed during gh pr merge, so not enqueued`);
     const state = io.dry ? "MERGED" : (await view("state")).state;
     if (state !== "MERGED") return io.log(`merge ${t.id}: ${pr.url} is ${state} after gh pr merge, rechecking next poll`);
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
@@ -233,8 +237,8 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       )
       .get(id);
   const open = tasks.map((t) => {
-    const ref = ticketRef(db, t.id);
-    return { ...t, rep: reported(t.id), hit: ref ? route(ref.system, ref.external_id) : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFacts["files"] };
+    const r = routed(db, route, t.id);
+    return { ...t, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFacts["files"] };
   });
   for (const t of open) {
     const n = /\/pull\/(\d+)$/.exec(t.rep?.pr ?? "")?.[1];

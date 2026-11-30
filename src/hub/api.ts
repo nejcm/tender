@@ -10,12 +10,12 @@ import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, type Post, post } from "./messages";
-import { type Op, trackerWrite } from "./outbox";
+import { type Op, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, held, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, REVIEWING, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -87,6 +87,25 @@ const trackerOp = (b: Body): Op => {
   const url = str(b, "url");
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
+};
+// `?attempt_id=&fence=`, with no write: whether that attempt of the caller holds the task, whether `LAUNCH_MARGIN` of its lease is left, the PR it reported, and, to that holding or reviewing attempt only, the ticket, site and label the gate parks the task on.
+const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams, route: TicketRoute) => {
+  if (!q.has("attempt_id")) return {};
+  const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
+  const holding = (when: number) => {
+    try {
+      return held(db, when, actor, h), true;
+    } catch (e) {
+      if (e instanceof HubError && e.status !== 404) return false;
+      throw e;
+    }
+  };
+  const pr = db.query<{ pr: string | null }, [number, number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(t.id, h.attemptId)?.pr ?? null;
+  const holds = holding(at);
+  const reviewing = REVIEWING.includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor && pr !== null;
+  const r = (holds || reviewing) && routed(db, route, t.id);
+  const park = r && r.hit?.label ? { system: r.ref.system, external_id: r.ref.external_id, label: r.hit.label, site: r.hit.site } : null;
+  return { holds, launch_ok: holds && holding(at + LAUNCH_MARGIN - 1), pr, park };
 };
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
@@ -193,7 +212,7 @@ const grants = (granted: string[], wanted: string) => granted.includes("*") || g
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
 
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit` and claims paced per repo by `pace`; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({})) {
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined) {
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
@@ -294,7 +313,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "GET",
       path: "/v1/tasks/:id",
       action: "tasks:read",
-      run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
+      run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, ...holdsOf(db, c.at, c.caller.identityId, c.task, c.query, route), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
     },
     { method: "POST", path: "/v1/tasks/:id/refs", action: "tasks:link", run: (c) => linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body)) },
     {

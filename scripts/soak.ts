@@ -8,9 +8,10 @@ const ROOT = join(import.meta.dir, "..");
 const BIN = join(ROOT, "dist", "tender");
 const CYCLE_MS = 4000;
 const SAMPLE_MS = 60_000;
-const FLOOR_MB = 1;
+// ~4,500 writes an hour: retaining ~0.7 KB per write crosses it, while JSC's heap creep between full GCs measured 0.9-1.9 MB/h.
+const MAX_MB_PER_HOUR = 3;
 
-type Sample = { minute: number; hubMb: number; nodeMb: number };
+type Sample = { minute: number; hubMb: number; nodeMb: number; hubAnon: number; nodeAnon: number };
 
 function minutesArg(argv: string[]) {
   const i = argv.indexOf("--minutes");
@@ -19,12 +20,12 @@ function minutesArg(argv: string[]) {
   return minutes;
 }
 
-function rssMb(pid: number) {
-  const kb = Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]);
+function memMb(pid: number, field: "VmRSS" | "RssAnon") {
+  const kb = Number(new RegExp(`${field}:\\s+(\\d+)`).exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]);
   return Math.round((kb / 1024) * 10) / 10;
 }
 
-// Least-squares growth over the fitted span; flat when it stays within twice the residual spread (or FLOOR_MB).
+// Least-squares growth over the fitted span; flat when it stays within twice the residual spread or MAX_MB_PER_HOUR.
 function trend(points: [number, number][]) {
   const n = points.length;
   const mx = points.reduce((s, [x]) => s + x, 0) / n;
@@ -34,12 +35,14 @@ function trend(points: [number, number][]) {
   const noise = Math.sqrt(points.reduce((s, [x, y]) => s + (y - my - slope * (x - mx)) ** 2, 0) / n);
   const growth = slope * (points[n - 1]![0] - points[0]![0]);
   const r = (v: number) => Math.round(v * 100) / 100;
-  return { mbPerHour: r(slope * 60), growthMb: r(growth), noiseMb: r(noise), flat: growth <= Math.max(2 * noise, FLOOR_MB) };
+  return { mbPerHour: r(slope * 60), growthMb: r(growth), noiseMb: r(noise), flat: growth <= Math.max(2 * noise, (MAX_MB_PER_HOUR * (points[n - 1]![0] - points[0]![0])) / 60) };
 }
 
 const steady: [number, number][] = [0, 1, 2, 3, 4, 5].map((x) => [x, 50 + (x % 2) * 0.4]);
 const leaking: [number, number][] = [0, 1, 2, 3, 4, 5].map((x) => [x, 50 + x * 2]);
-if (!trend(steady).flat || trend(leaking).flat) throw new Error("trend self-check failed");
+const creeping: [number, number][] = Array.from({ length: 61 }, (_, x) => [x, 12 + (x * 1.9) / 60 + (x % 7 === 6 ? -1 : 0)]);
+const slow: [number, number][] = Array.from({ length: 61 }, (_, x) => [x, 12 + (x * 4.4) / 60]);
+if (!trend(steady).flat || trend(leaking).flat || !trend(creeping).flat || trend(slow).flat) throw new Error("trend self-check failed");
 
 async function lines(stream: ReadableStream<Uint8Array>, onLine: (line: string) => void) {
   const text = new TextDecoder();
@@ -135,13 +138,13 @@ try {
   const samples: Sample[] = [];
   const started = performance.now();
   console.log(`soak: ${minutes} min, one task cycle (5 writes) every ${CYCLE_MS / 1000}s, binary ${Math.round(Bun.file(BIN).size / 1e6)} MB, bun ${Bun.version}, hub ${hub}`);
-  console.log("minute\thub_mb\tnode_mb\tcycles\terrors\tdeliveries");
+  console.log("minute\thub_mb\tnode_mb\thub_anon_mb\tnode_anon_mb\tcycles\terrors\tdeliveries");
   for (let minute = 0; minute <= minutes && !crash; minute++) {
     await Bun.sleep(Math.max(0, started + minute * SAMPLE_MS - performance.now()));
     if (crash) break;
-    const s = { minute, hubMb: rssMb(hubProc.pid), nodeMb: rssMb(nodeProc.pid) };
+    const s = { minute, hubMb: memMb(hubProc.pid, "VmRSS"), nodeMb: memMb(nodeProc.pid, "VmRSS"), hubAnon: memMb(hubProc.pid, "RssAnon"), nodeAnon: memMb(nodeProc.pid, "RssAnon") };
     samples.push(s);
-    console.log([s.minute, s.hubMb, s.nodeMb, load.cycles, load.errors, seen.deliveries].join("\t"));
+    console.log([s.minute, s.hubMb, s.nodeMb, s.hubAnon, s.nodeAnon, load.cycles, load.errors, seen.deliveries].join("\t"));
   }
 
   loading = false;
@@ -154,11 +157,11 @@ try {
     nodeProc.kill("SIGTERM");
     await nodeDone;
   }
-  // SQLite's page cache fills its default ~2 MiB per connection first, so fit only after it.
+  // The heap grows to its working size first; anonymous memory only, since the binary's code pages in from its file all of hour 1.
   const warm = Math.min(60, Math.floor(minutes / 2));
   const fitted = samples.filter((s) => s.minute >= warm);
-  const hubTrend = fitted.length > 1 ? trend(fitted.map((s) => [s.minute, s.hubMb])) : undefined;
-  const nodeTrend = fitted.length > 1 ? trend(fitted.map((s) => [s.minute, s.nodeMb])) : undefined;
+  const hubTrend = fitted.length > 1 ? trend(fitted.map((s) => [s.minute, s.hubAnon])) : undefined;
+  const nodeTrend = fitted.length > 1 ? trend(fitted.map((s) => [s.minute, s.nodeAnon])) : undefined;
   const ok = !crash && caughtUp && load.errors === 0 && seen.disorder === 0 && !!hubTrend?.flat && !!nodeTrend?.flat;
   console.log(JSON.stringify({ ok, crash: crash || null, load, node: seen, caughtUp, warmupMinutes: warm, hub: hubTrend ?? null, nodeRss: nodeTrend ?? null }, null, 2));
   process.exitCode = ok ? 0 : 1;

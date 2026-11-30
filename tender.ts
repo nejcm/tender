@@ -19,7 +19,7 @@ import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bind, type Cli, hook, reap, reportPresence } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { nodeHooks } from "./src/session/agents";
-import { handoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
+import { handoff, labelHandoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
 import { prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
@@ -436,18 +436,24 @@ async function main(argv: string[]) {
     const env = process.env;
     const stores = { claude: env.CLAUDE_CONFIG_DIR || join(io.home, ".claude"), codex: env.CODEX_HOME || join(io.home, ".codex") };
     const err = (m: string) => console.error(m);
-    const h = await handoff(cfg, { ...io, log: err, event: record(err) }, id!, tool, stores, env.VISUAL || env.EDITOR).catch((e) => {
+    const hio = { ...io, log: err, event: record(err) };
+    const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
+    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && labelHandoff(cfg, hio, node.parkTarget)).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
-    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back`);
+    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back${cfg.node ? "; remove the needs-human label once its PR may merge" : ""}`);
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
     const { LINEAR_API_KEY: _, ...rest } = env;
     process.exit(await Bun.spawn(h.argv, { cwd: h.wt, env: rest, stdio: ["inherit", "inherit", "inherit"] }).exited);
   }
   if (cmd === "resume")
-    return (async () => resume(cfg, io, ticketClone(cfg, id!), TENDER_DIR))().catch((e) => {
+    return (async () => {
+      const c = ticketClone(cfg, id!);
+      const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
+      await resume(cfg, io, c, TENDER_DIR, node && ((open) => node.resumed(c.key, c.id, open)));
+    })().catch((e) => {
       console.error(e.message);
       process.exit(1);
     });

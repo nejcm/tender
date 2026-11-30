@@ -16,6 +16,7 @@ const NODE_MIGRATIONS = [
   "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), PRIMARY KEY (repo, ticket))",
   "ALTER TABLE sessions ADD COLUMN cwd TEXT",
   "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq)",
+  "CREATE TABLE claim_keys (repo TEXT NOT NULL, ticket TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, ticket))",
 ];
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;

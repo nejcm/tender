@@ -2,14 +2,14 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
-import { LEASE } from "../hub/tasks";
+import { LAUNCH_MARGIN, LEASE, PLANNER } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, token } from "./cli";
 import { ticketInbox } from "./registry";
 
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
-type HubTask = { attempt_id: number | null; fence: number; state: string; requeue_ok: number; awaiting_human?: true };
+type HubTask = { attempt_id: number | null; fence: number; state: string; kind: string; requeue_ok: number; awaiting_human?: true };
 
 export const RENEW_MS = 60_000;
 const CALL_MS = 30_000;
@@ -36,7 +36,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const since = new Map<string, number>();
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
   const starting = new Set<string>();
-  const claims = new Map<string, { key: string; at: number }>();
   const merges = new Map<string, string | undefined>();
   // One hub call at a time per node, so the renew timer never races a pass's report, release or exit.
   let queue: Promise<unknown> = Promise.resolve();
@@ -96,29 +95,109 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     }
   };
 
+  const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
+  // Runs `open` right after the hub confirms this node's attempt holds the task with `LAUNCH_MARGIN` of lease left, with no hub call between; a lease too short is renewed once first. The claim is given up only when the hub says it does not hold.
+  const confirmed = async (r: Row, open: () => Promise<unknown>, what: string, renewed = false): Promise<boolean> => {
+    const sent = Date.now();
+    let got: Record<string, any> | undefined;
+    try {
+      got = await send("GET", fenced(r));
+    } catch (e) {
+      if (!refused(e)) return io.log(`${what} ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
+    }
+    // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
+    if (got && got.holds === undefined) return io.log(`${what} ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
+    if (Date.now() - sent >= LAUNCH_MARGIN) return io.log(`${what} ${r.task}: claim unconfirmed: the hub answered too late for its lease margin`), false;
+    // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
+    if (got?.holds !== true) {
+      await lose(r, `no longer held at ${what}: ${got?.task.state ?? "refused"}`).catch((x) => io.log(`stop ${r.repo}/${r.ticket} failed: ${x.message}`));
+      return false;
+    }
+    if (got.launch_ok !== true) {
+      if (renewed || got.launch_ok !== false) return io.log(`${what} ${r.task}: claim unconfirmed: its lease is too short to launch on`), false;
+      try {
+        await post(at(r, "renew"), hold(r));
+      } catch (e) {
+        if (!refused(e)) return io.log(`${what} ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
+        await lose(r, `no longer held at ${what}: ${(e as Error).message}`).catch((x) => io.log(`stop ${r.repo}/${r.ticket} failed: ${x.message}`));
+        return false;
+      }
+      since.set(winName(r.repo, r.ticket), sent);
+      return confirmed(r, open, what, true);
+    }
+    await open();
+    return true;
+  };
+  const held = (repo: string, ticket: string, open: () => Promise<unknown>) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      return r?.state === "held" && confirmed(r, open, "start");
+    });
+
   return {
     /** Claims the hub task linked to `t` before its session starts, answering the areas its PR must keep to; false when it has none yet or another holder has it. */
     lease: (system: string, t: Ticket & { repo: string }) =>
       serial(async () => {
         if (!t.externalId) return void io.log(`skip ${t.id}: no external id to find its hub task by`), false;
         const k = winName(t.repo, t.id);
-        const prior = claims.get(k);
-        // A claim whose answer was lost is sent again with its key, so the hub replays it; within a lease it still holds.
-        const c = prior && Date.now() - prior.at < LEASE ? prior : { key: crypto.randomUUID(), at: Date.now() };
-        claims.set(k, c);
+        const stale = row(t.repo, t.id);
+        // A claim recorded but never started (a restart, a failed renew of its replay) is given back before a new one.
+        if (stale?.state === "held" && !starting.has(k) && !handedOff(repoDir(cfg, t.repo), t.id)) {
+          const wins = await windows(cfg, io);
+          if (!wins.listed || wins.has(k)) return void io.log(`skip ${t.id}: ${stale.task} is held here with its window open or unknown`), false;
+          await post(at(stale, "release"), { ...hold(stale), reason: "never started" }).then(
+            () => void mark(stale, "ended"),
+            (e) => (refused(e) ? lose(stale, `refused: ${e.message}`) : Promise.reject(e)),
+          );
+        }
+        const prior = db.query<{ key: string; at: number }, [string, string]>("SELECT key, at FROM claim_keys WHERE repo = ? AND ticket = ?").get(t.repo, t.id);
+        // A claim whose answer was lost, even before a restart, is sent again with its key, so the hub replays it.
+        const c = prior ?? { key: crypto.randomUUID(), at: Date.now() };
+        if (!prior) db.run("INSERT INTO claim_keys VALUES (?, ?, ?, ?)", [t.repo, t.id, c.key, c.at]);
+        const forget = () => db.run("DELETE FROM claim_keys WHERE repo = ? AND ticket = ?", [t.repo, t.id]);
         try {
           const r = await post(`/v1/tasks/${encodeURIComponent(`${system}:${t.externalId}`)}/claim`, undefined, c.key);
-          db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held')", [t.repo, t.id, r.task.id, r.attempt_id, r.fence]);
-          claims.delete(k);
+          db.transaction(() => {
+            db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held')", [t.repo, t.id, r.task.id, r.attempt_id, r.fence]);
+            forget();
+          })();
           since.set(k, c.at);
+          if (prior) {
+            const held = row(t.repo, t.id)!;
+            // A replayed grant may be older than its lease: renewed, or given back so the hub requeues it now.
+            const live = await post(at(held, "renew"), hold(held)).then(() => true, (e) => (refused(e) ? false : Promise.reject(e)));
+            if (!live) {
+              await lose(held, "replayed with its lease run out").catch((x) => io.log(`stop ${t.repo}/${t.id} failed: ${x.message}`));
+              return false;
+            }
+            since.set(k, Date.now());
+          }
           starting.add(k);
           return { area: r.area?.paths, taken: r.taken } as Bounds;
         } catch (e) {
           const status = (e as { status?: number }).status;
-          if (status !== undefined) claims.delete(k);
+          // A 5xx (a gateway's too) or no answer may hide a grant, so its key is kept for the replay.
+          if (status !== undefined && status < 500 && status !== 408) forget();
           if (status !== 404 && status !== 409 && status !== 429) throw e;
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }
+      }),
+    held,
+    /** Opens a resumed hand-off's window by the hub's task, not the local row: past a start's check while this attempt holds it, at once while the gate reviews the PR this attempt reported (as a relaunch), never otherwise. */
+    resumed: (repo: string, ticket: string, open: () => Promise<unknown>) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        if (!r || r.state === "lost") return false;
+        const got = await send("GET", fenced(r));
+        const task: HubTask = got.task;
+        if (same(r, task) && REVIEWING.includes(task.state) && task.kind !== PLANNER && typeof got.pr === "string") {
+          if (r.state === "held") mark(r, "ended");
+          await open();
+          return true;
+        }
+        if (same(r, task) && r.state === "held") return confirmed(r, open, "resume");
+        if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
+        return false;
       }),
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
@@ -172,6 +251,12 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const { asks } = await send("GET", `/v1/asks?${new URLSearchParams({ task: r.task })}`);
         const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
         return a?.state === "answered" ? { id: `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
+      }),
+    /** The ticket ref and label the hub's gate parks this node's task on; undefined without a live attempt here or a target the hub can route. */
+    parkTarget: (repo: string, ticket: string) =>
+      serial(async (): Promise<{ system: string; external_id: string; label: string; site?: string } | undefined> => {
+        const r = row(repo, ticket);
+        return r && r.state !== "lost" ? ((await send("GET", fenced(r))).park ?? undefined) : undefined;
       }),
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),
