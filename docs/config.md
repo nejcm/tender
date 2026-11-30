@@ -337,7 +337,7 @@ bun tender.ts <command> [--config tender.json]
 | `--for me` | `task new`, `task ls` | reserve the new task for your human (yourself, or the token's owner); list only tasks reserved so |
 | `--body`, `--ref` | `task new` | the task's text; a foreign id such as `github:acme/web#12` that links it, and that `propose` dedupes on |
 | `--areas`, `--paths` | `task new`, `task claim`, comma-separated | the [area](hub-api.md#routes) to declare: names from the repo's `.tender/` `scopes`, and globs |
-| `--state`, `--repo` | `task ls` | filter by state or repo |
+| `--state`, `--repo` | `task ls` | filter by state or repo; `--state open` also lists requeued `orphaned` tasks, which are claimable |
 | `--attempt`, `--fence` | `task renew`, `task report`, positive integers | the claim to act on, as `task claim` printed them |
 | `--pr` | `task report` | a PR URL to link to the task |
 | `--after` | `feed`, event id ≥ 0 | resume after this event; default the caller's read position |

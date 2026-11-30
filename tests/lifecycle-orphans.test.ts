@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
 import { ownerToken } from "../src/hub/auth";
 import { claim, exited, follow, propose, reopen } from "../src/hub/tasks";
 import { kinds, stateOf, T0 } from "./lifecycle";
@@ -31,4 +32,16 @@ test("a twice-orphaned task whose ticket is closed and reopened gets one more cl
   expect(orphan()).toBe("blocked");
   reopen(db, T0, 1, 1);
   expect([orphan(), orphan()]).toEqual(["orphaned", "blocked"]);
+});
+
+test("task ls --state open lists a requeued orphan, which is claimable, but not one still waiting for proof", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  for (const n of [1, 2]) propose(db, T0, 1, { repo: "acme/web", title: `Fix thing ${n}` });
+  const c1 = claim(db, T0, 1, 1);
+  exited(db, T0, 1, { taskId: 1, attemptId: c1.attemptId, fence: c1.fence });
+  db.run("UPDATE tasks SET state = 'orphaned' WHERE id = 2");
+  const api = hub(db, () => T0, [], () => {});
+  const res = await api.fetch(new Request("http://hub/v1/tasks?state=open", { headers: { authorization: `Bearer ${owner}` } }));
+  expect(((await res.json()).tasks as { id: string; state: string }[]).map((t) => [t.id, t.state])).toEqual([["T-1", "orphaned"]]);
 });

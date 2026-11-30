@@ -19,7 +19,7 @@ The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and ans
 | `GET /v1/feed` | `feed:read` | query `after`, `wait` | `{events: Event[], next}` |
 | `POST /v1/ack` | `feed:read` | `{event_id}` | `{ok: true}` |
 | `POST /v1/tasks/propose` | `tasks:propose` | `{repo, title, body?, kind?, dedupe_key?, refs?: Ref[], needs?: ["T-<n>"], areas?, paths?, for?: "me"}` | `{task, result: "created" \| "existing" \| "possible_duplicate", duplicate_of?: ["T-<n>"]}` |
-| `GET /v1/tasks` | `tasks:read` | query `state`, `repo`, `for=me` | `{tasks: Task[]}` (first 500 by id) |
+| `GET /v1/tasks` | `tasks:read` | query `state` (`open` also lists requeued `orphaned` tasks, `requeue_ok: 1`, which are claimable too), `repo`, `for=me` | `{tasks: Task[]}` (first 500 by id) |
 | `GET /v1/tasks/:id` | `tasks:read` | | `{task, refs: [{system, kind, external_id, url, role, linked_at}], artifacts: [{id, kind, body, author_id, attempt_id, created_at}]}` |
 | `POST /v1/tasks/:id/refs` | `tasks:link` | `Ref` | `{ok: true}` |
 | `POST /v1/tasks/:id/claim` | `tasks:claim` | `{areas?, paths?, mode?: "exclusive" \| "shared"}` | `{task, attempt_id, fence, area?, taken}`; `409 scope_conflict`, `409 backpressure`, `409 staggered` |

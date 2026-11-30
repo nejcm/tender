@@ -303,7 +303,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const repos = c.caller.scopes.repos;
         const rows = db
           .query<Task, [string | null, string | null, number, string, number | null]>(
-            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500",
+            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1 OR (?1 = 'open' AND t.state = 'orphaned' AND t.requeue_ok)) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500",
           )
           .all(c.query.get("state"), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null);
         return { tasks: rows.map(wire) };
