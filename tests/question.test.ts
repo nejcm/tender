@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { INBOX_WAITER } from "../src/session/agents";
 import { pass } from "../src/pass";
@@ -68,13 +68,22 @@ test("question: posted once per content, again when it changes", async () => {
   expect(JSON.parse(readFileSync(sidecar(), "utf8"))).toMatchObject({ hash: expect.any(String), postedAt: expect.any(Number) });
 });
 
-test("question: oversized is logged, not posted; no window means no post", async () => {
+test("question: oversized is not posted but parks with one comment per content; no window means no post", async () => {
   const big = setup();
   ask("x".repeat(8001));
   await big.run();
-  expect(big.calls).toEqual([]);
-  expect(big.logs.some((l) => l.includes("question gh-1 failed: question.md: over 8000 chars"))).toBe(true);
+  await big.run();
+  const told = "comment gh-1 question from agent not posted (.tender/run/question.md: over 8000 chars (8001)); parked, left running";
+  expect(big.calls).toEqual(["park gh-1", told]);
+  expect(big.logs.some((l) => l.includes("question gh-1: question.md: over 8000 chars (8001), not posted"))).toBe(true);
   expect(existsSync(sidecar())).toBe(false);
+  ask("x".repeat(8002));
+  await big.run();
+  expect(big.calls).toHaveLength(4);
+  ask("Short now?");
+  await big.run();
+  expect(big.calls.at(-1)).toBe("comment gh-1 question from agent:\n\nShort now?");
+  rmSync(sidecar());
   const gone = setup([]);
   ask("Which DB?");
   await gone.run();
@@ -103,12 +112,70 @@ test("question: control characters are logged and never posted; exactly 8000 cha
     ask(text);
     await bad.run();
   }
-  expect(bad.calls).toEqual([]);
+  expect(bad.calls.filter((c) => c.startsWith("comment gh-1 question from agent:"))).toEqual([]);
+  expect(bad.calls.filter((c) => c === "park gh-1")).toHaveLength(5);
+  expect(bad.calls.filter((c) => c.includes("not posted"))).toEqual(Array(5).fill("comment gh-1 question from agent not posted (.tender/run/question.md: control characters); parked, left running"));
   expect(existsSync(sidecar())).toBe(false);
-  expect(bad.logs.filter((l) => l.includes("question gh-1 failed: question.md: control characters"))).toHaveLength(5);
+  expect(bad.logs.filter((l) => l.includes("question gh-1: question.md: control characters, not posted"))).toHaveLength(5);
   ask("tabs\tand\nnewlines ".padEnd(8000, "x"));
   await bad.run();
-  expect(bad.calls).toHaveLength(1);
+  expect(bad.calls.filter((c) => c.startsWith("comment gh-1 question from agent:"))).toHaveLength(1);
+});
+
+test("question: an unposted question's failed comment is retried; the park event goes once", async () => {
+  const { tr, run, calls } = setup();
+  const events: string[] = [];
+  let fail = true;
+  const comment = tr.comment;
+  tr.comment = async (t, b) => (fail ? ((fail = false), Promise.reject(new Error("api down"))) : comment(t, b));
+  ask("x".repeat(8001));
+  const io = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a))).io;
+  const go = () => pass(config(), { ...io, event: (k, _r, _t, d, once) => void events.push(`${k} ${JSON.stringify(d)} ${once}`) }, () => tr, "/tender");
+  await go();
+  expect(existsSync(join(root, "acme/web/gh-1.unposted"))).toBe(false);
+  await go();
+  await go();
+  expect(calls.filter((c) => c.includes("not posted"))).toHaveLength(1);
+  const parks = events.filter((e) => e.startsWith("park"));
+  expect(parks).toHaveLength(1);
+  expect(parks[0]).toMatch(/^park \{"why":"unposted question"\} unposted:[0-9a-f]{64}$/);
+});
+
+test("question: over 64 KiB parks once without reading it whole; a rewrite is reported again", async () => {
+  const { calls, run } = setup();
+  const f = join(root, "acme/web/gh-1/.tender/run/question.md");
+  ask("x".repeat(65 * 1024));
+  await run();
+  await run();
+  expect(calls).toEqual(["park gh-1", "comment gh-1 question from agent not posted (.tender/run/question.md: must be a regular file under 64 KiB); parked, left running"]);
+  utimesSync(f, new Date(), new Date(Date.now() + 5000));
+  await run();
+  expect(calls).toHaveLength(4);
+});
+
+test("question: a symlinked question.md parks once with the errno code, no path", async () => {
+  const { calls, run } = setup();
+  ask("Which DB?");
+  const f = join(root, "acme/web/gh-1/.tender/run/question.md");
+  rmSync(f);
+  writeFileSync(join(root, "elsewhere.md"), "Which DB?");
+  symlinkSync(join(root, "elsewhere.md"), f);
+  await run();
+  await run();
+  await run();
+  expect(calls).toEqual(["park gh-1", "comment gh-1 question from agent not posted (.tender/run/question.md: ELOOP); parked, left running"]);
+});
+
+test("question: a valid question clears the unposted mark, so the same bad one is reported again", async () => {
+  const { calls, run } = setup();
+  ask("x".repeat(8001));
+  await run();
+  ask("Which DB?");
+  await run();
+  expect(existsSync(join(root, "acme/web/gh-1.unposted"))).toBe(false);
+  ask("x".repeat(8001));
+  await run();
+  expect(calls.filter((c) => c.includes("not posted"))).toHaveLength(2);
 });
 
 test("question: dry-run writes no sidecar; an open PR means no post", async () => {

@@ -386,7 +386,7 @@ function markParked(io: Io, dir: string, id: string, labeled: boolean) {
   try {
     capped = JSON.parse(readFileSync(join(dir, `${id}.feedback`), "utf8")).capped === true;
   } catch {}
-  const why: [string, number][] = [["stall", at("stall")], ["feedback rounds", capped ? at("feedback") : 0], ["handoff", at("handoff")]];
+  const why: [string, number][] = [["stall", at("stall")], ["feedback rounds", capped ? at("feedback") : 0], ["handoff", at("handoff")], ["unposted question", at("unposted")]];
   const reason = why.filter(([, t]) => t).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "label";
   put(io, f, JSON.stringify({ reason, since: Date.now() }));
 }
