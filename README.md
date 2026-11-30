@@ -65,7 +65,7 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 - `intake`: repo scripts that print JSON lines become deduped, sanitized tickets, carrying the rule's `labels`, without the ready label until its `autoLabel` trusts them, and rechecked after they are Done. Runs on one host, on a 15-minute timer, in nono. A key that names a period gives [recurring tickets](docs/intake.md#recurring-tickets).
 
 **[Hub and nodes](docs/config.md#hub-and-node)**
-- `hub serve`: one machine coordinates several: it holds the tasks, leases a ticket to one node at a time, keeps declared and observed areas apart, runs the merge gate and writes to trackers ([Hub API](docs/hub-api.md), [Deploying a hub](docs/deploying.md)).
+- `hub serve`: one machine coordinates several: it holds the tasks, leases a ticket to one node at a time, keeps declared and observed areas apart, runs the merge gate and writes to trackers; `hub backup` copies its store while it serves and `hub restore` swaps a copy back in without reusing a feed id ([Hub API](docs/hub-api.md), [Deploying a hub](docs/deploying.md)).
 - `join`, `task`, `feed`, `asks`: a node registers with the hub, claims and reports tasks and answers agents' asks; `status` and `watch` show the hub's nodes, areas and open asks, and `watch`'s intake view (`i`) shows each rule's last and next run ([Watching sessions](docs/watching.md#watching-sessions), [Intake](docs/intake.md)).
 - With the [factory](docs/using-factory.md) preset: its jobs file recurring tickets and its weekly analytics read the hub's run log.
 

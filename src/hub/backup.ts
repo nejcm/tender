@@ -5,6 +5,23 @@ import { openHubDb, tx } from "../db";
 // More events than a hub writes between two backups: ids handed out after the backup are never given out again.
 export const ID_GAP = 1_000_000_000;
 
+const headOf = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
+
+// The store being replaced may have handed out ids past the backup's (a restore of the same backup twice); a missing or unreadable one counts as 0, and the clock covers that.
+function liveHead(file: string) {
+  if (!existsSync(file)) return 0;
+  try {
+    const db = new Database(file, { readonly: true });
+    try {
+      return headOf(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return 0;
+  }
+}
+
 const rmSidecars = (file: string) => {
   for (const f of [`${file}-wal`, `${file}-shm`]) rmSync(f, { force: true });
 };
@@ -24,11 +41,12 @@ export function backup(file: string, to = `${file}.bak`) {
   }
 }
 
-/** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` past an `ID_GAP`, so a feed cursor past the backup stays refused; returns that event's id. */
-export function restore(from: string, file: string) {
+/** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` an `ID_GAP` past the newest id of either and past `now`, so no id is ever given out twice and a feed cursor past the backup stays refused; returns that event's id. */
+export function restore(from: string, file: string, now = Date.now()) {
   const tmp = `${file}.restore`;
   rmSync(tmp, { force: true });
   rmSidecars(tmp);
+  const live = liveHead(file);
   try {
     copyFileSync(from, tmp);
     const raw = new Database(tmp);
@@ -43,9 +61,10 @@ export function restore(from: string, file: string) {
     let id: number;
     try {
       id = tx(db, () => {
-        const head = db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
-        db.run("INSERT INTO events (id, at, host, repo, ticket, kind, data, subject_type, subject_id) VALUES (?, ?, '', '', '', 'hub.restored', ?, 'hub', 0)", [head + ID_GAP, new Date().toISOString(), JSON.stringify({ from, head })]);
-        return head + ID_GAP;
+        const head = headOf(db);
+        const marker = Math.max(head, live, now) + ID_GAP;
+        db.run("INSERT INTO events (id, at, host, repo, ticket, kind, data, subject_type, subject_id) VALUES (?, ?, '', '', '', 'hub.restored', ?, 'hub', 0)", [marker, new Date().toISOString(), JSON.stringify({ from, head, live })]);
+        return marker;
       });
       // Back out of WAL, so the renamed file holds every page and leaves no -wal behind.
       db.run("PRAGMA journal_mode = DELETE");
