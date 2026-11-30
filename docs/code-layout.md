@@ -15,6 +15,7 @@ The poll, intake and the helpers every folder shares.
 - `src/prs.ts`: `prs`: open-PR listing, classes, the orphan check and close, the report and digest issue.
 - `src/stats.ts`: `stats`: merged and reverted agent PRs per trust path from GitHub, shadow, judge and recheck agreement from events in the hub's store (`hub.db`, else `tender.db`), the recommendation thresholds and the table.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): ordered SQL migrations and the best-effort event recorder; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
+- `src/notify.ts`: `notify`: wraps the event recorder to run the configured command, without blocking, on `park`, `question` and `ready-to-merge`, with the event JSON on stdin, killed after 10 s; a failure is logged, never retried.
 - `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile (the stall check: one resume prompt, then the park).
 - `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`).
 

@@ -86,6 +86,13 @@ test("parked: a poll that sees needs-human writes <ID>.parked with the newest pa
   expect(JSON.parse(readFileSync(parkedFile(), "utf8")).reason).toBe("stall");
 });
 
+test("parked: a labelled ticket with no clone on this host gets no <ID>.parked", async () => {
+  const f = fakeTracker({ inProgress: [{ ...ticket(1), labels: ["needs-human"] }] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config(), io, () => f.tr, "/tender");
+  expect(existsSync(parkedFile())).toBe(false);
+});
+
 test("parked: a reassigned or canceled ticket loses <ID>.parked, even with <ID>.ended already there", async () => {
   worktree("gh-1");
   const t = { ...ticket(1), labels: ["needs-human"] };

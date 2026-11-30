@@ -373,7 +373,7 @@ export const readParked = (f: string) =>
 // The newest park sidecar names the reason: `.stall` is never cleared, so a later park must outrank it. None: a hand-added label.
 function markParked(io: Io, dir: string, id: string, labeled: boolean) {
   const f = join(dir, `${id}.parked`);
-  if (!labeled) return remove(io, f);
+  if (!labeled || !existsSync(join(dir, id))) return remove(io, f);
   if (readParked(f)) return;
   const at = (ext: string) => mtime(join(dir, `${id}.${ext}`)) ?? 0;
   let capped = false;
