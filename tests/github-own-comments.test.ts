@@ -1,0 +1,21 @@
+import { expect, test } from "bun:test";
+import { github } from "../src/trackers/github";
+import type { GitHubSource } from "../src/types";
+import { config, fakeIo, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const issue = { number: 7, title: "t", body: "", html_url: "https://github.com/acme/web/issues/7", state: "open", updated_at: "2026-11-28T10:00:00Z", labels: [], assignees: [] };
+
+test("tender's own comments on a ticket are not read back as tracker comments; a human's that look alike are", async () => {
+  const { io } = fakeIo((a) => (a[2] === "user" ? { out: "Tender-Bot\n" } : a[2] === "repos/acme/web/issues/7" ? { out: JSON.stringify(issue) } : undefined));
+  const tr = github(config().sources[0] as GitHubSource, "box", io, true, ["acme/web"]);
+  const seen = async (login: string, body: string) => {
+    const payload = { action: "created", issue: { ...issue, pull_request: undefined }, comment: { id: 1, body, created_at: "", user: { login, id: 9 } }, repository: { full_name: "acme/web" } };
+    const req = new Request("http://hub", { method: "POST", headers: { "x-github-event": "issue_comment" }, body: JSON.stringify(payload) });
+    return (await (await tr.webhook!(req)).changes()).comments.map((c) => c.body);
+  };
+  expect(await seen("tender-bot", "tender: picked up on box")).toEqual([]);
+  expect(await seen("tender-bot", "please also fix the docs")).toEqual(["please also fix the docs"]);
+  expect(await seen("ana", "tender: picked up on box")).toEqual(["tender: picked up on box"]);
+});
