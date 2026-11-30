@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { alert, awaiting, held, HOLDING, PLANNER, REVIEWING, type Hold, type Task } from "./tasks";
+import { alert, held, type Hold, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -57,14 +57,14 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
-// A holder's park or to_review goes out only while its attempt holds the task or the gate reviews its PR (not a plan); comments still go.
+// The standings of its attempt a holder's park or to_review still goes out under; comments always go.
+const DELIVERS: Partial<Record<Op["op"], (s: Standing) => boolean>> = {
+  park: (s) => s.as === "holder" || (s.as === "review" && s.of !== "plan"),
+  to_review: (s) => (s.as === "holder" && s.live) || (s.as === "review" && s.of !== "plan"),
+};
 const superseded = (db: Database, at: number, r: Row) => {
-  if (r.attempt_id === null || !["park", "to_review"].includes(r.op)) return false;
-  const t = db.query<Task & { end_reason: string | null }, [number]>("SELECT t.*, a.end_reason FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?").get(r.task_id);
-  if (!t || t.attempt_id !== r.attempt_id || t.fence !== r.fence) return true;
-  if (REVIEWING.includes(t.state) && t.kind !== PLANNER) return false;
-  const holds = (HOLDING.includes(t.state) || awaiting(db, t)) && t.end_reason === null;
-  return !holds || (r.op === "to_review" && !(t.lease_expires_at! > at));
+  const delivers = DELIVERS[r.op];
+  return r.attempt_id !== null && delivers !== undefined && !delivers(standing(db, at, r.requested_by, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! }));
 };
 
 /** Whether the task's current attempt has a park still undelivered, which holds its PR as the label would. */

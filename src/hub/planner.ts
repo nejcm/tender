@@ -3,7 +3,7 @@ import { append, tx } from "../db";
 import { freeAreas } from "./areas";
 import { HubError } from "./auth";
 import { attach, MAX_ARTIFACT } from "./messages";
-import { endAttempt, held, type Hold, PLANNER, propose } from "./tasks";
+import { endAttempt, held, type Hold, inSet, PLANNER, propose, REVIEWING } from "./tasks";
 
 export const MAX_CHILDREN = 50;
 
@@ -40,6 +40,6 @@ export function plan(db: Database, at: number, actor: number, h: Hold & { plan: 
 export const rolledUp = (db: Database) =>
   db
     .query<{ id: number; attempt_id: number; slug: string }, [string]>(
-      "SELECT p.id, p.attempt_id, r.slug FROM tasks p JOIN repos r ON r.id = p.repo_id WHERE p.kind = ? AND p.state IN ('in_review', 'verifying') AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = p.id) AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = p.id AND c.state <> 'done') ORDER BY p.id",
+      `SELECT p.id, p.attempt_id, r.slug FROM tasks p JOIN repos r ON r.id = p.repo_id WHERE p.kind = ? AND p.state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = p.id) AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = p.id AND c.state <> 'done') ORDER BY p.id`,
     )
     .all(PLANNER);

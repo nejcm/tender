@@ -42,11 +42,17 @@ export type Pace = { maxInReview?: number; staggerMs?: number };
 
 export const HOLDING: State[] = ["claimed", "working"];
 export const REVIEWING: State[] = ["in_review", "verifying"];
-const CLOSED: State[] = ["done", "failed", "canceled"];
+export const CLOSED: State[] = ["done", "failed", "canceled"];
 const WORKABLE: State[] = ["open", ...HOLDING, "orphaned"];
 // An agent's report never reaches `done`: only the gate moves a task there.
 export const OUTCOMES = { working: null, in_review: "completed", failed: "failed" } as const;
 
+/** A SQL list of `states`, for `state IN …`. */
+export const inSet = (states: readonly State[]) => `(${states.map((s) => `'${s}'`).join(", ")})`;
+/** SQL: the task is open or requeued, the TS `claimable`. */
+export const CLAIMABLE = "(state = 'open' OR (state = 'orphaned' AND requeue_ok))";
+/** SQL: every task the task `id` (a column or parameter) needs is closed. */
+export const NEEDS_MET = (id: string) => `NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ${id} AND d.state NOT IN ${inSet(CLOSED)})`;
 const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const refTask = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
@@ -74,7 +80,7 @@ function similar(a: string, b: string) {
 function lookalikes(db: Database, repoId: number, title: string, paths: string[], parentId = -1) {
   const rows = db
     .query<{ id: number; title: string; paths: string }, [number, number]>(
-      "SELECT id, title, paths FROM tasks WHERE repo_id = ?1 AND paths IS NOT NULL AND state NOT IN ('done', 'failed', 'canceled') AND ?2 NOT IN (id, ifnull(parent_id, 0)) UNION ALL SELECT t.id, t.title, a.paths FROM tasks t JOIN areas a ON a.task_id = t.id WHERE t.repo_id = ?1 AND a.source = 'declared' AND a.released_at IS NULL AND t.state NOT IN ('done', 'failed', 'canceled') AND ?2 NOT IN (t.id, ifnull(t.parent_id, 0))",
+      `SELECT id, title, paths FROM tasks WHERE repo_id = ?1 AND paths IS NOT NULL AND state NOT IN ${inSet(CLOSED)} AND ?2 NOT IN (id, ifnull(parent_id, 0)) UNION ALL SELECT t.id, t.title, a.paths FROM tasks t JOIN areas a ON a.task_id = t.id WHERE t.repo_id = ?1 AND a.source = 'declared' AND a.released_at IS NULL AND t.state NOT IN ${inSet(CLOSED)} AND ?2 NOT IN (t.id, ifnull(t.parent_id, 0))`,
     )
     .all(repoId, parentId);
   const hits = rows.filter((r) => similar(r.title, title) >= DUPLICATE_TITLE && (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p))));
@@ -95,13 +101,38 @@ function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" |
   return true;
 }
 
-// An expired lease no longer holds the task, except for proof of exit (`expired`).
-export function held(db: Database, at: number, actor: number, h: Hold, expired = false) {
-  const t = must(db, h.taskId);
-  const holds = expired ? [...HOLDING, "orphaned"].includes(t.state) || awaiting(db, t) : (HOLDING.includes(t.state) || awaiting(db, t)) && t.lease_expires_at! > at;
-  if (t.attempt_id !== h.attemptId || t.fence !== h.fence || !holds) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);
-  if (t.claimed_by !== actor) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
-  return t;
+/** What attempt `h` is to its task at `at`; `mine` is whether `actor` holds the claim. */
+export type Standing = { task: Task; mine: boolean } & (
+  | { as: "holder"; live: boolean }
+  | { as: "orphan"; ended: boolean }
+  | { as: "review"; of: "pr" | "plan" | "none"; pr: string | null }
+  | { as: "canceled" | "stale" }
+);
+
+export function standing(db: Database, at: number, actor: number | null, h: Hold): Standing {
+  const task = must(db, h.taskId);
+  const base = { task, mine: task.claimed_by === actor };
+  if (task.attempt_id !== h.attemptId || task.fence !== h.fence) return { ...base, as: "stale" };
+  if (HOLDING.includes(task.state) || awaiting(db, task)) return { ...base, as: "holder", live: task.lease_expires_at! > at };
+  if (task.state === "orphaned") return { ...base, as: "orphan", ended: task.requeue_ok === 1 };
+  if (task.state === "canceled") return { ...base, as: "canceled" };
+  if (!REVIEWING.includes(task.state)) return { ...base, as: "stale" };
+  if (task.kind === PLANNER) return { ...base, as: "review", of: "plan", pr: null };
+  const pr = db.query<{ pr: string | null }, [number, number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(task.id, h.attemptId)?.pr ?? null;
+  return { ...base, as: "review", of: pr === null ? "none" : "pr", pr };
+}
+
+// The task of a standing the caller accepts (`ok`), else why not.
+function accepted(s: Standing, actor: number, h: Hold, ok: boolean) {
+  if (!ok) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);
+  if (!s.mine) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
+  return s.task;
+}
+
+/** The task while attempt `h` of `actor` holds it under a live lease. */
+export function held(db: Database, at: number, actor: number, h: Hold) {
+  const s = standing(db, at, actor, h);
+  return accepted(s, actor, h, s.as === "holder" && s.live);
 }
 
 function mustHuman(db: Database, actor: number, what: string) {
@@ -193,7 +224,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   const out = db.transaction(() => {
     const won = db
       .query<{ fence: number }, [number, number, number, number]>(
-        "UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND (state = 'open' OR (state = 'orphaned' AND requeue_ok)) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ?4 AND d.state NOT IN ('done', 'failed', 'canceled')) RETURNING fence",
+        `UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND ${CLAIMABLE} AND ${NEEDS_MET("?4")} RETURNING fence`,
       )
       .get(actor, at + LEASE, at, taskId);
     if (!won) {
@@ -226,7 +257,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
 
 // Under the claim's write lock, so two racing siblings never both start inside the stagger.
 function paced(db: Database, at: number, t: Task, pace: Pace) {
-  const open = pace.maxInReview === undefined ? 0 : db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ('in_review', 'verifying') AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr')").get(t.repo_id)!.n;
+  const open = pace.maxInReview === undefined ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr')`).get(t.repo_id)!.n;
   if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review, its cap of ${pace.maxInReview}`);
   const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
@@ -236,7 +267,7 @@ function paced(db: Database, at: number, t: Task, pace: Pace) {
 export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace }) {
   const rows = db
     .query<{ id: number; slug: string }, [string | null, number, string, string | null, number]>(
-      "SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state = 'open' OR (t.state = 'orphaned' AND t.requeue_ok)) AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id AND d.state NOT IN ('done', 'failed', 'canceled')) ORDER BY t.id",
+      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND ${NEEDS_MET("t.id")} ORDER BY t.id`,
     )
     .all(o.repo ?? null, o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), o.kinds ? JSON.stringify(o.kinds) : null, o.reservedOnly ? 1 : 0);
   const full = new Set<string>();
@@ -266,13 +297,12 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
   if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
   const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
   tx(db, () => {
-    const t = must(db, h.taskId);
-    if (h.outcome === "in_review" && t.kind !== PLANNER && REVIEWING.includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor) {
-      const pr = db.query<{ pr: string | null }, [number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' ORDER BY id DESC LIMIT 1").get(h.taskId)?.pr ?? null;
-      if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
-      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(h.merge !== undefined && { merge: h.merge }) });
+    const s = standing(db, at, actor, h);
+    if (h.outcome === "in_review" && s.as === "review" && s.of !== "plan" && s.mine) {
+      if (h.pr && h.pr !== s.pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${s.pr}, not ${h.pr}`);
+      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: s.pr, ...(h.merge !== undefined && { merge: h.merge }) });
     }
-    held(db, at, actor, h);
+    const t = accepted(s, actor, h, s.as === "holder" && s.live);
     if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
     if (h.outcome === "in_review" && !h.pr) throw new HubError("pr_required", 400, `T-${h.taskId} goes to review only with its PR`);
     if (t.state === "blocked" && h.outcome === "working") throw new HubError("awaiting_human", 409, `T-${h.taskId} waits for its owner's answer`);
@@ -298,14 +328,15 @@ export function release(db: Database, at: number, actor: number, h: Hold & { rea
 /** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired, and its owner alerted; on a task canceled under that attempt it acks the stop (`task.stopped`). */
 export function exited(db: Database, at: number, actor: number, h: Hold) {
   tx(db, () => {
-    const c = must(db, h.taskId);
+    const s = standing(db, at, actor, h);
     const once = `T-${h.taskId}@${h.attemptId}`;
-    if (c.state === "canceled" && c.attempt_id === h.attemptId && c.fence === h.fence && c.claimed_by === actor) {
+    if (s.as === "canceled" && s.mine) {
       if (!told(db, "task.stopped", once)) event(db, at, actor, "task.stopped", h.taskId, { attempt_id: h.attemptId, fence: h.fence }, once);
       return;
     }
-    const t = held(db, at, actor, h, true);
-    if (!t.requeue_ok && requeue(db, at, actor, t, "session_dead")) alert(db, at, actor, t.id, "session_dead", { attempt_id: t.attempt_id, fence: t.fence }, once);
+    // An expired lease still counts here: this is the proof of exit the sweep waits for.
+    const t = accepted(s, actor, h, s.as === "holder" || s.as === "orphan");
+    if (!(s.as === "orphan" && s.ended) && requeue(db, at, actor, t, "session_dead")) alert(db, at, actor, t.id, "session_dead", { attempt_id: t.attempt_id, fence: t.fence }, once);
   });
 }
 
@@ -359,7 +390,7 @@ export const heartbeat = (db: Database, at: number, actor: number) => void db.ru
 /** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
 export function sweep(db: Database, at: number) {
   return tx(db, () => {
-    const orphaned = db.query<Task, [number]>(`UPDATE tasks SET state = 'orphaned', updated_at = ?1 WHERE (state IN ('claimed', 'working') OR ${AWAITING}) AND lease_expires_at <= ?1 RETURNING *`).all(at);
+    const orphaned = db.query<Task, [number]>(`UPDATE tasks SET state = 'orphaned', updated_at = ?1 WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at <= ?1 RETURNING *`).all(at);
     for (const t of orphaned) event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence });
     const due = db
       .query<Task, [number, number]>("SELECT * FROM tasks WHERE state = 'orphaned' AND requeue_ok = 0 AND ?1 >= max(lease_expires_at, ifnull((SELECT last_seen_at FROM identities WHERE id = claimed_by), 0)) + ?2")
