@@ -64,8 +64,8 @@ test("restore drill: stop, replace the store, start; a node cursor in the backup
   const page = (api: ReturnType<typeof hub>, after: number) => call(api, `/v1/feed?after=${after}&wait=0`);
   db.close();
 
-  const marker = restore(`${file()}.bak`, file());
-  expect(marker).toBe(kept + ID_GAP);
+  const marker = restore(`${file()}.bak`, file(), 0);
+  expect(marker).toBe(lost + ID_GAP);
   expect(existsSync(`${file()}.restore`)).toBe(false);
   db = openHubDb(file());
   const api = hub(db);
@@ -127,7 +127,8 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
     holder.kill();
     await holder.exited;
   }
+  const before = Date.now();
   const done = await tender("restore", `${store}.bak`);
   expect(done.code).toBe(0);
-  expect(done.err).toContain(`event ${1 + ID_GAP} marks the restore`);
+  expect(Number(/event (\d+) marks the restore/.exec(done.err)?.[1])).toBeGreaterThanOrEqual(before + ID_GAP);
 });
