@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
-import { cancel, LAUNCH_MARGIN, LEASE } from "../src/hub/tasks";
+import { cancel, LAUNCH_MARGIN, LEASE, release } from "../src/hub/tasks";
 import { handoff, labelHandoff } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
 import { config, fakeIo, fakeTracker, noPr, root, src, useTempRoot, windowsOut, worktree } from "./helpers";
@@ -160,4 +160,46 @@ test("resume opens no window for a task in review without a PR reported by this 
     await expect(resuming()).rejects.toThrow("hub claim no longer holds");
     expect(a.starts()).toBe(1);
   }
+});
+
+test("open labels only through a source on the tracker instance the hub routes to", async () => {
+  const jira = (site: string) => src({ name: "jira", tracker: "jira", site, project: "ENG" });
+  const h = nodeSetup((sys, id) => (sys === "jira" && id === "ENG-1" ? { tracker: fakeTracker({}).tr, ticket: t1(), label: "hold-a", site: "https://a.atlassian.net" } : undefined));
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  h.db.run("UPDATE external_refs SET system = 'jira', external_id = 'ENG-1' WHERE task_id = 1");
+  const urls: string[] = [];
+  const fetch0 = a.io.fetch;
+  a.io.fetch = (async (r: Request | string) => (String(r).includes("atlassian") ? (urls.push(String(r)), Response.json({})) : fetch0(r as Request))) as typeof fetch;
+  const cfg = { ...a.cfg, sources: [...a.cfg.sources, config({ sources: [jira("https://b.atlassian.net")] }).sources[0]!] };
+  const env = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
+  Object.assign(process.env, { JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt" });
+  try {
+    await expect(handoff(cfg, a.io, "gh-1", undefined, stores(), undefined, labelHandoff(cfg, a.io, a.w.parkTarget))).rejects.toThrow("not handed off");
+  } finally {
+    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+  expect(urls.filter((u) => u.includes("atlassian"))).toEqual([]);
+  expect(existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"))).toBe(false);
+});
+
+test("a stale node gets no park target once another attempt claimed the task; the reviewing attempt still does", async () => {
+  const route = (sys: string, id: string) => (sys === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1(), label: "needs-human" } : undefined);
+  const h = nodeSetup(route);
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const aId = a.rows()[0]!;
+  const actor = h.db.query<{ claimed_by: number }, []>("SELECT claimed_by FROM tasks WHERE id = 1").get()!.claimed_by;
+  release(h.db, h.now(), actor, { taskId: 1, attemptId: aId.attempt_id, fence: aId.fence, reason: "test" });
+  await h.node("b").run(fakeTracker({ ready: [t1()] }).tr);
+  a.cmds.length = 0;
+  await expect(handoff(a.cfg, a.io, "gh-1", undefined, stores(), undefined, labelHandoff(a.cfg, a.io, a.w.parkTarget))).rejects.toThrow("not handed off");
+  expect([a.cmds.filter((c) => c.includes("--add-label")), existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"))]).toEqual([[], false]);
+
+  const r = nodeSetup(route).node("r");
+  await r.run(fakeTracker({ ready: [t1()] }).tr);
+  await r.w.report("acme/web", "gh-1", PR);
+  r.cmds.length = 0;
+  await handoff(r.cfg, r.io, "gh-1", undefined, stores(), undefined, labelHandoff(r.cfg, r.io, r.w.parkTarget));
+  expect(r.cmds[0]).toBe("gh issue edit 1 --repo acme/web --add-label needs-human");
 });

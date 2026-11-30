@@ -66,12 +66,12 @@ export function toolArgv(tool: Tool, session: string | undefined, prompt: string
 
 const word = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
 /** Adds the label the hub's gate reads to the ticket it parks the task on, as `target` (the hub) names them, with this host's adapter for that tracker; it throws when it cannot. */
-export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: string) => Promise<{ system: string; external_id: string; label: string } | undefined>) => async (key: string, id: string) => {
+export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: string) => Promise<{ system: string; external_id: string; label: string; site?: string } | undefined>) => async (key: string, id: string) => {
   const fail = (why: string) => new Error(`could not add the hub gate's label to ${key}/${id} (${why}), so the gate could still merge its PR; not handed off`);
   const p = await target(key, id).catch((e) => Promise.reject(fail(e.message)));
   if (!p) throw fail("the hub names no ticket to park it on");
   const hit = refRouter(cfg, io)(p.system, p.external_id);
-  if (!hit) throw fail(`no configured source here for ${p.system}:${p.external_id}`);
+  if (!hit || hit.site !== p.site) throw fail(`no configured source here for ${p.system}:${p.external_id}${p.site ? ` on ${p.site}` : ""}`);
   await hit.tracker.park(hit.ticket, undefined, p.label).catch((e) => Promise.reject(fail(e.message)));
 };
 

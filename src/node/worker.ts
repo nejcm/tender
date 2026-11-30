@@ -254,7 +254,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       }),
     /** The ticket ref and label the hub's gate parks this node's task on; undefined without a live attempt here or a target the hub can route. */
     parkTarget: (repo: string, ticket: string) =>
-      serial(async (): Promise<{ system: string; external_id: string; label: string } | undefined> => {
+      serial(async (): Promise<{ system: string; external_id: string; label: string; site?: string } | undefined> => {
         const r = row(repo, ticket);
         return r && r.state !== "lost" ? ((await send("GET", fenced(r))).park ?? undefined) : undefined;
       }),

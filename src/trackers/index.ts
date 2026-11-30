@@ -30,7 +30,7 @@ export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
   const tracker = (s: Source) => made.get(s) ?? made.set(s, make(cfg, io, s)).get(s)!;
-  return (system: string, externalId: string): { tracker: Tracker; ticket: Ticket; label: string } | undefined => {
+  return (system: string, externalId: string): { tracker: Tracker; ticket: Ticket; label: string; site?: string } | undefined => {
     const gh = system === "github" ? /^([^/#\s]+\/[^/#\s]+)#(\d+)$/.exec(externalId) : null;
     const team = system === "linear" ? /^([A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;
     const project = system === "jira" ? /^([A-Z][A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;
@@ -43,6 +43,6 @@ export function refRouter(cfg: Config, io: Io) {
           : undefined;
     if (!s || (gh && !repos.includes(gh[1]!))) return;
     // Linear and Jira take an identifier or key wherever they take an issue id.
-    return { tracker: tracker(s), label: s.needsHumanLabel, ticket: { id: gh ? `gh-${gh[2]}` : externalId, ref: gh ? gh[2]! : externalId, repo: gh?.[1], externalId, title: "", body: "", url: "" } };
+    return { tracker: tracker(s), label: s.needsHumanLabel, site: s.tracker === "jira" ? s.site : undefined, ticket: { id: gh ? `gh-${gh[2]}` : externalId, ref: gh ? gh[2]! : externalId, repo: gh?.[1], externalId, title: "", body: "", url: "" } };
   };
 }

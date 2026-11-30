@@ -14,7 +14,7 @@ const SKEW = 10 * 60_000;
 
 export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "to_review"; note: string } | { op: "link_pr"; url: string };
 /** `label` is the needs-human label of the source the ref routes to. */
-export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string } | undefined;
+export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined;
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null };
 
 /** The line that marks a tracker comment as the hub's own write for `key`. */

@@ -41,7 +41,7 @@ export type Hold = { taskId: number; attemptId: number; fence: number };
 export type Pace = { maxInReview?: number; staggerMs?: number };
 
 export const HOLDING: State[] = ["claimed", "working"];
-const REVIEWING: State[] = ["in_review", "verifying"];
+export const REVIEWING: State[] = ["in_review", "verifying"];
 const CLOSED: State[] = ["done", "failed", "canceled"];
 const WORKABLE: State[] = ["open", ...HOLDING, "orphaned"];
 // An agent's report never reaches `done`: only the gate moves a task there.
