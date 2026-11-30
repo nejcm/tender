@@ -455,7 +455,7 @@ export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id
 /** Opens the session's window through `open` only while its hub claim still holds; false when it no longer does. */
 export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
 
-// `source` marks a fresh start: it records the owner, clears the end markers and the last question, starts the message cursor at `seenAt`, writes `history` on a restart and `<ID>.claim` for the caller's claim; `feedback` becomes `.tender/run/feedback.md`; `bounds` (a hub claim's) become the clone's pre-push hook, and `held` opens its window.
+// `source` marks a fresh start (owner, end markers, message cursor, `history`, `<ID>.claim`); `bounds` become the pre-push hook; `held` opens the window.
 async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seenAt = Date.now(), feedback?: string, bounds?: Bounds, held?: Held) {
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);

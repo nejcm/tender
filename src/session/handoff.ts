@@ -3,10 +3,10 @@ import { dirname, join } from "node:path";
 import { AGENTS, agentOf } from "./agents";
 import { repoDir, validRepo } from "../config/config";
 import { stopSession, windows } from "./launcher";
+import { refRouter } from "../trackers";
 import { transcript, withFile } from "../ui/tail";
 import type { AgentName, Config, Io } from "../types";
 import { diskRepos, passLocked, put, SAFE_ID } from "../util";
-import { refRouter } from "../trackers";
 
 export const TOOLS = ["claude", "codex", "t3", "editor"] as const;
 export type Tool = (typeof TOOLS)[number];
@@ -77,7 +77,7 @@ export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: stri
     const q = await target(key, id);
     if (q?.system !== p.system || q.external_id !== p.external_id || q.label !== p.label || q.site !== p.site) throw new Error("the hub's park target changed");
   };
-  await hit.tracker.park(hit.ticket, go, p.label).catch((e) => Promise.reject(fail(e.message)));
+  await hit.tracker.park(hit.ticket, { go, label: p.label }).catch((e) => Promise.reject(fail(e.message)));
 };
 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */

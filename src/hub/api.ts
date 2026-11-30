@@ -88,7 +88,7 @@ const trackerOp = (b: Body): Op => {
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
-// `?attempt_id=&fence=`, with no write: whether that attempt of the caller holds the task, whether `LAUNCH_MARGIN` of its lease is left, the PR it reported, and, to that holding or reviewing attempt only, the ticket, site and label the gate parks the task on.
+// `?attempt_id=&fence=`: whether that attempt holds the task with launch margin, its PR, and (to it alone) the ticket, site and label the gate parks on.
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams, route: TicketRoute) => {
   if (!q.has("attempt_id")) return {};
   const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };

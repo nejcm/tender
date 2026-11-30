@@ -68,6 +68,7 @@ const superseded = (db: Database, at: number, r: Row) => {
 };
 
 class Superseded extends Error {}
+const dropped = (r: Row) => `outbox ${r.id} (T-${r.task_id} ${r.op}) dropped: attempt ${r.attempt_id} no longer holds the task`;
 
 async function send(db: Database, now: () => number, r: Row, route: Route) {
   const p = JSON.parse(r.payload);
@@ -86,7 +87,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route) {
     if (superseded(db, now(), r)) throw new Superseded();
   };
   go();
-  if (r.op === "park") await tr.park(t, go);
+  if (r.op === "park") await tr.park(t, { go });
   else if (r.op === "to_review") await tr.toReview(t, text, go);
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
   else await tr.comment(t, text);
@@ -135,7 +136,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
   });
 }
 
-/** Sends every due outbox row once, after dropping (`outcome` superseded) a holder's park or to_review whose attempt no longer holds the task, backing off after each try; the 5th failure posts `sync_failed` to the task and alerts the owner, and retries go on. Returns the rows tried. */
+/** Sends every due outbox row once (a superseded holder write is dropped), backing off after each try and alerting the owner on the 5th failure; returns the rows tried. */
 export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void) {
   for (let tried = 0; ; tried++) {
     const at = now();
@@ -148,6 +149,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
           return due;
         }
         db.run("UPDATE outbox SET done_at = ?, outcome = 'superseded' WHERE id = ?", [at, due.id]);
+        log(dropped(due));
       }
     });
     if (!r) return tried;
@@ -161,6 +163,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
         continue;
       }
       outcome = "superseded";
+      log(dropped(r));
     }
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);

@@ -128,7 +128,7 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     done: (t) => write(io, ["gh", "issue", "close", t.ref, "--repo", t.repo!]).then(() => {}),
-    park: (t, _go, label = l.needsHumanLabel) => edit(t, label).then(() => {}),
+    park: (t, o) => edit(t, o?.label ?? l.needsHumanLabel).then(() => {}),
     parked: async (t) => hasLabel((JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "labels"])).labels ?? []).map((x: any) => x.name), l.needsHumanLabel),
     comment,
     async comments(t) {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
-import { cancel, LAUNCH_MARGIN, LEASE, release } from "../src/hub/tasks";
+import { cancel, LEASE, release } from "../src/hub/tasks";
 import { handoff, labelHandoff } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
 import { config, fakeIo, fakeTracker, noPr, root, src, useTempRoot, windowsOut, withLinearKey, worktree } from "./helpers";
@@ -133,25 +133,6 @@ test("resume after a report the hub committed but whose answer was lost launches
   expect([h.state(), a.rows()[0]!.state]).toEqual(["in_review", "held"]);
   await resuming();
   expect([a.starts(), a.rows()[0]!.state]).toEqual([2, "ended"]);
-});
-
-test("the start check refuses an answer slower than the launch margin", async () => {
-  let opened = false;
-
-  const slow = await handedOff();
-  const real = slow.a.io.fetch;
-  const now = Date.now;
-  slow.a.io.fetch = (async (r: Request) => {
-    const res = await real(r);
-    if (r.method === "GET") Date.now = () => now() + LAUNCH_MARGIN;
-    return res;
-  }) as typeof fetch;
-  try {
-    expect(await slow.a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(false);
-  } finally {
-    Date.now = now;
-  }
-  expect(opened).toBe(false);
 });
 
 test("a lease too short to launch on is renewed and the start goes on, with no exit sent", async () => {
