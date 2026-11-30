@@ -16,7 +16,8 @@ Do these steps in order:
    new plan matches the plan it approved; otherwise ask again.
 4. Act on the answer:
    - It asks for changes: revise the plan and go back to step 3.
-   - It asks a question: answer it at the top of the question file, keep the plan and the closing line,
+   - It asks a question: answer it at the top of the question file, keep the plan and the closing line
+     (shorten the plan if needed to stay under 8000 chars),
      and stop again. Implement nothing.
    - It rejects the plan or the ticket: change nothing. Rewrite the question file to say the plan was
      rejected, nothing was changed, and {{id}} must be canceled to end this session, then stop. Go on
