@@ -10,19 +10,23 @@ Do these steps in order:
    them. Change no files and do not write the phases file yet.
 3. Ask for approval. Write the plan to the question file, max 8000 chars: what you will change and why,
    the phases in order (key, title and one line each), the risks, and what you will leave out. End it
-   with: "Reply with changes to revise this plan, or anything else to approve it. To reject it, cancel
-   {{id}} (on GitHub, close it as not planned)." Then stop. Implement nothing until an answer arrives. If
-   the history file already holds an answer to this plan, act on it instead of asking again.
+   with: "Reply with changes to revise this plan, or a question to get an answer first; any other reply
+   approves it. To reject it, cancel {{id}} (on GitHub, close it as not planned)." Then stop. Implement
+   nothing until an answer arrives. On a restart, an approval in the history file counts only if your
+   new plan matches the plan it approved; otherwise ask again.
 4. Act on the answer:
    - It asks for changes: revise the plan and go back to step 3.
+   - It asks a question: answer it at the top of the question file, keep the plan and the closing line,
+     and stop again. Implement nothing.
    - It rejects the plan or the ticket: change nothing. Rewrite the question file to say the plan was
      rejected, nothing was changed, and {{id}} must be canceled to end this session, then stop. Go on
-     only if a later answer approves a plan.
-   - Anything else approves the plan: record its phases in the phases file and implement them in order.
-     Make the smallest change that fully solves the ticket: no refactors, extra options, abstractions or
-     "improvements" it did not ask for, and no comments or docstrings on code you did not change. For a
-     bug, fix the root cause, not the symptom. Keep docs and existing comments that your change makes
-     wrong up to date. If the plan has to change in a way the answer did not cover, ask again first.
+     only if a later answer explicitly approves a plan; any other answer leaves the ticket stopped.
+   - Anything else, however brief or vague, approves the plan: record its phases in the phases file and
+     implement them in order. Make the smallest change that fully solves the ticket: no refactors, extra
+     options, abstractions or "improvements" it did not ask for, and no comments or docstrings on code
+     you did not change. For a bug, fix the root cause, not the symptom. Keep docs and existing comments
+     that your change makes wrong up to date. If the plan has to change in a way the answer did not
+     cover, ask again first.
 5. Test. Add or update tests for the behavior you changed, in the style of the existing ones. Then run
    {{verify}} and make them pass. Fix the code, not the tests: never skip, weaken or delete a test, or
    hard-code values to make one pass. If a test is wrong, fix it and say why in the PR body.
