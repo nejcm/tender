@@ -5,6 +5,7 @@ import { notifying } from "../src/notify";
 import { pass } from "../src/pass";
 import { card, detail, palette, sortRows } from "../src/ui/dash-view";
 import { label, rows, table } from "../src/ui/status";
+import { ticketTree, treeLive } from "../src/ui/tree";
 import type { Worker } from "../src/node/worker";
 import type { EventKind } from "../src/types";
 import { config, fakeIo, fakeTracker, noPr, root, statusRow, ticket, useTempRoot, windowsOut, worktree } from "./helpers";
@@ -83,7 +84,7 @@ const parkedPass = (labels: string[]) => {
   const t = { ...ticket(1), labels };
   const f = fakeTracker({ inProgress: [t] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  return { t, run: () => pass(config(), io, () => f.tr, "/tender") };
+  return { t, f, run: () => pass(config(), io, () => f.tr, "/tender") };
 };
 
 test("parked: a poll that sees needs-human writes <ID>.parked with the newest park sidecar's reason, keeps since, and removes it with the label", async () => {
@@ -179,14 +180,19 @@ test("parked: an open ticket in neither listing keeps <ID>.parked while a fresh 
   expect(refs).toEqual(["1", "1"]);
 });
 
-test("parked: a fresh read that clears <ID>.parked wins over a lagging listing that still shows needs-human", async () => {
-  worktree("gh-1");
-  const f = fakeTracker({ inProgress: [{ ...ticket(1), labels: ["needs-human"] }] });
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  await pass(config(), io, () => f.tr, "/tender");
-  expect(existsSync(parkedFile())).toBe(true);
-  f.tr.parked = async () => false;
-  await pass(config(), io, () => f.tr, "/tender");
+test("parked: a listing that shows needs-human gets no fresh read, so a lagging one keeps <ID>.parked and its since until it catches up", async () => {
+  const d = parkedPass(["needs-human"]);
+  let reads = 0;
+  await d.run();
+  const first = readFileSync(parkedFile(), "utf8");
+  d.f.tr.parked = async () => (reads++, false);
+  for (let i = 0; i < 3; i++) {
+    await d.run();
+    expect(readFileSync(parkedFile(), "utf8")).toBe(first);
+  }
+  expect(reads).toBe(0);
+  d.t.labels = [];
+  await d.run();
   expect(existsSync(parkedFile())).toBe(false);
 });
 
@@ -221,4 +227,17 @@ test("parked: status and the dashboard show ⏸ parked with its reason and age, 
   expect(sortRows(order).map((r) => `${r.id}:${label(r)}`)).toEqual(["A:waiting", "Q:question", "P:parked", "W:working"]);
   const head = detail(parked, 80, Infinity, { now: since + 5 * 60_000, wt: "/w", home: "/h" }, palette({})).map((l) => l.map((x) => x.t).join(""))[0];
   expect(head).toBe("P  acme/web   claude   ⏸ parked  stall 5m");
+});
+
+test("parked: the tree still moves with a working session, and an ended or orphan session still shows on the card and in the detail", () => {
+  const P = palette({});
+  const working = statusRow({ id: "P", parked: { reason: "stall", since: 0 } });
+  expect([label(working), treeLive(working), ticketTree(working).motion]).toEqual(["parked", true, "spin"]);
+  for (const [session, glyph] of [["ended", "✕"], ["orphan", "◌"]] as const) {
+    const r = statusRow({ id: "P", session, state: "ended", parked: { reason: "stall", since: 0 } });
+    expect([label(r), treeLive(r), ticketTree(r).motion]).toEqual(["parked", false, undefined]);
+    expect(card(r, 40, false, false, P)[0]!.find((x) => x.t === "P")!.fg).toBe(P.dim);
+    expect(detail(r, 80, Infinity, { now: 0, wt: "/w", home: "/h" }, P)[0]!.map((x) => x.t).join("")).toContain(`⏸ parked  stall 0s  ${glyph} ${session} `);
+  }
+  expect(card(working, 40, false, false, P)[0]!.find((x) => x.t === "P")!.fg).toBe(P.fg);
 });

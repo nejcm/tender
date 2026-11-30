@@ -220,7 +220,7 @@ async function stopReassigned(cfg: Config, tr: Tracker, io: Io, t: Ticket & { re
 }
 
 // Returns the in-progress tickets whose hub task waits for a node, to start like ready ones.
-async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, sessions: Map<string, Promise<Session | undefined>>, room: (key: string) => boolean, tenderDir: string, unparked: Set<string>, worker?: Worker) {
+async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, sessions: Map<string, Promise<Session | undefined>>, room: (key: string) => boolean, tenderDir: string, unparked: Set<string>, recheck: Map<string, () => Promise<void>>, worker?: Worker) {
   const free: Ticket[] = [];
   await step(io, "list in-progress", async () => {
     for (const t of await tr.listInProgress())
@@ -233,6 +233,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         const w = { ...t, repo: key };
         if (t.otherAssignee) return stopReassigned(cfg, tr, io, w, wins);
         const dir = repoDir(cfg, key);
+        recheck.delete(winName(key, t.id));
         markParked(io, dir, t.id, hasLabel(t.labels, s.needsHumanLabel) && !unparked.has(winName(key, t.id)));
         const parked = hasLabel(t.labels, s.needsHumanLabel) || handedOff(dir, t.id);
         let pr = await findPr(key, t.id, io, dir);
@@ -306,6 +307,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       const handoff = handedOff(dir, t.id);
       // checkStall marks w parked, so feedback and auto-merge stop in the same poll.
       if (win && !handoff && !hasLabel(w.labels, s.needsHumanLabel)) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
+      recheck.delete(winName(key, t.id));
       markParked(io, dir, t.id, hasLabel(w.labels, s.needsHumanLabel) && !unparked.has(winName(key, t.id)));
       const parked = handoff || hasLabel(w.labels, s.needsHumanLabel);
       await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, true));
@@ -569,6 +571,8 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
   const lists = new Map<string, Promise<Ticket[]>>();
   // Tickets whose marker cleanup removed this poll: a listing that lags it must not write the marker back.
   const unparked = new Set<string>();
+  // Marked open tickets no listing reported this poll: they get a fresh label read after reconcile.
+  const recheck = new Map<string, () => Promise<void>>();
   const listReady = (x: { s: Source; io: Io; tr: Tracker }) => lists.get(x.s.name) ?? lists.set(x.s.name, x.tr.listReady().then((ts) => ts.filter((t) => !assignedElsewhere(x.io, t)))).get(x.s.name)!;
   for (const r of Object.values(cfg.repos)) {
     const dir = repoDir(cfg, r.key);
@@ -588,12 +592,9 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
           if (t) await claim(x.io, x.tr, pending, { ...t, repo: r.key }).catch((e) => Promise.reject(new Kept(e.message, `${r.key}/${id}: claim: ${e.message}`)));
         }
         if (!end) {
-          // Read fresh: an open ticket whose labels a human removed is in neither listing, so they never clear its marker.
+          // An open ticket whose labels a human removed is in neither listing, so they never clear its marker.
           const mark = join(dir, `${id}.parked`);
-          if (readParked(mark) && !(await x.tr.parked({ id, ref: /^gh-(\d+)$/.exec(id)?.[1] ?? id, repo: r.key } as Ticket))) {
-            unparked.add(winName(r.key, id));
-            remove(x.io, mark);
-          }
+          if (readParked(mark)) recheck.set(winName(r.key, id), () => step(x.io, `parked ${r.key}/${id}`, async () => void (readParked(mark) && !(await x.tr.parked({ id, ref: /^gh-(\d+)$/.exec(id)?.[1] ?? id, repo: r.key } as Ticket)) && remove(x.io, mark))));
           return;
         }
         unparked.add(winName(r.key, id));
@@ -662,11 +663,12 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
   const ready: { s: Source; io: Io; tr: Tracker; t: Ticket }[] = [];
   for (const x of srcs.values()) {
     try {
-      for (const t of await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, unparked, worker)) ready.push({ ...x, t });
+      for (const t of await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, unparked, recheck, worker)) ready.push({ ...x, t });
     } catch (e) {
       x.io.log(`source failed: ${(e as Error).message}`);
     }
   }
+  for (const read of recheck.values()) await read();
   const reviewing = await countInReview(cfg, io, srcs);
   if (reviewing && running() < cfg.maxConcurrent && [...reviewing.values()].reduce((a, b) => a + b, 0) < (cfg.maxInReview ?? Infinity)) {
     for (const x of srcs.values()) await step(x.io, "list ready", async () => void ready.push(...(await listReady(x)).map((t) => ({ ...x, t }))));
