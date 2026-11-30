@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AGENTS, agentOf, INBOX_WAITER, type Lookup } from "./agents";
 import { resolve, type State } from "./state";
 import type { AgentName, Io, Repo, Ticket, TicketComment, Tracker } from "../types";
-import { INVISIBLE, mtime, put, read, readRun, removeRun, SYSTEMD, write, writeRun } from "../util";
+import { INVISIBLE, mtime, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
 const MAX_QUESTION_CHARS = 8000;
@@ -67,11 +67,19 @@ export function openQuestion(dir: string, id: string) {
 
 // Sidecar first: a crash or failed post loses the question rather than posting it twice. A hub `ask` comes before it, under a key that replays.
 export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, wt: string, ask?: (question: string, round: string) => Promise<unknown>) {
-  const text = readQuestion(wt);
+  let text: string | undefined;
+  try {
+    text = readQuestion(wt);
+  } catch (e) {
+    // Unread, so keyed by its mtime: a rewrite is reported again. An errno message names /proc/self/fd/<n> or host paths.
+    const why = (e as NodeJS.ErrnoException).code ?? (e as Error).message.replace(/^question\.md: /, "");
+    return unposted(t, tr, io, dir, hashOf(`${why}\n${mtime(join(wt, ".tender/run/question.md"))}`), why);
+  }
   if (!text) return;
-  if (text.length > MAX_QUESTION_CHARS) throw new Error(`question.md: over ${MAX_QUESTION_CHARS} chars, not posted`);
-  if (/[^\P{Cc}\n\t]|[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(text)) throw new Error("question.md: control characters, not posted");
   const hash = hashOf(text);
+  const bad = text.length > MAX_QUESTION_CHARS ? `over ${MAX_QUESTION_CHARS} chars (${text.length})` : /[^\P{Cc}\n\t]|[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(text) ? "control characters" : undefined;
+  if (bad) return unposted(t, tr, io, dir, hash, bad);
+  remove(io, join(dir, `${t.id}.unposted`));
   const file = join(dir, `${t.id}.question`);
   const prev = readQuestionSidecar(file);
   if (prev?.hash === hash && prev.answerId === undefined) return;
@@ -81,6 +89,17 @@ export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, 
   put(io, file, JSON.stringify({ hash, postedAt, ...(prev?.answeredAt !== undefined && { answeredAt: prev.answeredAt }) } satisfies QuestionSidecar));
   await tr.comment(t, `question from agent:\n\n${text}`);
   io.event?.("question", t.repo!, t.id, { round: postedAt }, String(postedAt));
+}
+
+// Parks once per question content: the session waits on it, so the operator must hear of it. `<ID>.unposted` is written last, so a failed comment is retried.
+async function unposted(t: Ticket, tr: Tracker, io: Io, dir: string, hash: string, why: string) {
+  const file = join(dir, `${t.id}.unposted`);
+  if (existsSync(file) && readFileSync(file, "utf8") === hash) return;
+  io.log(`question ${t.id}: question.md: ${why}, not posted`);
+  await tr.park(t);
+  await tr.comment(t, `question from agent not posted (.tender/run/question.md: ${why}); parked, left running`);
+  io.event?.("park", t.repo!, t.id, { why: "unposted question" }, `unposted:${hash}`);
+  put(io, file, hash);
 }
 
 /** Per pass: a worktree's live state as `tender status` resolves it, or with `raw` the feed's own (a stale `working` stays); each feed is prepared at most once, on first use. */

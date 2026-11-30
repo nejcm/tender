@@ -137,7 +137,7 @@ export const INBOX_HOOK = 'head -c 1048576 >/dev/null; cd "$CLAUDE_PROJECT_DIR" 
 export const INBOX_WAITER = "^[^ ]*sh -c head -c 1048576 .*inbox\\.pid";
 /** Claude Code `hooks` settings that run the node hook `command` at each session start, end and turn boundary. */
 export const nodeHooks = (command: string) => Object.fromEntries(["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop"].map((e) => [e, [{ hooks: [{ type: "command", command, timeout: 10 }] }]]));
-const SESSION_SETTINGS = JSON.stringify({ skipDangerousModePermissionPrompt: true, hooks: { Stop: [{ hooks: [{ type: "command", command: INBOX_HOOK, asyncRewake: true, timeout: 2147483 }] }] } });
+const SESSION_SETTINGS = JSON.stringify({ skipDangerousModePermissionPrompt: true, promptSuggestionEnabled: false, hooks: { Stop: [{ hooks: [{ type: "command", command: INBOX_HOOK, asyncRewake: true, timeout: 2147483 }] }] } });
 
 export const AGENTS: Record<AgentName, Agent> = {
   claude: {

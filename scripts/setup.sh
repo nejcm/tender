@@ -34,6 +34,7 @@ scripts/codex-hooks.sh ~/.codex-tender/config.toml
 
 host=$(hostname -s)
 export PATH="$HOME/.local/bin:$PATH"
+# ${repos[@]+...}: before Bash 4.4 (macOS ships 3.2), set -u fails on an empty array.
 linear=0 sandbox=nono repos=()
 for a in "$@"; do
   case $a in
@@ -59,7 +60,7 @@ if [ ! -e tender.json ]; then
     c.repos = c.repos.map((r) => ({ ...(typeof r === "string" ? { name: r } : r), feedbackAuthors: login ? [login] : [] }));
     if (linear !== "1") c.sources = c.sources.filter((s) => s.tracker !== "linear");
     await Bun.write("tender.json", JSON.stringify(c, null, 2) + "\n");
-  ' "$host" "$sandbox" "$linear" "$login" "${repos[@]}"
+  ' "$host" "$sandbox" "$linear" "$login" ${repos[@]+"${repos[@]}"}
   echo "write tender.json (check repos and sources)"
   [ -n "$login" ] || echo "WARN: gh api user failed; feedbackAuthors left empty in tender.json: add your GitHub login, or answers and PR comments never reach sessions"
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
@@ -75,7 +76,7 @@ case $sandboxes in
     for f in nono/tender-*.json; do nono profile validate "$f" >/dev/null && echo "ok   $f"; done ;;
 esac
 
-for repo in "${repos[@]}"; do
+for repo in ${repos[@]+"${repos[@]}"}; do
   for l in agent in-progress in-review ready-to-merge needs-human tender "host:$host"; do
     gh label create "$l" --repo "$repo" --force >/dev/null && echo "label $repo $l"
   done
