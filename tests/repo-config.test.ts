@@ -136,19 +136,21 @@ test("repo config: size cap, regular files only", () => {
 test("prompt: tender's header, the type's instruction file, then tender's protocol, for each default type", () => {
   const read = (f: string) => readFileSync(f, "utf8").trim();
   const types = parseRepoConfig([]).types;
-  expect(types.map((t) => [t.name, t.match?.labels])).toEqual([["bug", ["type:bug"]], ["docs", ["type:docs"]], ["default", undefined]]);
+  expect(types.map((t) => [t.name, t.match?.labels])).toEqual([["planned", ["type:planned"]], ["bug", ["type:bug"]], ["docs", ["type:docs"]], ["default", undefined]]);
   for (const t of types) {
     expect(t.instructions).toBe(join(TENDER_DIR, "profile/instructions", `${t.name}.md`));
     expect(promptFor(t)).toBe([read(join(TENDER_DIR, "prompts/header.md")), read(t.instructions), read(join(TENDER_DIR, "prompts/protocol.md"))].join("\n\n") + "\n");
     expect(promptFor(t)).toContain("{{verify}}");
     expect(promptFor(t)).not.toContain("{{tests}}");
   }
-  const [bug, docs, def] = types.map((t) => promptFor(t));
+  const [planned, bug, docs, def] = types.map((t) => promptFor(t));
+  expect(planned).toContain("3. Ask for approval. Write the plan to the question file");
   expect(bug).toContain("Reproduce the bug first with a test that fails for the reported reason");
   expect(docs).toContain("Change docs only.");
   expect(def).toContain("whatever the instructions below say:\n\n- Work in this clone only.");
   expect(def).toContain("Do these steps in order:\n\n1. Clarify.");
-  for (const p of [def, docs]) expect(p).not.toContain("Reproduce the bug first");
+  for (const p of [def, docs, planned]) expect(p).not.toContain("Reproduce the bug first");
+  for (const p of [def, docs, bug]) expect(p).not.toContain("Ask for approval");
 });
 
 test("typeFor: the first type in file order with a label the ticket has, case-insensitively; default otherwise", () => {
@@ -156,6 +158,7 @@ test("typeFor: the first type in file order with a label the ticket has, case-in
   expect(typeFor(types, ["Type:BUG"]).name).toBe("bug");
   expect(typeFor(types, ["type:docs", "type:bug"]).name).toBe("bug");
   expect(typeFor(types, ["type:docs"]).name).toBe("docs");
+  expect(typeFor(types, ["type:bug", "type:planned"]).name).toBe("planned");
   for (const l of [[], ["type:foo"], ["bug"]]) expect(typeFor(types, l).name).toBe("default");
   expect(typeFor(types).name).toBe("default");
 });
@@ -423,11 +426,11 @@ test("tender check validates a working tree's .tender/ against a profile and pri
   expect(check(join(root, "nope"), () => {}, () => {})).toBe(false);
   const out: string[] = [];
   expect(check(root, (s) => out.push(s), (s) => out.push(s))).toBe(true);
-  expect(JSON.parse(out[0]!)).toMatchObject({ agent: "claude", tracker: null, criticalPaths: expect.arrayContaining([".tender/**", ".github/**"]), types: [{ name: "bug" }, { name: "docs" }, { name: "default", instructions: join(TENDER_DIR, "profile/instructions/default.md") }], profile: join(TENDER_DIR, "profile") });
+  expect(JSON.parse(out[0]!)).toMatchObject({ agent: "claude", tracker: null, criticalPaths: expect.arrayContaining([".tender/**", ".github/**"]), types: [{ name: "planned" }, { name: "bug" }, { name: "docs" }, { name: "default", instructions: join(TENDER_DIR, "profile/instructions/default.md") }], profile: join(TENDER_DIR, "profile") });
   mkdirSync(join(root, ".tender"), { recursive: true });
   writeFileSync(join(root, ".tender/config.yaml"), 'criticalPaths: ["x/**"]\ntypes:\n  - name: ui\n    match: { labels: [ui] }\n    instructions: instructions/docs.md\n    agent: { name: codex, effort: high }\nfeedback: { maxRounds: 2 }\ntracker:\n  linear:\n    project: Web app\n');
   expect(check(root, (s) => out.push(s))).toBe(true);
-  expect(JSON.parse(out[1]!)).toMatchObject({ tracker: { linear: { project: "Web app" } }, criticalPaths: expect.arrayContaining(["x/**", ".tender/**"]), types: [{ name: "bug" }, { name: "docs" }, { name: "ui", match: { labels: ["ui"] }, instructions: join(TENDER_DIR, "profile/instructions/docs.md"), agent: { name: "codex", effort: "high" } }, { name: "default" }], feedbackRounds: 2 });
+  expect(JSON.parse(out[1]!)).toMatchObject({ tracker: { linear: { project: "Web app" } }, criticalPaths: expect.arrayContaining(["x/**", ".tender/**"]), types: [{ name: "planned" }, { name: "bug" }, { name: "docs" }, { name: "ui", match: { labels: ["ui"] }, instructions: join(TENDER_DIR, "profile/instructions/docs.md"), agent: { name: "codex", effort: "high" } }, { name: "default" }], feedbackRounds: 2 });
   const dir = join(root, "prof");
   mkdirSync(join(dir, "instructions"), { recursive: true });
   writeFileSync(join(dir, "instructions/default.md"), "D");

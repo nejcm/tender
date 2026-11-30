@@ -21,7 +21,7 @@ tender runs no tests itself: CI gates every merge, and a medium or large change 
 
 ## 3. Find type overrides
 
-Without `types`, tender uses the host profile's types (the `profile` in `<tender.json>`, else tender's own `<tender>/profile/` with `bug`, `docs` and `default`). Read the profile's `types.yaml` and propose an override, under the same name, only where the repo gives evidence for one:
+Without `types`, tender uses the host profile's types (the `profile` in `<tender.json>`, else tender's own `<tender>/profile/` with `planned`, `bug`, `docs` and `default`). Read the profile's `types.yaml` and propose an override, under the same name, only where the repo gives evidence for one:
 
 - **Labels:** `gh label list` shows the repo marks bugs or docs with a label the profile type does not match (`bug`, `documentation`): replace that type with `match.labels` holding the repo's label and the profile's own.
 - **Ports and services:** the app serves something a session has to start to check its work (a dev server, an API), or needs a database it brings up with a Compose file: give `default` and `bug` `needs: { ports: <n> }`, and `compose: <file>` when there is one, so the session gets `TENDER_PORT_0…` and tender starts the services.
