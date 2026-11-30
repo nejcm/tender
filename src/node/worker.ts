@@ -61,11 +61,12 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     const wins = await windows(cfg, io);
     await stopSession(cfg, io, r.repo, r.ticket, wins);
     if (!wins.listed) throw new Error(`tmux windows unknown, so ${winName(r.repo, r.ticket)} may still run`);
+    // Before the exit proof: once the window is gone no renew retries, so a lost answer would strand it.
+    remove(io, join(repoDir(cfg, r.repo), `${r.ticket}.parked`));
     await post(at(r, "exited"), hold(r)).catch((e) => {
       if (!refused(e)) throw e;
     });
     mark(r, "lost");
-    remove(io, join(repoDir(cfg, r.repo), `${r.ticket}.parked`));
     io.log(`stopped ${r.repo}/${r.ticket}: ${r.task} ${why}; clone and files kept`);
   };
   // False when the hub refused the attempt, which is then stopped; true when written, or when no live claim of this node backs the session.

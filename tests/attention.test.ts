@@ -179,13 +179,30 @@ test("parked: an open ticket in neither listing keeps <ID>.parked while a fresh 
   expect(refs).toEqual(["1", "1"]);
 });
 
+test("parked: a fresh read that clears <ID>.parked wins over a lagging listing that still shows needs-human", async () => {
+  worktree("gh-1");
+  const f = fakeTracker({ inProgress: [{ ...ticket(1), labels: ["needs-human"] }] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config(), io, () => f.tr, "/tender");
+  expect(existsSync(parkedFile())).toBe(true);
+  f.tr.parked = async () => false;
+  await pass(config(), io, () => f.tr, "/tender");
+  expect(existsSync(parkedFile())).toBe(false);
+});
+
 test("parked: the dashboard card shows the park reason in both heights at the exact width, not for a waiting ticket", () => {
   const P = palette({});
   const text = (r: ReturnType<typeof statusRow>, n: number, two: boolean) => card(r, n, two, false, P).map((l) => l.map((x) => x.t).join(""));
   const parked = statusRow({ id: "P", parked: { reason: "feedback rounds", since: 0 } });
-  for (const two of [true, false]) expect(text(parked, 60, two)[0]).toContain("P  acme/web  feedback rounds");
+  for (const two of [true, false]) expect(text(parked, 60, two)[0]).toContain("P  feedback rounds  acme/web");
   for (const n of [20, 40, 60]) for (const two of [true, false]) for (const l of text(parked, n, two)) expect(Bun.stringWidth(l)).toBe(n);
   expect(text(statusRow({ id: "W", state: "waiting", parked: { reason: "stall", since: 0 } }), 60, false)[0]).not.toContain("stall");
+});
+
+test("parked: the reason survives a long repo at the list widths a 110-column and a 40-column dashboard give a card", () => {
+  const P = palette({});
+  const r = statusRow({ id: "gh-1234", repo: "acme/payments-service", parked: { reason: "feedback rounds", since: 0 } });
+  for (const n of [36, 38]) for (const two of [true, false]) expect(card(r, n, two, false, P, 7)[0]!.map((x) => x.t).join("")).toContain("gh-1234  feedback rounds  acme/");
 });
 
 test("parked: status and the dashboard show ⏸ parked with its reason and age, after waiting and question; a bad file is not parked", () => {

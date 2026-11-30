@@ -256,6 +256,21 @@ test("a claim lost on renew drops <ID>.parked with the session, though no listin
   expect(existsSync(mark)).toBe(false);
 });
 
+test("a claim lost on renew drops <ID>.parked even when the exit proof's answer is lost", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  const mark = join(root, "a", "acme/web", "gh-1.parked");
+  writeFileSync(mark, JSON.stringify({ reason: "label", since: 1 }));
+  expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+  a.live.drop = "/exited";
+  await a.w.tick();
+  expect(a.logs).toContainEqual(expect.stringMatching(/^stop acme\/web\/gh-1 failed: timeout/));
+  expect(existsSync(mark)).toBe(false);
+});
+
 test("a renew refused with fence_stale stops the session on that tick; a dead window is not renewed", async () => {
   expect(RENEW_MS).toBeLessThanOrEqual(LEASE / 5);
   const h = setup();
