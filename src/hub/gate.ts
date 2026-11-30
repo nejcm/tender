@@ -169,6 +169,8 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     if (!(await close(tr, t, hub?.step))) return;
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
+  // The caller read the labels before this round's awaits, so a hand-off since then would get a stale verdict.
+  if ((await tr.parked(t)) || hub?.held?.()) return hub?.step("back", "held for a human"), pr;
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
   if (!d.merge && !noisy) hub?.step("bounced", d.reason, `${pr.headRefOid}:${line}`);
   const before = held ? marker : [hub ? `${pr.headRefOid} ${id ?? (await patchId(io, r.key, pr)) ?? ""}`.trimEnd() : pr.headRefOid];
