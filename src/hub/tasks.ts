@@ -105,7 +105,8 @@ function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" |
 export type Standing = { task: Task; mine: boolean } & (
   | { as: "holder"; live: boolean }
   | { as: "orphan"; ended: boolean }
-  | { as: "review"; of: "pr" | "plan" | "none"; pr: string | null }
+  | { as: "review"; of: "plan" }
+  | { as: "review"; of: "work"; pr: () => string | null }
   | { as: "canceled" | "stale" }
 );
 
@@ -117,12 +118,14 @@ export function standing(db: Database, at: number, actor: number | null, h: Hold
   if (task.state === "orphaned") return { ...base, as: "orphan", ended: task.requeue_ok === 1 };
   if (task.state === "canceled") return { ...base, as: "canceled" };
   if (!REVIEWING.includes(task.state)) return { ...base, as: "stale" };
-  if (task.kind === PLANNER) return { ...base, as: "review", of: "plan", pr: null };
-  const pr = db.query<{ pr: string | null }, [number, number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(task.id, h.attemptId)?.pr ?? null;
-  return { ...base, as: "review", of: pr === null ? "none" : "pr", pr };
+  if (task.kind === PLANNER) return { ...base, as: "review", of: "plan" };
+  return { ...base, as: "review", of: "work", pr: () => reportedPr(db, h) };
 }
 
-// The task of a standing the caller accepts (`ok`), else why not.
+/** The PR attempt `h` last reported `in_review` with, if any. */
+export const reportedPr = (db: Database, h: Hold) =>
+  db.query<{ pr: string | null }, [number, number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(h.taskId, h.attemptId)?.pr ?? null;
+
 function accepted(s: Standing, actor: number, h: Hold, ok: boolean) {
   if (!ok) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);
   if (!s.mine) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
@@ -298,9 +301,10 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
   const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
   tx(db, () => {
     const s = standing(db, at, actor, h);
-    if (h.outcome === "in_review" && s.as === "review" && s.of !== "plan" && s.mine) {
-      if (h.pr && h.pr !== s.pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${s.pr}, not ${h.pr}`);
-      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: s.pr, ...(h.merge !== undefined && { merge: h.merge }) });
+    if (h.outcome === "in_review" && s.as === "review" && s.of === "work" && s.mine) {
+      const pr = s.pr();
+      if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
+      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(h.merge !== undefined && { merge: h.merge }) });
     }
     const t = accepted(s, actor, h, s.as === "holder" && s.live);
     if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
