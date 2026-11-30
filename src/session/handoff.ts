@@ -77,7 +77,7 @@ export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: stri
     const q = await target(key, id);
     if (q?.system !== p.system || q.external_id !== p.external_id || q.label !== p.label || q.site !== p.site) throw new Error("the hub's park target changed");
   };
-  await hit.tracker.park(hit.ticket, { go, label: p.label }).catch((e) => Promise.reject(fail(e.message)));
+  await hit.tracker.park(hit.ticket, go, p.label).catch((e) => Promise.reject(fail(e.message)));
 };
 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */

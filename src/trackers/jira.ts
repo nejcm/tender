@@ -163,7 +163,7 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
       },
     }),
     done: (t) => move(t.ref, l.done[0]!),
-    park: (t, o) => labels(t.ref, "add", [o?.label ?? l.needsHumanLabel]),
+    park: (t, _go, label = l.needsHumanLabel) => labels(t.ref, "add", [label]),
     parked: async (t) => hasLabel((await fields(t, "labels")).labels, l.needsHumanLabel),
     comment,
     comments,

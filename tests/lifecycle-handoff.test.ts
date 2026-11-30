@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
-import { cancel, LEASE, release } from "../src/hub/tasks";
+import { cancel, LAUNCH_MARGIN, LEASE, release } from "../src/hub/tasks";
 import { handoff, labelHandoff } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
 import { config, fakeIo, fakeTracker, noPr, root, src, useTempRoot, windowsOut, withLinearKey, worktree } from "./helpers";
@@ -135,6 +135,25 @@ test("resume after a report the hub committed but whose answer was lost launches
   expect([a.starts(), a.rows()[0]!.state]).toEqual([2, "ended"]);
 });
 
+test("the start check refuses an answer slower than the launch margin", async () => {
+  let opened = false;
+
+  const slow = await handedOff();
+  const real = slow.a.io.fetch;
+  const now = Date.now;
+  slow.a.io.fetch = (async (r: Request) => {
+    const res = await real(r);
+    if (r.method === "GET") Date.now = () => now() + LAUNCH_MARGIN;
+    return res;
+  }) as typeof fetch;
+  try {
+    expect(await slow.a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(false);
+  } finally {
+    Date.now = now;
+  }
+  expect(opened).toBe(false);
+});
+
 test("a lease too short to launch on is renewed and the start goes on, with no exit sent", async () => {
   const { a, h } = await handedOff();
   h.step(LEASE - 1000);
@@ -224,4 +243,26 @@ test("open labels a jira ticket through the source on the hub's site, whichever 
     for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }
   expect(sent).toEqual(["PUT b.atlassian.net"]);
+});
+
+const queuePark = (g: ReturnType<typeof gateSetup>) =>
+  g.db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, requested_by, next_try_at, created_at, attempt_id, fence) SELECT 'github', id, 'park', ?, 'p-1', 1, ?, ?, attempt_id, fence FROM tasks WHERE id = 1", [JSON.stringify({ external_id: "acme/web#1" }), T0, T0]);
+
+test("the gate does not merge a PR whose attempt still has a park queued for its ticket", async () => {
+  const g = gateSetup();
+  queuePark(g);
+  await g.round();
+  expect([g.state(), g.merges()]).toEqual(["in_review", []]);
+});
+
+test("a park queued during gh pr merge stops the merge-queue retry", async () => {
+  const g = gateSetup();
+  g.gh.onMerge = (a) => {
+    if (!a.includes("--delete-branch")) return;
+    queuePark(g);
+    return { code: 1, err: QUEUE_ERR };
+  };
+  await g.round();
+  expect(g.merges().length).toBe(1);
+  expect(g.logs).toContain("merge gh-1: parked or closed during gh pr merge, so not enqueued");
 });

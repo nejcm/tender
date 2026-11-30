@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { memoryDb, MIGRATIONS, openDb } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
 import { drain, trackerWrite } from "../src/hub/outbox";
-import { claim, exited, follow, LEASE, propose, report, sweep } from "../src/hub/tasks";
+import { plan } from "../src/hub/planner";
+import { claim, exited, follow, LEASE, PLANNER, propose, report, sweep } from "../src/hub/tasks";
 import { jira } from "../src/trackers/jira";
 import { linear } from "../src/trackers/linear";
 import type { JiraSource } from "../src/types";
@@ -44,8 +45,8 @@ test("a park queued under fence 1 is not delivered once a fence 2 claim holds th
   ]);
 });
 
-test("a park or to_review queued before its attempt exited is not sent, and each drop is logged", async () => {
-  const { db, f, logs, flush } = hubOnly();
+test("a park or to_review queued before its attempt exited is not sent", async () => {
+  const { db, f, flush } = hubOnly();
   const c = claim(db, T0, 1, 1);
   const h = { taskId: 1, attemptId: c.attemptId, fence: c.fence };
   trackerWrite(db, T0, 1, { ...h, op: "park" });
@@ -53,7 +54,6 @@ test("a park or to_review queued before its attempt exited is not sent, and each
   exited(db, T0, 1, h);
   await flush();
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded", "to_review:superseded"]]);
-  expect(logs).toEqual([1, 2].map((id, i) => `outbox ${id} (T-1 ${["park", "to_review"][i]}) dropped: attempt ${c.attemptId} no longer holds the task`));
 });
 
 test("a park and to_review queued before the same attempt reported its PR are still sent", async () => {
@@ -65,6 +65,16 @@ test("a park and to_review queued before the same attempt reported its PR are st
   report(db, T0, 1, { ...h, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" });
   await flush();
   expect([f.calls.length, outcomes(db)]).toEqual([2, ["to_review:null", "park:null"]]);
+});
+
+test("each holder write dropped as superseded is logged", async () => {
+  const { db, logs, flush } = hubOnly();
+  const c = claim(db, T0, 1, 1);
+  const h = { taskId: 1, attemptId: c.attemptId, fence: c.fence };
+  trackerWrite(db, T0, 1, { ...h, op: "park" });
+  exited(db, T0, 1, h);
+  await flush();
+  expect(logs).toEqual([`outbox 1 (T-1 park) dropped: attempt ${c.attemptId} no longer holds the task`]);
 });
 
 test("jira's status comment is not sent when the write was superseded, even with the ticket already in review", async () => {
@@ -102,14 +112,14 @@ test("a park whose attempt is replaced inside the adapter, before its mutation, 
   const c = claim(db, T0, 1, 1);
   trackerWrite(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, op: "park" });
   const park = f.tr.park;
-  f.tr.park = async (t, o) => (follow(db, T0, 1, 1, "taken"), follow(db, T0, 1, 1, "ready"), claim(db, T0, 1, 1), o?.go?.(), park(t));
+  f.tr.park = async (t, go) => (follow(db, T0, 1, 1, "taken"), follow(db, T0, 1, 1, "ready"), claim(db, T0, 1, 1), go?.(), park(t));
   await flush();
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded"]]);
 });
 
 test("a holder's park queued before the upgrade is dropped by the migration, even when its requester claimed again in the same millisecond", async () => {
   const file = join(root, "hub.db");
-  const old = openDb(file, undefined, MIGRATIONS.slice(0, 15));
+  const old = openDb(file, undefined, MIGRATIONS.slice(0, -1));
   ownerToken(old, T0, "nejc");
   propose(old, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   claim(old, T0, 1, 1);
@@ -165,4 +175,18 @@ test("a Linear park whose attempt is replaced during its label lookup sends no m
   expect(sent).not.toContain("mutation");
   expect(outcomes(db)).toEqual(["park:superseded"]);
   db.close();
+});
+
+test("a planner's park and to_review are not sent once its plan, which has no PR, is reported", async () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  propose(db, T0, 1, { repo: "acme/web", title: "Plan it", kind: PLANNER, refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
+  const c = claim(db, T0, 1, 1);
+  const h = { taskId: 1, attemptId: c.attemptId, fence: c.fence };
+  trackerWrite(db, T0, 1, { ...h, op: "park" });
+  trackerWrite(db, T0, 1, { ...h, op: "to_review", note: "ready" });
+  plan(db, T0, 1, { ...h, plan: { children: [{ title: "Child" }] } });
+  const f = fakeTracker({ inProgress: [t1()] });
+  await drain(db, () => T0 + LEASE + 1, () => ({ tracker: f.tr, ticket: t1() }), () => {});
+  expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded", "to_review:superseded"]]);
 });

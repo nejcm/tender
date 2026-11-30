@@ -38,6 +38,20 @@ for (const status of [401, 429]) {
   });
 }
 
+test("a lost claim answer is still replayed after a proxy's own 404 page", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  a.live.drop = "/claim";
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.drop = "";
+  const fetch0 = a.io.fetch;
+  a.io.fetch = (async () => new Response("<html>not found</html>", { status: 404, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+  await a.run(fakeTracker({ ready: [t1()] }).tr).catch(() => {});
+  a.io.fetch = fetch0;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), h.count("task.claimed"), a.rows().map((r) => r.state)]).toEqual([1, 1, ["held"]]);
+});
+
 test("a task goes to review only with its PR, so a PR-less report can be repaired", () => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");

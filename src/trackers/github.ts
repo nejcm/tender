@@ -28,10 +28,15 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
   const hostLabel = `host:${host}`;
   let login: Promise<string> | undefined;
   const viewer = () =>
-    (login ??= read(io, ["gh", "api", "user", "--jq", ".login"]).then((x) => {
-      if (!x.trim()) throw new Error("gh api user: no login");
-      return x.trim().toLowerCase();
-    }));
+    (login ??= read(io, ["gh", "api", "user", "--jq", ".login"])
+      .then((x) => {
+        if (!x.trim()) throw new Error("gh api user: no login");
+        return x.trim().toLowerCase();
+      })
+      .catch((e) => {
+        login = undefined;
+        throw e;
+      }));
   const blockedBy = new WeakMap<Ticket, string[] | undefined>();
   // GitHub allows several assignees: a ticket is someone else's only while the tender user is not among them.
   const otherAssignee = async (logins: string[]) => (logins.length && !logins.map((x) => x.toLowerCase()).includes(await viewer()) ? logins.join(", ") : undefined);
@@ -130,7 +135,7 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     done: (t) => write(io, ["gh", "issue", "close", t.ref, "--repo", t.repo!]).then(() => {}),
-    park: (t, o) => edit(t, o?.label ?? l.needsHumanLabel).then(() => {}),
+    park: (t, _go, label = l.needsHumanLabel) => edit(t, label).then(() => {}),
     parked: async (t) => hasLabel((JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "labels"])).labels ?? []).map((x: any) => x.name), l.needsHumanLabel),
     comment,
     async comments(t) {

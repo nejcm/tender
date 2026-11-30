@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { alert, awaiting, held, HOLDING, REVIEWING, type Hold, type Task } from "./tasks";
+import { alert, awaiting, held, HOLDING, PLANNER, REVIEWING, type Hold, type Task } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -57,15 +57,19 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
-// A holder's park or to_review goes out only while its attempt holds the task or the gate reviews its PR; comments still go.
+// A holder's park or to_review goes out only while its attempt holds the task or the gate reviews its PR (not a plan); comments still go.
 const superseded = (db: Database, at: number, r: Row) => {
   if (r.attempt_id === null || !["park", "to_review"].includes(r.op)) return false;
   const t = db.query<Task & { end_reason: string | null }, [number]>("SELECT t.*, a.end_reason FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?").get(r.task_id);
   if (!t || t.attempt_id !== r.attempt_id || t.fence !== r.fence) return true;
-  if (REVIEWING.includes(t.state)) return false;
+  if (REVIEWING.includes(t.state) && t.kind !== PLANNER) return false;
   const holds = (HOLDING.includes(t.state) || awaiting(db, t)) && t.end_reason === null;
   return !holds || (r.op === "to_review" && !(t.lease_expires_at! > at));
 };
+
+/** Whether the task's current attempt has a park still undelivered, which holds its PR as the label would. */
+export const parkQueued = (db: Database, taskId: number) =>
+  !!db.query("SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id WHERE o.task_id = ? AND o.op = 'park' AND o.done_at IS NULL AND o.attempt_id = t.attempt_id AND o.fence = t.fence").get(taskId);
 
 class Superseded extends Error {}
 const dropped = (r: Row) => `outbox ${r.id} (T-${r.task_id} ${r.op}) dropped: attempt ${r.attempt_id} no longer holds the task`;
@@ -87,7 +91,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route) {
     if (superseded(db, now(), r)) throw new Superseded();
   };
   go();
-  if (r.op === "park") await tr.park(t, { go });
+  if (r.op === "park") await tr.park(t, go);
   else if (r.op === "to_review") await tr.toReview(t, text, go);
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
   else await tr.comment(t, text);
