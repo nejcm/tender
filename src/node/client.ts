@@ -40,7 +40,7 @@ export const fatal = (e: unknown) => {
   return status !== undefined && status < 500 && status !== 408 && status !== 429;
 };
 
-/** Hands each feed event to `deliver` in order, from the cursor in `db`, until `stop` aborts; the cursor is saved and acked only after delivery, and a refused, silent or failed step is retried with backoff. */
+/** Hands each feed event to `deliver` in order, from the cursor in `db`, until `stop` aborts; the cursor is saved and acked only after delivery, and a refused, silent or failed step is retried with backoff, and a cursor the hub no longer knows is dropped for the hub's read position. */
 export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Database, deliver: (e: FeedEvent) => unknown, stop = new AbortController().signal, wait: Sleep = sleep) {
   const bearer = token(node);
   const request = async (method: "GET" | "POST", path: string, body?: object) => {
@@ -73,6 +73,13 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
       retry = RETRY_MS;
     } catch (e) {
       if (stop.aborted) break;
+      // A restored hub no longer has the saved cursor; the read position it falls back to is always known, so this cannot loop.
+      if ((e as { code?: string }).code === "cursor_unknown" && cursor(db) !== undefined) {
+        io.log(`node: ${(e as Error).message}; the hub was restored or replaced, so the saved cursor is cleared and the feed resumes from the hub's read position`);
+        db.run("DELETE FROM feed_cursor");
+        acked = 0;
+        continue;
+      }
       if (fatal(e)) throw e;
       io.log(`node: ${(e as Error).message}; retrying in ${retry / 1000}s`);
       await wait(retry, stop);
