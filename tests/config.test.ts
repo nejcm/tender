@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseConfig } from "../src/config/config";
+import { feedbackWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
+import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { config, raw, root, src, useTempRoot, web } from "./helpers";
 
@@ -168,4 +169,13 @@ test("config: feedbackAuthors defaults to [], from defaults or per repo, validat
   expect(web(c).feedbackAuthors).toEqual(["lead"]);
   expect(c.repos["acme/api"]!.feedbackAuthors).toEqual(["octocat", "a@b.c"]);
   for (const v of ["octocat", [1], [""], {}]) expect(() => config({ repos: [{ name: "acme/web", feedbackAuthors: v }] })).toThrow(`repos[0] (acme/web).feedbackAuthors: array of non-empty strings`);
+});
+
+test("config: one warning per repo with empty feedbackAuthors, never matching run.sh's failure grep", () => {
+  const c = config({ repos: ["acme/web", { name: "acme/api", feedbackAuthors: ["octocat"] }] });
+  const w = feedbackWarnings(c);
+  expect(w).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but answers, operator messages and PR comments are never delivered"]);
+  expect(w[0]).not.toMatch(/ failed[:,]| unavailable/);
+  expect(feedbackWarnings({ ...c, node: {} } as Config)).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered"]);
+  expect(feedbackWarnings(config({ defaults: { sandbox: "nono", feedbackAuthors: ["lead"] } }))).toEqual([]);
 });

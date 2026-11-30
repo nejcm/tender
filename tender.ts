@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { hostLogin } from "./src/session/claude-auth";
-import { checkProfile, parseConfig, validRepo } from "./src/config/config";
+import { checkProfile, feedbackWarnings, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { events, hubFile, openHubDb } from "./src/db";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
@@ -272,7 +272,10 @@ async function main(argv: string[]) {
     console.error(missing ? `${path}: not found; run from the directory with tender.json or pass --config <path>` : `${path}: ${(e as Error).message}`);
     process.exit(1);
   }
-  if (cmd === "check") process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
+  if (cmd === "check") {
+    for (const w of feedbackWarnings(cfg)) console.error(w);
+    process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
+  }
   if (cmd === "hook") {
     const cli = id as Cli;
     if (argv.includes("--print")) {
@@ -480,6 +483,7 @@ async function main(argv: string[]) {
     console.error("once on a node host would start sessions that nothing renews once it exits; use run");
     process.exit(1);
   }
+  if (io.dry) for (const w of feedbackWarnings(cfg)) io.log(w);
   // Dry runs change nothing, so the preflight in scripts/run.sh still works while the service runs.
   const lock = join(cfg.workspaceRoot, ".lock");
   if (!io.dry && !holdLock(lock)) {

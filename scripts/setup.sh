@@ -51,14 +51,18 @@ for c in claude codex; do command -v "$c" >/dev/null && echo "ok   $c" || echo "
 
 [ -e .env ] || { cp .env.example .env && echo "write .env (set LINEAR_API_KEY if you use Linear)"; }
 if [ ! -e tender.json ]; then
+  login=$(gh api user --jq .login 2>/dev/null) || login=
   bun -e '
-    const [host, sandbox, linear, ...repos] = process.argv.slice(1);
+    const [host, sandbox, linear, login, ...repos] = process.argv.slice(1);
     const c = await Bun.file("tender.example.json").json();
     Object.assign(c, { host, defaults: { ...c.defaults, sandbox } }, repos.length && { repos });
+    if (login) c.repos = c.repos.map((r) => ({ ...(typeof r === "string" ? { name: r } : r), feedbackAuthors: [login] }));
     if (linear !== "1") c.sources = c.sources.filter((s) => s.tracker !== "linear");
     await Bun.write("tender.json", JSON.stringify(c, null, 2) + "\n");
-  ' "$host" "$sandbox" "$linear" "${repos[@]}"
+  ' "$host" "$sandbox" "$linear" "$login" "${repos[@]}"
   echo "write tender.json (check repos and sources)"
+  [ -n "$login" ] || echo "WARN: gh api user failed; feedbackAuthors left empty in tender.json: add your GitHub login, or answers and PR comments never reach sessions"
+  [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
 fi
 
 sandboxes=" $(bun -e 'import { parseConfig } from "./src/config/config"; const c = parseConfig(await Bun.file("tender.json").json(), process.cwd()); console.log([...Object.values(c.repos).map((r) => r.sandbox), c.intake?.host === c.host && "intake"].filter(Boolean).join(" "))' 2>/dev/null || echo nono none) "

@@ -48,7 +48,7 @@ A Linear ticket names its GitHub repo with a label `repo:owner/name` or a line `
 
 ## 4. Config
 
-`scripts/setup.sh [--linear] [--sandbox=none] owner/repo …` writes `tender.json` from [`tender.example.json`](../tender.example.json) when it is missing: `host` is `hostname -s`, `repos` the repos you pass, `defaults.sandbox` `nono` (or `none`), and only the GitHub source unless `--linear` adds the example Linear one (fill in its `team` and states). Without repos it keeps the example's placeholders.
+`scripts/setup.sh [--linear] [--sandbox=none] owner/repo …` writes `tender.json` from [`tender.example.json`](../tender.example.json) when it is missing: `host` is `hostname -s`, `repos` the repos you pass, `defaults.sandbox` `nono` (or `none`), and only the GitHub source unless `--linear` adds the example Linear one (fill in its `team` and states). Without repos it keeps the example's placeholders. Each repo's `feedbackAuthors` is your GitHub login (`gh api user --jq .login`); if that lookup fails it stays empty and setup says so, and `--linear` reminds you to add your Linear email. An existing `tender.json` is never edited.
 
 Check `host` is the name in your `host:` label, list every repo `tender` may work on under `repos` (a plain `"owner/name"` takes the `defaults`; `{ "name": "owner/name", … }` overrides them), and add one source per GitHub label set / Linear team. `tender.json` is gitignored. See [Config reference](config.md#config-reference).
 

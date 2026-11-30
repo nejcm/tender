@@ -25,6 +25,10 @@ export const originRepo = (dir: string) => {
 };
 /** The profile a check of the clone at `dir` validates against: its repo entry's, found by `origin`, else the top-level one. */
 export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.repos[key]!.profile : cfg.profile))(allowedRepo(cfg, originRepo(dir)));
+export const feedbackWarnings = (cfg: Config) =>
+  Object.values(cfg.repos)
+    .filter((r) => !r.feedbackAuthors.length)
+    .map((r) => `${r.key}: feedbackAuthors is empty: questions are posted but ${cfg.node ? "" : "answers, "}operator messages and PR comments are never delivered`);
 const LANE_KEYS = ["repo", "repoPath", "baseBranch", "agent", "sandbox", "maxConcurrent"];
 const MOVED_KEYS = ["agent", "testPaths"];
 const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "lanes", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node"];
