@@ -134,7 +134,11 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       await edit(t, l.readyToMergeLabel, "--remove-label", l.inReviewLabel);
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
-    done: (t) => write(io, ["gh", "issue", "close", t.ref, "--repo", t.repo!]).then(() => {}),
+    async done(t) {
+      await write(io, ["gh", "issue", "close", t.ref, "--repo", t.repo!]);
+      // Best-effort: the close is what counts; a leftover label only misleads.
+      if (t.readyToMerge || hasLabel(t.labels, l.readyToMergeLabel)) await write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--remove-label", l.readyToMergeLabel]).catch((e) => io.log(`${t.id}: ${l.readyToMergeLabel} label not removed: ${e.message}`));
+    },
     park: (t, _go, label = l.needsHumanLabel) => edit(t, label).then(() => {}),
     parked: async (t) => hasLabel((JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "labels"])).labels ?? []).map((x: any) => x.name), l.needsHumanLabel),
     comment,
