@@ -16,7 +16,7 @@ other comment by a feedbackAuthor (no PR yet) ──► .tender/run/message.md +
 pushed agent/<ID> + .tender/run/pr.md ──► tender opens the PR (label `tender`, tender's footer)
 PR for agent/<ID> exists ──► In Review + comment with the PR link
 .tender/run/findings.json (PR open) ──► each entry filed once as an unlabelled ticket + one "tender:" comment linking them
-in review, autoMerge on   ──► gh pr merge --squash --delete-branch, ticket Done; or one "tender: not auto-merged" comment per head SHA and reason (shadow: "tender: would auto-merge" or "not auto-merged" per head SHA and verdict, never merges)
+in review, autoMerge on   ──► gh pr merge --squash --delete-branch, ticket Done; or one "tender: not auto-merged" comment per head SHA and reason (shadow: "tender: would auto-merge" or "not auto-merged" per head SHA and verdict, not repeated for a push that keeps the last one, never merges)
 in review, window open   ──► feedbackAuthor PR comments, failed checks, conflicts ──► .tender/run/feedback.md + one line via .tender/run/inbox (Claude) or pasted (Codex), once idle
 in review, window gone   ──► the same feedback ──► a new session in the same clone with .tender/run/feedback.md and a relaunch note before the original prompt, when a slot is free
 in review, PR clean, no pane output for 5 min or window gone, nothing to deliver, not auto-merged ──► Ready to merge + comment; new commits, failed check, conflict or new feedback ──► back to In Review + comment

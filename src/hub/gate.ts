@@ -61,7 +61,7 @@ async function close(tr: Tracker, t: Ticket, step?: HubGate["step"]) {
   return true;
 }
 
-// tender merges, pinned to the head it judged (the agent's git credential can still push to the base; see docs/auto-merge.md). "Not merged" and shadow's verdict are commented once per head SHA and reason.
+// tender merges, pinned to the head it judged (the agent's git credential can still push to the base; see docs/auto-merge.md). "Not merged" and shadow's verdict are commented once per head SHA and reason; shadow skips a push that keeps its last verdict.
 // With `share`, the first view also fetches `share.fields` and lands in `share.pr`, so feedback need not view the PR again.
 // Returns that view unless tender merged, or tried to merge, the PR.
 export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked = false, share?: { fields: string; pr?: any }, hub?: HubGate) {
@@ -79,7 +79,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   // Merged only after the attempt started.
   if (hub && (foreign(pr, hub.url, t.id) || (pr.state === "MERGED" && !(Date.parse(pr.mergedAt) >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
   const f = join(dir, `${t.id}.merge`);
-  // Head SHA (on the hub, then its patch-id), then one JSON line per reason already commented on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
+  // Head SHA (on the hub, then its patch-id), then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
   const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
   const [head, pid] = (marker[0] ?? "").split(" ");
   const id = hub && pid && head !== pr.headRefOid ? await patchId(io, r.key, pr) : undefined;
@@ -175,6 +175,10 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
   if (!d.merge && !noisy) hub?.step("bounced", d.reason, `${pr.headRefOid}:${line}`);
   put(io, f, [...before, line].join("\n"));
+  // Shadow's last verdict on the PR, kept across heads, so a push alone does not repeat it.
+  const said = join(dir, `${t.id}.said`);
+  const verdict = `${pr.url} ${line}`;
+  if (mode === "shadow" && existsSync(said) && readFileSync(said, "utf8") === verdict) return gate(), pr;
   try {
     await tr.comment(t, signed(`${d.merge ? "would auto-merge" : "not auto-merged"}: ${d.reason}`));
   } catch (e) {
@@ -182,6 +186,8 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     else remove(io, f);
     throw e;
   }
+  if (mode === "shadow") put(io, said, verdict);
+  else remove(io, said);
   gate();
   return pr;
 }
