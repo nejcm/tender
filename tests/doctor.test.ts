@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Check, checks, doctor, script, verdicts } from "../src/doctor";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
@@ -81,15 +81,18 @@ test("doctor: every repo on sandbox none, or macOS, prints no sandbox and the ma
   }
 });
 
-test("doctor: probes each nono profile in use in a throwaway .doctor dir, removed after, and fails on a failed probe", async () => {
+const scratch = () => readdirSync(root).filter((n) => n.startsWith(".doctor"));
+
+test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, removed after, and fails on a failed probe", async () => {
   repoFiles["config.yaml"] = "agent: codex\n";
   const runs: string[][] = [];
   let fail = false;
   const { io } = fakeIo((a) => {
     if (a[0] !== "nono") return;
     runs.push(a);
-    expect(existsSync(join(root, ".doctor", "wt.tmpdir"))).toBe(true);
-    const lines = [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...(fail && cmd === "mktemp" ? [0, "/tmp/x"] : sandbox(cmd!, join(root, ".doctor", "wt.tmpdir")))].join("\t"));
+    const [dir] = scratch();
+    expect(existsSync(join(root, dir!, "wt.tmpdir"))).toBe(true);
+    const lines = [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...(fail && cmd === "mktemp" ? [0, "/tmp/x"] : sandbox(cmd!, join(root, dir!, "wt.tmpdir")))].join("\t"));
     return { out: lines.join("\n") };
   });
   const lines: string[] = [];
@@ -100,16 +103,43 @@ test("doctor: probes each nono profile in use in a throwaway .doctor dir, remove
   lines.length = 0;
   expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
   expect(runs.map((a) => a[4])).toEqual([join(TENDER_DIR, "nono", "tender-claude.json"), join(TENDER_DIR, "nono", "tender-codex.json")]);
-  expect(runs[0]).toContain(join(root, ".doctor", "base", ".git", "objects"));
+  expect(runs[0]!.some((x) => /\/\.doctor-\w+\/base\/\.git\/objects$/.test(x))).toBe(true);
   expect(lines.filter((l) => l.includes("PASS")).length).toBe(6);
-  expect(existsSync(join(root, ".doctor"))).toBe(false);
+  expect(scratch()).toEqual([]);
   fail = true;
   expect(await doctor(config(), io, TENDER_DIR, () => {}, "linux")).toBe(false);
-  expect(existsSync(join(root, ".doctor"))).toBe(false);
+  expect(scratch()).toEqual([]);
 });
 
-test("doctor: .doctor is removed when setting it up fails", async () => {
+test("doctor: its scratch dir is removed when setting it up fails; a <workspaceRoot>/.doctor it did not create is never touched", async () => {
+  mkdirSync(join(root, ".doctor"));
+  writeFileSync(join(root, ".doctor", "keep"), "x");
   const { io } = fakeIo((a) => (a[0] === "git" && a[1] === "init" ? { code: 1 } : undefined));
   await expect(doctor(config(), io, TENDER_DIR, () => {}, "linux")).rejects.toThrow();
-  expect(existsSync(join(root, ".doctor"))).toBe(false);
+  expect(scratch()).toEqual([".doctor"]);
+  expect(existsSync(join(root, ".doctor", "keep"))).toBe(true);
+});
+
+test("doctor: a denial passes only on the strerror; a probe binary that can't run, or a missing path naming the phrase, fails", () => {
+  const p = join(root, "Permission denied");
+  const cs = checks(root, tmp, [p], false, SET_VARS).map((c) => ({ ...c, skip: false }));
+  const at = (what: string) => cs.findIndex((c) => c.what.startsWith(what));
+  const vs = verdicts(cs, output(cs, { [at(`ls ${p}`)]: [2, `ls: cannot access '${p}': No such file or directory`], [at("tmux")]: [126, "bash: line 1: /usr/bin/tmux: Permission denied"] }));
+  expect(vs.filter((v) => v.status === "FAIL").map((v) => v.probe.split(" ")[0])).toEqual(["ssh", "the"]);
+});
+
+test("doctor: each host ssh private key is a read probe, so a denied listing with a readable key fails", () => {
+  mkdirSync(join(root, ".ssh"));
+  for (const f of ["id_ed25519", "id_ed25519.pub", "known_hosts"]) writeFileSync(join(root, ".ssh", f), "x");
+  const cs = checks(root, tmp, [], false, SET_VARS);
+  const key = join(root, ".ssh", "id_ed25519");
+  expect(cs.filter((c) => c.what.includes("/.ssh/")).map((c) => c.cmd)).toEqual([`head -c0 '${key}'`]);
+  expect(verdicts(cs, output(cs, { [cs.findIndex((c) => c.what === `read ${key}`)]: [0, ""] }))[0]!.failed).toEqual([`read ${key}: exit 0`]);
+});
+
+test("doctor: an inherited xtrace does not put env values in the probe output", () => {
+  const cs = checks(join(root, "nobody"), tmp, [], false, SET_VARS).filter((c) => c.probe.startsWith("env"));
+  const run = Bun.spawnSync(["bash", "-c", script(cs)], { env: { PATH: process.env.PATH!, SHELLOPTS: "braceexpand:hashall:interactive-comments:xtrace", GH_TOKEN: "s3cret", LINEAR_API_KEY: "s3cret" } });
+  expect(run.stdout.toString() + run.stderr.toString()).not.toContain("s3cret");
+  expect(verdicts(cs, run.stdout.toString())[0]!.failed).toEqual(["non-phantom token or key vars: GH_TOKEN LINEAR_API_KEY", "LINEAR_API_KEY: exit 1"]);
 });

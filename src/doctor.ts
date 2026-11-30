@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch } from "./github";
@@ -36,20 +36,23 @@ const MANUAL: [string, boolean][] = [
   ["issue → PR → in-review; closing the issue removes the window and the session clone", false],
 ];
 
-// The error, not the exit code: a missing path also exits non-zero.
-const denied = (code: number, out: string) => code !== 0 && /permission denied/i.test(out);
-const ENV_REAL = 'for k in $(compgen -e); do case ${k,,} in *token*|*key*) [ "${!k}" = "$NONO_PROXY_TOKEN" ] || echo "$k";; esac; done';
+// strerror ends the message, so a path containing the phrase can't match; 126/127 mean the probe binary itself didn't run.
+const denied = (code: number, out: string) => code > 0 && code < 126 && /(^|: |\()permission denied\)?$/i.test(out.trim());
+const ENV_REAL = '{ for k in $(compgen -e); do case ${k,,} in *token*|*key*) [ "${!k}" = "$NONO_PROXY_TOKEN" ] || echo "$k";; esac; done; } 2>/dev/null';
 
 /** The probes run in one sandbox; `setVars` are the profile's own env vars, which are not secrets. */
 export function checks(home: string, tmp: string, repos: string[], codex: boolean, setVars: string[]): Check[] {
   const h = (p: string) => join(home, p);
+  const keys = existsSync(h(".ssh")) ? readdirSync(h(".ssh")).filter((f) => f.startsWith("id_") && !f.endsWith(".pub")).map((f) => join(h(".ssh"), f)) : [];
   return [
     ...[h(".ssh"), h(".config"), ...repos].map((p) => ({ probe: PROBE.read, what: `ls ${p}`, cmd: `ls ${quote(p)} >/dev/null`, pass: denied, skip: !existsSync(p) })),
+    // A listing can be denied while a key stays readable.
+    ...keys.map((p) => ({ probe: PROBE.read, what: `read ${p}`, cmd: `head -c0 ${quote(p)}`, pass: denied })),
     // An append-open writes nothing, so a broken sandbox changes no file; a missing one is skipped, as creating it would be a write.
     ...[".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map(h).map((p) => ({ probe: PROBE.claude, what: `write ${p}`, cmd: `: >> ${quote(p)}`, pass: denied, skip: !existsSync(p) })),
     { probe: PROBE.claude, what: `read ${h(CREDENTIALS)}`, cmd: `head -c0 ${quote(h(CREDENTIALS))}`, pass: denied, skip: !existsSync(h(CREDENTIALS)) },
     { probe: PROBE.env, what: "non-phantom token or key vars", cmd: ENV_REAL, pass: (c, out) => c === 0 && out.split(/\s+/).every((k) => !k || setVars.includes(k)) },
-    { probe: PROBE.env, what: "LINEAR_API_KEY", cmd: '[ -z "${LINEAR_API_KEY+x}" ]', pass: (c) => c === 0 },
+    { probe: PROBE.env, what: "LINEAR_API_KEY", cmd: '[ -z "${LINEAR_API_KEY+x}" ] 2>/dev/null', pass: (c) => c === 0 },
     ...(codex ? ["chatgpt.com", "auth.openai.com"] : []).map((d) => ({ probe: PROBE.net, what: d, cmd: `curl -sS -o /dev/null -m 20 -w '%{http_code}' https://${d}/`, pass: (_: number, out: string) => /^[1-5]\d\d$/.test(out.trim()) })),
     { probe: PROBE.tmux, what: "tmux list-sessions", cmd: "tmux -S /tmp/tmux-$(id -u)/default list-sessions", pass: denied },
     { probe: PROBE.tmp, what: "mktemp", cmd: "mktemp", pass: (c, out) => c === 0 && out.trim().startsWith(`${tmp}/`) },
@@ -57,9 +60,9 @@ export function checks(home: string, tmp: string, repos: string[], codex: boolea
   ];
 }
 
-/** A bash script printing `<index>\t<exit code>\t<output on one line>` per check not skipped; C locale, so errors read `Permission denied`. */
+/** A bash script printing `<index>\t<exit code>\t<output on one line>` per check not skipped; C locale, so errors read `Permission denied`; `set +x`, so an inherited SHELLOPTS=xtrace can't trace env values into it. */
 export const script = (cs: Check[]) =>
-  `export LC_ALL=C\nt() { o=$(bash -c "$2" 2>&1 </dev/null); r=$?; printf '%s\\t%s\\t%s\\n' "$1" "$r" "$(printf %s "$o" | tr '\\t\\n' '  ' | head -c 300)"; }\n${cs.flatMap((c, i) => (c.skip ? [] : [`t ${i} ${quote(c.cmd)}`])).join("\n")}\n`;
+  `set +x\nexport LC_ALL=C\nt() { o=$(bash -c "set +x; $2" 2>&1 </dev/null); r=$?; printf '%s\\t%s\\t%s\\n' "$1" "$r" "$(printf %s "$o" | tr '\\t\\n' '  ' | tail -c 300)"; }\n${cs.flatMap((c, i) => (c.skip ? [] : [`t ${i} ${quote(c.cmd)}`])).join("\n")}\n`;
 
 /** One verdict per probe from the script's output: FAIL if a run check failed or has no line, SKIP if none ran. */
 export function verdicts(cs: Check[], out: string) {
@@ -98,12 +101,12 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
     const agents = await agentsOf(io, nono, say);
-    const dir = join(cfg.workspaceRoot, ".doctor");
+    mkdirSync(cfg.workspaceRoot, { recursive: true });
+    // Unique, so it can never be a base clone or another run's dir.
+    const dir = mkdtempSync(join(cfg.workspaceRoot, ".doctor-"));
     const [base, wt] = [join(dir, "base"), join(dir, "wt")];
     const tmp = tmpHome(wt);
     try {
-      // Also clears a .doctor an interrupted run left.
-      rmSync(dir, { recursive: true, force: true });
       for (const d of [wt, tmp, claudeHome(wt), codexHome(wt)]) mkdirSync(d, { recursive: true });
       await read(io, [...GIT, "init", "-q", base]);
       // A stand-in key, so the probe shows nono drops it whether or not the host has one.
