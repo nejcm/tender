@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Check, checks, doctor, script, verdicts } from "../src/doctor";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
@@ -142,4 +142,21 @@ test("doctor: an inherited xtrace does not put env values in the probe output", 
   const run = Bun.spawnSync(["bash", "-c", script(cs)], { env: { PATH: process.env.PATH!, SHELLOPTS: "braceexpand:hashall:interactive-comments:xtrace", GH_TOKEN: "s3cret", LINEAR_API_KEY: "s3cret" } });
   expect(run.stdout.toString() + run.stderr.toString()).not.toContain("s3cret");
   expect(verdicts(cs, run.stdout.toString())[0]!.failed).toEqual(["non-phantom token or key vars: GH_TOKEN LINEAR_API_KEY", "LINEAR_API_KEY: exit 1"]);
+});
+
+test("doctor: a ~/.ssh that is a file or unreadable still gets its ls probe, no key probes, every verdict and the manual list", async () => {
+  const ssh = join(root, ".ssh");
+  writeFileSync(ssh, "x");
+  const lines: string[] = [];
+  const { io } = fakeIo((a) => (a[0] === "nono" ? { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!)].join("\t")).join("\n") } : undefined));
+  await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux");
+  expect(lines.filter((l) => /^ {2}(PASS|FAIL|SKIP) {2}/.test(l)).length).toBe(5);
+  expect(lines.at(-1)).toContain("skills load");
+  rmSync(ssh);
+  mkdirSync(ssh, { mode: 0 });
+  try {
+    expect(checks(root, tmp, [], false, SET_VARS).filter((c) => c.what.includes(".ssh")).map((c) => c.what)).toEqual([`ls ${ssh}`]);
+  } finally {
+    chmodSync(ssh, 0o755);
+  }
 });

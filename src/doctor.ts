@@ -40,10 +40,19 @@ const MANUAL: [string, boolean][] = [
 const denied = (code: number, out: string) => code > 0 && code < 126 && /(^|: |\()permission denied\)?$/i.test(out.trim());
 const ENV_REAL = '{ for k in $(compgen -e); do case ${k,,} in *token*|*key*) [ "${!k}" = "$NONO_PROXY_TOKEN" ] || echo "$k";; esac; done; } 2>/dev/null';
 
+// A ~/.ssh the host can't list (EACCES, ENOTDIR) has no key probes; its `ls` probe still runs.
+const names = (dir: string) => {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+};
+
 /** The probes run in one sandbox; `setVars` are the profile's own env vars, which are not secrets. */
 export function checks(home: string, tmp: string, repos: string[], codex: boolean, setVars: string[]): Check[] {
   const h = (p: string) => join(home, p);
-  const keys = existsSync(h(".ssh")) ? readdirSync(h(".ssh")).filter((f) => f.startsWith("id_") && !f.endsWith(".pub")).map((f) => join(h(".ssh"), f)) : [];
+  const keys = names(h(".ssh")).filter((f) => f.startsWith("id_") && !f.endsWith(".pub")).map((f) => join(h(".ssh"), f));
   return [
     ...[h(".ssh"), h(".config"), ...repos].map((p) => ({ probe: PROBE.read, what: `ls ${p}`, cmd: `ls ${quote(p)} >/dev/null`, pass: denied, skip: !existsSync(p) })),
     // A listing can be denied while a key stays readable.
@@ -119,6 +128,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const vs = verdicts(cs, res.out);
         say(`${profile}:`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));
+        // Env is the profile's allowlist and each probe captures its own stderr, so this line is nono's own error, never an env value.
         if (res.code !== 0) say(`  nono exited ${res.code}: ${res.err.trim().split("\n").at(-1)}`);
         ok &&= res.code === 0 && vs.every((v) => v.status !== "FAIL");
       }

@@ -109,7 +109,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 
 ```bash
 bun install
-scripts/setup.sh owner/repo   # config dirs, labels, .env, tender.json for these repos, nono if a repo needs it, login check
+scripts/setup.sh owner/repo   # config dirs, labels, .env, tender.json for these repos, nono if a repo needs it, login check, `tender doctor`
 scripts/run.sh                # preflight (dry run), then poll in the foreground
 ```
 
