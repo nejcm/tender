@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { memoryDb } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
-import { claim, exited, follow, handOff, propose } from "../src/hub/tasks";
+import { claim, exited, follow, propose } from "../src/hub/tasks";
 import { fakeTracker, useTempRoot } from "./helpers";
 import { gateSetup, nodeSetup, stateOf, T0, t1 } from "./lifecycle";
 
@@ -34,8 +34,8 @@ test("CanceledNeverStartsAgain: claim, a human cancels, then the start opens no 
   expect([a.starts(), h.state(), h.count("task.stopped")]).toEqual([0, "canceled", 1]);
 });
 
-test("TakenOverNeverMergedByGate: claim, hand-off while claimed, PR reported, the gate approves nothing", async () => {
-  const g = gateSetup([], (db, hold) => void handOff(db, T0, 1, { ...hold, stamp: 1 }));
+test("TakenOverNeverMergedByGate: claim, hand-off (the needs-human label) while claimed, PR reported, the gate approves nothing", async () => {
+  const g = gateSetup(["needs-human"]);
   await g.round();
   await g.round();
   expect([g.state(), g.merges()]).toEqual(["in_review", []]);

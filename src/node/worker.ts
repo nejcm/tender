@@ -1,7 +1,5 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
 import { LEASE } from "../hub/tasks";
@@ -73,41 +71,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return true;
     });
 
-  // The hub's stamp for a hand-off, kept as the marker's second line once the hub gave it.
-  const marker = (repo: string, ticket: string) => join(repoDir(cfg, repo), `${ticket}.handoff`);
-  const stampOf = (repo: string, ticket: string) => {
-    const n = Number(readFileSync(marker(repo, ticket), "utf8").split("\n")[1]);
-    return Number.isSafeInteger(n) && n > 0 ? n : undefined;
-  };
-  // A fresh key each send: the hub keeps one hand-off per stamp, and a refusal an older hub cached must not answer the next try. Only an explicit answer counts.
-  const handing = (repo: string, ticket: string, op: "handoff" | "resume") =>
-    serial(async () => {
-      const r = row(repo, ticket);
-      const marked = existsSync(marker(repo, ticket));
-      if (!r || r.state === "lost" || (op === "handoff" && !marked)) return false;
-      try {
-        let stamp = marked ? stampOf(repo, ticket) : undefined;
-        if (op === "handoff") {
-          const got = await post(at(r, "tracker"), { ...hold(r), op, stamp });
-          if (got.handed_off !== true || !Number.isSafeInteger(got.stamp)) return io.log(`handoff ${r.task}: the hub did not confirm it holds`), false;
-          if (stamp === undefined) writeFileSync(marker(repo, ticket), `${readFileSync(marker(repo, ticket), "utf8").split("\n")[0]}\n${got.stamp}\n`);
-          return true;
-        }
-        // A resume whose hand-off the hub never confirmed here ends the one the hub records now.
-        if (stamp === undefined) {
-          const got = await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`);
-          if (!("handoff_stamp" in got)) return io.log(`resume ${r.task}: the hub does not answer handoff_stamp; upgrade it`), false;
-          if (got.handoff_stamp === null) return true;
-          stamp = got.handoff_stamp;
-        }
-        return (await post(at(r, "tracker"), { ...hold(r), op, stamp })).handed_off === false;
-      } catch (e) {
-        if (!refused(e)) throw e;
-        io.log(`${op} ${r.task}: not recorded: ${(e as Error).message}`);
-        return false;
-      }
-    });
-
   let ticking = false;
   const renewAll = async () => {
     const wins = await windows(cfg, io);
@@ -131,6 +94,28 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       });
     }
   };
+
+  // Runs `open` right after the hub confirms this node's attempt holds the task, with no hub call between; false, with the claim given up, otherwise.
+  const held = (repo: string, ticket: string, open: () => Promise<unknown>) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      if (r?.state !== "held") return false;
+      let got: Record<string, any> | undefined;
+      try {
+        got = await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`);
+      } catch (e) {
+        if (!refused(e)) return io.log(`start ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
+      }
+      // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
+      if (got && got.holds === undefined) return io.log(`start ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
+      // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
+      if (got?.holds !== true) {
+        await lose(r, `no longer held at start: ${got?.task.state ?? "refused"}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
+        return false;
+      }
+      await open();
+      return true;
+    });
 
   return {
     /** Claims the hub task linked to `t` before its session starts, answering the areas its PR must keep to; false when it has none yet or another holder has it. */
@@ -180,27 +165,12 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }
       }),
-    /** Runs `open` (the session's window) right after the hub confirms this node's attempt still holds the task, with no hub call between; false, with the claim given up, when it no longer does or the hub could not say. */
-    held: (repo: string, ticket: string, open: () => Promise<unknown>) =>
-      serial(async () => {
-        const r = row(repo, ticket);
-        if (r?.state !== "held") return false;
-        let got: Record<string, any> | undefined;
-        try {
-          got = await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`);
-        } catch (e) {
-          if (!refused(e)) return io.log(`start ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
-        }
-        // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
-        if (got && got.holds === undefined) return io.log(`start ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
-        // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
-        if (got?.holds !== true) {
-          await lose(r, `no longer held at start: ${got?.task.state ?? "refused"}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
-          return false;
-        }
-        await open();
-        return true;
-      }),
+    held,
+    /** Opens a resumed hand-off's window: past the same check as a start while this node holds the claim, at once once its attempt reported (as a relaunch), never once it was lost. */
+    resumed: async (repo: string, ticket: string, open: () => Promise<unknown>) => {
+      const state = row(repo, ticket)?.state;
+      return state === "held" ? held(repo, ticket, open) : state !== "lost" && (await open(), true);
+    },
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
     /** Gives back a claim whose session did not start. */
@@ -254,10 +224,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
         return a?.state === "answered" ? { id: `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
       }),
-    /** Has the hub hold a hand-off (`tender open`) back from its gate under the stamp it gives, kept in the marker so a resend changes nothing; true only once the hub confirms it holds. */
-    handoff: (repo: string, ticket: string) => handing(repo, ticket, "handoff"),
-    /** Ends the hub's hold on `resume`: the marker's hand-off, or without one the hand-off the hub records now; true only once the hub confirms none holds. */
-    resume: (repo: string, ticket: string) => handing(repo, ticket, "resume"),
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
     exited: (repo: string, ticket: string) => end(repo, ticket, "exited"),
     /** Sends a reported session's merge file again when it changed, so the gate judges its later heads on the current one. */

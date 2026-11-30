@@ -6,7 +6,7 @@ import { drain, trackerWrite } from "../src/hub/outbox";
 import { claim, follow, LEASE, propose, sweep } from "../src/hub/tasks";
 import { linear } from "../src/trackers/linear";
 import { config, fakeIo, fakeTracker, lin, root, src, useTempRoot, withLinearKey } from "./helpers";
-import { gateSetup, QUEUE_ERR, T0, t1 } from "./lifecycle";
+import { T0, t1 } from "./lifecycle";
 
 useTempRoot();
 
@@ -14,7 +14,7 @@ const outcomes = (db: ReturnType<typeof openDb>) => db.query<{ op: string; outco
 
 test("a holder's park queued before the upgrade is dropped by the migration, even when its requester claimed again in the same millisecond", async () => {
   const file = join(root, "hub.db");
-  const old = openDb(file, undefined, MIGRATIONS.slice(0, -2));
+  const old = openDb(file, undefined, MIGRATIONS.slice(0, -1));
   ownerToken(old, T0, "nejc");
   propose(old, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   claim(old, T0, 1, 1);

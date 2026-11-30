@@ -23,7 +23,6 @@ export const MIGRATIONS = [
   "CREATE TABLE presence (identity_id INTEGER NOT NULL, session_ref TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('working', 'idle')), last_seen_at INTEGER NOT NULL, PRIMARY KEY (identity_id, session_ref))",
   "CREATE TABLE asks (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('question', 'hold')), from_id INTEGER NOT NULL, to_owner_id INTEGER NOT NULL, attempt_id INTEGER, session TEXT, question TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'dismissed')), from_state TEXT, answer TEXT, answered_by INTEGER, answered_at INTEGER, created_at INTEGER NOT NULL); CREATE INDEX asks_task ON asks (task_id, state); CREATE INDEX asks_owner ON asks (to_owner_id, state)",
   "ALTER TABLE outbox ADD COLUMN attempt_id INTEGER; ALTER TABLE outbox ADD COLUMN fence INTEGER; ALTER TABLE outbox ADD COLUMN outcome TEXT; UPDATE outbox SET done_at = created_at, outcome = 'superseded' WHERE done_at IS NULL AND requested_by IS NOT NULL AND op IN ('park', 'to_review')",
-  "ALTER TABLE attempts ADD COLUMN handoff_stamp INTEGER; ALTER TABLE attempts ADD COLUMN resumed_stamp INTEGER",
 ];
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.

@@ -231,8 +231,6 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         const w = { ...t, repo: key };
         if (t.otherAssignee) return stopReassigned(cfg, tr, io, w, wins);
         const dir = repoDir(cfg, key);
-        // Every pass, so a hand-off `tender open` could not tell the hub reaches the gate; its PR is not reported until the hub parked it.
-        if (worker && handedOff(dir, t.id) && !(await worker.handoff(key, t.id).catch((e) => void io.log(`handoff ${t.id} failed: ${e.message}`)))) return;
         const parked = hasLabel(t.labels, s.needsHumanLabel) || handedOff(dir, t.id);
         let pr = await findPr(key, t.id, io, dir);
         // A PR file that could still become a PR holds back the ended notice for that poll.
@@ -299,7 +297,6 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       const win = wins.get(winName(key, t.id));
       // A hand-off parks too, so its killed window never reads as a finished session for Ready to merge.
       const handoff = handedOff(dir, t.id);
-      if (worker && handoff) await step(io, `handoff ${t.id}`, () => worker.handoff(key, t.id));
       // checkStall marks w parked, so feedback and auto-merge stop in the same poll.
       if (win && !handoff && !hasLabel(w.labels, s.needsHumanLabel)) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
       const parked = handoff || hasLabel(w.labels, s.needsHumanLabel);

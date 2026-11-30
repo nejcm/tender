@@ -15,7 +15,7 @@ import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, cancel, claim, claimNext, exited, findTask, handOff, heartbeat, held, type Hold, linkRef, resumeHold, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, held, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -83,25 +83,19 @@ const trackerOp = (b: Body): Op => {
   if (op === "park") return { op };
   if (op === "comment") return { op, body: note(b, "body") };
   if (op === "to_review") return { op, note: note(b, "note") };
-  if (op !== "link_pr") throw bad("op must be one of comment, park, to_review, link_pr, handoff, resume");
+  if (op !== "link_pr") throw bad("op must be one of comment, park, to_review, link_pr");
   const url = str(b, "url");
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
-// A hand-off is held on the hub, not written to the tracker: `handoff` sets it, `resume` ends it.
-const handoffOp = (db: Database, at: number, actor: number, h: Hold, b: Body) =>
-  b.op === "handoff" ? handOff(db, at, actor, { ...h, ...(b.stamp !== undefined && { stamp: int(b, "stamp") }) })
-  : b.op === "resume" ? resumeHold(db, at, actor, { ...h, stamp: int(b, "stamp") })
-  : undefined;
 // `?attempt_id=&fence=`: whether that attempt of the caller holds the task under a live lease, as a renew would check, with no write.
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
   if (!q.has("attempt_id")) return {};
   const attemptId = Number(q.get("attempt_id"));
-  const stamp = db.query<{ handoff_stamp: number | null }, [number, number, number]>("SELECT handoff_stamp FROM attempts WHERE id = ? AND task_id = ? AND agent_id = ?").get(attemptId, t.id, actor)?.handoff_stamp ?? null;
   try {
-    return held(db, at, actor, { taskId: t.id, attemptId, fence: Number(q.get("fence")) }), { holds: true, handoff_stamp: stamp };
+    return held(db, at, actor, { taskId: t.id, attemptId, fence: Number(q.get("fence")) }), { holds: true };
   } catch (e) {
-    if (e instanceof HubError && e.status !== 404) return { holds: false, handoff_stamp: stamp };
+    if (e instanceof HubError && e.status !== 404) return { holds: false };
     throw e;
   }
 };
@@ -414,7 +408,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     },
     { method: "GET", path: "/v1/presence", action: "presence:read", run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId) }) },
     { method: "GET", path: "/v1/status", action: "status:read", run: (c) => status(db, c.at, c.caller, new Set([...waiters].map((w) => w.caller.identityId))) },
-    { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => handoffOp(db, c.at, c.caller.identityId, hold(c), c.body) ?? { outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) } },
+    { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
     { method: "POST", path: "/v1/tasks/:id/artifacts", action: "tasks:claim", run: (c) => attach(db, c.at, c.caller.identityId, { ...hold(c), ...artifact(c.body) }) },
     {

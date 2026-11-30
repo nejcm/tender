@@ -6,6 +6,7 @@ import { stopSession, windows } from "./launcher";
 import { transcript, withFile } from "../ui/tail";
 import type { AgentName, Config, Io } from "../types";
 import { diskRepos, passLocked, put, SAFE_ID } from "../util";
+import { makeTracker, sourceOf } from "../pass";
 
 export const TOOLS = ["claude", "codex", "t3", "editor"] as const;
 export type Tool = (typeof TOOLS)[number];
@@ -64,28 +65,38 @@ export function toolArgv(tool: Tool, session: string | undefined, prompt: string
 }
 
 const word = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+/** Adds the needs-human label to `<ID>`'s ticket through the source recorded for it, so a hub's gate holds its PR; it throws when it cannot. */
+export const labelHandoff = (cfg: Config, io: Io) => async (key: string, id: string) => {
+  const s = cfg.sources.find((x) => x.name === sourceOf(repoDir(cfg, key), id));
+  if (!s) throw new Error(`${key}/${id}: its source is not configured, so the needs-human label could not be added; not handed off`);
+  const t = { id, ref: /^gh-(\d+)$/.exec(id)?.[1] ?? id, repo: key, title: "", body: "", url: "" };
+  await makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos))
+    .park(t)
+    .catch((e) => Promise.reject(new Error(`could not add the ${s.needsHumanLabel} label to ${key}/${id}, so the hub's gate could still merge its PR; not handed off: ${e.message}`)));
+};
+
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */
 export const shellLine = (cwd: string, argv: string[]) => `cd ${word(cwd)} && ${argv.map(word).join(" ")}`;
 
-/** Parks `<ID>` with `<ID>.handoff`, stops its session, tells the `hub` (whether it holds, under the same pass lock as the poll and `resume`) and returns what to run to continue it in `tool` (default: the agent it ran). */
-export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, hub?: (key: string, id: string) => Promise<boolean>) =>
-  passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor, hub));
+/** Parks `<ID>` with `<ID>.handoff` (after `park`, when set, labels the ticket), stops its session and returns what to run to continue it in `tool` (default: the agent it ran). */
+export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) =>
+  passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor, park));
 
-async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, hub?: (key: string, id: string) => Promise<boolean>) {
+async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) {
   const { key, dir, id, wt } = ticketClone(cfg, target);
   const agent = agentOf(dir, id);
   const use = tool ?? agent;
   // A missing editor fails before anything is stopped.
   if (use === "editor") toolArgv(use, undefined, "", editor);
+  await park?.(key, id);
   put(io, join(dir, `${id}.handoff`), `${use}\n`);
   io.event?.("handoff", key, id, { tool: use });
   const wins = await windows(cfg, io);
   if (!wins.listed) throw new Error("tmux windows unknown; not handed off");
   await stopSession(cfg, io, key, id, wins);
-  const parked = hub && (await hub(key, id));
   const session = use === agent ? adopt(agent, wt, stores[agent]) : undefined;
   if (session) io.log("this history was written inside the sandbox; resuming it runs with your own login, settings and permissions");
   const tx = transcript(wt, agent, "");
   const prompt = `Continue ticket ${id} in this clone, on branch agent/${id}. The task is in ${join(dir, `${id}.prompt.md`)}${tx ? `; the earlier session's transcript is ${tx}` : ""}; tender's run files are in .tender/run/. Check git status and git log first.`;
-  return { key, id, wt, ...(hub && { parked: !!parked }), argv: toolArgv(use, session, prompt, editor) };
+  return { key, id, wt, argv: toolArgv(use, session, prompt, editor) };
 }
