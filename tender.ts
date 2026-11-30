@@ -6,6 +6,7 @@ import { hostLogin } from "./src/session/claude-auth";
 import { checkProfile, feedbackWarnings, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { events, hubFile, openHubDb } from "./src/db";
+import { notifying } from "./src/notify";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { backup, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
@@ -406,7 +407,7 @@ async function main(argv: string[]) {
   }
   const dry = argv.includes("--dry-run");
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
-  const record = (m: (m: string) => void) => (cfg.node && !dry ? forward({ fetch }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m));
+  const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch, dry, log, home: homedir(), event: record(log) };
   if (cmd === "stats") {
     const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days });

@@ -50,6 +50,7 @@ Unknown keys are errors in both files.
 | `prs` | object | `{ "staleDays": 14 }` | the [PR sweep](prs.md) |
 | `hub` | object | none | makes this machine the coordination hub, see [`hub` and `node`](#hub-and-node) |
 | `node` | object | none | lets `join`, `task`, `feed` and `node` reach a hub, and `status` and `watch` show it, see [`hub` and `node`](#hub-and-node) |
+| `notify` | non-empty array of strings | none | a command's argv (never run through a shell) that tender starts for each `park`, `question` and `ready-to-merge` event on this host, node hosts included, with `{kind, host, repo, ticket, at, data}` as JSON on stdin (`data`: the event's own, e.g. `{why}` for a park, `{round}` for a question, its post time in ms, never its text). Detached, not awaited, its process group killed after 10 s (so a hung command can delay tender's exit by up to 10 s); a failure is logged once and not retried. Not in `--dry-run`. ntfy: `["curl", "-s", "-d", "@-", "https://ntfy.sh/<topic>"]`; desktop: `["sh", "-c", "notify-send tender \"$(jq -r '[.kind, .repo, .ticket] \| join(\" \")')\""]`. Events the hub writes itself (the gate's `merged` and `gate`, its alerts, and Ready to merge or asks the hub handles) do not notify yet |
 
 ### `repos` and `defaults`
 

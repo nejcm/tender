@@ -503,6 +503,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     remove(io, join(dir, `${id}.reassigned`));
     remove(io, join(dir, `${id}.question`));
     remove(io, join(dir, `${id}.resumed`));
+    remove(io, join(dir, `${id}.parked`));
     remove(io, join(dir, `${id}.prfile`));
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seenAt }));
   }

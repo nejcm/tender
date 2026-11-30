@@ -12,7 +12,7 @@ import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
 import { combine, loadSession, parseRepoConfig } from "./config/repo-config";
-import { lastSay, transcript } from "./ui/tail";
+import { lastSay, transcript, withFile } from "./ui/tail";
 import { type Adapter, TRACKERS } from "./trackers";
 import type { ProjectClaim } from "./trackers/linear";
 import type { Worker } from "./node/worker";
@@ -203,6 +203,7 @@ async function stopReassigned(cfg: Config, tr: Tracker, io: Io, t: Ticket & { re
   const ended = join(dir, `${t.id}.ended`);
   const told = join(dir, `${t.id}.reassigned`);
   if (!existsSync(join(dir, t.id))) return;
+  remove(io, join(dir, `${t.id}.parked`));
   if (wins.has(winName(t.repo, t.id)) || !existsSync(ended)) {
     await stopSession(cfg, io, t.repo, t.id, wins);
     put(io, ended, new Date().toISOString());
@@ -232,6 +233,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         const w = { ...t, repo: key };
         if (t.otherAssignee) return stopReassigned(cfg, tr, io, w, wins);
         const dir = repoDir(cfg, key);
+        markParked(io, dir, t.id, hasLabel(t.labels, s.needsHumanLabel));
         const parked = hasLabel(t.labels, s.needsHumanLabel) || handedOff(dir, t.id);
         let pr = await findPr(key, t.id, io, dir);
         // A PR file that could still become a PR holds back the ended notice for that poll.
@@ -300,6 +302,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       const handoff = handedOff(dir, t.id);
       // checkStall marks w parked, so feedback and auto-merge stop in the same poll.
       if (win && !handoff && !hasLabel(w.labels, s.needsHumanLabel)) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
+      markParked(io, dir, t.id, hasLabel(w.labels, s.needsHumanLabel));
       const parked = handoff || hasLabel(w.labels, s.needsHumanLabel);
       await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, true));
       if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir));
@@ -356,6 +359,30 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
     }
   });
   return free;
+}
+
+/** `<ID>.parked`: why the ticket carries needs-human and since when (ms); a missing, unsafe or invalid file is not parked. */
+export const readParked = (f: string) =>
+  withFile(f, (fd, st) => {
+    try {
+      const p = st.size <= 1024 ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
+      return typeof p?.reason === "string" && Number.isFinite(p.since) ? { reason: p.reason as string, since: p.since as number } : undefined;
+    } catch {}
+  }) ?? null;
+
+// The newest park sidecar names the reason: `.stall` is never cleared, so a later park must outrank it. None: a hand-added label.
+function markParked(io: Io, dir: string, id: string, labeled: boolean) {
+  const f = join(dir, `${id}.parked`);
+  if (!labeled) return remove(io, f);
+  if (readParked(f)) return;
+  const at = (ext: string) => mtime(join(dir, `${id}.${ext}`)) ?? 0;
+  let capped = false;
+  try {
+    capped = JSON.parse(readFileSync(join(dir, `${id}.feedback`), "utf8")).capped === true;
+  } catch {}
+  const why: [string, number][] = [["stall", at("stall")], ["feedback rounds", capped ? at("feedback") : 0], ["handoff", at("handoff")]];
+  const reason = why.filter(([, t]) => t).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "label";
+  put(io, f, JSON.stringify({ reason, since: Date.now() }));
 }
 
 /** `<ID>.ready`: the head tender moved the ticket to Ready to merge at, or a move in flight, a human's move back held at that head, or a move back for feedback owed past a park. */
@@ -555,6 +582,7 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
           if (t) await claim(x.io, x.tr, pending, { ...t, repo: r.key }).catch((e) => Promise.reject(new Kept(e.message, `${r.key}/${id}: claim: ${e.message}`)));
         }
         if (!end) return;
+        remove(x.io, join(dir, `${id}.parked`));
         worker?.drop(r.key, id);
         if (end === "done") {
           const pr = existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "";

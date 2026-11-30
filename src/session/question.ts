@@ -80,6 +80,7 @@ export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, 
   const postedAt = Math.max(Date.now(), prev?.postedAt ?? 0, prev?.answeredAt ?? 0, readSteer(join(dir, `${t.id}.steer`)) ?? 0);
   put(io, file, JSON.stringify({ hash, postedAt, ...(prev?.answeredAt !== undefined && { answeredAt: prev.answeredAt }) } satisfies QuestionSidecar));
   await tr.comment(t, `question from agent:\n\n${text}`);
+  io.event?.("question", t.repo!, t.id, { round: postedAt }, String(postedAt));
 }
 
 /** Per pass: a worktree's live state as `tender status` resolves it, or with `raw` the feed's own (a stale `working` stays); each feed is prepared at most once, on first use. */
