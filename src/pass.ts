@@ -333,7 +333,11 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       const rounds = loaded?.feedbackRounds ?? r.feedbackRounds;
       const relaunchable = !win && loaded && room(key) && lstatSync(join(dir, t.id), { throwIfNoEntry: false })?.isDirectory() && lstatSync(join(dir, `${t.id}.prompt.md`), { throwIfNoEntry: false })?.isFile() && !existsSync(join(dir, `${t.id}.ended`));
       const again = relaunchable ? async (text: string) => void (await relaunch(cfg, io, loaded, t.id, tenderDir, text), wins.set(winName(key, t.id), "new")) : undefined;
+      const cursor = join(dir, `${t.id}.feedback`);
+      const before = existsSync(cursor) ? readFileSync(cursor, "utf8") : "";
       await step(io, `feedback ${t.id}`, async () => void (clear = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, t.id), () => state(dir, t.id), warned, share, again)));
+      const after = existsSync(cursor) ? readFileSync(cursor, "utf8") : "";
+      const delivered = !!after && after !== before && !JSON.parse(after).capped;
       // The gate's bounces and task messages, a pass behind any feedback just delivered.
       if (worker && win && clear !== false) await step(io, `message ${t.id}`, async () => void (await deliverMessages(r, w, io, dir, win, scopeUnit(cfg, key, t.id), () => state(dir, t.id), async () => [], worker.inbox(key, t.id))));
       pr &&= share!.pr;
@@ -348,27 +352,27 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       if (worker && ses && merging && pr && policyBlocked(pr) && offPossible(ses)) await step(io, `files ${t.id}`, async () => void (merging = prMode(ses, await prFiles(io, key, String(pr.number))) !== "off"));
       // Auto-merge reports these as a hold; promoting too would post a second, contradicting verdict.
       const promote = !(merging && policyBlocked(pr));
-      if (pr && tr.toReadyToMerge) await step(io, `ready ${t.id}`, () => syncReady(w, tr, io, dir, pr, clear, done, promote));
+      if (pr && tr.toReadyToMerge) await step(io, `ready ${t.id}`, () => syncReady(w, tr, io, dir, pr, clear, delivered, done, promote));
     }
   });
   return free;
 }
 
-/** `<ID>.ready`: the head tender moved the ticket to Ready to merge at, or a move in flight, or a human's move back held at that head. */
-export type ReadyMark = { head: string } & ({ step: "moved" | "pending" | "held" } | { step: "demote"; why: string });
+/** `<ID>.ready`: the head tender moved the ticket to Ready to merge at, or a move in flight, a human's move back held at that head, or a move back for feedback owed past a park. */
+export type ReadyMark = { head: string } & ({ step: "moved" | "pending" | "held" | "owed" } | { step: "demote"; why: string });
 
 export function readReady(f: string): ReadyMark | undefined {
   if (!existsSync(f)) return;
   const [head = "", step, ...why] = readFileSync(f, "utf8").split(" ");
   if (step === "demote") return { head, step, why: why.join(" ") };
   // An unknown suffix is never shown as ready nor held.
-  return { head, step: step === undefined ? "moved" : step === "held" ? "held" : "pending" };
+  return { head, step: step === undefined ? "moved" : step === "held" || step === "owed" ? step : "pending" };
 }
 
 const writeReady = (io: Io, f: string, m: ReadyMark) => put(io, f, m.step === "moved" ? m.head : m.step === "demote" ? `${m.head} demote ${m.why}` : `${m.head} ${m.step}`);
 
 // Promoted from GitHub's view and tender's own state only.
-async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: any, clear: boolean | undefined, done: () => Promise<boolean>, promote: boolean) {
+async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: any, clear: boolean | undefined, delivered: boolean, done: () => Promise<boolean>, promote: boolean) {
   const f = join(dir, `${t.id}.ready`);
   if (pr.state === "MERGED") return;
   const m = readReady(f);
@@ -383,11 +387,15 @@ async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: any, c
       : pr.statusCheckRollup.some((c: any) => checkState(c) === "failed") ? "a check failed"
       : pr.reviewDecision === "CHANGES_REQUESTED" ? "changes requested"
       : !promote ? (pr.reviewDecision === "REVIEW_REQUIRED" ? "needs review" : "blocked by branch protection")
-      : clear === false ? "new feedback"
+      : clear === false || m?.step === "owed" ? "new feedback"
       // A failed move back after delivered feedback: this poll finds nothing left to deliver.
       : m?.step === "demote" ? m.why
       : undefined;
     if (!why) return void ((m?.step === "moved" && m.head === at) || writeReady(io, f, { head: at, step: "moved" }));
+    // The listing predates this pass's awaits. Only delivered feedback outlives a park; the rest is judged afresh after it.
+    // Marked before the read, so a failed read cannot lose the move back delivered feedback owes.
+    if ((delivered || m?.step === "owed") && !(m?.step === "owed" && m.head === at)) writeReady(io, f, { head: at, step: "owed" });
+    if (await tr.parked(t)) return;
     writeReady(io, f, { head: at, step: "demote", why });
     await tr.toReview(t, `back in review, ${why}: ${pr.url}`);
     io.event?.("review", t.repo!, t.id, { pr: pr.url, why });
@@ -395,8 +403,8 @@ async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: any, c
   }
   // Tender's own move back is marked `demote` first, so `moved` here means a human moved it back.
   if (m?.step === "held" && m.head === pr.headRefOid) return;
-  if (m?.step === "moved" && m.head === pr.headRefOid) return writeReady(io, f, { head: m.head, step: "held" });
-  if (!promote || clear !== true || !prReady(pr) || !(await done())) return remove(io, f);
+  if ((m?.step === "moved" || m?.step === "owed") && m.head === pr.headRefOid) return writeReady(io, f, { head: m.head, step: "held" });
+  if (!promote || clear !== true || !prReady(pr) || !(await done()) || (await tr.parked(t))) return remove(io, f);
   // Before the move, so a move that lands without its comment still has a head to demote from.
   writeReady(io, f, { head: pr.headRefOid, step: "pending" });
   await tr.toReadyToMerge!(t, `ready to merge: ${pr.url}`);
