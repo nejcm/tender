@@ -119,7 +119,7 @@ test("a park whose attempt is replaced inside the adapter, before its mutation, 
 
 test("a holder's park queued before the upgrade is dropped by the migration, even when its requester claimed again in the same millisecond", async () => {
   const file = join(root, "hub.db");
-  const old = openDb(file, undefined, MIGRATIONS.slice(0, -1));
+  const old = openDb(file, undefined, MIGRATIONS.slice(0, 15));
   ownerToken(old, T0, "nejc");
   propose(old, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   claim(old, T0, 1, 1);
