@@ -98,6 +98,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `src/ui/dash.ts`: the `watch` dashboard (OpenTUI): keys, selection, attach/open and the renderer wiring.
 - `src/ui/dash-view.ts`: the dashboard's pure view: palette, layout, cards, progress bars, detail and transcript rows, every screen line as styled spans.
 - `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout, spatial selection and tree/detail rows using the dashboard's spans, drawn for a given animation frame.
+- `src/ui/intake.ts`: the dashboard's intake chip and intake view (`i`): each rule's mode, last and next run, errors and ticket counts.
 - `src/ui/tail.ts`: transcript lookup by recorded cwd, line condensing, `tail`.
 
 ## Other
