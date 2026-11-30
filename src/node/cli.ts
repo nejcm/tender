@@ -5,7 +5,7 @@ import { quote } from "../util";
 
 type Node = NonNullable<Config["node"]>;
 type Opts = Record<string, string>;
-type Wire = Record<string, any>;
+export type Wire = Record<string, any>;
 
 export const FEED_WAIT = 25;
 /** The exit code of a hub command whose token the hub refused, so a watcher can tell why it stopped. */
