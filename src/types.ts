@@ -219,7 +219,7 @@ export interface Tracker {
   toReadyToMerge?(t: Ticket, note: string): Promise<void>;
   done(t: Ticket): Promise<void>;
   /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it. */
-  park(t: Ticket, go?: () => void, label?: string): Promise<void>;
+  park(t: Ticket, go?: () => void | Promise<void>, label?: string): Promise<void>;
   /** Whether the ticket has the needs-human label now, read fresh rather than from a listing. */
   parked(t: Ticket): Promise<boolean>;
   comment(t: Ticket, body: string): Promise<void>;

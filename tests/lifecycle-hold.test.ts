@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { memoryDb } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
 import { drain, trackerWrite } from "../src/hub/outbox";
-import { claim, exited, propose } from "../src/hub/tasks";
+import { claim, exited, propose, report } from "../src/hub/tasks";
 import { jira } from "../src/trackers/jira";
 import type { JiraSource } from "../src/types";
 import { config, fakeIo, fakeTracker, src, useTempRoot } from "./helpers";
@@ -28,6 +28,17 @@ test("a park or to_review queued before its attempt exited is not sent", async (
   exited(db, T0, 1, h);
   await flush();
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded", "to_review:superseded"]]);
+});
+
+test("a park and to_review queued before the same attempt reported its PR are still sent", async () => {
+  const { db, f, flush } = hubOnly();
+  const c = claim(db, T0, 1, 1);
+  const h = { taskId: 1, attemptId: c.attemptId, fence: c.fence };
+  trackerWrite(db, T0, 1, { ...h, op: "to_review", note: "ready" });
+  trackerWrite(db, T0, 1, { ...h, op: "park" });
+  report(db, T0, 1, { ...h, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" });
+  await flush();
+  expect([f.calls.length, outcomes(db)]).toEqual([2, ["to_review:null", "park:null"]]);
 });
 
 test("jira's status comment is not sent when the write was superseded, even with the ticket already in review", async () => {

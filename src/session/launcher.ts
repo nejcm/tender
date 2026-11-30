@@ -543,11 +543,11 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);
   if (!held) return void (await open());
   if (await held(open)) return;
-  remove(io, join(dir, `${id}.claim`));
+  if (source !== undefined) remove(io, join(dir, `${id}.claim`));
   // A clone made for this start goes too, so the next one is not taken for a rerun.
   if (fresh && !io.dry) rmSync(wt, { recursive: true, force: true });
   if (fresh) remove(io, join(dir, `${id}.source`));
-  throw new Error(`${id}: its hub claim no longer holds, so no session started`);
+  throw new Error(`${id}: its hub claim no longer holds or is unconfirmed, so no session started`);
 }
 
 /** Claims a started session's ticket; `<ID>.claim` marks it unclaimed until the claim succeeds. */

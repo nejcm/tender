@@ -30,7 +30,7 @@ export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
   const tracker = (s: Source) => made.get(s) ?? made.set(s, make(cfg, io, s)).get(s)!;
-  return (system: string, externalId: string): { tracker: Tracker; ticket: Ticket; label: string; site?: string } | undefined => {
+  return (system: string, externalId: string, site?: string): { tracker: Tracker; ticket: Ticket; label: string; site?: string } | undefined => {
     const gh = system === "github" ? /^([^/#\s]+\/[^/#\s]+)#(\d+)$/.exec(externalId) : null;
     const team = system === "linear" ? /^([A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;
     const project = system === "jira" ? /^([A-Z][A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;
@@ -39,7 +39,7 @@ export function refRouter(cfg: Config, io: Io) {
       : team
         ? cfg.sources.find((x) => x.tracker === "linear" && x.team === team)
         : project
-          ? cfg.sources.find((x) => x.tracker === "jira" && x.project === project)
+          ? cfg.sources.find((x) => x.tracker === "jira" && x.project === project && (site === undefined || x.site === site))
           : undefined;
     if (!s || (gh && !repos.includes(gh[1]!))) return;
     // Linear and Jira take an identifier or key wherever they take an issue id.

@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { alert, awaiting, held, HOLDING, type Hold, type Task } from "./tasks";
+import { alert, awaiting, held, HOLDING, REVIEWING, type Hold, type Task } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -57,11 +57,13 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
-// A holder's park or to_review goes out only while its attempt still holds the task (to_review: with a live lease), so it never acts on a later claim or an ended one; its comments stay a true record and still go.
+// A holder's park or to_review goes out only while its attempt holds the task or the gate reviews its PR; comments still go.
 const superseded = (db: Database, at: number, r: Row) => {
   if (r.attempt_id === null || !["park", "to_review"].includes(r.op)) return false;
   const t = db.query<Task & { end_reason: string | null }, [number]>("SELECT t.*, a.end_reason FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?").get(r.task_id);
-  const holds = !!t && (HOLDING.includes(t.state) || awaiting(db, t)) && t.attempt_id === r.attempt_id && t.fence === r.fence && t.end_reason === null;
+  if (!t || t.attempt_id !== r.attempt_id || t.fence !== r.fence) return true;
+  if (REVIEWING.includes(t.state)) return false;
+  const holds = (HOLDING.includes(t.state) || awaiting(db, t)) && t.end_reason === null;
   return !holds || (r.op === "to_review" && !(t.lease_expires_at! > at));
 };
 

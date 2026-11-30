@@ -70,9 +70,14 @@ export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: stri
   const fail = (why: string) => new Error(`could not add the hub gate's label to ${key}/${id} (${why}), so the gate could still merge its PR; not handed off`);
   const p = await target(key, id).catch((e) => Promise.reject(fail(e.message)));
   if (!p) throw fail("the hub names no ticket to park it on");
-  const hit = refRouter(cfg, io)(p.system, p.external_id);
+  const hit = refRouter(cfg, io)(p.system, p.external_id, p.site);
   if (!hit || hit.site !== p.site) throw fail(`no configured source here for ${p.system}:${p.external_id}${p.site ? ` on ${p.site}` : ""}`);
-  await hit.tracker.park(hit.ticket, undefined, p.label).catch((e) => Promise.reject(fail(e.message)));
+  // Asked again after the adapter's lookups, so a newer attempt that took over meanwhile is not parked.
+  const go = async () => {
+    const q = await target(key, id);
+    if (q?.system !== p.system || q.external_id !== p.external_id || q.label !== p.label || q.site !== p.site) throw new Error("the hub's park target changed");
+  };
+  await hit.tracker.park(hit.ticket, go, p.label).catch((e) => Promise.reject(fail(e.message)));
 };
 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */

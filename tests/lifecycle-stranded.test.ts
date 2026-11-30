@@ -22,6 +22,22 @@ test("a claim whose answer was lost before a worker restart is replayed, and its
   expect(a.ndb.query("SELECT * FROM claim_keys").all()).toEqual([]);
 });
 
+for (const status of [401, 429]) {
+  test(`a lost claim answer is still replayed after a retry refused with ${status} before reaching the claim`, async () => {
+    const h = nodeSetup();
+    const a = h.node("a");
+    a.live.drop = "/claim";
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    a.live.drop = "";
+    const fetch0 = a.io.fetch;
+    a.io.fetch = (async () => Response.json({ error: "x", message: "refused" }, { status })) as unknown as typeof fetch;
+    await a.run(fakeTracker({ ready: [t1()] }).tr).catch(() => {});
+    a.io.fetch = fetch0;
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    expect([a.starts(), h.count("task.claimed"), a.rows().map((r) => r.state)]).toEqual([1, 1, ["held"]]);
+  });
+}
+
 test("a task goes to review only with its PR, so a PR-less report can be repaired", () => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");

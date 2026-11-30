@@ -176,8 +176,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return { area: r.area?.paths, taken: r.taken } as Bounds;
         } catch (e) {
           const status = (e as { status?: number }).status;
-          // A 5xx (a gateway's too) or no answer may hide a grant, so its key is kept for the replay.
-          if (status !== undefined && status < 500 && status !== 408) forget();
+          // Only the claim's own refusal retires its key; auth, rate limits, 5xx or no answer come before a replay and may hide a grant.
+          if (status !== undefined && status < 500 && ![401, 403, 408, 429].includes(status)) forget();
           if (status !== 404 && status !== 409 && status !== 429) throw e;
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }
