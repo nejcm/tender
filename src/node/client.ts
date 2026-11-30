@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { openDb } from "../db";
+import { ID_GAP } from "../hub/backup";
 import type { FeedEvent } from "../hub/feed";
 import type { Config, EventKind, Io } from "../types";
 import { call, FEED_WAIT, token } from "./cli";
@@ -17,6 +18,7 @@ const NODE_MIGRATIONS = [
   "ALTER TABLE sessions ADD COLUMN cwd TEXT",
   "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq)",
   "CREATE TABLE claim_keys (repo TEXT NOT NULL, ticket TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, ticket))",
+  "CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
 ];
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;
@@ -57,16 +59,28 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
   };
   let acked = 0;
   let retry = RETRY_MS;
+  let dropped: number | undefined;
   while (!stop.aborted) {
     try {
+      if (dropped !== undefined) {
+        // Only `hub restore` jumps the head past ID_GAP and past every cursor it refuses; the events up to `dropped` then came from the backup, delivered already.
+        let page = await request("GET", "/v1/feed?wait=0");
+        while (page.events.length) page = await request("GET", `/v1/feed?wait=0&after=${page.next}`);
+        if (page.next > Math.max(dropped, ID_GAP)) db.run("INSERT INTO feed_replayed VALUES (1, ?) ON CONFLICT DO UPDATE SET event_id = excluded.event_id", [dropped]);
+        else db.run("DELETE FROM feed_replayed");
+        db.run("DELETE FROM feed_cursor");
+        dropped = undefined;
+        acked = 0;
+      }
       const at = cursor(db);
       if (at !== undefined && at > acked) {
         await request("POST", "/v1/ack", { event_id: at });
         acked = at;
       }
       const page = await request("GET", `/v1/feed?${new URLSearchParams({ wait: String(FEED_WAIT), ...(at !== undefined && { after: String(at) }) })}`);
+      const replayed = db.query<{ event_id: number }, []>("SELECT event_id FROM feed_replayed").get()?.event_id ?? 0;
       for (const e of page.events as FeedEvent[]) {
-        await deliver(e);
+        if (e.id > replayed) await deliver(e);
         save(db, e.id);
       }
       save(db, page.next);
@@ -75,9 +89,8 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
       if (stop.aborted) break;
       // A restored hub no longer has the saved cursor; the read position it falls back to is always known, so this cannot loop.
       if ((e as { code?: string }).code === "cursor_unknown" && cursor(db) !== undefined) {
+        dropped = cursor(db);
         io.log(`node: ${(e as Error).message}; the hub was restored or replaced, so the saved cursor is cleared and the feed resumes from the hub's read position`);
-        db.run("DELETE FROM feed_cursor");
-        acked = 0;
         continue;
       }
       if (fatal(e)) throw e;
