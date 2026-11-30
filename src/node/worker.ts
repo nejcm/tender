@@ -15,7 +15,7 @@ export const RENEW_MS = 60_000;
 const CALL_MS = 30_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
 // The hub's own refusals of a claim (stored with its key, or before any grant); anything else may hide a lost grant.
-const CLAIM_REFUSED = ["not_found", "not_claimable", "not_reserved", "reserved", "needs_open", "scope_conflict", "backpressure", "staggered", "idempotency_conflict"];
+const CLAIM_REFUSED = ["not_claimable", "not_reserved", "reserved", "needs_open", "scope_conflict", "backpressure", "staggered", "idempotency_conflict"];
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** A worker node's hub claims in `node.db`: a session starts only under a lease, which `tick` renews; one that loses its lease is stopped. */
