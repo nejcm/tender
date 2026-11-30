@@ -1,10 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
 import { HOLDING, LAUNCH_MARGIN, LEASE, PLANNER, REVIEWING, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket, TicketComment } from "../types";
+import { remove } from "../util";
 import { call, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
 
@@ -63,6 +65,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       if (!refused(e)) throw e;
     });
     mark(r, "lost");
+    remove(io, join(repoDir(cfg, r.repo), `${r.ticket}.parked`));
     io.log(`stopped ${r.repo}/${r.ticket}: ${r.task} ${why}; clone and files kept`);
   };
   // False when the hub refused the attempt, which is then stopped; true when written, or when no live claim of this node backs the session.

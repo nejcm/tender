@@ -146,7 +146,7 @@ export function card(r: Row, n: number, two: boolean, selected: boolean, P: Pale
   const x = (tone: Tone, t: string, o: Omit<Span, "t"> = {}) => s(P, tone, t, { ...st, ...o });
   const inner = n - 2;
   const id = clean(r.id, 40);
-  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), x("dim", clean(r.repo, 80))];
+  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), x("dim", clean(r.repo, 80)), ...(look === "parked" && r.parked ? [x("warn", `  ${clean(r.parked.reason, 24)}`)] : [])];
   const count = x(gone ? "dim" : "fg", ` ${frac(r).padEnd(5)}`);
   const times = x("dim", `${dur(r.idleMs)} · ${dur(r.runtimeMs)}`.padStart(11));
   const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);

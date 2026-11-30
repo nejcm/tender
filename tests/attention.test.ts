@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import { join } from "node:path";
 import { notifying } from "../src/notify";
 import { pass } from "../src/pass";
-import { detail, palette, sortRows } from "../src/ui/dash-view";
+import { card, detail, palette, sortRows } from "../src/ui/dash-view";
 import { label, rows, table } from "../src/ui/status";
 import type { Worker } from "../src/node/worker";
 import type { EventKind } from "../src/types";
@@ -51,6 +51,14 @@ test("notify: a worker the command backgrounds is killed with its process group 
   expect(alive()).toBe(true);
   await until(() => !alive());
   expect(alive()).toBe(false);
+});
+
+test("notify: a command that exits 0 but leaves a worker past the deadline logs one timeout", async () => {
+  const logs: string[] = [];
+  notifying(() => {}, { host: "box", notify: ["sh", "-c", "sleep 5 &"] }, (m) => logs.push(m), 100)!("park", "acme/web", "gh-1");
+  await until(() => logs.length > 0);
+  await Bun.sleep(100);
+  expect(logs).toEqual(["notify park acme/web/gh-1 failed: timed out after 0.1s"]);
 });
 
 test("question: one event per posted round, carrying the round and never the question text", async () => {
@@ -150,6 +158,34 @@ test("parked: a canceled ticket a stale listing still shows in progress, or a no
   await pass(config(), io, () => g.tr, "/tender", undefined, w);
   expect(existsSync(parkedFile())).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-2.parked"))).toBe(false);
+});
+
+test("parked: an open ticket in neither listing keeps <ID>.parked while a fresh read finds needs-human, and loses it once not", async () => {
+  worktree("gh-1");
+  const s = { inProgress: [{ ...ticket(1), labels: ["needs-human"] }] };
+  const f = fakeTracker(s);
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  const run = () => pass(config(), io, () => f.tr, "/tender");
+  await run();
+  expect(existsSync(parkedFile())).toBe(true);
+  s.inProgress = [];
+  const refs: string[] = [];
+  f.tr.parked = async (t) => (refs.push(t.ref), true);
+  await run();
+  expect(existsSync(parkedFile())).toBe(true);
+  f.tr.parked = async (t) => (refs.push(t.ref), false);
+  await run();
+  expect(existsSync(parkedFile())).toBe(false);
+  expect(refs).toEqual(["1", "1"]);
+});
+
+test("parked: the dashboard card shows the park reason in both heights at the exact width, not for a waiting ticket", () => {
+  const P = palette({});
+  const text = (r: ReturnType<typeof statusRow>, n: number, two: boolean) => card(r, n, two, false, P).map((l) => l.map((x) => x.t).join(""));
+  const parked = statusRow({ id: "P", parked: { reason: "feedback rounds", since: 0 } });
+  for (const two of [true, false]) expect(text(parked, 60, two)[0]).toContain("P  acme/web  feedback rounds");
+  for (const n of [20, 40, 60]) for (const two of [true, false]) for (const l of text(parked, n, two)) expect(Bun.stringWidth(l)).toBe(n);
+  expect(text(statusRow({ id: "W", state: "waiting", parked: { reason: "stall", since: 0 } }), 60, false)[0]).not.toContain("stall");
 });
 
 test("parked: status and the dashboard show ⏸ parked with its reason and age, after waiting and question; a bad file is not parked", () => {

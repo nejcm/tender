@@ -163,6 +163,18 @@ test("stats --by type: each ticket under its latest start's type, (unknown) with
   );
 });
 
+test("stats --by type: a hub type with control or escape characters prints on one row, and one with nothing left is (unknown)", async () => {
+  const s = setup([], (ev) => {
+    ev("start", "gh-1", { type: "bug\n  acme/web  fake  9\x1b[31m" });
+    ev("start", "gh-2", { type: "\x1b[2J\n" });
+  });
+  const r = await s.go(undefined, true);
+  expect(r.repos[0]!.byType!.map((t) => t.type)).toEqual(["bug acme/web fake 9", "(unknown)"]);
+  const table = statsTable(r);
+  expect(table).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f]/);
+  expect(table.split("\n").filter((l) => l.includes("fake"))).toHaveLength(1);
+});
+
 test("stats without --by type: output unchanged, no byType", async () => {
   const s = setup([pr(1), pr(2)], (ev) => {
     ev("start", "gh-1", { type: "bug" });

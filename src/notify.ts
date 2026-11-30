@@ -20,6 +20,8 @@ export function notifying(event: Io["event"], cfg: Pick<Config, "host" | "notify
         late = true;
         try {
           process.kill(-p.pid, "SIGKILL");
+          // The leader already exited 0, so nothing else reports the worker this kills.
+          if (p.exitCode === 0) fail(`timed out after ${timeout / 1000}s`);
         } catch {}
       }, timeout);
       void p.exited.then((code) => {

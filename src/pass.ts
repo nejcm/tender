@@ -586,7 +586,12 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
           const t = (await listReady(x)).find((k) => k.id === id && allowedRepo(cfg, k.repo) === r.key);
           if (t) await claim(x.io, x.tr, pending, { ...t, repo: r.key }).catch((e) => Promise.reject(new Kept(e.message, `${r.key}/${id}: claim: ${e.message}`)));
         }
-        if (!end) return;
+        if (!end) {
+          // Read fresh: an open ticket whose labels a human removed is in neither listing, so they never clear its marker.
+          const mark = join(dir, `${id}.parked`);
+          if (readParked(mark) && !(await x.tr.parked({ id, ref: /^gh-(\d+)$/.exec(id)?.[1] ?? id, repo: r.key } as Ticket))) remove(x.io, mark);
+          return;
+        }
         // A listing that lags this close must not write the marker back.
         closed.add(winName(r.key, id));
         remove(x.io, join(dir, `${id}.parked`));
