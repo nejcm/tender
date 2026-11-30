@@ -34,7 +34,7 @@ function setup(list: object[], seed: (ev: (kind: string, ticket: string, data?: 
   seed((kind, ticket, data, at = ago(1), repo = "acme/web") => db.run("INSERT INTO events (at, host, repo, ticket, kind, data) VALUES (?, 'box', ?, ?, ?, ?)", [at, repo, ticket, kind, data ? JSON.stringify(data) : null]), db);
   db.close();
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify(list) } : undefined));
-  return { cmds, logs, go: (days?: number) => stats(cfg, io, { now: NOW, days }) };
+  return { cmds, logs, go: (days?: number, byType?: boolean) => stats(cfg, io, { now: NOW, days, byType }) };
 }
 
 test("stats: merged, reverts, rounds and hours per trust path; only GitHub-button reverts of this repo's agent PRs count", async () => {
@@ -128,6 +128,54 @@ test("stats: judge verdicts against what happened next, and recheck reopens", as
   const r = (await s.go()).repos[0]!;
   expect(r.judge).toEqual({ agreed: 2, disagreed: 2, ignored: 3 });
   expect(r.recheck).toEqual({ rechecked: 2, reopened: 1 });
+});
+
+test("stats --by type: each ticket under its latest start's type, (unknown) without one, parks over tickets started", async () => {
+  const s = setup([pr(1), pr(2), pr(3, { state: "CLOSED", mergedAt: null }), pr(5), revert(20, "acme/web#2")], (ev) => {
+    ev("start", "gh-1", { type: "bug" }, ago(3));
+    ev("start", "gh-1", { type: "feature" }, ago(2));
+    ev("feedback-round", "gh-1");
+    ev("feedback-round", "gh-1");
+    ev("start", "gh-2", { type: "bug" });
+    ev("start", "gh-3", { type: "bug" });
+    ev("park", "gh-3", { why: "stall" });
+    ev("start", "gh-4", { agent: "claude", model: "opus", source: "web" });
+    ev("park", "gh-4", { why: "stall" });
+    ev("park", "gh-4", { why: "feedback rounds" });
+    ev("park", "gh-7", { why: "stall" });
+    ev("start", "gh-6", { type: "bug" }, ago(1), "acme/api");
+  });
+  const r = await s.go(undefined, true);
+  expect(r.repos[0]!.byType).toEqual([
+    { type: "bug", started: 2, parked: 1, merged: 1, reverted: 1, rounds: 0, medianHoursToMerge: 4 },
+    { type: "feature", started: 1, parked: 0, merged: 1, reverted: 0, rounds: 2, medianHoursToMerge: 4 },
+    { type: "(unknown)", started: 1, parked: 1, merged: 1, reverted: 0, rounds: 0, medianHoursToMerge: 4 },
+  ]);
+  expect(statsTable(r)).toContain(
+    [
+      "by type",
+      "  repo      type       merged  reverted  rounds  parks  hours",
+      "  acme/web  bug        1       1         0       1/2    4",
+      "  acme/web  feature    1       0         2       0/1    4",
+      "  acme/web  (unknown)  1       0         0       1/1    4",
+      "  Note: parks tender did not record (a label a human added) are not counted.",
+    ].join("\n"),
+  );
+});
+
+test("stats without --by type: output unchanged, no byType", async () => {
+  const s = setup([pr(1), pr(2)], (ev) => {
+    ev("start", "gh-1", { type: "bug" });
+    ev("park", "gh-1", { why: "stall" });
+  });
+  const plain = await s.go();
+  const typed = await s.go(undefined, true);
+  expect(Object.keys(plain.repos[0]!)).toEqual(["repo", "truncated", "paths", "judge", "recheck"]);
+  const { byType, ...rest } = typed.repos[0]!;
+  expect(byType).toHaveLength(2);
+  expect(JSON.stringify({ ...typed, repos: [rest] }, null, 2)).toBe(JSON.stringify(plain, null, 2));
+  expect(statsTable(typed).replace(/\n\nby type\n[^]*?are not counted\./, "")).toBe(statsTable(plain));
+  expect(statsTable(plain)).not.toContain("by type");
 });
 
 test("recommend: one mode up, only past every threshold, never from off or for a reverted path", () => {

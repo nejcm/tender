@@ -14,7 +14,7 @@ export interface Span {
   r?: boolean;
 }
 export type Line = Span[];
-export type Look = State | "handoff" | "orphan";
+export type Look = State | "handoff" | "orphan" | "parked";
 export type Pane = "list" | "tail";
 
 const COLORS = {
@@ -42,9 +42,9 @@ export type Palette = { mono: boolean } & Partial<Record<Tone, string>>;
 /** Truecolor palette, or none at all (bold/dim/reverse only) under NO_COLOR. */
 export const palette = (env: Record<string, string | undefined> = process.env): Palette => (env.NO_COLOR ? { mono: true } : { mono: false, ...COLORS });
 
-export const TONE: Record<Look, Tone> = { working: "accent", waiting: "warn", question: "warn", idle: "idle", unknown: "bad", handoff: "idle", orphan: "orphan", ended: "gone" };
-export const GLYPH: Record<Look, string> = { working: "●", waiting: "◆", question: "◇", idle: "○", unknown: "?", handoff: "◐", orphan: "◌", ended: "✕" };
-const ORDER: Look[] = ["waiting", "question", "working", "idle", "unknown", "handoff", "orphan", "ended"];
+export const TONE: Record<Look, Tone> = { working: "accent", waiting: "warn", question: "warn", parked: "warn", idle: "idle", unknown: "bad", handoff: "idle", orphan: "orphan", ended: "gone" };
+export const GLYPH: Record<Look, string> = { working: "●", waiting: "◆", question: "◇", parked: "⏸", idle: "○", unknown: "?", handoff: "◐", orphan: "◌", ended: "✕" };
+const ORDER: Look[] = ["waiting", "question", "parked", "working", "idle", "unknown", "handoff", "orphan", "ended"];
 
 export const s = (P: Palette, tone: Tone, t: string, x: Omit<Span, "t"> = {}): Span => ({ t, fg: P[tone], d: P.mono && (tone === "dim" || tone === "faint" || tone === "gone") ? true : undefined, ...x });
 const w = (l: Line) => l.reduce((n, x) => n + Bun.stringWidth(x.t), 0);
@@ -115,7 +115,7 @@ export function bar(done: number, total: number, width: number) {
   return "█".repeat(full) + part + " ".repeat(width - full - (part ? 1 : 0));
 }
 
-export const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", idle: "idle", unknown: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
+export const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", parked: "warn", idle: "idle", unknown: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
 
 function barSpan(P: Palette, r: Row, width: number, bg?: string): Span {
   const p = r.phases ?? { done: 0, total: 0 };
@@ -132,7 +132,7 @@ export const counts = (rs: Row[]) => {
   return c;
 };
 
-/** Waiting first, then working, idle, unknown, handoff, orphan, ended; by ID then repo within. */
+/** Waiting first, then question, parked, working, idle, unknown, handoff, orphan, ended; by ID then repo within. */
 export const sortRows = (rs: Row[]) => [...rs].sort((a, b) => ORDER.indexOf(label(a)) - ORDER.indexOf(label(b)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) || (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0));
 
 const frac = (r: Row) => (r.phases ? `${r.phases.done}/${r.phases.total}` : "-");
@@ -218,7 +218,7 @@ export function chips(rs: Row[], P: Palette, compact: boolean): Line {
   const c = counts(rs);
   const out: Line = [];
   for (const k of ORDER) {
-    if ((k === "unknown" || k === "question" || k === "handoff") && !c[k]) continue;
+    if ((k === "unknown" || k === "question" || k === "parked" || k === "handoff") && !c[k]) continue;
     const text = compact ? `${GLYPH[k]}${c[k]}` : `${GLYPH[k]} ${c[k]} ${k}`;
     if (k === "waiting" && c[k]) out.push(P.mono ? { t: ` ${text} `, b: true, r: true } : { t: ` ${text} `, fg: P.ink, bg: P.warn, b: true });
     else if (!c[k]) out.push(s(P, "faint", ` ${text} `, { bg: P.head }));
@@ -346,6 +346,7 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
   const badge = (t: string, tone: Tone): Span => (P.mono ? { t: `[${t}]`, b: true } : s(P, tone, ` ${t} `, { bg: P.badge }));
   const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
+  if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
   const pr: Line = r.pr ? [s(P, "accent", `#${/\d+$/.exec(r.pr)?.[0] ?? "?"}`, { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : []), ...(r.ready ? [s(P, "ok", " ready")] : [])] : [s(P, "dim", "-")];
   const kv = (k: string, v: Line): Line => [s(P, "dim", k.padEnd(9)), ...v];
   const val = (t: string): Line => [s(P, "fg", t)];

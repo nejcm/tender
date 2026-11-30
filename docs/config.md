@@ -50,6 +50,7 @@ Unknown keys are errors in both files.
 | `prs` | object | `{ "staleDays": 14 }` | the [PR sweep](prs.md) |
 | `hub` | object | none | makes this machine the coordination hub, see [`hub` and `node`](#hub-and-node) |
 | `node` | object | none | lets `join`, `task`, `feed` and `node` reach a hub, and `status` and `watch` show it, see [`hub` and `node`](#hub-and-node) |
+| `notify` | non-empty array of strings | none | a command's argv (never run through a shell) that tender starts for each `park`, `question` and `ready-to-merge` event on this host, node hosts included, with `{kind, host, repo, ticket, at, data}` as JSON on stdin (`data`: the event's own, e.g. `{why}` for a park, `{round}` for a question, its post time in ms, never its text). Detached, not awaited, its process group killed after 10 s (so a hung command can delay tender's exit by up to 10 s); a failure is logged once and not retried. Not in `--dry-run`. ntfy: `["curl", "-s", "-d", "@-", "https://ntfy.sh/<topic>"]`; desktop: `["sh", "-c", "notify-send tender \"$(jq -r '[.kind, .repo, .ticket] \| join(\" \")')\""]`. Events the hub writes itself (the gate's `merged` and `gate`, its alerts, and Ready to merge or asks the hub handles) do not notify yet |
 
 ### `repos` and `defaults`
 
@@ -64,7 +65,7 @@ A `repos` entry is `"owner/name"` or `{ "name": "owner/name", …settings }`. Ea
 | `maxInReview` | positive integer | unlimited | no new starts in the repo while it has this many In Review plus Ready to merge tickets on this host; on the hub host, also no [claims](hub-api.md#routes) of the repo's unreserved tasks while it has this many tasks in review with a PR, across all nodes |
 | `autoMerge` | `off` \| `shadow` \| `intelligent` \| `all` | `off` | the ceiling for the repo's own `autoMerge` and `trust` rules, see [Auto-merge](auto-merge.md#auto-merge) |
 | `criticalPaths` | array of globs | `[]` | a floor of paths never auto-merged, added to the built-in and the repo's own |
-| `feedbackAuthors` | array of strings | `[]` | GitHub logins / Linear emails (case-insensitive) whose replies answer agent questions, whose other ticket comments reach the session before the PR, whose PR reviews and comments go back to the session, and whose comments a restarted session gets as history, see [Questions](lifecycle.md#questions), [Operator messages](lifecycle.md#operator-messages), [Restarts](lifecycle.md#restarts) and [PR feedback](lifecycle.md#pr-feedback) |
+| `feedbackAuthors` | array of strings | `[]` | GitHub logins / Linear emails (case-insensitive) whose replies answer agent questions, whose other ticket comments reach the session before the PR, whose PR reviews and comments go back to the session, and whose comments a restarted session gets as history, see [Questions](lifecycle.md#questions), [Operator messages](lifecycle.md#operator-messages), [Restarts](lifecycle.md#restarts) and [PR feedback](lifecycle.md#pr-feedback). When empty, `once --dry-run` (and so the `scripts/run.sh` preflight) and `check --config` print one warning line per repo (without "answers" on a `node` host, where the hub answers questions); it never fails them |
 | `stallMinutes` | positive integer | the top-level `stallMinutes` | see [Stalled](lifecycle.md) |
 | `feedback` | `{ "maxRounds": 1-10 }` | `{ "maxRounds": 3 }` | PR feedback rounds before the ticket is parked; the repo's `feedback.maxRounds` overrides it whatever `autoMerge` is, see [PR feedback](lifecycle.md#pr-feedback) |
 | `profile` | path | the top-level `profile` | this repo's [profile](#profile) |
@@ -201,7 +202,7 @@ intake:
 
 | key | type | default | |
 |---|---|---|---|
-| `agent` | `claude` \| `codex` or `{ name, model, effort }` | `claude` | which agent CLI the session runs; `model` is a model name (`[A-Za-z0-9._:[]/-]`, ≤ 100 chars), `effort` is `low`, `medium`, `high`, `xhigh` or `max` for Claude (`--model`, `--effort`) and `minimal`, `low`, `medium`, `high` or `xhigh` for Codex (`-m`, `-c model_reasoning_effort`); unset, the CLI's own default; quote a model with brackets: `model: "opus[1m]"` |
+| `agent` | `claude` \| `codex` or `{ name, model, effort }` | `claude` | which agent CLI the session runs; `model` is a model name (`[A-Za-z0-9._:[]/-]`, ≤ 100 chars), `effort` is `low`, `medium`, `high`, `xhigh` or `max` for Claude (`--model`, `--effort`) and `minimal`, `low`, `medium`, `high` or `xhigh` for Codex (`-m`, `-c model_reasoning_effort`); unset, the CLI's own default; quote a model with brackets: `model: "opus[1m]"`; a ticket's `agent-model:` and `agent-effort:` labels override it, see `types[].agent` |
 | `feedback.maxRounds` | integer 1–10 | the host's `feedback.maxRounds` | PR feedback rounds before the ticket is parked |
 | `autoMerge` | `off` \| `shadow` \| `intelligent` \| `all` | the host's | the repo's request; the effective mode is the lower of it and the host's `autoMerge` (`off < shadow < intelligent < all`) |
 | `criticalPaths` | list of globs | `[]` | added to the built-in critical paths, `.tender/**` and the host's `criticalPaths`, see [Auto-merge](auto-merge.md#auto-merge) |
@@ -264,7 +265,7 @@ types:
 | `types[].name` | `[a-z0-9][a-z0-9-]{0,31}`, unique | required | shown in the dashboard and tree |
 | `types[].match.labels` | list of 1–20 labels | required, except on `default` | labels match case-insensitively; a GitHub issue type adds the label `type:<name>` (lowercased) unless the ticket already has it, and a Linear label group `Type` gives `Type:<name>` |
 | `types[].instructions` | relative path to a `.md` file | required | resolved inside the profile, symlinks included; `..` or a path that leaves it is rejected |
-| `types[].agent` | like the repo's `agent` | the repo's `agent` | replaces the repo's `agent` whole, so a provider switch never keeps the repo's model or effort |
+| `types[].agent` | like the repo's `agent` | the repo's `agent` | replaces the repo's `agent` whole, so a provider switch never keeps the repo's model or effort. A ticket label `agent-model:<name>` or `agent-effort:<level>` (prefix case-insensitive; a Linear label group `Agent-model` gives `Agent-model:<name>`; bare `model:` and `effort:` labels do nothing) then overrides that agent's model or effort for the ticket's sessions (the repo's `agent` when the type has none), validated like `agent` with the effort value case-insensitive; labels are read when the session starts, so a label changed later takes effect only at the next fresh start; more than one of either, or an invalid value, leaves the agent unchanged and posts one `tender:` comment per start. A model of the other provider is passed as is, so its CLI fails |
 | `types[].output` | `pr` | `pr` | every type must end in a PR: the lifecycle after a session (In Review, feedback, merge) assumes one, so a type whose work only posts a comment or changes nothing does not fit yet |
 | `types[].ends` | `tasks` | none | a planner type, which ends in child tasks on the hub instead of a PR (see the planner in [Routes](hub-api.md#routes)); not with `output`. Validated only so far: sessions do not report plans yet, so such a type still runs as a PR type |
 | `types[].needs` | `{ ports: 1-10, compose?: <path in the repo> }` | none | TCP ports the session may listen on and connect to, as `TENDER_PORT_0`…, and a Compose file `tender` starts for it from the base commit; nono grants a port on every host, so the session (which holds `GH_TOKEN`) can reach that port anywhere, see [Ports and services](sandbox.md#ports-and-services) |
@@ -302,7 +303,7 @@ bun tender.ts <command> [--config tender.json]
   resume <ID | owner/repo/ID>
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
-  stats [--days 90] [--json]
+  stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive]

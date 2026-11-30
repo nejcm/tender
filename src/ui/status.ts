@@ -5,7 +5,7 @@ import { AGENTS, agentOf, type Lookup } from "../session/agents";
 import { repoDir } from "../config/config";
 import { PR_URL } from "../github";
 import { handedOff, windows, winName } from "../session/launcher";
-import { IN_REVIEW_FILE, readReady, worktreeIds } from "../pass";
+import { IN_REVIEW_FILE, readParked, readReady, worktreeIds } from "../pass";
 import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus } from "../review/phases";
 import { openQuestion } from "../session/question";
@@ -34,6 +34,8 @@ export interface Row {
   merge: "would" | "held" | null;
   /** tender moved the ticket to Ready to merge (the `<ID>.ready` marker, once the move is confirmed). */
   ready: boolean;
+  /** The ticket carries needs-human (the `<ID>.parked` marker the poll writes): why, and since when (ms). */
+  parked: { reason: string; since: number } | null;
   transcript: string | null;
   /** tmux window id (`@3`) while `running`. */
   window: string | null;
@@ -68,6 +70,11 @@ function savedType(dir: string, id: string) {
   return typeof t?.name === "string" && typeof t.instructions === "string" ? { name: clean(t.name, 40), instructions: clean(t.instructions, 300) } : null;
 }
 
+function parkedOf(f: string) {
+  const p = readParked(f);
+  return p && { reason: clean(p.reason, 40), since: p.since };
+}
+
 /** `feeds`: each agent's state lookup (missing: that agent's running rows are unknown). */
 export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), now = Date.now(), feeds: Partial<Record<AgentName, Lookup>> = {}): Row[] {
   return Object.values(cfg.repos).flatMap((r) => {
@@ -100,6 +107,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         pr,
         merge: mergeMark(join(dir, `${id}.merge`)),
         ready: readReady(join(dir, `${id}.ready`))?.step === "moved",
+        parked: parkedOf(join(dir, `${id}.parked`)),
         transcript: t,
         window: session === "running" ? wins.get(winName(r.key, id)) ?? null : null,
       };
@@ -128,8 +136,8 @@ export const dur = (ms: number | null) => {
   return `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600)}h`;
 };
 
-/** `state`, except a session with neither tmux window nor `.ended` marker shows as `handoff` (with `<ID>.handoff`) or `orphan`. */
-export const label = (r: Pick<Row, "session" | "state">) => (r.session === "orphan" || r.session === "handoff" ? r.session : r.state);
+/** `state`, except a parked ticket shows as `parked` unless waiting or asking, and a session with neither tmux window nor `.ended` marker as `handoff` (with `<ID>.handoff`) or `orphan`. */
+export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked && r.state !== "waiting" && r.state !== "question" ? "parked" : r.session === "orphan" || r.session === "handoff" ? r.session : r.state);
 
 export const prLabel = (r: Row) => [r.pr && `#${/\d+$/.exec(r.pr)![0]}`, r.merge, r.ready && "ready"].filter(Boolean).join(" ") || "-";
 
@@ -154,7 +162,7 @@ export function table(rs: Row[]) {
     r.repo,
     r.agent,
     r.session,
-    r.waitingFor ? `${r.state}: ${r.waitingFor}` : label(r),
+    r.waitingFor ? `${r.state}: ${r.waitingFor}` : label(r) === "parked" ? `parked: ${r.parked!.reason}` : label(r),
     dur(r.runtimeMs),
     dur(r.idleMs),
     r.phases ? `${r.phases.done}/${r.phases.total}` : "-",

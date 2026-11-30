@@ -5,7 +5,7 @@ import { AGENTS, agentLabel, CLAUDE_TOKEN, claudeHome, codexHome, recordedAgentC
 import { checkLogin, findBun, readLogin } from "./claude-auth";
 import { repoDir } from "../config/config";
 import { canonical, sameRepo } from "../github";
-import { typeFor } from "../config/profile";
+import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import type { AgentConfig, Config, Io, Repo, Session, Source, TaskType, Ticket, Tracker } from "../types";
 import { type Bounds, prePush } from "../hub/areas";
@@ -398,7 +398,9 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   }
   const body = t.body.length > MAX_BODY ? `${t.body.slice(0, MAX_BODY)}\n[truncated: read the full ticket at its URL]` : t.body;
   const type = typeFor(r.types, t.labels);
-  const ses = withAgent(r, type.agent);
+  const typed = withAgent(r, type.agent);
+  const picked = labelAgent({ name: typed.agent, model: typed.model, effort: typed.effort }, t.labels);
+  const ses = withAgent(r, picked.agent);
   const t0 = Date.now();
   const cs = await tr.comments(t, 0);
   const rerun = existsSync(join(dir, t.id)) || cs.some((c) => /^\s*(aw|tender): picked up on /i.test(c.body));
@@ -406,7 +408,8 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   // Past every included operator comment, so none is re-sent as a message even when the tracker's clock is ahead.
   const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);
   await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
-  io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, source: s.name });
+  io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, source: s.name, type: type.name });
+  if (picked.error) await tr.comment(t, `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`));
   await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   return true;
 }
@@ -503,6 +506,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     remove(io, join(dir, `${id}.reassigned`));
     remove(io, join(dir, `${id}.question`));
     remove(io, join(dir, `${id}.resumed`));
+    remove(io, join(dir, `${id}.parked`));
     remove(io, join(dir, `${id}.prfile`));
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seenAt }));
   }

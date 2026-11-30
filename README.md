@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="tender" width="120"></p>
+
 # tender — agent workflow
 
 Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude Code or Codex session for it: in its own git clone, inside the [nono](https://github.com/nolabs-ai/nono) sandbox, in a tmux window you can attach to. The agent implements the ticket, runs the tests, pushes `agent/<ID>` and writes a PR file; `tender` opens the PR, labelled `tender`, and moves the ticket to **In Review**.
@@ -29,7 +31,7 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 - **Sandbox:** [nono](https://github.com/nolabs-ai/nono), or none on a VM where the VM is the boundary.
 - **Your config, read-only:** a fresh agent config dir per ticket. Agents use your `CLAUDE.md`, `AGENTS.md` and skills but cannot change them.
 - **Claude login:** the sandbox holds only a phantom token. `tender` refreshes the host login itself before it expires ([Claude auth](docs/auth.md#claude-auth)).
-- **[Task types](docs/config.md#profile):** a ticket's labels pick a type from your profile, and the type picks the one instruction file the session follows (and optionally its agent). Define as many types as you need; the shipped `bug`, `docs` and `default` are a starting point. How to plan, build, test, verify and review lives there and in your skills, not in `tender`.
+- **[Task types](docs/config.md#profile):** a ticket's labels pick a type from your profile, and the type picks the one instruction file the session follows (and optionally its agent, whose model and effort an `agent-model:` or `agent-effort:` label overrides). Define as many types as you need; the shipped `bug`, `docs` and `default` are a starting point. How to plan, build, test, verify and review lives there and in your skills, not in `tender`.
 - **[Ports and services](docs/sandbox.md#ports-and-services):** a type can declare `needs`: assigned ports the sandbox allows, and a Compose file `tender` starts outside the sandbox and stops when the ticket ends.
 
 **While it works**
@@ -80,7 +82,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 
 ## History: `tender.db`
 
-`run`, `once` and `open` append an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff; `intake` adds intake-filed, judge, recheck; `prs` adds pr-closed) to `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. It is history for later stats, never state: the tracker stays the truth. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. Safe to delete at any time (with its `-wal` and `-shm` files); the next event creates a fresh one, though deleting it also drops the hub's owners, agents and tokens made by `hub owner-token` and `agent new` ([CLI](docs/config.md#cli)). [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
+`run`, `once` and `open` append an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff, question; `intake` adds intake-filed, judge, recheck; `prs` adds pr-closed) to `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. It is history for later stats, never state: the tracker stays the truth. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. Safe to delete at any time (with its `-wal` and `-shm` files); the next event creates a fresh one, though deleting it also drops the hub's owners, agents and tokens made by `hub owner-token` and `agent new` ([CLI](docs/config.md#cli)). [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
 
 ## Docs
 

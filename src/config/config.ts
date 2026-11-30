@@ -25,9 +25,13 @@ export const originRepo = (dir: string) => {
 };
 /** The profile a check of the clone at `dir` validates against: its repo entry's, found by `origin`, else the top-level one. */
 export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.repos[key]!.profile : cfg.profile))(allowedRepo(cfg, originRepo(dir)));
+export const feedbackWarnings = (cfg: Config) =>
+  Object.values(cfg.repos)
+    .filter((r) => !r.feedbackAuthors.length)
+    .map((r) => `${r.key}: feedbackAuthors is empty: questions are posted but ${cfg.node ? "" : "answers, "}operator messages and PR comments are never delivered`);
 const LANE_KEYS = ["repo", "repoPath", "baseBranch", "agent", "sandbox", "maxConcurrent"];
 const MOVED_KEYS = ["agent", "testPaths"];
-const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "lanes", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node"];
+const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "lanes", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify"];
 const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", ...MOVED_KEYS];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
 export const validGlob = (v: unknown): v is string => typeof v === "string" && v.trim() === v && /[^/]/.test(v) && !/^!|[{}\\]|\/\/|(^|\/)\.\.?(\/|$)/.test(v);
@@ -190,10 +194,12 @@ export function parseConfig(raw: any, base: string): Config {
     check(typeof node.hub === "string" && /^https?:\/\/[^/?#\s]+\/?$/.test(node.hub) && URL.canParse(node.hub), `node.hub: required, the hub's URL, "http(s)://host:port"`);
     check(typeof node.token === "string" && /^file:./.test(node.token), `node.token: required, "file:<path>" of the file that holds this machine's hub token`);
   }
+  check(raw.notify === undefined || (Array.isArray(raw.notify) && raw.notify.length > 0 && raw.notify.every(str)), "notify: non-empty array of non-empty strings, the command's argv");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
   return { host: raw.host, defaultHost, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: raw.maxInReview, stallMinutes, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }) } }),
     ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base) } }),
+    ...(raw.notify && { notify: raw.notify }),
   };
 }
 

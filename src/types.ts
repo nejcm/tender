@@ -163,6 +163,8 @@ export interface Config {
   hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string> };
   /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
   node?: { hub: string; tokenFile: string };
+  /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
+  notify?: string[];
 }
 
 export interface Ticket {
@@ -256,7 +258,7 @@ export type Target = { repo: string; project?: string };
 /** `env` replaces the inherited environment; output past `max` bytes on either stream kills the command. */
 export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number }) => Promise<{ code: number; out: string; err: string }>;
 
-export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail"] as const;
+export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail", "question"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
 export interface Io {

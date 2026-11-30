@@ -11,6 +11,7 @@ mac=; [ "$(uname)" = Darwin ] && mac=1
 for c in bun git gh tmux $nono $([ -n "$mac" ] && echo gtimeout flock || echo systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c (run scripts/setup.sh)"; exit 1; }; done
 out=$(bun tender.ts once --dry-run 2>&1) || { echo "$out"; echo "preflight failed: bun tender.ts once --dry-run"; exit 1; }
 if grep -E ' failed[:,]| unavailable' <<<"$out"; then echo "preflight failed: the errors above (full log: bun tender.ts once --dry-run)"; exit 1; fi
+grep -F ': feedbackAuthors is empty' <<<"$out" || true
 
 case "${1:-run}" in
   run) exec bun tender.ts run ;;

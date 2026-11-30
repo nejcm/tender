@@ -18,6 +18,7 @@ const FIELDS = "number,url,state,headRefName,headRefOid,isCrossRepository,create
 const REVERTS = /^Reverts ([\w.-]+\/[\w.-]+)#(\d+)\b/m;
 const REST = "(rest)";
 const MIXED = "(mixed)";
+const UNKNOWN = "(unknown)";
 /** A path is recommended one mode up only with this many merged PRs in the window and no revert. */
 export const MIN_MERGED = 20;
 /** Moving `shadow` to `intelligent` also needs this many shadow decisions, agreeing at this rate. */
@@ -51,6 +52,17 @@ export interface PathStats {
   recommend?: AutoMerge;
 }
 
+export interface TypeStats {
+  type: string;
+  /** Tickets whose latest `start` in the window ran under this type, and how many of them tender parked. */
+  started: number;
+  parked: number;
+  merged: number;
+  reverted: number;
+  rounds: number | null;
+  medianHoursToMerge: number | null;
+}
+
 export interface RepoStats {
   repo: string;
   truncated: boolean;
@@ -60,6 +72,7 @@ export interface RepoStats {
   paths: PathStats[];
   judge: { agreed: number; disagreed: number; ignored: number };
   recheck: { rechecked: number; reopened: number };
+  byType?: TypeStats[];
 }
 
 type Ev = { id: number; repo: string; ticket: string; kind: string; data: string | null };
@@ -96,7 +109,7 @@ async function session(io: Io, cfg: Config, key: string) {
   return { s: combine(r, base, c.config ?? parseRepoConfig([])), configError: c.config ? undefined : c.error };
 }
 
-async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen, since: number): Promise<RepoStats> {
+async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen, since: number, byType: boolean): Promise<RepoStats> {
   const mine = evs.filter((e) => e.repo === key);
   const data = (e: Ev) => JSON.parse(e.data ?? "{}");
   const judge = { agreed: 0, disagreed: 0, ignored: 0 };
@@ -111,7 +124,7 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     else judge.disagreed++;
   }
   const rechecks = mine.filter((e) => e.kind === "recheck");
-  const out: RepoStats = { repo: key, truncated: false, paths: [], judge, recheck: { rechecked: rechecks.length, reopened: rechecks.filter((e) => data(e).state === "still").length } };
+  const out: RepoStats = { repo: key, truncated: false, paths: [], judge, recheck: { rechecked: rechecks.length, reopened: rechecks.filter((e) => data(e).state === "still").length }, ...(byType && { byType: [] }) };
 
   let list: ListedPr[];
   let s: Session;
@@ -136,6 +149,12 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     }),
   );
   const rounds = (id: string) => mine.filter((e) => e.kind === "feedback-round" && e.ticket === id).length;
+  const fared = (merged: ListedPr[]) => ({
+    merged: merged.length,
+    reverted: merged.filter((x) => reverted.has(x.number)).length,
+    rounds: round1(merged.length ? merged.reduce((n, x) => n + rounds(agentTicket(x)!), 0) / merged.length : null),
+    medianHoursToMerge: round1(median(merged.map((x) => (Date.parse(x.mergedAt!) - Date.parse(x.createdAt)) / 3_600_000))),
+  });
   const auto = new Set(mine.filter((e) => e.kind === "merged" && data(e).auto).map((e) => data(e).pr));
   const shadow = new Map(mine.filter((e) => e.kind === "gate" && data(e).mode === "shadow").map((e) => [data(e).pr as string, data(e)]));
   const paths = new Map<string, { merged: ListedPr[]; shadow: { agreed: number; total: number } }>();
@@ -156,15 +175,26 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     const st: PathStats = {
       path,
       mode: path === MIXED ? null : prMode({ autoMerge: rule?.autoMerge ?? s.autoMerge, ceiling: s.ceiling, trust: [] }),
-      merged: p.merged.length,
-      reverted: p.merged.filter((x) => reverted.has(x.number)).length,
-      rounds: round1(p.merged.length ? p.merged.reduce((n, x) => n + rounds(agentTicket(x)!), 0) / p.merged.length : null),
-      medianHoursToMerge: round1(median(p.merged.map((x) => (Date.parse(x.mergedAt!) - Date.parse(x.createdAt)) / 3_600_000))),
+      ...fared(p.merged),
       shadow: p.shadow,
     };
     st.recommend = out.configError ? undefined : recommend(st);
     out.paths.push(st);
   }
+  if (!byType) return out;
+  const typeOf = new Map<string, string>();
+  for (const e of mine) if (e.kind === "start") typeOf.set(e.ticket, typeof data(e).type === "string" ? data(e).type : UNKNOWN);
+  const parked = new Set(mine.filter((e) => e.kind === "park").map((e) => e.ticket));
+  const types = new Map<string, { started: number; parked: number; merged: ListedPr[] }>();
+  const group = (t: string) => types.get(t) ?? types.set(t, { started: 0, parked: 0, merged: [] }).get(t)!;
+  for (const [ticket, t] of typeOf) {
+    group(t).started++;
+    if (parked.has(ticket)) group(t).parked++;
+  }
+  for (const pr of list) if (pr.state === "MERGED" && agentTicket(pr)) group(typeOf.get(agentTicket(pr)!) ?? UNKNOWN).merged.push(pr);
+  out.byType = [...types]
+    .sort(([a], [b]) => Number(a === UNKNOWN) - Number(b === UNKNOWN) || a.localeCompare(b))
+    .map(([type, g]) => ({ type, started: g.started, parked: g.parked, ...fared(g.merged) }));
   return out;
 }
 
@@ -200,28 +230,35 @@ function history(file: string, since: string): { evs: Ev[]; seen: Seen } {
 }
 
 /** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, the hub's store (`hub.db`, else `tender.db`) for decisions. */
-export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now() } = {}) {
+export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now(), byType = false } = {}) {
   const since = now - days * DAY;
   const { evs, seen } = history(hubFile(cfg), new Date(since).toISOString());
   const repos: RepoStats[] = [];
-  for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, since));
+  for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, since, byType));
   return { host: cfg.host, days, since: new Date(since).toISOString(), limit: LIMIT, shadowAssumes: SHADOW_ASSUMES, repos, recommendations: repos.flatMap((r) => r.paths.flatMap((p) => advice(r.repo, p) ?? [])) };
 }
 
 const cell = (x: number | null) => (x === null ? "-" : String(x));
+const grid = (rows: string[][]) => {
+  const w = rows[0]!.map((_, i) => Math.max(...rows.map((x) => x[i]!.length)));
+  return rows.map((x) => `  ${x.map((c, i) => c.padEnd(w[i]!)).join("  ").trimEnd()}`);
+};
 
-/** The `stats` result as one table per repo, then the recommendations. */
+/** The `stats` result as one table per repo, the repo × type table when asked for, then the recommendations. */
 export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
   const head = ["path", "mode", "merged", "reverted", "rounds", "hours", "shadow"];
   const lines = [`tender stats on ${r.host}: agent PRs opened since ${r.since.slice(0, 10)} (${r.days} days), at most ${r.limit} PRs per repo`];
   for (const repo of r.repos) {
     lines.push("", repo.repo + (repo.error ? `: skipped, ${repo.error}` : repo.truncated ? `: ${r.limit} PRs listed, the limit, so older ones may be missing` : ""));
     const rows = [head, ...repo.paths.map((p) => [p.path, p.mode ?? "-", String(p.merged), String(p.reverted), cell(p.rounds), cell(p.medianHoursToMerge), p.shadow.total ? `${p.shadow.agreed}/${p.shadow.total}` : "-"])];
-    const w = head.map((_, i) => Math.max(...rows.map((x) => x[i]!.length)));
-    if (repo.paths.length) lines.push(...rows.map((x) => `  ${x.map((c, i) => c.padEnd(w[i]!)).join("  ").trimEnd()}`));
+    if (repo.paths.length) lines.push(...grid(rows));
     if (repo.configError) lines.push(`  no recommendations: .tender/ unreadable, paths assume no trust rules: ${repo.configError}`);
     const j = repo.judge;
     lines.push(`  judge: ${j.agreed} agreed, ${j.disagreed} disagreed, ${j.ignored} not acted on; recheck: ${repo.recheck.reopened} of ${repo.recheck.rechecked} reopened`);
+  }
+  if (r.repos.some((x) => x.byType)) {
+    const rows = r.repos.flatMap((x) => (x.byType ?? []).map((t) => [x.repo, t.type, String(t.merged), String(t.reverted), cell(t.rounds), t.started ? `${t.parked}/${t.started}` : "-", cell(t.medianHoursToMerge)]));
+    lines.push("", "by type", ...grid([["repo", "type", "merged", "reverted", "rounds", "parks", "hours"], ...rows]), "  Note: parks tender did not record (a label a human added) are not counted.");
   }
   lines.push("", ...(r.recommendations.length ? r.recommendations : ["No recommendations."]), "", `Note: ${r.shadowAssumes}.`);
   return lines.join("\n");

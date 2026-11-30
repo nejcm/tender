@@ -6,6 +6,7 @@ import { canonCache } from "../src/github";
 import { github } from "../src/trackers/github";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, launcher, refreshCodexCopy, render, resume, scopeUnit, socketWarning, sweepScopes, seedClaude, seedCodex } from "../src/session/launcher";
 import { events, openDb, recorder } from "../src/db";
+import { recordedAgentConfig } from "../src/session/agents";
 import { endedNotice, pass, RESUME } from "../src/pass";
 import { liveStates, pickAnswer } from "../src/session/question";
 import type { State } from "../src/session/state";
@@ -173,7 +174,7 @@ test("a start records start and claim events; a failed event write still starts 
   };
   const events: string[] = [];
   expect(await run((kind, repo, id, data) => void events.push(`${kind} ${repo}/${id} ${JSON.stringify(data ?? {})}`))).toEqual(["claim gh-1"]);
-  expect(events).toEqual(['start acme/web/gh-1 {"agent":"claude","source":"web"}', "claim acme/web/gh-1 {}"]);
+  expect(events).toEqual(['start acme/web/gh-1 {"agent":"claude","source":"web","type":"default"}', "claim acme/web/gh-1 {}"]);
   rmSync(join(root, "acme"), { recursive: true });
   mkdirSync(join(root, "tender.db"));
   const logs: string[] = [];
@@ -427,6 +428,36 @@ test("a type's agent replaces the repo's whole agent config, so a switch to code
   const sh = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
   expect(sh).toContain(`-- codex --no-daemon --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -m 'gpt-5' -c 'model_reasoning_effort="minimal"' -C `);
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.agent"), "utf8"))).toEqual({ name: "codex", model: "gpt-5", effort: "minimal" });
+});
+
+test("agent-model: and agent-effort: labels override the type's agent; an invalid one keeps it and comments once; resume keeps the override", async () => {
+  login(Date.now() + 5 * DAY);
+  repoFiles["config.yaml"] = 'agent:\n  name: claude\n  model: "opus[1m]"\n  effort: high\ntypes:\n  - { name: big, match: { labels: [big] }, instructions: instructions/default.md, agent: codex }\n';
+  const start = async (labels: string[]) => {
+    rmSync(join(root, "acme/web"), { recursive: true, force: true });
+    const { tr, calls } = fakeTracker({ ready: [{ ...ticket(1), labels }] });
+    const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+    const events: unknown[] = [];
+    await pass(config(), { ...io, event: (kind, _r, _id, data) => void (kind === "start" && events.push(data)) }, () => tr, "/tender");
+    return { agent: recordedAgentConfig(join(root, "acme/web"), "gh-1"), events, comments: calls.filter((c) => c.startsWith("comment ")) };
+  };
+  const over = await start(["Agent-Model:sonnet", "AGENT-EFFORT: Low"]);
+  expect(over).toEqual({ agent: { name: "claude", model: "sonnet", effort: "low" }, events: [{ agent: "claude", model: "sonnet", source: "web", type: "default" }], comments: [] });
+  expect((await start(["big", "agent-model:gpt-5"])).agent).toEqual({ name: "codex", model: "gpt-5" });
+  expect((await start(["big", "agent-model:opus"])).agent).toEqual({ name: "codex", model: "opus" });
+  expect(await start([])).toEqual({ agent: { name: "claude", model: "opus[1m]", effort: "high" }, events: [{ agent: "claude", model: "opus[1m]", source: "web", type: "default" }], comments: [] });
+  expect(await start(["effort:high", "effort:low", "model:sonnet"])).toEqual(await start([]));
+  for (const labels of [["agent-model:evil one"], ["agent-model:sonnet", "agent-model:opus"], ["agent-effort:low", "agent-effort:high"], ["agent-model:"], ["big", "agent-effort:max"]]) {
+    const bad = await start(labels);
+    expect(bad.agent).toEqual(labels[0] === "big" ? { name: "codex" } : { name: "claude", model: "opus[1m]", effort: "high" });
+    expect(bad.comments).toHaveLength(1);
+    expect(bad.comments[0]).toMatch(/^comment gh-1 agent-model\/agent-effort label ignored \(.+\); started with the (default|big) type's agent$/);
+    for (const l of labels) if (l.split(":")[1]) expect(bad.comments[0]).not.toContain(l.split(":")[1]);
+  }
+  await start(["agent-effort:max", "agent-model:haiku"]);
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
+  await resume(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, "/tender");
+  expect(readFileSync(join(root, "acme/web/gh-1.sh"), "utf8")).toContain(" --model 'haiku' --effort 'max' ");
 });
 
 test("codexLogin copies only the allowlisted fields of a fresh template login, refresh token emptied, and runs nothing", async () => {
