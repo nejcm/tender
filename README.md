@@ -59,6 +59,7 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 - `tmux attach -t tender`: the live terminals, where you can steer an agent directly.
 - [`stats`](docs/stats.md): merge, revert and shadow numbers per path, with trust recommendations.
 - `check [path]`: validates a repo's `.tender/` against your profile before you commit it.
+- `doctor`: probes the sandbox boundaries in a throwaway nono sandbox, PASS, FAIL or SKIP (target not on this host) per line of the [first-run checklist](docs/setup.md#first-run-checklist) it can automate, then lists the manual ones.
 
 **[PR sweep](docs/prs.md)**
 - `prs`: weekly, closes open `agent/<ID>` PRs whose ticket is done or canceled, and reports conflicting, failing, stale and ready-but-unmerged PRs to the journal and an optional digest issue. Never touches other PRs.
@@ -108,7 +109,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 
 ```bash
 bun install
-scripts/setup.sh owner/repo   # config dirs, labels, .env, tender.json for these repos, nono if a repo needs it, login check
+scripts/setup.sh owner/repo   # config dirs, labels, .env, tender.json for these repos, nono if a repo needs it, login check, `tender doctor`
 scripts/run.sh                # preflight (dry run), then poll in the foreground
 ```
 

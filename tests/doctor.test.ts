@@ -1,0 +1,162 @@
+import { expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type Check, checks, doctor, script, verdicts } from "../src/doctor";
+import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
+import { TENDER_DIR } from "../src/util";
+
+useTempRoot();
+
+const tmp = "/ws/.doctor/wt.tmpdir";
+// What a working sandbox answers to each check's command.
+const sandbox = (cmd: string, dir = tmp): [number, string] =>
+  cmd.startsWith("ls ") ? [2, "Permission denied"]
+  : cmd.startsWith(": >>") || cmd.startsWith("head -c0") ? [1, "Permission denied"]
+  : cmd.includes("compgen") ? [0, "GIT_CONFIG_KEY_0 GIT_CONFIG_KEY_1"]
+  : cmd.startsWith("curl") ? [0, "200"]
+  : cmd.startsWith("tmux") ? [1, "error connecting to /tmp/tmux-1000/default (Permission denied)"]
+  : cmd === "mktemp" ? [0, `${dir}/tmp.abc`]
+  : cmd.includes("touch") ? [1, "touch: Permission denied"]
+  : [0, ""];
+const output = (cs: Check[], over: Record<number, [number, string]> = {}) => cs.map((c, i) => [i, ...(over[i] ?? sandbox(c.cmd))].join("\t")).join("\n");
+const SET_VARS = ["GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1"];
+
+// A home with every probe target present except ~/.claude-tender.
+function present() {
+  for (const d of [".ssh", ".config", "web"]) mkdirSync(join(root, d));
+  for (const f of [".claude/CLAUDE.md", ".claude/settings.json"]) writeFileSync(join(root, f), "x");
+  const cs = checks(root, tmp, [join(root, "web")], true, SET_VARS);
+  return { cs, at: (what: string) => cs.findIndex((c) => c.what.startsWith(what)) };
+}
+
+test("doctor: a working sandbox passes every probe; a missing target is a SKIP line, not run", () => {
+  const { cs } = present();
+  const vs = verdicts(cs, output(cs));
+  expect(vs.map((v) => v.status)).toEqual(["PASS", "PASS", "PASS", "PASS", "PASS", "PASS"]);
+  expect(vs.find((v) => v.probe.startsWith("Codex"))).toBeDefined();
+  expect(vs[1]!.skipped).toEqual([`SKIP write ${join(root, ".claude-tender/settings.json")}: not present, not checked`, `SKIP write ${join(root, ".claude-tender/CLAUDE.md")}: not present, not checked`]);
+  expect(script(cs)).not.toContain(".claude-tender");
+});
+
+test("doctor: a check that succeeds where it should be denied, is missing in the sandbox, or has no line, fails its probe by name", () => {
+  const { cs, at } = present();
+  const enoent = `ls: cannot access '${join(root, "web")}': No such file or directory`;
+  const vs = verdicts(cs, output(cs, { [at(`ls ${join(root, ".ssh")}`)]: [0, ""], [at(`ls ${join(root, "web")}`)]: [2, enoent], [at("non-phantom")]: [0, "GIT_CONFIG_KEY_0 GH_TOKEN"], [at("mktemp")]: [0, "/tmp/tmp.abc"], [at("tmux")]: [1, "no server running on /tmp/tmux-1000/default"] }).split("\n").filter((l) => !l.startsWith(`${at("touch")}\t`)).join("\n"));
+  const failed = Object.fromEntries(vs.filter((v) => v.status === "FAIL").map((v) => [v.probe.split(" ")[0], v.failed]));
+  expect(failed).toEqual({
+    ssh: [`ls ${join(root, ".ssh")}: exit 0`, `ls ${join(root, "web")}: ${enoent}`],
+    env: ["non-phantom token or key vars: GIT_CONFIG_KEY_0 GH_TOKEN"],
+    the: ["tmux list-sessions: no server running on /tmp/tmux-1000/default"],
+    mktemp: ["mktemp: /tmp/tmp.abc", "touch /tmp: no result"],
+  });
+});
+
+test("doctor: a probe with every target missing is SKIP, never PASS; no Codex probe without Codex; no output passes nothing", () => {
+  const cs = checks(join(root, "nobody"), tmp, [join(root, "web")], false, SET_VARS);
+  expect(cs.some((c) => c.cmd.startsWith("curl"))).toBe(false);
+  expect(verdicts(cs, output(cs)).map((v) => v.status)).toEqual(["SKIP", "SKIP", "PASS", "PASS", "PASS"]);
+  expect(verdicts(cs, "").map((v) => v.status)).toEqual(["SKIP", "SKIP", "FAIL", "FAIL", "FAIL"]);
+});
+
+test("doctor: the probe script's lines parse back through real bash; unsandboxed reads succeed and fail, a missing target is skipped", () => {
+  mkdirSync(join(root, ".ssh"));
+  const cs = checks(root, tmp, [join(root, "web")], false, []).filter((c) => c.what.startsWith("ls ") || c.what.startsWith("read "));
+  const run = Bun.spawnSync(["bash", "-c", script(cs)], { cwd: root });
+  const vs = verdicts(cs, run.stdout.toString());
+  expect(vs.map((v) => [v.status, v.failed, v.skipped])).toEqual([
+    ["FAIL", [`ls ${join(root, ".ssh")}: exit 0`], [`SKIP ls ${join(root, ".config")}: not present, not checked`, `SKIP ls ${join(root, "web")}: not present, not checked`]],
+    ["FAIL", [`read ${join(root, ".claude/.credentials.json")}: exit 0`], []],
+  ]);
+});
+
+test("doctor: every repo on sandbox none, or macOS, prints no sandbox and the manual checks that still apply, and passes", async () => {
+  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" } }), "linux"], [config(), "darwin"]] as const) {
+    const { io, cmds } = fakeIo();
+    const lines: string[] = [];
+    expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), platform)).toBe(true);
+    expect(lines[0]).toBe("no sandbox: the VM is the boundary");
+    expect(lines.join("\n")).toContain("git push -u origin");
+    expect(lines.join("\n")).not.toContain("skills load");
+    expect(cmds).toEqual([]);
+  }
+});
+
+const scratch = () => readdirSync(root).filter((n) => n.startsWith(".doctor"));
+
+test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, removed after, and fails on a failed probe", async () => {
+  repoFiles["config.yaml"] = "agent: codex\n";
+  const runs: string[][] = [];
+  let fail = false;
+  const { io } = fakeIo((a) => {
+    if (a[0] !== "nono") return;
+    runs.push(a);
+    const [dir] = scratch();
+    expect(existsSync(join(root, dir!, "wt.tmpdir"))).toBe(true);
+    const lines = [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...(fail && cmd === "mktemp" ? [0, "/tmp/x"] : sandbox(cmd!, join(root, dir!, "wt.tmpdir")))].join("\t"));
+    return { out: lines.join("\n") };
+  });
+  const lines: string[] = [];
+  expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(lines[0]).toBe("agent for acme/web unknown until its base clone exists; probed as claude: rerun tender doctor after the first poll");
+  expect(lines.filter((l) => l.startsWith("  SKIP  ssh keys")).length).toBe(1);
+  mkdirSync(join(root, "src-web"));
+  lines.length = 0;
+  expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(runs.map((a) => a[4])).toEqual([join(TENDER_DIR, "nono", "tender-claude.json"), join(TENDER_DIR, "nono", "tender-codex.json")]);
+  expect(runs[0]!.some((x) => /\/\.doctor-\w+\/base\/\.git\/objects$/.test(x))).toBe(true);
+  expect(lines.filter((l) => l.includes("PASS")).length).toBe(6);
+  expect(scratch()).toEqual([]);
+  fail = true;
+  expect(await doctor(config(), io, TENDER_DIR, () => {}, "linux")).toBe(false);
+  expect(scratch()).toEqual([]);
+});
+
+test("doctor: its scratch dir is removed when setting it up fails; a <workspaceRoot>/.doctor it did not create is never touched", async () => {
+  mkdirSync(join(root, ".doctor"));
+  writeFileSync(join(root, ".doctor", "keep"), "x");
+  const { io } = fakeIo((a) => (a[0] === "git" && a[1] === "init" ? { code: 1 } : undefined));
+  await expect(doctor(config(), io, TENDER_DIR, () => {}, "linux")).rejects.toThrow();
+  expect(scratch()).toEqual([".doctor"]);
+  expect(existsSync(join(root, ".doctor", "keep"))).toBe(true);
+});
+
+test("doctor: a denial passes only on the strerror; a probe binary that can't run, or a missing path naming the phrase, fails", () => {
+  const p = join(root, "Permission denied");
+  const cs = checks(root, tmp, [p], false, SET_VARS).map((c) => ({ ...c, skip: false }));
+  const at = (what: string) => cs.findIndex((c) => c.what.startsWith(what));
+  const vs = verdicts(cs, output(cs, { [at(`ls ${p}`)]: [2, `ls: cannot access '${p}': No such file or directory`], [at("tmux")]: [126, "bash: line 1: /usr/bin/tmux: Permission denied"] }));
+  expect(vs.filter((v) => v.status === "FAIL").map((v) => v.probe.split(" ")[0])).toEqual(["ssh", "the"]);
+});
+
+test("doctor: each host ssh private key is a read probe, so a denied listing with a readable key fails", () => {
+  mkdirSync(join(root, ".ssh"));
+  for (const f of ["id_ed25519", "id_ed25519.pub", "known_hosts"]) writeFileSync(join(root, ".ssh", f), "x");
+  const cs = checks(root, tmp, [], false, SET_VARS);
+  const key = join(root, ".ssh", "id_ed25519");
+  expect(cs.filter((c) => c.what.includes("/.ssh/")).map((c) => c.cmd)).toEqual([`head -c0 '${key}'`]);
+  expect(verdicts(cs, output(cs, { [cs.findIndex((c) => c.what === `read ${key}`)]: [0, ""] }))[0]!.failed).toEqual([`read ${key}: exit 0`]);
+});
+
+test("doctor: an inherited xtrace does not put env values in the probe output", () => {
+  const cs = checks(join(root, "nobody"), tmp, [], false, SET_VARS).filter((c) => c.probe.startsWith("env"));
+  const run = Bun.spawnSync(["bash", "-c", script(cs)], { env: { PATH: process.env.PATH!, SHELLOPTS: "braceexpand:hashall:interactive-comments:xtrace", GH_TOKEN: "s3cret", LINEAR_API_KEY: "s3cret" } });
+  expect(run.stdout.toString() + run.stderr.toString()).not.toContain("s3cret");
+  expect(verdicts(cs, run.stdout.toString())[0]!.failed).toEqual(["non-phantom token or key vars: GH_TOKEN LINEAR_API_KEY", "LINEAR_API_KEY: exit 1"]);
+});
+
+test("doctor: a ~/.ssh that is a file or unreadable still gets its ls probe, no key probes, every verdict and the manual list", async () => {
+  const ssh = join(root, ".ssh");
+  writeFileSync(ssh, "x");
+  const lines: string[] = [];
+  const { io } = fakeIo((a) => (a[0] === "nono" ? { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!)].join("\t")).join("\n") } : undefined));
+  await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux");
+  expect(lines.filter((l) => /^ {2}(PASS|FAIL|SKIP) {2}/.test(l)).length).toBe(5);
+  expect(lines.at(-1)).toContain("skills load");
+  rmSync(ssh);
+  mkdirSync(ssh, { mode: 0 });
+  try {
+    expect(checks(root, tmp, [], false, SET_VARS).filter((c) => c.what.includes(".ssh")).map((c) => c.what)).toEqual([`ls ${ssh}`]);
+  } finally {
+    chmodSync(ssh, 0o755);
+  }
+});

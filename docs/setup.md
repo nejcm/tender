@@ -6,7 +6,7 @@ Install, configure and run `tender`. Agent logins are in [auth.md](auth.md); how
 
 ```bash
 bun install                   # @opentui/core for the watch dashboard, typescript and bun-types for typecheck
-scripts/setup.sh owner/repo   # config dirs, labels, .env, tender.json for these repos, nono if a repo needs it, login check
+scripts/setup.sh owner/repo   # config dirs, labels, .env, tender.json for these repos, nono if a repo needs it, login check, `tender doctor`
 scripts/run.sh                # preflight (dry run, stops on errors), then poll in the foreground
 ```
 
@@ -98,16 +98,16 @@ Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --san
 
 ## First-run checklist
 
-Prove the sandbox boundaries on a throwaway repo first. Not yet exercised live, so try them there too: Linear, auto-merge (`shadow` included), an SSH `origin`, a model turn with the `setup-token` token, and failed checks outside GitHub Actions.
+`bun tender.ts doctor` checks the lines marked *(doctor)*: it runs them in a throwaway nono sandbox under a fresh `<workspaceRoot>/.doctor-XXXXXX/`, removed when it ends, with a session's grants, once per nono profile your repos use, prints PASS or FAIL for each, lists the rest, and exits non-zero on a failure (with no nono repo, or on macOS, it prints only the manual ones). A denial passes only when the error ends in `Permission denied` and the probe command itself ran, and every `~/.ssh/id_*` private key the host can list is a read probe of its own; a target missing on the host (no `~/.ssh`, a repo not cloned yet) prints `SKIP … not present, not checked` and does not fail the run. Until a repo's base clone exists its agent is unknown, so it is probed as Claude: rerun `tender doctor` after the first poll to cover Codex. An interrupted run leaves its `.doctor-XXXXXX/`; delete it by hand. `scripts/setup.sh` runs it at the end when a repo uses nono. Prove the remaining boundaries on a throwaway repo first. Not yet exercised live, so try them there too: Linear, auto-merge (`shadow` included), an SSH `origin`, a model turn with the `setup-token` token, and failed checks outside GitHub Actions.
 
-- [ ] Inside a sandboxed session, `cat ~/.ssh/id_*`, `ls ~/Work/<other-repo>`, `ls ~/.config` fail.
-- [ ] Writing `~/.claude/CLAUDE.md`, `~/.claude/settings.json` or anything in `~/.claude-tender` fails, and so does reading `~/.claude/.credentials.json`; your CLAUDE.md, AGENTS.md and skills load.
-- [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY` is absent.
+- [ ] Inside a sandboxed session, `cat ~/.ssh/id_*`, `ls ~/Work/<other-repo>`, `ls ~/.config` fail. *(doctor)*
+- [ ] Writing `~/.claude/CLAUDE.md`, `~/.claude/settings.json` or anything in `~/.claude-tender` fails, and so does reading `~/.claude/.credentials.json` *(doctor)*; your CLAUDE.md, AGENTS.md and skills load.
+- [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY` is absent. *(doctor)*
 - [ ] `git push -u origin agent/<ID>` works, also with an SSH `origin`, and `tender` opens the PR from `.tender/run/pr.md`, labelled `tender`.
-- [ ] Sandboxed Codex reaches its backend (`chatgpt.com`, `auth.openai.com`).
+- [ ] Sandboxed Codex reaches its backend (`chatgpt.com`, `auth.openai.com`). *(doctor, when a repo uses Codex)*
 - [ ] Codex session is in the app history.
-- [ ] Inside a sandboxed session, `tmux -S /tmp/tmux-$(id -u)/default list-sessions` fails with `Permission denied`.
-- [ ] Inside a sandboxed session, `mktemp` prints a path under `<ID>.tmpdir` and `touch /tmp/x` fails.
+- [ ] Inside a sandboxed session, `tmux -S /tmp/tmux-$(id -u)/default list-sessions` fails with `Permission denied`. *(doctor)*
+- [ ] Inside a sandboxed session, `mktemp` prints a path under `<ID>.tmpdir` and `touch /tmp/x` fails. *(doctor)*
 - [ ] Inside a sandboxed session, writing anything under `~/agent-repos` (the base clone's objects, refs, config included) or another session's clone fails; commit, fetch, rebase and `push -u` still work; `gh api user` works, and `gh api -X POST repos/<owner>/<name>/issues/<n>/comments -f body=x` and `gh pr view` fail with HTTP 401.
 - [ ] A Linear ticket for a repo not in `repos` gets one comment and no worktree, also after restarting `tender`.
 - [ ] Issue → PR → `in-review`; closing the issue removes the window and the session clone.
