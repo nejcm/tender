@@ -114,6 +114,7 @@ const ALERTS: Record<string, (p: Alert) => string> = {
   orphaned_twice: (p) => `its session was lost a second time (${p.orphaned_by}), so it stays blocked until \`tender task reopen ${p.task}\``,
   session_dead: () => "its session ended without a PR or a report; it was requeued for one more try",
   need_closed: (p) => `it was claimed though ${(p.needs as { task: string; state: string }[]).map((n) => `${n.task} (${n.state})`).join(", ")}, which it needs, will not be done`,
+  merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,
   sync_failed: (p) => `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`,
 };
 // Identity 0 is the hub itself: its read position is the last event `notifyOwners` looked at.

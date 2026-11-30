@@ -232,6 +232,26 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
   return links;
 }
 
+const DAY = 86_400_000;
+
+// gh pr merge cannot be called back (and a merge queue merges later), so whoever canceled a verifying task is told once its PR merged anyway.
+async function mergedAfterCancel(db: Database, at: number, io: Io) {
+  const rows = db
+    .query<{ id: number; slug: string; attempt: number; pr: string; who: number | null }, [number]>(
+      `SELECT t.id, r.slug, t.attempt_id AS attempt, json_extract(v.data, '$.pr') AS pr, ifnull((SELECT actor_id FROM events WHERE subject_type = 'task' AND subject_id = t.id AND kind = 'task.canceled' ORDER BY id DESC LIMIT 1), a.agent_id) AS who
+       FROM tasks t JOIN repos r ON r.id = t.repo_id JOIN attempts a ON a.id = t.attempt_id
+       JOIN events v ON v.id = (SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = t.id AND kind IN ('task.in_review', 'task.verifying', 'task.bounced'))
+       WHERE t.state = 'canceled' AND v.kind = 'task.verifying' AND t.updated_at > ?
+         AND NOT EXISTS (SELECT 1 FROM events WHERE kind = 'alert.merged_after_cancel' AND repo = '' AND ticket = '' AND once = 'T-' || t.id || '@' || t.attempt_id)`,
+    )
+    .all(at - DAY);
+  for (const c of rows) {
+    const n = /\/pull\/(\d+)$/.exec(c.pr ?? "")?.[1];
+    const pr = n && (await viewPr(io, c.slug, n, "state").catch((e) => void io.log(`gate T-${c.id}: ${c.pr} unread: ${e.message}`)));
+    if (pr?.state === "MERGED") tx(db, () => alert(db, at, c.who, c.id, "merged_after_cancel", { pr: c.pr }, `T-${c.id}@${c.attempt}`));
+  }
+}
+
 /** One gate round on the hub: each task in review is judged on the PR its attempt reported, with the same decision and merge as a single-host poll, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route) {
   const sessions = new Map<string, Promise<Session | undefined>>();
@@ -290,6 +310,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       io.log(`gate T-${id} failed: ${(e as Error).message}`);
     }
   }
+  await mergedAfterCancel(db, now(), io);
   for (const p of rolledUp(db)) {
     const ref = ticketRef(db, p.id);
     const hit = ref && route(ref.system, ref.external_id);
