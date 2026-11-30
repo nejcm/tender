@@ -1,10 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
 import { HOLDING, LAUNCH_MARGIN, LEASE, PLANNER, REVIEWING, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket, TicketComment } from "../types";
+import { remove } from "../util";
 import { call, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
 
@@ -59,6 +61,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     const wins = await windows(cfg, io);
     await stopSession(cfg, io, r.repo, r.ticket, wins);
     if (!wins.listed) throw new Error(`tmux windows unknown, so ${winName(r.repo, r.ticket)} may still run`);
+    // Before the exit proof: once the window is gone no renew retries, so a lost answer would strand it.
+    remove(io, join(repoDir(cfg, r.repo), `${r.ticket}.parked`));
     await post(at(r, "exited"), hold(r)).catch((e) => {
       if (!refused(e)) throw e;
     });

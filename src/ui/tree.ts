@@ -1,5 +1,5 @@
 import { bar, barTone, box, clip, GLYPH, helpOverlay, put, s, spread, tailView, TONE, wrap, type Line, type Look, type Model, type Palette, type Tone } from "./dash-view";
-import { dur, label, prLabel, type Row } from "./status";
+import { dur, label, prLabel, sessionLook, type Row } from "./status";
 import { clean } from "../util";
 
 export interface TreeNode {
@@ -94,8 +94,8 @@ export function treeMove(cards: CardRect[], sel: number, direction: "up" | "down
   return candidates[0]?.i ?? sel;
 }
 
-/** Whether the ticket's tree has motion: a working, waiting or question session. */
-export const treeLive = (r: Row) => ["working", "waiting", "question"].includes(label(r));
+/** Whether the ticket's tree has motion: a working, waiting or question session, parked or not. */
+export const treeLive = (r: Row) => ["working", "waiting", "question"].includes(sessionLook(r));
 
 const PHASE = { done: ["✓", "Done", "ok"], working: ["◐", "Active", "accent"], idle: ["○", "Todo", "dim"] } as const;
 const STATUS: Record<Look, string> = { working: "Working", idle: "Idle", waiting: "Waiting", question: "Question", parked: "Parked", unknown: "Unknown", handoff: "Handoff", orphan: "Orphan", ended: "Ended" };
@@ -105,6 +105,7 @@ export function ticketTree(r: Row): TreeCard {
   const id = `${r.repo}/${r.id}`;
   const items = r.phases?.items ?? [];
   const look = label(r);
+  const live = sessionLook(r);
   const pr = prLabel(r);
   return {
     id,
@@ -112,7 +113,7 @@ export function ticketTree(r: Row): TreeCard {
     subtitle: `${r.agent} · ${r.type?.name ?? "ticket"}`,
     status: look,
     phase: false,
-    motion: look === "working" ? "spin" : look === "waiting" || look === "question" ? "pulse" : undefined,
+    motion: live === "working" ? "spin" : live === "waiting" || live === "question" ? "pulse" : undefined,
     activity: clean(r.waitingFor ?? items.find((p) => p.status === "in-progress")?.title ?? (r.phases ? "No phase in progress" : "No phases reported"), 120),
     progress: r.phases,
     bar: barTone(r),
@@ -125,7 +126,7 @@ export function ticketTree(r: Row): TreeCard {
         subtitle: `phase · ${clean(p.key, 40)}`,
         status,
         phase: true,
-        motion: status === "working" && look === "working" ? "spin" : undefined,
+        motion: status === "working" && live === "working" ? "spin" : undefined,
         activity: p.status === "done" ? "Completed" : p.status === "in-progress" ? "In progress" : "Not started",
         progress: { done: p.status === "done" ? 1 : 0, total: 1 },
         bar: PHASE[status][2],
@@ -192,7 +193,7 @@ export function treeScreen(m: Model, width: number, height: number, P: Palette, 
       ...wrap(selected === 0 ? clean(`${r.repo}: ${node.activity}`, 240) : node.name, bw - 4).map((t) => [s(P, "fg", t)]),
       [s(P, "dim", node.progress ? `${selected ? "Completion" : "Phases"} ${node.progress.done} / ${node.progress.total}` : "Progress unavailable")],
       [s(P, "dim", `Session runtime ${dur(r.runtimeMs)}   Idle ${dur(r.idleMs)}`)],
-      [s(P, "dim", `Session ${label(r)} · ${r.agent}`)],
+      [s(P, "dim", `Session ${sessionLook(r)} · ${r.agent}`)],
       ...(selected === 0 && r.type ? wrap(`Type ${r.type.name} · ${r.type.instructions}`, bw - 4).map((t) => [s(P, "dim", t)]) : []),
     ];
     const keys = [...(r.window ? ["[a Attach]"] : []), ...(r.pr ? ["[o Open PR]"] : [])];

@@ -1,5 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/config";
 import { configCache } from "../src/config/repo-config";
@@ -240,6 +240,35 @@ test("a parked in-progress ticket whose task was requeued is not restarted", asy
   expect(h.state()).toBe("orphaned");
   await b.run(fakeTracker({ inProgress: [{ ...t1(), labels: ["needs-human"] }] }).tr);
   expect([b.starts(), h.state()]).toEqual([0, "orphaned"]);
+});
+
+test("a claim lost on renew drops <ID>.parked with the session, though no listing shows the ticket", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  const mark = join(root, "a", "acme/web", "gh-1.parked");
+  writeFileSync(mark, JSON.stringify({ reason: "label", since: 1 }));
+  expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+  await a.w.tick();
+  expect(a.logs).toContainEqual(expect.stringMatching(/^stopped acme\/web\/gh-1: T-1 lease lost/));
+  expect(existsSync(mark)).toBe(false);
+});
+
+test("a claim lost on renew drops <ID>.parked even when the exit proof's answer is lost", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  const mark = join(root, "a", "acme/web", "gh-1.parked");
+  writeFileSync(mark, JSON.stringify({ reason: "label", since: 1 }));
+  expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+  a.live.drop = "/exited";
+  await a.w.tick();
+  expect(a.logs).toContainEqual(expect.stringMatching(/^stop acme\/web\/gh-1 failed: timeout/));
+  expect(existsSync(mark)).toBe(false);
 });
 
 test("a renew refused with fence_stale stops the session on that tick; a dead window is not renewed", async () => {

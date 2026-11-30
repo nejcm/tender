@@ -7,7 +7,7 @@ import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
 import type { AutoMerge, Config, Io, Session } from "./types";
-import { read } from "./util";
+import { clean, read } from "./util";
 
 const DAY = 86_400_000;
 export const DEFAULT_DAYS = 90;
@@ -183,7 +183,7 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
   }
   if (!byType) return out;
   const typeOf = new Map<string, string>();
-  for (const e of mine) if (e.kind === "start") typeOf.set(e.ticket, typeof data(e).type === "string" ? data(e).type : UNKNOWN);
+  for (const e of mine) if (e.kind === "start") typeOf.set(e.ticket, typeof data(e).type === "string" ? clean(data(e).type, 32) || UNKNOWN : UNKNOWN);
   const parked = new Set(mine.filter((e) => e.kind === "park").map((e) => e.ticket));
   const types = new Map<string, { started: number; parked: number; merged: ListedPr[] }>();
   const group = (t: string) => types.get(t) ?? types.set(t, { started: 0, parked: 0, merged: [] }).get(t)!;

@@ -136,8 +136,11 @@ export const dur = (ms: number | null) => {
   return `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600)}h`;
 };
 
-/** `state`, except a parked ticket shows as `parked` unless waiting or asking, and a session with neither tmux window nor `.ended` marker as `handoff` (with `<ID>.handoff`) or `orphan`. */
-export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked && r.state !== "waiting" && r.state !== "question" ? "parked" : r.session === "orphan" || r.session === "handoff" ? r.session : r.state);
+/** The session's own look: `state`, or `handoff` (with `<ID>.handoff`) or `orphan` for a session with neither tmux window nor `.ended` marker. */
+export const sessionLook = (r: Pick<Row, "session" | "state">) => (r.session === "orphan" || r.session === "handoff" ? r.session : r.state);
+
+/** `sessionLook`, except a parked ticket shows as `parked` unless waiting or asking. */
+export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked && r.state !== "waiting" && r.state !== "question" ? "parked" : sessionLook(r));
 
 export const prLabel = (r: Row) => [r.pr && `#${/\d+$/.exec(r.pr)![0]}`, r.merge, r.ready && "ready"].filter(Boolean).join(" ") || "-";
 
