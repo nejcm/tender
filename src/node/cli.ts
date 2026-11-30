@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Config, Io } from "../types";
+import { quote } from "../util";
 
 type Node = NonNullable<Config["node"]>;
 type Opts = Record<string, string>;
@@ -60,7 +61,13 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
     claimed?.(r.task.id);
     return show(r);
   }
-  if (sub === "cancel" || sub === "reopen") return show(await call(io, node, "POST", `${at(id)}/${sub}`));
+  if (sub === "cancel" || sub === "reopen")
+    return show(
+      await call(io, node, "POST", `${at(id)}/${sub}`).catch((e: Error & { code?: string }) => {
+        if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"node": {"token": "file:<it>"}\` in a second tender.json and run \`tender task ${sub} ${quote(id)} --config <that file>\``;
+        throw e;
+      }),
+    );
   if (sub === "renew") return show(await call(io, node, "POST", `${at(id)}/renew`, hold));
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
   throw new Error(`unknown task command ${sub}`);
