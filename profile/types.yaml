@@ -1,5 +1,8 @@
 # Add your own types above default. First match in file order wins; default takes every other ticket and stays last.
 types:
+  - name: planned
+    match: { labels: ["type:planned"] }
+    instructions: instructions/planned.md
   - name: bug
     match: { labels: ["type:bug"] }
     instructions: instructions/bug.md
