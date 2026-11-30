@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="tender" width="120"></p>
+
 # tender — agent workflow
 
 Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude Code or Codex session for it: in its own git clone, inside the [nono](https://github.com/nolabs-ai/nono) sandbox, in a tmux window you can attach to. The agent implements the ticket, runs the tests, pushes `agent/<ID>` and writes a PR file; `tender` opens the PR, labelled `tender`, and moves the ticket to **In Review**.
