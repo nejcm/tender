@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { notifying } from "../src/notify";
 import { pass } from "../src/pass";
 import { detail, palette, sortRows } from "../src/ui/dash-view";
 import { label, rows, table } from "../src/ui/status";
+import type { Worker } from "../src/node/worker";
 import type { EventKind } from "../src/types";
 import { config, fakeIo, fakeTracker, noPr, root, statusRow, ticket, useTempRoot, windowsOut, worktree } from "./helpers";
 
@@ -33,6 +34,23 @@ test("notify: park, question and ready-to-merge run the argv once with the event
   notifying(() => {}, { host: "box", notify: [join(root, "missing")] }, (m) => logs.push(m))!("question", "acme/web", "gh-1", { round: 1 });
   await until(() => logs.length === 2);
   expect(logs.sort()).toEqual([expect.stringMatching(/^notify question acme\/web\/gh-1 failed: /), "notify ready-to-merge acme/web/gh-1 failed: exit 3"]);
+});
+
+test("notify: a worker the command backgrounds is killed with its process group at the deadline", async () => {
+  const pidFile = join(root, "worker.pid");
+  notifying(() => {}, { host: "box", notify: ["sh", "-c", `sleep 30 & echo $! > ${pidFile}`] }, () => {}, 200)!("park", "acme/web", "gh-1");
+  await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n"));
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  const alive = () => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  expect(alive()).toBe(true);
+  await until(() => !alive());
+  expect(alive()).toBe(false);
 });
 
 test("question: one event per posted round, carrying the round and never the question text", async () => {
@@ -112,6 +130,26 @@ test("parked: a reassigned or canceled ticket loses <ID>.parked, even with <ID>.
   s.canceled = ["gh-1"];
   await run();
   expect(existsSync(parkedFile())).toBe(false);
+});
+
+test("parked: a canceled ticket a stale listing still shows in progress, or a node claim that ended, gets no <ID>.parked", async () => {
+  worktree("gh-1");
+  const t = { ...ticket(1), labels: ["needs-human"] };
+  const f = fakeTracker({ inProgress: [t], inReview: [{ ...t, id: "gh-2" }], canceled: ["gh-1"] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  writeFileSync(parkedFile(), JSON.stringify({ reason: "label", since: 1 }));
+  await pass(config(), io, () => f.tr, "/tender");
+  expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(true);
+  expect(existsSync(parkedFile())).toBe(false);
+
+  const g = fakeTracker({ inProgress: [t], inReview: [{ ...t, id: "gh-2" }] });
+  worktree("gh-2");
+  for (const id of ["gh-1", "gh-2"]) writeFileSync(join(root, `acme/web/${id}.parked`), JSON.stringify({ reason: "label", since: 1 }));
+  rmSync(join(root, "acme/web/gh-1.ended"));
+  const w = { check: async () => undefined, mine: () => false } as unknown as Worker;
+  await pass(config(), io, () => g.tr, "/tender", undefined, w);
+  expect(existsSync(parkedFile())).toBe(false);
+  expect(existsSync(join(root, "acme/web/gh-2.parked"))).toBe(false);
 });
 
 test("parked: status and the dashboard show ⏸ parked with its reason and age, after waiting and question; a bad file is not parked", () => {

@@ -56,7 +56,7 @@ if [ ! -e tender.json ]; then
     const [host, sandbox, linear, login, ...repos] = process.argv.slice(1);
     const c = await Bun.file("tender.example.json").json();
     Object.assign(c, { host, defaults: { ...c.defaults, sandbox } }, repos.length && { repos });
-    if (login) c.repos = c.repos.map((r) => ({ ...(typeof r === "string" ? { name: r } : r), feedbackAuthors: [login] }));
+    c.repos = c.repos.map((r) => ({ ...(typeof r === "string" ? { name: r } : r), feedbackAuthors: login ? [login] : [] }));
     if (linear !== "1") c.sources = c.sources.filter((s) => s.tracker !== "linear");
     await Bun.write("tender.json", JSON.stringify(c, null, 2) + "\n");
   ' "$host" "$sandbox" "$linear" "$login" "${repos[@]}"
