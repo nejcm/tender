@@ -6,7 +6,6 @@ import { stopSession, windows } from "./launcher";
 import { transcript, withFile } from "../ui/tail";
 import type { AgentName, Config, Io } from "../types";
 import { diskRepos, passLocked, put, SAFE_ID } from "../util";
-import { sourceOf } from "../pass";
 import { refRouter } from "../trackers";
 
 export const TOOLS = ["claude", "codex", "t3", "editor"] as const;
@@ -66,13 +65,14 @@ export function toolArgv(tool: Tool, session: string | undefined, prompt: string
 }
 
 const word = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
-/** Adds the needs-human label to `<ID>`'s ticket through `refRouter`, the source and label the hub's gate reads for its ref, so the gate holds its PR; it throws when it cannot. */
-export const labelHandoff = (cfg: Config, io: Io) => async (key: string, id: string) => {
-  const system = cfg.sources.find((x) => x.name === sourceOf(repoDir(cfg, key), id))?.tracker;
-  const n = /^gh-(\d+)$/.exec(id)?.[1];
-  const hit = system && refRouter(cfg, io)(system, system === "github" && n ? `${key}#${n}` : id);
-  if (!hit) throw new Error(`${key}/${id}: no configured source routes its ticket, so the needs-human label could not be added; not handed off`);
-  await hit.tracker.park(hit.ticket).catch((e) => Promise.reject(new Error(`could not add the needs-human label to ${key}/${id}, so the hub's gate could still merge its PR; not handed off: ${e.message}`)));
+/** Adds the label the hub's gate reads to the ticket it parks the task on, as `target` (the hub) names them, with this host's adapter for that tracker; it throws when it cannot. */
+export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: string) => Promise<{ system: string; external_id: string; label: string } | undefined>) => async (key: string, id: string) => {
+  const fail = (why: string) => new Error(`could not add the hub gate's label to ${key}/${id} (${why}), so the gate could still merge its PR; not handed off`);
+  const p = await target(key, id).catch((e) => Promise.reject(fail(e.message)));
+  if (!p) throw fail("the hub names no ticket to park it on");
+  const hit = refRouter(cfg, io)(p.system, p.external_id);
+  if (!hit) throw fail(`no configured source here for ${p.system}:${p.external_id}`);
+  await hit.tracker.park(hit.ticket, undefined, p.label).catch((e) => Promise.reject(fail(e.message)));
 };
 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */

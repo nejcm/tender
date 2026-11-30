@@ -55,9 +55,9 @@ test("open on a node adds the needs-human label before the hand-off; a failed la
   const marker = join(root, "acme/web/gh-1.handoff");
   for (const fails of [true, false]) {
     const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[1] === "issue" && fails ? { code: 1, err: "HTTP 502" } : noPr(a)));
-    const opening = handoff(config(), io, "gh-1", undefined, stores(), undefined, labelHandoff(config(), io));
+    const opening = handoff(config(), io, "gh-1", undefined, stores(), undefined, labelHandoff(config(), io, async () => ({ system: "github", external_id: "acme/web#1", label: "needs-human" })));
     if (fails) {
-      await expect(opening).rejects.toThrow("could not add the needs-human label to acme/web/gh-1");
+      await expect(opening).rejects.toThrow("could not add the hub gate's label to acme/web/gh-1");
       expect([existsSync(marker), cmds.some((c) => c.startsWith("systemctl") || c.startsWith("tmux kill"))]).toEqual([false, false]);
     } else {
       await opening;
@@ -67,9 +67,9 @@ test("open on a node adds the needs-human label before the hand-off; a failed la
   }
 });
 
-async function handedOff() {
+async function handedOff(name = "a") {
   const h = nodeSetup();
-  const a = h.node("a");
+  const a = h.node(name);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"), "claude\n");
   a.live.wins = [];
@@ -88,13 +88,19 @@ test("resume on a node opens the window past the start's claim check, and none o
   expect([gone.a.starts(), gone.marked(), gone.a.rows()[0]!.state]).toEqual([1, true, "lost"]);
 });
 
-test("open labels the ticket of the source the hub's gate reads, not the one recorded next to the clone", async () => {
-  worktree("gh-1");
-  writeFileSync(join(root, "acme/web/gh-1.agent"), "claude");
-  const cfg = config({ sources: [src({ name: "first", needsHumanLabel: "hold-a" }), src({ name: "web", needsHumanLabel: "hold-b" })] });
-  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
-  await handoff(cfg, io, "gh-1", undefined, stores(), undefined, labelHandoff(cfg, io));
-  expect(cmds[0]).toBe("gh issue edit 1 --repo acme/web --add-label hold-a");
+test("open writes the label the hub's gate reads to the ticket the hub routes, whatever the node's own source says", async () => {
+  const h = nodeSetup((sys, id) => (sys === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1(), label: "hold-a" } : undefined));
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.cmds.length = 0;
+  await handoff(a.cfg, a.io, "gh-1", undefined, stores(), undefined, labelHandoff(a.cfg, a.io, a.w.parkTarget));
+  expect(a.cmds[0]).toBe("gh issue edit 1 --repo acme/web --add-label hold-a");
+
+  const none = nodeSetup();
+  const b = none.node("b");
+  await b.run(fakeTracker({ ready: [t1()] }).tr);
+  await expect(handoff(b.cfg, b.io, "gh-1", undefined, stores(), undefined, labelHandoff(b.cfg, b.io, b.w.parkTarget))).rejects.toThrow("not handed off");
+  expect(existsSync(join(repoDir(b.cfg, "acme/web"), "gh-1.handoff"))).toBe(false);
 });
 
 test("resume of a reported attempt opens a window only while the hub still reviews that attempt", async () => {
@@ -120,11 +126,8 @@ test("resume after a report the hub committed but whose answer was lost launches
   expect([a.starts(), a.rows()[0]!.state]).toEqual([2, "ended"]);
 });
 
-test("the start check refuses a lease that ends within the launch margin, and an answer slower than it", async () => {
-  const near = await handedOff();
-  near.h.step(LEASE - 1000);
+test("the start check refuses an answer slower than the launch margin", async () => {
   let opened = false;
-  expect(await near.a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(false);
 
   const slow = await handedOff();
   const real = slow.a.io.fetch;
@@ -140,4 +143,21 @@ test("the start check refuses a lease that ends within the launch margin, and an
     Date.now = now;
   }
   expect(opened).toBe(false);
+});
+
+test("a lease too short to launch on is renewed and the start goes on, with no exit sent", async () => {
+  const { a, h } = await handedOff();
+  h.step(LEASE - 1000);
+  let opened = false;
+  expect(await a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(true);
+  expect([opened, h.count("task.exited"), a.rows()[0]!.state]).toEqual([true, 0, "held"]);
+});
+
+test("resume opens no window for a task in review without a PR reported by this attempt, a planner's included", async () => {
+  for (const kind of ["task", "plan"]) {
+    const { a, h, resuming } = await handedOff(kind);
+    h.db.run(`UPDATE tasks SET state = 'in_review', lease_expires_at = NULL${kind === "plan" ? ", kind = 'plan'" : ""}`);
+    await expect(resuming()).rejects.toThrow("hub claim no longer holds");
+    expect(a.starts()).toBe(1);
+  }
 });

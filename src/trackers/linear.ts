@@ -248,7 +248,7 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       },
     }),
     done: (t) => move(t.ref, l.done[0]!),
-    park: (t, go) => addLabel(t, l.needsHumanLabel, go),
+    park: (t, go, label = l.needsHumanLabel) => addLabel(t, label, go),
     parked: async (t) =>
       hasLabel(labelNames((await gql(`query($id: String!) { issue(id: $id) { labels { nodes { name parent { name } } } } }`, { id: t.ref })).issue?.labels), l.needsHumanLabel),
     comment,

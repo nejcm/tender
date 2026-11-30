@@ -13,7 +13,8 @@ const MAX_BACKOFF = 3_600_000;
 const SKEW = 10 * 60_000;
 
 export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "to_review"; note: string } | { op: "link_pr"; url: string };
-export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket } | undefined;
+/** `label` is the needs-human label of the source the ref routes to. */
+export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string } | undefined;
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null };
 
 /** The line that marks a tracker comment as the hub's own write for `key`. */
@@ -26,6 +27,12 @@ const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_
 /** The task's tracker ticket: its origin ref, else the first linked ticket. */
 export const ticketRef = (db: Database, taskId: number) =>
   db.query<{ system: string; external_id: string }, [number]>("SELECT system, external_id FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
+
+/** The task's ticket ref and where `route` sends it: the one ticket the gate reads and parks the task on. */
+export const routed = (db: Database, route: Route, taskId: number) => {
+  const ref = ticketRef(db, taskId);
+  return ref && { ref, hit: route(ref.system, ref.external_id) };
+};
 
 /** Queues `op` for the task's tracker ticket inside the caller's transaction, as attempt `by`'s when set; a key queued before is a no-op. Returns the row id. */
 export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold) {

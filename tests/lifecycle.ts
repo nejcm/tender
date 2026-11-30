@@ -5,6 +5,7 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
+import type { Route } from "../src/hub/outbox";
 import { claim, propose, report, sweep } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { worker } from "../src/node/worker";
@@ -47,11 +48,11 @@ export function gateSetup(labels: string[] = []) {
 }
 
 // A hub and worker nodes in temp workspaces, as tests/node-worker.test.ts sets them up.
-export function nodeSetup() {
+export function nodeSetup(route?: Route) {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
-  const api = hub(db, () => clock, [], () => {});
+  const api = hub(db, () => clock, [], () => {}, undefined, undefined, undefined, route);
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const send = async (token: string, path: string, body: object = {}) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));

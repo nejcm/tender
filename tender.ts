@@ -437,7 +437,8 @@ async function main(argv: string[]) {
     const stores = { claude: env.CLAUDE_CONFIG_DIR || join(io.home, ".claude"), codex: env.CODEX_HOME || join(io.home, ".codex") };
     const err = (m: string) => console.error(m);
     const hio = { ...io, log: err, event: record(err) };
-    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, cfg.node && labelHandoff(cfg, hio)).catch((e) => {
+    const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
+    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && labelHandoff(cfg, hio, node.parkTarget)).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });

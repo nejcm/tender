@@ -10,7 +10,7 @@ import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
-import { hubMarker, ticketRef, type Route } from "./outbox";
+import { hubMarker, routed, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, PLANNER } from "./tasks";
 
@@ -237,8 +237,8 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       )
       .get(id);
   const open = tasks.map((t) => {
-    const ref = ticketRef(db, t.id);
-    return { ...t, rep: reported(t.id), hit: ref ? route(ref.system, ref.external_id) : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFacts["files"] };
+    const r = routed(db, route, t.id);
+    return { ...t, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFacts["files"] };
   });
   for (const t of open) {
     const n = /\/pull\/(\d+)$/.exec(t.rep?.pr ?? "")?.[1];
