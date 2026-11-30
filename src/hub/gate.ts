@@ -12,7 +12,7 @@ import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { hubMarker, parkQueued, routed, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, PLANNER } from "./tasks";
+import { alert, CLOSED, inSet, PLANNER, REVIEWING } from "./tasks";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
 export type HubGate = { url: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string; held?: () => boolean };
@@ -228,7 +228,7 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route) {
   const sessions = new Map<string, Promise<Session | undefined>>();
   const load = (r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, cloned(cfg, io, r).then((ok) => (ok ? loadSession(io, r) : undefined))).get(r.key)!;
-  const tasks = db.query<{ id: number; slug: string; repo_id: number }, [string]>("SELECT t.id, r.slug, t.repo_id FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.state IN ('in_review', 'verifying') AND t.kind <> ? ORDER BY t.id").all(PLANNER);
+  const tasks = db.query<{ id: number; slug: string; repo_id: number }, [string]>(`SELECT t.id, r.slug, t.repo_id FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.state IN ${inSet(REVIEWING)} AND t.kind <> ? ORDER BY t.id`).all(PLANNER);
   // The fence-checked report, not external_refs, which any token may add to.
   const reported = (id: number) =>
     db
@@ -251,7 +251,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   }
   let steps = overlap(db, now(), open);
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
-  const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>("SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ('done', 'failed', 'canceled') ORDER BY d.id").all(t.id).map((d) => `T-${d.id}`)]));
+  const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
   for (const { id, slug, repo_id, rep, hit, files } of open) {
     const url = rep?.pr;
     const r = cfg.repos[slug];

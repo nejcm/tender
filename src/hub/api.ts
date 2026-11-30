@@ -15,7 +15,7 @@ import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, held, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, REVIEWING, type Task } from "./tasks";
+import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, reportedPr, type Standing, standing, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -92,20 +92,14 @@ const trackerOp = (b: Body): Op => {
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams, route: TicketRoute) => {
   if (!q.has("attempt_id")) return {};
   const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
-  const holding = (when: number) => {
-    try {
-      return held(db, when, actor, h), true;
-    } catch (e) {
-      if (e instanceof HubError && e.status !== 404) return false;
-      throw e;
-    }
-  };
-  const pr = db.query<{ pr: string | null }, [number, number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(t.id, h.attemptId)?.pr ?? null;
-  const holds = holding(at);
-  const reviewing = REVIEWING.includes(t.state) && t.attempt_id === h.attemptId && t.fence === h.fence && t.claimed_by === actor && pr !== null;
+  const holding = (s: Standing) => s.as === "holder" && s.live && s.mine;
+  const pr = reportedPr(db, h);
+  const s = standing(db, at, actor, h);
+  const holds = holding(s);
+  const reviewing = s.as === "review" && s.of === "work" && s.mine && pr !== null;
   const r = (holds || reviewing) && routed(db, route, t.id);
   const park = r && r.hit?.label ? { system: r.ref.system, external_id: r.ref.external_id, label: r.hit.label, site: r.hit.site } : null;
-  return { holds, launch_ok: holds && holding(at + LAUNCH_MARGIN - 1), pr, park };
+  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park };
 };
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
@@ -267,7 +261,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
 
   const room = (c: Ctx) => {
-    const open = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ('claimed', 'working')").get(c.caller.identityId)!.n;
+    const open = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ${inSet(HOLDING)}`).get(c.caller.identityId)!.n;
     if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
   };
   const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
@@ -303,7 +297,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const repos = c.caller.scopes.repos;
         const rows = db
           .query<Task, [string | null, string | null, number, string, number | null]>(
-            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1 OR (?1 = 'open' AND t.state = 'orphaned' AND t.requeue_ok)) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500",
+            `SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1 OR (?1 = 'open' AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500`,
           )
           .all(c.query.get("state"), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null);
         return { tasks: rows.map(wire) };
