@@ -135,13 +135,25 @@ test("a restarted node reads its cursor from node.db, not the hub's read positio
   expect(position(s.db, 1)).toBe(first);
 });
 
-test("an unknown cursor or a refused token stops the node instead of retrying", async () => {
+test("a cursor a restored hub never gave out is cleared once and the feed resumes from the hub's read position", async () => {
   const { s, run } = setup();
+  s.task("One");
   const nodeDb = openNodeDb(s.file);
   nodeDb.run("INSERT INTO feed_cursor VALUES (1, 999)");
   nodeDb.close();
-  await expect(run(() => {})).rejects.toThrow("hub: cursor_unknown");
+  const got: number[] = [];
+  await run((e, stop) => {
+    got.push(e.id);
+    if (e.id === s.last()) stop();
+  });
+  expect(got).toEqual(s.all());
+  expect(s.logs).toEqual([expect.stringContaining("hub: cursor_unknown")]);
+  expect(s.logs[0]).toContain("saved cursor is cleared");
+  expect(s.backoffs).toEqual([]);
+});
 
+test("a refused token stops the node instead of retrying", async () => {
+  const { s, run } = setup();
   writeFileSync(s.node.tokenFile, "tdr_bogus\n");
   await expect(run(() => {})).rejects.toThrow("hub: token_invalid");
   expect(s.logs).toEqual([]);
