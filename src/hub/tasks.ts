@@ -4,6 +4,8 @@ import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from 
 import { HubError } from "./auth";
 
 export const LEASE = 5 * 60_000;
+/** How much lease a `holds` answer leaves a node to open its window in; the node refuses an answer slower than this. */
+export const LAUNCH_MARGIN = 60_000;
 /** The orphaning that blocks a task instead of requeueing it, counted since the owner last reopened it. */
 export const MAX_ORPHANED = 2;
 /** The kind of a planner task: it ends by proposing child tasks (see `plan`), never a PR. */

@@ -23,14 +23,13 @@ const facts = { number: 7, url: PR, state: "OPEN", isDraft: false, isCrossReposi
 export const stateOf = (db: Database, id = 1) => db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
 export const kinds = (db: Database) => db.query<{ kind: string }, []>("SELECT kind FROM events WHERE subject_type = 'task' AND subject_id = 1 ORDER BY id").all().map((e) => e.kind);
 
-// Task T-1 in review on PR 7 and a hub gate over it, `claimed` run before its report; `onMerge` sees each `gh pr merge` and may answer it.
-export function gateSetup(labels: string[] = [], claimed?: (db: Database, hold: { taskId: number; attemptId: number; fence: number }) => void) {
+// Task T-1 in review on PR 7 and a hub gate over it; `onMerge` sees each `gh pr merge` and may answer it.
+export function gateSetup(labels: string[] = []) {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const c = claim(db, T0, 1, 1);
   const hold = { taskId: 1, attemptId: c.attemptId, fence: c.fence };
-  claimed?.(db, hold);
   report(db, T0, 1, { ...hold, outcome: "in_review", pr: PR });
   const gh = { merged: false, onMerge: undefined as ((a: string[]) => { code: number; err: string } | undefined) | undefined };
   const { io, cmds, logs } = fakeIo((a) =>
@@ -44,7 +43,7 @@ export function gateSetup(labels: string[] = [], claimed?: (db: Database, hold: 
   const f = fakeTracker({ inReview: [ticket], views: { "gh-1": { labels } } });
   const route = (s: string, id: string) => (s === "github" && id === "acme/web#1" ? { tracker: f.tr, ticket } : undefined);
   const round = () => gate(db, () => T0, cfg, io, route);
-  return { db, gh, f, hold, cmds, logs, route, round, state: () => stateOf(db), merges: () => cmds.filter((x) => x.startsWith("gh pr merge")) };
+  return { db, gh, f, cmds, logs, route, round, state: () => stateOf(db), merges: () => cmds.filter((x) => x.startsWith("gh pr merge")) };
 }
 
 // A hub and worker nodes in temp workspaces, as tests/node-worker.test.ts sets them up.

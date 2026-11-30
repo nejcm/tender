@@ -15,7 +15,7 @@ import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, held, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
+import { alert, awaiting, cancel, claim, claimNext, exited, findTask, heartbeat, held, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -88,12 +88,12 @@ const trackerOp = (b: Body): Op => {
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
-// `?attempt_id=&fence=`: whether that attempt of the caller holds the task under a live lease, as a renew would check, with no write.
+// `?attempt_id=&fence=`: whether that attempt of the caller holds the task with at least `LAUNCH_MARGIN` of its lease left, with no write.
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
   if (!q.has("attempt_id")) return {};
   const attemptId = Number(q.get("attempt_id"));
   try {
-    return held(db, at, actor, { taskId: t.id, attemptId, fence: Number(q.get("fence")) }), { holds: true };
+    return held(db, at + LAUNCH_MARGIN, actor, { taskId: t.id, attemptId, fence: Number(q.get("fence")) }), { holds: true };
   } catch (e) {
     if (e instanceof HubError && e.status !== 404) return { holds: false };
     throw e;

@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
-import { LEASE } from "../hub/tasks";
+import { LAUNCH_MARGIN, LEASE } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, token } from "./cli";
@@ -95,26 +95,30 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     }
   };
 
-  // Runs `open` right after the hub confirms this node's attempt holds the task, with no hub call between; false, with the claim given up, otherwise.
+  // Runs `open` right after the hub confirms this node's attempt holds the task with `LAUNCH_MARGIN` of lease left, with no hub call between; false, with the claim given up, otherwise.
+  const confirmed = async (r: Row, open: () => Promise<unknown>, what: string) => {
+    const sent = Date.now();
+    let got: Record<string, any> | undefined;
+    try {
+      got = await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`);
+    } catch (e) {
+      if (!refused(e)) return io.log(`${what} ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
+    }
+    // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
+    if (got && got.holds === undefined) return io.log(`${what} ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
+    if (Date.now() - sent >= LAUNCH_MARGIN) return io.log(`${what} ${r.task}: claim unconfirmed: the hub answered too late for its lease margin`), false;
+    // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
+    if (got?.holds !== true) {
+      await lose(r, `no longer held at ${what}: ${got?.task.state ?? "refused"}`).catch((x) => io.log(`stop ${r.repo}/${r.ticket} failed: ${x.message}`));
+      return false;
+    }
+    await open();
+    return true;
+  };
   const held = (repo: string, ticket: string, open: () => Promise<unknown>) =>
     serial(async () => {
       const r = row(repo, ticket);
-      if (r?.state !== "held") return false;
-      let got: Record<string, any> | undefined;
-      try {
-        got = await send("GET", `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`);
-      } catch (e) {
-        if (!refused(e)) return io.log(`start ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
-      }
-      // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
-      if (got && got.holds === undefined) return io.log(`start ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
-      // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
-      if (got?.holds !== true) {
-        await lose(r, `no longer held at start: ${got?.task.state ?? "refused"}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
-        return false;
-      }
-      await open();
-      return true;
+      return r?.state === "held" && confirmed(r, open, "start");
     });
 
   return {
@@ -166,11 +170,21 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         }
       }),
     held,
-    /** Opens a resumed hand-off's window: past the same check as a start while this node holds the claim, at once once its attempt reported (as a relaunch), never once it was lost. */
-    resumed: async (repo: string, ticket: string, open: () => Promise<unknown>) => {
-      const state = row(repo, ticket)?.state;
-      return state === "held" ? held(repo, ticket, open) : state !== "lost" && (await open(), true);
-    },
+    /** Opens a resumed hand-off's window by the hub's task, not the local row: past a start's check while this attempt holds it, at once while the gate reviews this attempt's PR (as a relaunch), never otherwise. */
+    resumed: (repo: string, ticket: string, open: () => Promise<unknown>) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        if (!r || r.state === "lost") return false;
+        const task: HubTask = (await send("GET", `/v1/tasks/${r.task}`)).task;
+        if (same(r, task) && REVIEWING.includes(task.state)) {
+          if (r.state === "held") mark(r, "ended");
+          await open();
+          return true;
+        }
+        if (same(r, task) && r.state === "held") return confirmed(r, open, "resume");
+        if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
+        return false;
+      }),
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
     /** Gives back a claim whose session did not start. */

@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
-import { cancel } from "../src/hub/tasks";
+import { cancel, LAUNCH_MARGIN, LEASE } from "../src/hub/tasks";
 import { handoff, labelHandoff } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
-import { config, fakeIo, fakeTracker, noPr, root, useTempRoot, windowsOut, worktree } from "./helpers";
-import { gateSetup, nodeSetup, QUEUE_ERR, T0, t1 } from "./lifecycle";
+import { config, fakeIo, fakeTracker, noPr, root, src, useTempRoot, windowsOut, worktree } from "./helpers";
+import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
 
@@ -86,4 +86,58 @@ test("resume on a node opens the window past the start's claim check, and none o
   cancel(gone.h.db, gone.h.now(), 1, 1);
   await expect(gone.resuming()).rejects.toThrow("hub claim no longer holds");
   expect([gone.a.starts(), gone.marked(), gone.a.rows()[0]!.state]).toEqual([1, true, "lost"]);
+});
+
+test("open labels the ticket of the source the hub's gate reads, not the one recorded next to the clone", async () => {
+  worktree("gh-1");
+  writeFileSync(join(root, "acme/web/gh-1.agent"), "claude");
+  const cfg = config({ sources: [src({ name: "first", needsHumanLabel: "hold-a" }), src({ name: "web", needsHumanLabel: "hold-b" })] });
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  await handoff(cfg, io, "gh-1", undefined, stores(), undefined, labelHandoff(cfg, io));
+  expect(cmds[0]).toBe("gh issue edit 1 --repo acme/web --add-label hold-a");
+});
+
+test("resume of a reported attempt opens a window only while the hub still reviews that attempt", async () => {
+  const live = await handedOff();
+  await live.a.w.report("acme/web", "gh-1", PR);
+  await live.resuming();
+  expect(live.a.starts()).toBe(2);
+
+  const gone = await handedOff();
+  await gone.a.w.report("acme/web", "gh-1", PR);
+  cancel(gone.h.db, gone.h.now(), 1, 1);
+  await expect(gone.resuming()).rejects.toThrow("hub claim no longer holds");
+  expect(gone.a.starts()).toBe(1);
+});
+
+test("resume after a report the hub committed but whose answer was lost launches and keeps the attempt", async () => {
+  const { a, h, resuming } = await handedOff();
+  a.live.drop = "/report";
+  await a.w.report("acme/web", "gh-1", PR).catch(() => {});
+  a.live.drop = "";
+  expect([h.state(), a.rows()[0]!.state]).toEqual(["in_review", "held"]);
+  await resuming();
+  expect([a.starts(), a.rows()[0]!.state]).toEqual([2, "ended"]);
+});
+
+test("the start check refuses a lease that ends within the launch margin, and an answer slower than it", async () => {
+  const near = await handedOff();
+  near.h.step(LEASE - 1000);
+  let opened = false;
+  expect(await near.a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(false);
+
+  const slow = await handedOff();
+  const real = slow.a.io.fetch;
+  const now = Date.now;
+  slow.a.io.fetch = (async (r: Request) => {
+    const res = await real(r);
+    if (r.method === "GET") Date.now = () => now() + LAUNCH_MARGIN;
+    return res;
+  }) as typeof fetch;
+  try {
+    expect(await slow.a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(false);
+  } finally {
+    Date.now = now;
+  }
+  expect(opened).toBe(false);
 });

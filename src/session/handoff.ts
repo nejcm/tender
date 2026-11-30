@@ -6,7 +6,8 @@ import { stopSession, windows } from "./launcher";
 import { transcript, withFile } from "../ui/tail";
 import type { AgentName, Config, Io } from "../types";
 import { diskRepos, passLocked, put, SAFE_ID } from "../util";
-import { makeTracker, sourceOf } from "../pass";
+import { sourceOf } from "../pass";
+import { refRouter } from "../trackers";
 
 export const TOOLS = ["claude", "codex", "t3", "editor"] as const;
 export type Tool = (typeof TOOLS)[number];
@@ -65,14 +66,13 @@ export function toolArgv(tool: Tool, session: string | undefined, prompt: string
 }
 
 const word = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
-/** Adds the needs-human label to `<ID>`'s ticket through the source recorded for it, so a hub's gate holds its PR; it throws when it cannot. */
+/** Adds the needs-human label to `<ID>`'s ticket through `refRouter`, the source and label the hub's gate reads for its ref, so the gate holds its PR; it throws when it cannot. */
 export const labelHandoff = (cfg: Config, io: Io) => async (key: string, id: string) => {
-  const s = cfg.sources.find((x) => x.name === sourceOf(repoDir(cfg, key), id));
-  if (!s) throw new Error(`${key}/${id}: its source is not configured, so the needs-human label could not be added; not handed off`);
-  const t = { id, ref: /^gh-(\d+)$/.exec(id)?.[1] ?? id, repo: key, title: "", body: "", url: "" };
-  await makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos))
-    .park(t)
-    .catch((e) => Promise.reject(new Error(`could not add the ${s.needsHumanLabel} label to ${key}/${id}, so the hub's gate could still merge its PR; not handed off: ${e.message}`)));
+  const system = cfg.sources.find((x) => x.name === sourceOf(repoDir(cfg, key), id))?.tracker;
+  const n = /^gh-(\d+)$/.exec(id)?.[1];
+  const hit = system && refRouter(cfg, io)(system, system === "github" && n ? `${key}#${n}` : id);
+  if (!hit) throw new Error(`${key}/${id}: no configured source routes its ticket, so the needs-human label could not be added; not handed off`);
+  await hit.tracker.park(hit.ticket).catch((e) => Promise.reject(new Error(`could not add the needs-human label to ${key}/${id}, so the hub's gate could still merge its PR; not handed off: ${e.message}`)));
 };
 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */
