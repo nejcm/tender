@@ -92,3 +92,15 @@ export function mergeTypes(base: TaskType[], over: TaskType[]) {
 
 /** The first type, in order, with a label the ticket has; `default` matches every ticket. */
 export const typeFor = (types: TaskType[], labels: string[] = []) => types.find((t) => !t.match || t.match.labels.some((l) => hasLabel(labels, l)))!;
+
+/** `a` with the ticket's `agent-model:` and `agent-effort:` labels applied, validated like config; on an invalid label `a` unchanged and the `error`. */
+export function labelAgent(a: AgentConfig, labels: string[] = []): { agent: AgentConfig; error?: string } {
+  const values = (k: string) => labels.flatMap((l) => (l.toLowerCase().startsWith(`${k}:`) ? [l.slice(k.length + 1).trim()] : []));
+  const [model, effort] = [values("agent-model"), values("agent-effort")];
+  if (!model.length && !effort.length) return { agent: a };
+  const errs: string[] = [];
+  const check: Check = (ok, msg) => ok || errs.push(msg);
+  check(model.length <= 1 && effort.length <= 1, "labels: at most one agent-model: and one agent-effort: label");
+  const agent = agentConfig({ name: a.name, model: model[0] ?? a.model, effort: effort[0]?.toLowerCase() ?? a.effort }, "label", check);
+  return errs.length ? { agent: a, error: errs.join("; ") } : { agent };
+}
