@@ -88,7 +88,7 @@ const trackerOp = (b: Body): Op => {
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
-// `?attempt_id=&fence=`: whether that attempt holds the task with launch margin, its PR, and (to it alone) the ticket, site and label the gate parks on.
+// `?attempt_id=&fence=`: how that attempt stands, whether it holds the task with launch margin, its PR, and (to it alone) the ticket, site and label the gate parks on.
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams, route: TicketRoute) => {
   if (!q.has("attempt_id")) return {};
   const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
@@ -99,7 +99,8 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const reviewing = s.as === "review" && s.of === "work" && s.mine && pr !== null;
   const r = (holds || reviewing) && routed(db, route, t.id);
   const park = r && r.hit?.label ? { system: r.ref.system, external_id: r.ref.external_id, label: r.hit.label, site: r.hit.site } : null;
-  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park };
+  const { task: _, ...wire } = s;
+  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park, standing: { ...wire, pr: undefined } };
 };
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");

@@ -5,11 +5,12 @@ import type { Bounds } from "../hub/areas";
 import { HOLDING, LAUNCH_MARGIN, LEASE, PLANNER, REVIEWING, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket, TicketComment } from "../types";
-import { call, token } from "./cli";
+import { call, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
 
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
 type HubTask = { attempt_id: number | null; fence: number; state: State; kind: string; requeue_ok: number; awaiting_human?: true };
+type Standing = { as: "holder" | "orphan" | "review" | "canceled" | "stale"; of?: "work" | "plan" };
 
 export const RENEW_MS = 60_000;
 const CALL_MS = 30_000;
@@ -30,8 +31,17 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const hold = (r: Row) => ({ attempt_id: r.attempt_id, fence: r.fence });
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
   const same = (r: Row, t: HubTask) => t.attempt_id === r.attempt_id && t.fence === r.fence;
+  const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
+  // shortcut: a hub older than `standing` is read from the task's state as before; drop this once every hub answers it.
+  const standingOf = (r: Row, got: Wire): Standing => {
+    const t: HubTask = got.task;
+    if (got.standing) return got.standing;
+    if (!same(r, t)) return { as: "stale" };
+    if (HOLDING.includes(t.state) || t.awaiting_human) return { as: "holder" };
+    return REVIEWING.includes(t.state) ? { as: "review", of: t.kind === PLANNER ? "plan" : "work" } : { as: "stale" };
+  };
   // A held row whose report the hub took, but whose answer was lost or never recorded.
-  const reported = (r: Row) => send("GET", `/v1/tasks/${r.task}`).then(({ task }) => same(r, task) && REVIEWING.includes(task.state), (e) => (refused(e) ? false : Promise.reject(e)));
+  const reported = (r: Row) => send("GET", fenced(r)).then((got) => standingOf(r, got).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
   // When each held claim was last claimed or renewed, by this clock.
   const since = new Map<string, number>();
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
@@ -95,11 +105,10 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     }
   };
 
-  const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
   // Opens right after the hub confirms this attempt holds the task with launch margin left (a short lease is renewed once); gives up the claim only on the hub's no.
   const confirmed = async (r: Row, open: () => Promise<unknown>, what: string, renewed = false): Promise<boolean> => {
     const sent = Date.now();
-    let got: Record<string, any> | undefined;
+    let got: Wire | undefined;
     try {
       got = await send("GET", fenced(r));
     } catch (e) {
@@ -190,7 +199,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (!r || r.state === "lost") return false;
         const got = await send("GET", fenced(r));
         const task: HubTask = got.task;
-        if (same(r, task) && REVIEWING.includes(task.state) && task.kind !== PLANNER && typeof got.pr === "string") {
+        const s = standingOf(r, got);
+        if (s.as === "review" && s.of === "work" && typeof got.pr === "string") {
           if (r.state === "held") mark(r, "ended");
           await open();
           return true;
@@ -210,17 +220,19 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const live = r && r.state !== "lost" ? r : undefined;
         const ref = live?.task ?? (t.externalId && encodeURIComponent(`${system}:${t.externalId}`));
         if (!ref) return;
-        let task: HubTask;
+        let got: Wire;
         try {
-          task = (await send("GET", `/v1/tasks/${ref}`)).task;
+          got = await send("GET", live ? fenced(live) : `/v1/tasks/${ref}`);
         } catch (e) {
           if (!refused(e)) throw e;
           if (live) await lose(live, `refused: ${(e as Error).message}`);
           return;
         }
+        const task = got.task;
+        const s = live && standingOf(live, got);
         const free = (task.state === "orphaned" && task.requeue_ok === 1) || (task.state === "open" && task.attempt_id !== null);
-        if (live && same(live, task) && ((live.state === "ended" ? REVIEWING : [...HOLDING, ...REVIEWING]).includes(task.state) || (live.state === "held" && task.awaiting_human))) {
-          if (live.state === "held" && REVIEWING.includes(task.state)) mark(live, "ended");
+        if (live && s && (s.as === "review" || (live.state === "held" && s.as === "holder"))) {
+          if (live.state === "held" && s.as === "review") mark(live, "ended");
           return "mine";
         }
         // An ended attempt left no session to stop.
