@@ -14,7 +14,7 @@ const claudeTool = JSON.stringify({ type: "assistant", timestamp: ts, message: {
 const claudeOk = JSON.stringify({ type: "user", timestamp: ts, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_01", content: "secret output", is_error: false }] } });
 const claudeErr = JSON.stringify({ type: "user", timestamp: ts, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_01", content: [{ type: "text", text: "Exit code 1\nboom" }], is_error: true }] } });
 const claudePrompt = JSON.stringify({ type: "user", timestamp: ts, message: { role: "user", content: "You are working on ticket PER-10" } });
-const prLink = JSON.stringify({ type: "pr-link", sessionId: "f8f5", prNumber: 4, prUrl: "https://github.com/nejcm/agent-workflow/pull/4", prRepository: "nejcm/agent-workflow", timestamp: ts });
+const prLink = JSON.stringify({ type: "pr-link", sessionId: "f8f5", prNumber: 4, prUrl: "https://github.com/nejcm/tender/pull/4", prRepository: "nejcm/tender", timestamp: ts });
 const cwdLine = (wt: string) => JSON.stringify({ type: "user", timestamp: ts, cwd: wt, message: { role: "user", content: "go" } });
 const say = (text: string) => JSON.stringify({ type: "assistant", timestamp: ts, message: { content: [{ type: "text", text }] } });
 const run = async (target: string, n = 20, follow = false, wait?: () => Promise<boolean>) => {
