@@ -60,15 +60,19 @@ export const socketWarning = (tmp: string) => {
   if (n + SOCKET_SUFFIX > 107) return `${tmp} is ${n} bytes, so a Unix socket a tool makes there (tsx adds ~${SOCKET_SUFFIX}) can exceed the 108-byte sun_path limit: shorten workspaceRoot`;
 };
 
+/** A session's nono grants: its clone, tmpdir and config dirs read-write, the `base` clone's objects read-only. */
+export function sessionGrants(wt: string, base: string, ports: number[] = []): [string, string][] {
+  const own = [claudeHome(wt), codexHome(wt)].map((p): [string, string] => ["--allow", p]);
+  const tmp = tmpHome(wt);
+  return [["--allow", wt], ["--allow-unix-socket-subtree-bind", wt], ["--allow", tmp], ["--allow-unix-socket-subtree-bind", tmp], ...own, ["--read", join(base, ".git", "objects")], ...portGrants(ports)];
+}
+
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent. */
 export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
-  const git = join(l.path, ".git");
-  const own = [claudeHome(wt), codexHome(wt)].map((p): [string, string] => ["--allow", p]);
   const tmp = tmpHome(wt);
-  const grants: [string, string][] = [["--allow", wt], ["--allow-unix-socket-subtree-bind", wt], ["--allow", tmp], ["--allow-unix-socket-subtree-bind", tmp], ...own, ["--read", join(git, "objects")], ...portGrants(ports)];
-  const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, grants, quote) : [];
+  const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, sessionGrants(wt, l.path, ports), quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // gh exits if it cannot read its config dir; <ID>.gh is never created, so gh runs on defaults plus nono's GH_TOKEN.
   // A private XDG cache: the host's ~/.cache (Claude's claude-cli-nodejs included) stays out of the sandbox.

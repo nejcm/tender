@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { hostLogin } from "./src/session/claude-auth";
 import { checkProfile, feedbackWarnings, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
+import { doctor } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
 import { notifying } from "./src/notify";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
@@ -113,6 +114,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
+  doctor
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive]
   join <code>
@@ -139,6 +141,7 @@ const CMD_FLAGS: Record<string, string[]> = {
   prs: ["--dry-run"],
   stats: ["--days", "--by", "--json"],
   check: [],
+  doctor: [],
   hub: [],
   agent: ["--owner", "--force", "--interactive"],
   join: [],
@@ -410,6 +413,14 @@ async function main(argv: string[]) {
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch, dry, log, home: homedir(), event: record(log) };
+  if (cmd === "doctor")
+    return doctor(cfg, io, TENDER_DIR).then(
+      (ok) => process.exit(ok ? 0 : 1),
+      (e) => {
+        console.error(`doctor: ${e.message}`);
+        process.exit(1);
+      },
+    );
   if (cmd === "stats") {
     const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type" });
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
