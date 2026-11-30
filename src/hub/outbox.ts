@@ -59,8 +59,8 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
 
 // The standings of its attempt a holder's park or to_review still goes out under; comments always go.
 const DELIVERS: Partial<Record<Op["op"], (s: Standing) => boolean>> = {
-  park: (s) => s.as === "holder" || (s.as === "review" && s.of !== "plan"),
-  to_review: (s) => (s.as === "holder" && s.live) || (s.as === "review" && s.of !== "plan"),
+  park: (s) => s.as === "holder" || (s.as === "review" && s.of === "pr"),
+  to_review: (s) => (s.as === "holder" && s.live) || (s.as === "review" && s.of === "pr"),
 };
 const superseded = (db: Database, at: number, r: Row) => {
   const delivers = DELIVERS[r.op];
