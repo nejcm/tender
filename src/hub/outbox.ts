@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { alert, awaiting, held, HOLDING, type Hold, type Task } from "./tasks";
+import { alert, awaiting, held, HOLDING, PLANNER, REVIEWING, type Hold, type Task } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -57,15 +57,22 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
-// A holder's park or to_review goes out only while its attempt still holds the task (to_review: with a live lease), so it never acts on a later claim or an ended one; its comments stay a true record and still go.
+// A holder's park or to_review goes out only while its attempt holds the task or the gate reviews its PR (not a plan); comments still go.
 const superseded = (db: Database, at: number, r: Row) => {
   if (r.attempt_id === null || !["park", "to_review"].includes(r.op)) return false;
   const t = db.query<Task & { end_reason: string | null }, [number]>("SELECT t.*, a.end_reason FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?").get(r.task_id);
-  const holds = !!t && (HOLDING.includes(t.state) || awaiting(db, t)) && t.attempt_id === r.attempt_id && t.fence === r.fence && t.end_reason === null;
+  if (!t || t.attempt_id !== r.attempt_id || t.fence !== r.fence) return true;
+  if (REVIEWING.includes(t.state) && t.kind !== PLANNER) return false;
+  const holds = (HOLDING.includes(t.state) || awaiting(db, t)) && t.end_reason === null;
   return !holds || (r.op === "to_review" && !(t.lease_expires_at! > at));
 };
 
+/** Whether the task's current attempt has a park still undelivered, which holds its PR as the label would. */
+export const parkQueued = (db: Database, taskId: number) =>
+  !!db.query("SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id WHERE o.task_id = ? AND o.op = 'park' AND o.done_at IS NULL AND o.attempt_id = t.attempt_id AND o.fence = t.fence").get(taskId);
+
 class Superseded extends Error {}
+const dropped = (r: Row) => `outbox ${r.id} (T-${r.task_id} ${r.op}) dropped: attempt ${r.attempt_id} no longer holds the task`;
 
 async function send(db: Database, now: () => number, r: Row, route: Route) {
   const p = JSON.parse(r.payload);
@@ -133,7 +140,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
   });
 }
 
-/** Sends every due outbox row once, after dropping (`outcome` superseded) a holder's park or to_review whose attempt no longer holds the task, backing off after each try; the 5th failure posts `sync_failed` to the task and alerts the owner, and retries go on. Returns the rows tried. */
+/** Sends every due outbox row once (a superseded holder write is dropped), backing off after each try and alerting the owner on the 5th failure; returns the rows tried. */
 export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void) {
   for (let tried = 0; ; tried++) {
     const at = now();
@@ -146,6 +153,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
           return due;
         }
         db.run("UPDATE outbox SET done_at = ?, outcome = 'superseded' WHERE id = ?", [at, due.id]);
+        log(dropped(due));
       }
     });
     if (!r) return tried;
@@ -159,6 +167,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
         continue;
       }
       outcome = "superseded";
+      log(dropped(r));
     }
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);

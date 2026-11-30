@@ -88,7 +88,7 @@ const trackerOp = (b: Body): Op => {
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
-// `?attempt_id=&fence=`, with no write: whether that attempt of the caller holds the task, whether `LAUNCH_MARGIN` of its lease is left, the PR it reported, and, to that holding or reviewing attempt only, the ticket, site and label the gate parks the task on.
+// `?attempt_id=&fence=`: whether that attempt holds the task with launch margin, its PR, and (to it alone) the ticket, site and label the gate parks on.
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams, route: TicketRoute) => {
   if (!q.has("attempt_id")) return {};
   const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
@@ -303,7 +303,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const repos = c.caller.scopes.repos;
         const rows = db
           .query<Task, [string | null, string | null, number, string, number | null]>(
-            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500",
+            "SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1 OR (?1 = 'open' AND t.state = 'orphaned' AND t.requeue_ok)) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500",
           )
           .all(c.query.get("state"), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null);
         return { tasks: rows.map(wire) };

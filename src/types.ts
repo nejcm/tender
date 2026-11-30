@@ -212,14 +212,13 @@ export interface Tracker {
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
   /** The "picked up" write-back after a session starts; on a node host the hub lease, not this, is the claim. */
   claim(t: Ticket): Promise<void>;
-  /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort. */
-  /** `go`, when given, is called right before the move is sent and throws to stop it. */
+  /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort; `go`, when given, runs right before the move is sent and throws to stop it. */
   toReview(t: Ticket, note: string, go?: () => void): Promise<void>;
   /** Unset when the tracker has no Ready to merge status; `note` is best-effort, as for toReview. */
   toReadyToMerge?(t: Ticket, note: string): Promise<void>;
   done(t: Ticket): Promise<void>;
-  /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it. */
-  park(t: Ticket, go?: () => void, label?: string): Promise<void>;
+  /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it; `go` as for toReview. */
+  park(t: Ticket, go?: () => void | Promise<void>, label?: string): Promise<void>;
   /** Whether the ticket has the needs-human label now, read fresh rather than from a listing. */
   parked(t: Ticket): Promise<boolean>;
   comment(t: Ticket, body: string): Promise<void>;

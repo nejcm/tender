@@ -455,7 +455,7 @@ export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id
 /** Opens the session's window through `open` only while its hub claim still holds; false when it no longer does. */
 export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
 
-// `source` marks a fresh start: it records the owner, clears the end markers and the last question, starts the message cursor at `seenAt`, writes `history` on a restart and `<ID>.claim` for the caller's claim; `feedback` becomes `.tender/run/feedback.md`; `bounds` (a hub claim's) become the clone's pre-push hook, and `held` opens its window.
+// `source` marks a fresh start (owner, end markers, message cursor, `history`, `<ID>.claim`); `bounds` become the pre-push hook; `held` opens the window.
 async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seenAt = Date.now(), feedback?: string, bounds?: Bounds, held?: Held) {
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);
@@ -543,11 +543,11 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);
   if (!held) return void (await open());
   if (await held(open)) return;
-  remove(io, join(dir, `${id}.claim`));
+  if (source !== undefined) remove(io, join(dir, `${id}.claim`));
   // A clone made for this start goes too, so the next one is not taken for a rerun.
   if (fresh && !io.dry) rmSync(wt, { recursive: true, force: true });
   if (fresh) remove(io, join(dir, `${id}.source`));
-  throw new Error(`${id}: its hub claim no longer holds, so no session started`);
+  throw new Error(`${id}: its hub claim no longer holds or is unconfirmed, so no session started`);
 }
 
 /** Claims a started session's ticket; `<ID>.claim` marks it unclaimed until the claim succeeds. */

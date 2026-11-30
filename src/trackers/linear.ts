@@ -199,9 +199,9 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     if (nodes.length !== 1) throw new Error(`linear project ${JSON.stringify(name)}: ${nodes.length} found, need exactly one`);
     return nodes[0].id as string;
   };
-  const addLabel = async (t: Ticket, name: string, go?: () => void) => {
+  const addLabel = async (t: Ticket, name: string, go?: () => void | Promise<void>) => {
     const id = await labelId(name);
-    go?.();
+    await go?.();
     const d = await gql(`mutation($id: String!, $l: String!) { issueAddLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: id }, true);
     if (!io.dry && !d.issueAddLabel?.success) throw new Error(`linear issueAddLabel: not successful for ${t.id}`);
   };

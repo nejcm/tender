@@ -2,20 +2,20 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { repoDir } from "../config/config";
 import type { Bounds } from "../hub/areas";
-import { LAUNCH_MARGIN, LEASE, PLANNER } from "../hub/tasks";
+import { HOLDING, LAUNCH_MARGIN, LEASE, PLANNER, REVIEWING, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, token } from "./cli";
 import { ticketInbox } from "./registry";
 
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
-type HubTask = { attempt_id: number | null; fence: number; state: string; kind: string; requeue_ok: number; awaiting_human?: true };
+type HubTask = { attempt_id: number | null; fence: number; state: State; kind: string; requeue_ok: number; awaiting_human?: true };
 
 export const RENEW_MS = 60_000;
 const CALL_MS = 30_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
-const HOLDING = ["claimed", "working"];
-const REVIEWING = ["in_review", "verifying"];
+// The hub's own refusals of a claim (stored with its key, or before any grant); anything else may hide a lost grant.
+const CLAIM_REFUSED = ["not_claimable", "not_reserved", "reserved", "needs_open", "scope_conflict", "backpressure", "staggered", "idempotency_conflict"];
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** A worker node's hub claims in `node.db`: a session starts only under a lease, which `tick` renews; one that loses its lease is stopped. */
@@ -96,7 +96,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   };
 
   const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
-  // Runs `open` right after the hub confirms this node's attempt holds the task with `LAUNCH_MARGIN` of lease left, with no hub call between; a lease too short is renewed once first. The claim is given up only when the hub says it does not hold.
+  // Opens right after the hub confirms this attempt holds the task with launch margin left (a short lease is renewed once); gives up the claim only on the hub's no.
   const confirmed = async (r: Row, open: () => Promise<unknown>, what: string, renewed = false): Promise<boolean> => {
     const sent = Date.now();
     let got: Record<string, any> | undefined;
@@ -107,6 +107,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     }
     // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
     if (got && got.holds === undefined) return io.log(`${what} ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
+    // A reply buffered past its lease margin may predate a reassignment, so it is not trusted.
     if (Date.now() - sent >= LAUNCH_MARGIN) return io.log(`${what} ${r.task}: claim unconfirmed: the hub answered too late for its lease margin`), false;
     // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
     if (got?.holds !== true) {
@@ -176,14 +177,13 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return { area: r.area?.paths, taken: r.taken } as Bounds;
         } catch (e) {
           const status = (e as { status?: number }).status;
-          // A 5xx (a gateway's too) or no answer may hide a grant, so its key is kept for the replay.
-          if (status !== undefined && status < 500 && status !== 408) forget();
+          if (CLAIM_REFUSED.includes((e as { code?: string }).code ?? "")) forget();
           if (status !== 404 && status !== 409 && status !== 429) throw e;
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }
       }),
     held,
-    /** Opens a resumed hand-off's window by the hub's task, not the local row: past a start's check while this attempt holds it, at once while the gate reviews the PR this attempt reported (as a relaunch), never otherwise. */
+    /** Opens a resumed hand-off's window by the hub's task: past a start's check while this attempt holds it, at once while the gate reviews its PR. */
     resumed: (repo: string, ticket: string, open: () => Promise<unknown>) =>
       serial(async () => {
         const r = row(repo, ticket);

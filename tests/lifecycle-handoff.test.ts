@@ -5,7 +5,7 @@ import { repoDir } from "../src/config/config";
 import { cancel, LAUNCH_MARGIN, LEASE, release } from "../src/hub/tasks";
 import { handoff, labelHandoff } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
-import { config, fakeIo, fakeTracker, noPr, root, src, useTempRoot, windowsOut, worktree } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, root, src, useTempRoot, windowsOut, withLinearKey, worktree } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -86,6 +86,15 @@ test("resume on a node opens the window past the start's claim check, and none o
   cancel(gone.h.db, gone.h.now(), 1, 1);
   await expect(gone.resuming()).rejects.toThrow("hub claim no longer holds");
   expect([gone.a.starts(), gone.marked(), gone.a.rows()[0]!.state]).toEqual([1, true, "lost"]);
+});
+
+test("a resume refused by the hub keeps the <ID>.claim marker it did not write", async () => {
+  const gone = await handedOff();
+  const marker = join(repoDir(gone.a.cfg, "acme/web"), "gh-1.claim");
+  writeFileSync(marker, "x");
+  cancel(gone.h.db, gone.h.now(), 1, 1);
+  await expect(gone.resuming()).rejects.toThrow("hub claim no longer holds");
+  expect(existsSync(marker)).toBe(true);
 });
 
 test("open writes the label the hub's gate reads to the ticket the hub routes, whatever the node's own source says", async () => {
@@ -202,4 +211,58 @@ test("a stale node gets no park target once another attempt claimed the task; th
   r.cmds.length = 0;
   await handoff(r.cfg, r.io, "gh-1", undefined, stores(), undefined, labelHandoff(r.cfg, r.io, r.w.parkTarget));
   expect(r.cmds[0]).toBe("gh issue edit 1 --repo acme/web --add-label needs-human");
+});
+
+test("a linear label is not added when the hub's park target is gone by the end of the label lookup", async () => {
+  const sent: string[] = [];
+  const { io } = fakeIo();
+  io.fetch = (async (_u: string, init: any) => {
+    const q: string = JSON.parse(init.body).query;
+    sent.push(q.includes("issueAddLabel") ? "add" : "lookup");
+    return Response.json({ data: q.includes("issueAddLabel") ? { issueAddLabel: { success: true } } : { issueLabels: { nodes: [{ id: "l1", parent: null }] } } });
+  }) as any;
+  const cfg = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const targets = [{ system: "linear", external_id: "ENG-1", label: "needs-human" }, undefined];
+  await withLinearKey(async () => {
+    await expect(labelHandoff(cfg, io, async () => targets.shift())("acme/web", "ENG-1")).rejects.toThrow("not handed off");
+  });
+  expect(sent).toEqual(["lookup"]);
+});
+
+test("open labels a jira ticket through the source on the hub's site, whichever source for that project comes first", async () => {
+  const sent: string[] = [];
+  const { io } = fakeIo();
+  io.fetch = (async (url: string, init: any) => (sent.push(`${init?.method ?? "GET"} ${new URL(url).host}`), new Response(null, { status: 204 }))) as any;
+  const site = (name: string, host: string) => src({ name, tracker: "jira", site: `https://${host}`, project: "ENG" });
+  const cfg = config({ sources: [site("a", "a.atlassian.net"), site("b", "b.atlassian.net")] });
+  const env = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
+  Object.assign(process.env, { JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt" });
+  try {
+    await labelHandoff(cfg, io, async () => ({ system: "jira", external_id: "ENG-1", label: "needs-human", site: "https://b.atlassian.net" }))("acme/web", "ENG-1");
+  } finally {
+    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+  expect(sent).toEqual(["PUT b.atlassian.net"]);
+});
+
+const queuePark = (g: ReturnType<typeof gateSetup>) =>
+  g.db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, requested_by, next_try_at, created_at, attempt_id, fence) SELECT 'github', id, 'park', ?, 'p-1', 1, ?, ?, attempt_id, fence FROM tasks WHERE id = 1", [JSON.stringify({ external_id: "acme/web#1" }), T0, T0]);
+
+test("the gate does not merge a PR whose attempt still has a park queued for its ticket", async () => {
+  const g = gateSetup();
+  queuePark(g);
+  await g.round();
+  expect([g.state(), g.merges()]).toEqual(["in_review", []]);
+});
+
+test("a park queued during gh pr merge stops the merge-queue retry", async () => {
+  const g = gateSetup();
+  g.gh.onMerge = (a) => {
+    if (!a.includes("--delete-branch")) return;
+    queuePark(g);
+    return { code: 1, err: QUEUE_ERR };
+  };
+  await g.round();
+  expect(g.merges().length).toBe(1);
+  expect(g.logs).toContain("merge gh-1: parked or closed during gh pr merge, so not enqueued");
 });

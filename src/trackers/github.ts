@@ -28,10 +28,15 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
   const hostLabel = `host:${host}`;
   let login: Promise<string> | undefined;
   const viewer = () =>
-    (login ??= read(io, ["gh", "api", "user", "--jq", ".login"]).then((x) => {
-      if (!x.trim()) throw new Error("gh api user: no login");
-      return x.trim().toLowerCase();
-    }));
+    (login ??= read(io, ["gh", "api", "user", "--jq", ".login"])
+      .then((x) => {
+        if (!x.trim()) throw new Error("gh api user: no login");
+        return x.trim().toLowerCase();
+      })
+      .catch((e) => {
+        login = undefined;
+        throw e;
+      }));
   const blockedBy = new WeakMap<Ticket, string[] | undefined>();
   // GitHub allows several assignees: a ticket is someone else's only while the tender user is not among them.
   const otherAssignee = async (logins: string[]) => (logins.length && !logins.map((x) => x.toLowerCase()).includes(await viewer()) ? logins.join(", ") : undefined);
@@ -41,6 +46,8 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
     const ready = i.state === "open" && hasLabel(labels, l.readyLabel) && !hasLabel(labels, l.needsHumanLabel) && !t.otherAssignee;
     return { ...t, state: i.state !== "open" ? "closed" : ready ? "ready" : "open" };
   };
+  // What tender itself posted (`comment` prefixes it) is not read back as someone's comment.
+  const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
   const listMine = (labels: string[], search?: string, complete = false) =>
     defaultHost ? list(labels, search, complete).then((r) => r.filter((t) => ours(t, host, true))) : list([...labels, hostLabel], search, complete);
@@ -185,7 +192,7 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
           for (const i of issues) tickets.push(await seen(repo, i));
           for (const c of notes) {
             const n = /\/issues\/(\d+)$/.exec(c.issue_url ?? "")?.[1];
-            if (n) comments.push(note(repo, n, c));
+            if (n && !(await own(c))) comments.push(note(repo, n, c));
           }
           const last = [...issues, ...notes].map((x) => String(x.updated_at ?? "")).sort().at(-1);
           if (last && !(since[repo]! >= last)) since[repo] = last;
@@ -208,7 +215,8 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
         const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
         // REST follows a transferred issue's 301 to the issue in its new repo, which is not this ticket.
         if (i.number !== n || !String(i.html_url ?? "").toLowerCase().endsWith(`/${repo}/issues/${n}`.toLowerCase())) return { tickets: [], comments: [] };
-        return { tickets: [await seen(repo, i)], comments: c ? [note(repo, String(n), { ...c, user: c.user?.login, user_id: c.user?.id })] : [] };
+        const flat = c && { ...c, user: c.user?.login, user_id: c.user?.id };
+        return { tickets: [await seen(repo, i)], comments: flat && !(await own(flat)) ? [note(repo, String(n), flat)] : [] };
       };
       return { delivery: req.headers.get("x-github-delivery") ?? "", changes };
     },
