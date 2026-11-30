@@ -73,7 +73,7 @@ export function runs(db: Database, since: number, repos: string[]) {
         task,
         db
           .query<{ kind: string; at: string; op: string | null }, [number, string]>(
-            "SELECT kind, at, json_extract(data, '$.op') AS op FROM events WHERE subject_type IN ('task', 'run') AND subject_id = ? AND kind IN (SELECT value FROM json_each(?)) ORDER BY id",
+            "SELECT kind, at, json_extract(data, '$.op') AS op FROM events e WHERE subject_type IN ('task', 'run') AND subject_id = ? AND kind IN (SELECT value FROM json_each(?)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id",
           )
           .all(task, JSON.stringify(RUN_KINDS))
           .map((e) => ({ ...e, at: Date.parse(e.at) })),
