@@ -8,6 +8,7 @@ import { securityFact } from "./config/repo-config";
 import type { Config, IntakeRule, Io, Session, Source, Ticket, Tracker } from "./types";
 import { clean, hasLabel } from "./util";
 import { defang, readyLabels, ticketAt } from "./intake";
+import { fromHub } from "./hub/outbox";
 
 const SECS = 180;
 const MAX_CANDIDATES = 20;
@@ -138,7 +139,7 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, work: string,
     const t = ticketAt(row.ticket_url, r.key);
     return t ? [{ row, t, facts: JSON.parse(row.facts ?? "{}") as Record<string, unknown> }] : [];
   });
-  const judged = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ?");
+  const judged = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL");
   const ready = readyLabels(cfg, s);
   for (const { row, t, facts } of open) {
     if (judged.get(r.key, t.id)) continue;
@@ -146,8 +147,8 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, work: string,
     try {
       const view = await tr.view(t);
       if (!view.open || hasLabel(view.labels, s.readyLabel) || hasLabel(view.labels, s.needsHumanLabel)) continue;
-      // The tracker is the truth: a judge comment means a verdict, even with tender.db gone.
-      if ((await tr.comments(t, 0)).some((c) => c.body.startsWith(JUDGE_MARK))) {
+      // The tracker is the truth: a judge comment tender posted, not one the hub relayed for an agent, means a verdict even with tender.db gone.
+      if ((await tr.ownComments(t, 0)).some((c) => c.body.startsWith(JUDGE_MARK) && !fromHub(c.body))) {
         io.event?.("judge", r.key, t.id, { rule: id, fromComment: true }, "verdict");
         continue;
       }

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { openDb } from "../db";
+import { HUB_BUSY_MS, openDb } from "../db";
 import { ID_GAP } from "../hub/backup";
 import type { FeedEvent } from "../hub/feed";
 import type { Config, EventKind, Io } from "../types";
@@ -24,7 +24,8 @@ export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;
 const MAX_RETRY_MS = 60_000;
 
-export const openNodeDb = (file: string) => openDb(file, undefined, NODE_MIGRATIONS);
+// The hub's wait, not the recorder's: hooks, the node and workers share it, and its claims must not be dropped.
+export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_MIGRATIONS);
 
 /** The last event this node delivered, or undefined before its first page. */
 export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;
@@ -106,8 +107,10 @@ export function forward(io: Pick<Io, "fetch">, node: Node, file: string, log: (m
   let db: Database | undefined;
   const send = async (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => {
     db ??= openNodeDb(file);
-    const task = db.query<{ task: string }, [string, string]>("SELECT task FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket)?.task;
-    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task }, undefined, AbortSignal.timeout(DEAD_MS));
+    const a = db.query<{ task: string; attempt_id: number; fence: number }, [string, string]>("SELECT task, attempt_id, fence FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket);
+    // The attempt binds a feedback round, the one event intake reads from a node.
+    const hold = a && kind === "feedback-round" ? { attempt_id: a.attempt_id, fence: a.fence } : {};
+    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task: a?.task, ...hold }, undefined, AbortSignal.timeout(DEAD_MS));
   };
   return (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => send(kind, repo, ticket, data, once).catch((e) => log(`event ${kind} ${repo}/${ticket} not sent: ${(e as Error).message}`));
 }

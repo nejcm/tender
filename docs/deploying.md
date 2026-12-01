@@ -54,7 +54,7 @@ Sign in once on the host, interactively over SSH: `claude auth login` (or `claud
 
 - `bun scripts/service.ts backup` installs an hourly `tender hub backup`, which writes `<store>.bak` with `VACUUM INTO` while the hub serves.
 - Copy `<store>.bak` off the host on a schedule with any tool (rsync, restic, object storage). A backup on the same disk is not a backup.
-- Restore: stop `tender-hub`, `tender hub restore <file>`, start it. Work after the backup is lost. A node that saw newer events gets `cursor_unknown`, logs it, clears its cursor and resumes from its token's read position in the backup, passing over the events it already delivered. The restore marker lands past the newest id of the backup, of the store it replaces and of the clock (in milliseconds), so restoring the same backup twice never reuses an id.
+- Restore: stop `tender-hub` and, on the hub host, `tender run` (with its sessions), intake and `prs`; `tender hub restore <file>` refuses while the hub, a run, an intake, a `prs`, an `open` or `resume`, or a `hub owner-token`, `agent new` or `hub link` holds its lock, and those three refuse while a restore runs. Then start them again. Work after the backup is lost. A node that saw newer events gets `cursor_unknown`, logs it, clears its cursor and resumes from its token's read position in the backup, passing over the events it already delivered. The restore marker lands past the newest id of the backup, of the store it replaces and of the clock (in milliseconds), so restoring the same backup twice never reuses an id.
 - Run one restore drill on the real host before you rely on it.
 
 ## Verify a deployment

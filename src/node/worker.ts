@@ -245,7 +245,11 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     /** Whether a session is this node's and not lost; false for one started without a claim. */
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
     /** Forgets the claim of a closed ticket; the hub follows the tracker's close itself. */
-    drop: (repo: string, ticket: string) => void (db.run("DELETE FROM attempts WHERE repo = ? AND ticket = ?", [repo, ticket]), db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ?", [repo, ticket])),
+    drop: (repo: string, ticket: string) =>
+      db.transaction(() => {
+        db.run("DELETE FROM attempts WHERE repo = ? AND ticket = ?", [repo, ticket]);
+        db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ?", [repo, ticket]);
+      })(),
     /** The task messages `tender node` queued for the ticket's session. */
     inbox: (repo: string, ticket: string) => ticketInbox(db, repo, ticket),
     /** Opens the session's question as a hub ask, once per `round`, which blocks its task `awaiting_human` until the owner answers; a lost attempt asks nothing. */

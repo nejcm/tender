@@ -15,7 +15,7 @@ import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, reportedPr, type Standing, standing, type Task } from "./tasks";
+import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, reportedPr, type Standing, standing, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -101,6 +101,13 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const park = r && r.hit?.label ? { system: r.ref.system, external_id: r.ref.external_id, label: r.hit.label, site: r.hit.site } : null;
   const { task: _, ...wire } = s;
   return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park, standing: { ...wire, pr: undefined } };
+};
+// Intake trusts an agent's feedback round only from the attempt that holds the task or has its PR in review, on the task's own ticket in its own repo.
+const boundAttempt = (db: Database, at: number, actor: number, h: Hold, repo: string, ticket: string, route: TicketRoute) => {
+  const s = standing(db, at, actor, h);
+  const ok = s.mine && ((s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
+  const hit = ok ? routed(db, route, h.taskId)?.hit : undefined;
+  return hit && hit.ticket.id === ticket && (hit.ticket.repo ?? repo) === repo ? h.attemptId : undefined;
 };
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
@@ -370,8 +377,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const t = ref === undefined ? undefined : findTask(db, ref);
         // Only the holder's events count in a task's run log.
         const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo ? t.id : undefined;
+        const attemptId = kind === "feedback-round" && taskId !== undefined && c.body.attempt_id !== undefined ? boundAttempt(db, now(), c.caller.identityId, hold(c, taskId), repo, ticket, route) : undefined;
         const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
-        record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId });
+        record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId, attemptId });
         if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null }, `T-${taskId}@${t!.attempt_id}`);
       },
     },
@@ -525,8 +533,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
-    const caller = authenticate(db, at, bearer);
-    heartbeat(db, at, caller.identityId);
+    const caller = authenticate(db, at, bearer, (who) => heartbeat(db, at, who.identityId));
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
     const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
     if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);

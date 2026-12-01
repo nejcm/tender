@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { statSync } from "node:fs";
+import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Config, EventKind, Io } from "./types";
 
@@ -24,12 +24,14 @@ export const MIGRATIONS = [
   "CREATE TABLE asks (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('question', 'hold')), from_id INTEGER NOT NULL, to_owner_id INTEGER NOT NULL, attempt_id INTEGER, session TEXT, question TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'dismissed')), from_state TEXT, answer TEXT, answered_by INTEGER, answered_at INTEGER, created_at INTEGER NOT NULL); CREATE INDEX asks_task ON asks (task_id, state); CREATE INDEX asks_owner ON asks (to_owner_id, state)",
   "ALTER TABLE outbox ADD COLUMN attempt_id INTEGER; ALTER TABLE outbox ADD COLUMN fence INTEGER; ALTER TABLE outbox ADD COLUMN outcome TEXT; UPDATE outbox SET done_at = created_at, outcome = 'superseded' WHERE done_at IS NULL AND requested_by IS NOT NULL AND op IN ('park', 'to_review')",
   "CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL",
+  "CREATE INDEX events_kind ON events (kind, repo, ticket)",
+  "CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL; CREATE INDEX task_needs_needed ON task_needs (needs_task_id, task_id)",
 ];
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
 const BUSY_MS = 250;
 // The hub must not drop a write: three times the longest lock wait measured with 50 writer processes on one file.
-const HUB_BUSY_MS = 5000;
+export const HUB_BUSY_MS = 5000;
 
 export const schemaVersion = (db: Database) => db.query<{ v: number | null }, []>("SELECT max(version) AS v FROM schema_version").get()?.v ?? 0;
 
@@ -49,6 +51,8 @@ function walMode(db: Database) {
 
 /** Opens `file` in WAL mode and migrates it to the current schema of `migrations`. */
 export function openDb(file: string, busyMs = BUSY_MS, migrations = MIGRATIONS) {
+  // Private to its owner: SQLite gives -wal and -shm the main file's mode.
+  if (file !== ":memory:" && !existsSync(file)) closeSync(openSync(file, "a", 0o600));
   const db = new Database(file, { create: true });
   try {
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
@@ -60,18 +64,21 @@ export function openDb(file: string, busyMs = BUSY_MS, migrations = MIGRATIONS) 
     if (current) return db;
     // IMMEDIATE: a second process migrating at the same time waits (long, once per upgrade), then finds nothing left to run.
     db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
-    db.transaction(() => {
-      db.run("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
-      const v = schemaVersion(db);
-      for (const sql of migrations.slice(v)) db.run(sql);
-      if (v < migrations.length) db.run("INSERT INTO schema_version VALUES (?)", [migrations.length]);
-    }).immediate();
+    db.transaction(() => migrate(db, migrations)).immediate();
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
     return db;
   } catch (e) {
     db.close();
     throw e;
   }
+}
+
+/** Runs the migrations `db` lacks, inside the caller's transaction. */
+export function migrate(db: Database, migrations = MIGRATIONS) {
+  db.run("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
+  const v = schemaVersion(db);
+  for (const sql of migrations.slice(v)) db.run(sql);
+  if (v < migrations.length) db.run("INSERT INTO schema_version VALUES (?)", [migrations.length]);
 }
 
 /** `openDb` for the hub: a write waits for another process's lock instead of failing after `BUSY_MS`. */
@@ -96,6 +103,10 @@ export function memoryDb() {
   return db;
 }
 
+/** Frees a `once` key a hub token's event holds, so the local writer about to use it records its own, authoritative, event; for a writer the hub bound to an attempt (`bound`), only an unbound event's key. */
+export const releaseOnce = (db: Database, kind: string, repo: string, ticket: string, once: string, bound = false) =>
+  void db.run(`UPDATE events SET once = NULL WHERE kind = ? AND repo = ? AND ticket = ? AND once = ? AND actor_id IS NOT NULL${bound ? " AND subject_type IS NOT 'attempt'" : ""}`, [kind, repo, ticket, once]);
+
 /** An `Io.event` that appends to `file`, opened on first use; a failed write is logged, never thrown. An event with `once` is kept only the first time. */
 export function recorder(file: string, host: string, log: (m: string) => void): NonNullable<Io["event"]> {
   let db: Database | undefined;
@@ -109,7 +120,11 @@ export function recorder(file: string, host: string, log: (m: string) => void): 
         db = openDb(file);
         ino = statSync(file).ino;
       }
-      db.run("INSERT OR IGNORE INTO events (at, host, repo, ticket, kind, data, once) VALUES (?, ?, ?, ?, ?, ?, ?)", [new Date().toISOString(), host, repo, ticket, kind, data ? JSON.stringify(data) : null, once ?? null]);
+      const d = db;
+      d.transaction(() => {
+        if (once !== undefined) releaseOnce(d, kind, repo, ticket, once);
+        d.run("INSERT OR IGNORE INTO events (at, host, repo, ticket, kind, data, once) VALUES (?, ?, ?, ?, ?, ?, ?)", [new Date().toISOString(), host, repo, ticket, kind, data ? JSON.stringify(data) : null, once ?? null]);
+      })();
     } catch (e) {
       log(`event ${kind} ${repo}/${ticket} not recorded: ${(e as Error).message}`);
     }

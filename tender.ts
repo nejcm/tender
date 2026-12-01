@@ -97,10 +97,10 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity 
 };
 
 /** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
-export function holdLock(file: string) {
+export function holdLock(file: string, shared = false) {
   mkdirSync(dirname(file), { recursive: true });
   // flock locks the open file description, which this process keeps open (close-on-exec) after the child exits.
-  return Bun.spawnSync(["flock", "-n", "3"], { stdio: ["ignore", "ignore", "ignore", openSync(file, "a")] }).exitCode === 0;
+  return Bun.spawnSync(["flock", "-n", ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", openSync(file, "a")] }).exitCode === 0;
 }
 
 const USAGE = `usage: bun tender.ts <command> [--config tender.json]
@@ -328,6 +328,11 @@ async function main(argv: string[]) {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve holds ${hubDb}.lock; stop it first`);
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new or hub link holds ${hubDb}.admin.lock; let it finish first`);
+      for (const [what, lock] of [["run or once", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["open or resume", ".pass.lock"]]) {
+        const held = join(cfg.workspaceRoot, lock!);
+        if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
+      }
       return console.error(`${hubDb} restored from ${resolve(name!)}; event ${restore(resolve(name!), hubDb)} marks the restore, so node cursors past the backup are refused`);
     } catch (e) {
       console.error((e as Error).message);
@@ -341,6 +346,7 @@ async function main(argv: string[]) {
       if (id === "link" && rest[1] === "github") user = await githubUserId(io, user!);
       if (id === "link" && rest[1] === "linear") user = await linearUserId(io, user!);
       mkdirSync(dirname(hubDb), { recursive: true });
+      if (!holdLock(`${hubDb}.admin.lock`, true)) throw new Error(`hub restore is replacing ${hubDb}; run this again after it`);
       const db = openHubDb(hubDb);
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);

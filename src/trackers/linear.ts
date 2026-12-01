@@ -1,4 +1,4 @@
-import type { Changes, Check, Io, LinearSource, Seen, Ticket, Tracker } from "../types";
+import type { Changes, Check, Io, LinearSource, Seen, Ticket, TicketComment, Tracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, ours, signed } from "../util";
 
 export function parseLinear(r: Record<string, any>, at: string, check: Check) {
@@ -109,6 +109,17 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       if (typeof d?.viewer?.id !== "string" || !d.viewer.id) throw new Error("linear viewer: no id");
       return d.viewer.id;
     }));
+  const issueComments = async (t: Ticket, since: number, author: "email" | "id"): Promise<TicketComment[]> => {
+    const q = `query($id: String!, $since: DateTimeOrDuration!, $after: String) { issue(id: $id) { comments(filter: { createdAt: { gt: $since } }, first: 100, after: $after) { nodes { id body createdAt user { ${author} } } pageInfo { hasNextPage endCursor } } } }`;
+    const nodes: any[] = [];
+    for (let page = 0, after: string | null = null; page < 20; page++) {
+      const c: any = (await gql(q, { id: t.ref, since: new Date(since).toISOString(), after })).issue?.comments;
+      nodes.push(...(c?.nodes ?? []));
+      if (!c?.pageInfo?.hasNextPage) return nodes.map((c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.user?.[author] ?? undefined }));
+      after = c.pageInfo.endCursor;
+    }
+    throw new Error(`linear comments: more than 2000 on ${t.id}`);
+  };
   const unrouted = new WeakSet<Ticket>();
   const list = async (state: string, labels: string[], complete = false): Promise<Ticket[]> => {
     const filter = { team: { key: { eq: l.team } }, state: { name: { eq: state } }, and: labels.map((n) => ({ labels: { some: { name: { eq: n } } } })) };
@@ -253,16 +264,10 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       hasLabel(labelNames((await gql(`query($id: String!) { issue(id: $id) { labels { nodes { name parent { name } } } } }`, { id: t.ref })).issue?.labels), l.needsHumanLabel),
     comment,
     // Callers treat the list as complete, so past 20 pages it throws rather than return part of it.
-    async comments(t, since) {
-      const q = `query($id: String!, $since: DateTimeOrDuration!, $after: String) { issue(id: $id) { comments(filter: { createdAt: { gt: $since } }, first: 100, after: $after) { nodes { id body createdAt user { email } } pageInfo { hasNextPage endCursor } } } }`;
-      const nodes: any[] = [];
-      for (let page = 0, after: string | null = null; page < 20; page++) {
-        const c: any = (await gql(q, { id: t.ref, since: new Date(since).toISOString(), after })).issue?.comments;
-        nodes.push(...(c?.nodes ?? []));
-        if (!c?.pageInfo?.hasNextPage) return nodes.map((c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.user?.email ?? undefined }));
-        after = c.pageInfo.endCursor;
-      }
-      throw new Error(`linear comments: more than 2000 on ${t.id}`);
+    comments: (t, since) => issueComments(t, since, "email"),
+    ownComments: async (t, since) => {
+      const me = await viewer();
+      return (await issueComments(t, since, "id")).filter((c) => c.author === me);
     },
     createPhase: async (parent, title, description) => (await create({ parentId: parent.ref, title, description })).id,
     createTicket: async (_from, title, description) => (await create({ title, description })).url,

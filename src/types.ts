@@ -226,6 +226,8 @@ export interface Tracker {
   comment(t: Ticket, body: string): Promise<void>;
   /** Comments created after `since` (ms epoch); a tracker may return older ones too. */
   comments(t: Ticket, since: number): Promise<TicketComment[]>;
+  /** `comments`, only those tender's own tracker user wrote. */
+  ownComments(t: Ticket, since: number): Promise<TicketComment[]>;
   /** Creates a sub-ticket of `parent` with no labels; returns its ref ("" in dry-run). */
   createPhase(parent: Ticket, title: string, body: string): Promise<string>;
   /** Creates a standalone ticket with no labels in `from`'s repo or team; returns its URL ("" in dry-run). */

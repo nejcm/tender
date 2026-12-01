@@ -59,7 +59,7 @@ const refTask = (db: Database, system: string, externalId: string) => db.query<{
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
 export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
   db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
-  db.run("UPDATE asks SET state = 'dismissed' WHERE attempt_id = ? AND kind = 'question' AND state = 'open'", [attemptId]);
+  db.run("UPDATE asks SET state = 'dismissed' WHERE task_id = (SELECT task_id FROM attempts WHERE id = ?1) AND attempt_id = ?1 AND kind = 'question' AND state = 'open'", [attemptId]);
 }
 // Blocked on its holder's open question to the owner: the claim and its lease still hold.
 const AWAITING = "state = 'blocked' AND EXISTS (SELECT 1 FROM asks a WHERE a.task_id = tasks.id AND a.attempt_id = tasks.attempt_id AND a.kind = 'question' AND a.state = 'open')";
@@ -217,8 +217,8 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
 
 /** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. */
 export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}) {
-  // SQLite's busy wait backs off to 100 ms sleeps, so 50 racing processes queue for seconds under BEGIN IMMEDIATE: losers that can
-  // already see the claim refuse without the write lock, and a deferred transaction whose first statement is the CAS waits less.
+  // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
+  // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
   if (!claimable(seen)) throw new HubError("not_claimable", 409, `T-${taskId} is ${seen.state}`);
   const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
@@ -289,8 +289,8 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
 export function renew(db: Database, at: number, actor: number, h: Hold) {
   return tx(db, () => {
     held(db, at, actor, h);
+    // No event: one a minute per held slot would grow the log without bound, and the lease is on the task.
     db.run("UPDATE tasks SET lease_expires_at = ?, updated_at = ? WHERE id = ?", [at + LEASE, at, h.taskId]);
-    event(db, at, actor, "task.renewed", h.taskId, { attempt_id: h.attemptId, fence: h.fence, lease_expires_at: at + LEASE });
     return at + LEASE;
   });
 }
@@ -389,7 +389,7 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
 }
 
 /** A node heartbeat: while its identity keeps beating, an orphaned task it held waits for proof of exit. */
-export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ? WHERE id = ?", [at, actor]);
+export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ?1 WHERE id = ?2 AND ifnull(last_seen_at, 0) < ?1", [at, actor]);
 
 /** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
 export function sweep(db: Database, at: number) {
