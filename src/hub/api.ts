@@ -3,19 +3,20 @@ import { createHash } from "node:crypto";
 import { GLOB_RULES, validGlob } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
+import { ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind } from "../types";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import type { Watch } from "./intake";
-import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, type Post, post } from "./messages";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { type Op, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, reportedPr, type Standing, standing, type Task } from "./tasks";
+import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -151,13 +152,14 @@ const area = (c: Ctx): Area | undefined => {
   return all.length ? { paths: all, mode } : undefined;
 };
 const SESSION_REF = /^[\w.:-]{1,160}$/;
-const reported = (v: unknown): Reported => {
+const reported = (v: unknown): Reported & { task?: string } => {
   const s = obj(v, "a session");
   const ref = str(s, "session_ref");
   const state = str(s, "state");
   if (!SESSION_REF.test(ref)) throw bad("session_ref must be 1-160 letters, digits, '_', '.', ':' or '-'");
   if (state !== "working" && state !== "idle") throw bad("state must be working or idle");
-  return { ref, state };
+  if (s.task !== undefined && s.task !== null && typeof s.task !== "string") throw bad("task must be a task id");
+  return { ref, state, task: (s.task ?? undefined) as string | undefined };
 };
 const changedPaths = (v: unknown) => {
   const s = obj(v, "a session");
@@ -274,6 +276,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
   const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
 
+  // A branch's ticket (`branchTicket`) as the ref of a task the hub has, else of a ticket one of its tracker sources routes.
+  const ticketRef = (repo: string, ticket: string): Ref => {
+    if (!/^(#\d+|[A-Z][A-Z0-9]*-\d+)$/.test(ticket)) throw bad("ticket must be #<n> or <KEY>-<n>");
+    const refs = ticketRefs(repo, ticket);
+    const [system, externalId] = refs.find(([s, x]) => findTask(db, `${s}:${x}`)) ?? refs.find(([s, x]) => route(s, x)) ?? [];
+    if (!system) throw new HubError("ticket_unknown", 404, `no task or tracker source of this hub has ticket ${ticket} for ${repo}`);
+    return { system, externalId: externalId!, kind: "ticket" };
+  };
   const found = (ref: string) => {
     const t = findTask(db, ref);
     if (!t) throw new HubError("not_found", 404, `no task ${ref}`);
@@ -290,11 +300,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const repo = str(c.body, "repo");
         inScope(c.caller, repo);
-        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: list(c.body, "refs").map(ref), needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        const ticket = optStr(c.body, "ticket");
+        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: [...list(c.body, "refs").map(ref), ...(ticket === undefined ? [] : [ticketRef(repo, ticket)])], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
         for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
         const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
         inScope(c.caller, slug(task.repo_id));
-        return { task: wire(task), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`) }) };
+        return { task: wire(task), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
       },
     },
     {
@@ -326,7 +337,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         room(c);
         try {
           const declared = area(c);
-          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id))), declared);
+          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved")), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;
@@ -347,6 +358,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         return r ? granted(c.at, r) : NOTHING;
       },
     },
+    { method: "POST", path: "/v1/tasks/:id/reserve", action: "tasks:claim", run: (c) => ({ task: wire(reserve(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved")) }) },
     { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
     {
       method: "POST",
@@ -416,10 +428,19 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const seen = list(c.body, "sessions");
         if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
-        reportPresence(db, c.at, c.caller.identityId, seen.map(reported));
+        const sessions = seen.map(reported).map(({ task, ...r }) => {
+          const t = task === undefined ? undefined : findTask(db, task);
+          return t && grants(c.caller.scopes.repos, slug(t.repo_id)) ? { ...r, taskId: t.id } : r;
+        });
+        reportPresence(db, c.at, c.caller.identityId, sessions);
       },
     },
-    { method: "GET", path: "/v1/presence", action: "presence:read", run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId) }) },
+    {
+      method: "GET",
+      path: "/v1/presence",
+      action: "presence:read",
+      run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId).map((p) => (p.task && !grants(c.caller.scopes.repos, slug(findTask(db, p.task)!.repo_id)) ? { ...p, task: null } : p)) }),
+    },
     { method: "GET", path: "/v1/status", action: "status:read", run: (c) => status(db, c.at, c.caller, new Set([...waiters].map((w) => w.caller.identityId))) },
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },

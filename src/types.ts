@@ -66,6 +66,8 @@ export interface RepoConfig {
   feedbackRounds?: number;
   /** The `scopes:` key: named areas, each a list of globs, that a claim may declare by name. */
   areas?: Record<string, string[]>;
+  /** Unset: `ticket-branch`; a developer's `node.share` or `tender share`/`private` wins over it. */
+  share?: Share;
 }
 
 /** One `intake` entry of a repo's `.tender/config.yaml`; durations are `<n>m|h|d`. */
@@ -96,6 +98,8 @@ export interface IntakeRule {
 export type Session = Omit<Repo, "baseBranch"> & Omit<RepoConfig, "autoMerge"> & { baseBranch: string; ceiling: AutoMerge; baseSha?: string };
 
 export type AutoMerge = "off" | "shadow" | "intelligent" | "all";
+/** Whether a session on a ticket-named branch takes that ticket's task (`ticket-branch`) or only what it claims itself (`explicit`). */
+export type Share = "ticket-branch" | "explicit";
 
 interface SourceBase {
   name: string;
@@ -162,7 +166,8 @@ export interface Config {
   /** Set on the hub host: `tender hub serve` listens on `hostname:port`, keeps the hub in `db`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
   hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string> };
   /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
-  node?: { hub: string; tokenFile: string };
+  /** `share`: this machine's sharing rule per repo, over the repo's own. */
+  node?: { hub: string; tokenFile: string; share?: Record<string, Share> };
   /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
   notify?: string[];
 }

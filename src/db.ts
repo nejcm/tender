@@ -26,6 +26,7 @@ export const MIGRATIONS = [
   "CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL",
   "CREATE INDEX events_kind ON events (kind, repo, ticket)",
   "CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL; CREATE INDEX task_needs_needed ON task_needs (needs_task_id, task_id)",
+  "ALTER TABLE presence ADD COLUMN task_id INTEGER; ALTER TABLE attempts ADD COLUMN session INTEGER"
 ];
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.

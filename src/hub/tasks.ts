@@ -215,8 +215,8 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}) {
+/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). */
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false) {
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
@@ -248,6 +248,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
     if (seenBy.length) throw new HubError("scope_conflict", 409, `T-${taskId}: its area overlaps changes in a session on ${seenBy.join(", ")}`);
     const attemptId = Number(db.run("INSERT INTO attempts (task_id, fence, agent_id, started_at) VALUES (?, ?, ?, ?)", [taskId, won.fence, actor, at]).lastInsertRowid);
     db.run("UPDATE tasks SET attempt_id = ? WHERE id = ?", [attemptId, taskId]);
+    if (session) db.run("UPDATE attempts SET session = 1 WHERE id = ?", [attemptId]);
     if (area) holdArea(db, seen.repo_id, taskId, attemptId, won.fence, area);
     event(db, at, actor, "task.claimed", taskId, { attempt_id: attemptId, fence: won.fence, lease_expires_at: at + LEASE, ...(area && { area }) });
     const unmet = db.query<{ task: string; state: string }, [number]>("SELECT 'T-' || d.id AS task, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state IN ('failed', 'canceled') ORDER BY d.id").all(taskId);
@@ -283,6 +284,21 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
       if (e.code === "backpressure") full.add(r.slug);
     }
   }
+}
+
+/** Reserves an `open`, unclaimed task for the caller's human, so workers leave it alone (see `claim`); only that human or their `reservedOnly` (interactive) agent may, and a task already reserved for them is a no-op. */
+export function reserve(db: Database, at: number, actor: number, taskId: number, reservedOnly = false) {
+  return tx(db, () => {
+    const t = must(db, taskId);
+    const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
+    if (!who || (who.kind !== "human" && !reservedOnly)) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
+    if (t.state !== "open" || t.claimed_by !== null) throw new HubError("not_reservable", 409, `T-${taskId} is ${t.state}; only an open, unclaimed task can be reserved`);
+    if (t.reserved_for === who.owner) return t;
+    if (t.reserved_for !== null) throw new HubError("reserved", 409, `T-${taskId} is reserved for another owner`);
+    db.run("UPDATE tasks SET reserved_for = ?, updated_at = ? WHERE id = ?", [who.owner, at, taskId]);
+    event(db, at, actor, "task.reserved", taskId, { reserved_for: who.owner });
+    return get(db, taskId)!;
+  });
 }
 
 /** Extends the holder's lease to `at + LEASE`. */
@@ -391,9 +407,17 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
 /** A node heartbeat: while its identity keeps beating, an orphaned task it held waits for proof of exit. */
 export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ?1 WHERE id = ?2 AND ifnull(last_seen_at, 0) < ?1", [at, actor]);
 
-/** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
+/** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. An expired `session` claim (a developer's session's, not a worker run's) instead reopens, reserved for the holder's owner and listed as requeued, so their node claims it again. */
 export function sweep(db: Database, at: number) {
   return tx(db, () => {
+    const lapsed = db.query<Task & { owner: number }, [number]>(`SELECT tasks.*, (SELECT ifnull(owner_id, id) FROM identities WHERE id = claimed_by) AS owner FROM tasks WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at <= ?1 AND (SELECT session FROM attempts WHERE id = tasks.attempt_id) = 1`).all(at);
+    for (const t of lapsed) {
+      db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, reserved_for = ?, updated_at = ? WHERE id = ?", [t.reserved_for ?? t.owner, at, t.id]);
+      endAttempt(db, at, t.attempt_id, "lease_lost");
+      event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence, reopened: true });
+      if (t.reserved_for === null) event(db, at, null, "task.reserved", t.id, { reserved_for: t.owner });
+      freeAreas(db, at, t.id);
+    }
     const orphaned = db.query<Task, [number]>(`UPDATE tasks SET state = 'orphaned', updated_at = ?1 WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at <= ?1 RETURNING *`).all(at);
     for (const t of orphaned) event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence });
     const due = db
@@ -402,6 +426,6 @@ export function sweep(db: Database, at: number) {
     const requeued: number[] = [];
     const blocked: number[] = [];
     for (const t of due) (requeue(db, at, null, t, "no_heartbeat") ? requeued : blocked).push(t.id);
-    return { orphaned: orphaned.map((t) => t.id), requeued, blocked };
+    return { orphaned: orphaned.map((t) => t.id), requeued: [...lapsed.map((t) => t.id), ...requeued], blocked };
   });
 }

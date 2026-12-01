@@ -18,7 +18,8 @@ import { asks, feed, joinHub, say, thread, TOKEN_EXIT, task } from "./src/node/c
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { claudeSocket, codexQueue, deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
-import { bind, type Cli, hook, installHooks, reap, reportPresence, taskOf } from "./src/node/registry";
+import { bindClaim, tend } from "./src/node/link";
+import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { nodeHooks } from "./src/session/agents";
 import { handoff, labelHandoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
@@ -131,6 +132,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
   asks [answer <id> <answer> | release <id>]
   node
+  private | share
   hook claude | codex [--print]
   hook install claude | codex
   service run | intake | prs | hub | node | backup [--print]`;
@@ -163,6 +165,8 @@ const CMD_FLAGS: Record<string, string[]> = {
   msg: ["--reply-to", "--mention"],
   "msg ls": [],
   node: [],
+  private: [],
+  share: [],
   hook: ["--print"],
   "hook install": [],
   service: ["--print"],
@@ -415,7 +419,7 @@ async function main(argv: string[]) {
     }
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
-  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "msg") {
+  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "msg" || cmd === "private" || cmd === "share") {
     const node = cfg.node;
     if (!node) {
       console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file`);
@@ -440,6 +444,7 @@ async function main(argv: string[]) {
           Promise.all([
             reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, db).catch((e) => console.error(`observed areas not sent: ${(e as Error).message}`)),
             reportPresence({ fetch }, node, db).catch((e) => console.error(`presence not sent: ${(e as Error).message}`)),
+            tend({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, node, db).catch((e) => console.error(`sessions not tended: ${(e as Error).message}`)),
           ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
         const native = { claude: claudeSocket, codex: codexQueue({ run: spawnRun }) };
@@ -467,10 +472,15 @@ async function main(argv: string[]) {
         if (id === "ls") return void (await thread({ fetch }, node, t));
         return console.log(await say({ fetch }, node, t, cmd === "task" ? "status" : all[0]!, all.at(-1)!, opts));
       }
-      const claimed = (t: string) => {
+      if (cmd === "private" || cmd === "share") {
+        if (!withNodeDb((db) => !!db && setShare(db, cmd === "private" ? "private" : "ticket-branch"))) throw new Error(`no live registered session runs this command; run it from inside a Claude Code or Codex session that has tender's hooks (\`tender hook install claude|codex\`)`);
+        return console.error(cmd === "private" ? "this session is private: it reports nothing and holds no task from the next minute" : "this session shares: its ticket-named branch links that ticket's task");
+      }
+      const claimed = async (t: string, hold: { attempt_id: number; fence: number }) => {
         if (!existsSync(nodeDb)) return;
         try {
-          withNodeDb((db) => bind(db!, t));
+          const db = openNodeDb(nodeDb);
+          await bindClaim({ fetch, log: console.error, run: spawnRun }, node, db, t, hold).finally(() => db.close());
         } catch (e) {
           console.error(`claimed, but not bound to this session: ${(e as Error).message}`);
         }

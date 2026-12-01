@@ -24,6 +24,10 @@ export const callerTrust = (c: Caller, owner: number | null) =>
 
 const human = (db: Database, id: number | null) => (id === null ? null : (db.query<{ id: number | null }, [number]>("SELECT iif(kind = 'human', id, owner_id) AS id FROM identities WHERE id = ?").get(id)?.id ?? null));
 
+const ownerOf = (db: Database, t: Task) => human(db, t.claimed_by) ?? t.reserved_for ?? human(db, t.created_by);
+/** The name of the human a task's messages count as its owner: its holder's, else the one it is reserved for, else its creator's; null when none. */
+export const ownerName = (db: Database, t: Task) => db.query<{ name: string }, [number | null]>("SELECT name FROM identities WHERE id = ?").get(ownerOf(db, t))?.name ?? null;
+
 /** Adds a message to `task`'s thread with the hub's trust tag; it moves nothing. An author's repeat of a kind, body and reply_to already in the thread is dropped; a reply past `hopLimit`, or the author's `MESSAGES_PER_HOUR`-th in the thread within an hour, is refused. A mention goes only to the task's holder or its human owner. */
 export function post(db: Database, at: number, c: Caller, task: Task, p: Post, hopLimit = HOP_LIMIT) {
   const parent = p.replyTo === undefined ? undefined : db.query<{ task_id: number; hops: number }, [number]>("SELECT task_id, hops FROM messages WHERE id = ?").get(p.replyTo);
@@ -35,7 +39,7 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   if (dupe) return { message_id: dupe.id, dropped: "duplicate" };
   const recent = db.query<{ n: number; first: number }, [number, number, number]>("SELECT count(*) AS n, min(created_at) AS first FROM messages WHERE task_id = ? AND author_id = ? AND created_at > ?").get(task.id, c.identityId, at - HOUR)!;
   if (recent.n >= MESSAGES_PER_HOUR) throw new Limited(Math.ceil((recent.first + HOUR - at) / 1000), `more than ${MESSAGES_PER_HOUR} messages an hour on T-${task.id}`);
-  const owner = human(db, task.claimed_by) ?? task.reserved_for ?? human(db, task.created_by);
+  const owner = ownerOf(db, task);
   const roles = [...new Set(p.mentions ?? [])];
   const to = roles.map((m) => {
     const id = m === "holder" ? task.claimed_by : owner;

@@ -19,6 +19,7 @@ const NODE_MIGRATIONS = [
   "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq)",
   "CREATE TABLE claim_keys (repo TEXT NOT NULL, ticket TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, ticket))",
   "CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
+  "ALTER TABLE sessions ADD COLUMN attempt_id INTEGER; ALTER TABLE sessions ADD COLUMN fence INTEGER; ALTER TABLE sessions ADD COLUMN ticket TEXT; ALTER TABLE sessions ADD COLUMN branch TEXT; ALTER TABLE sessions ADD COLUMN share TEXT; ALTER TABLE sessions ADD COLUMN link TEXT",
 ];
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;

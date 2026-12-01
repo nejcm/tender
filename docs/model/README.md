@@ -6,9 +6,10 @@
 - **Standing:** a session starts, and `resume` reopens a held attempt, only after the hub confirms a live lease.
 - **Hand-off:** `tender open` labels the ticket itself, only with a park target from the hub; `resume` keeps the label; only a human removes it.
 - **Park and deliver:** a holder queues a park through the outbox only under a live lease; delivery applies it while its attempt still holds the task or is in review, and an undelivered park of the current attempt holds the gate as the label does.
+- **Reserve and session claims:** a human reserves an open, unclaimed task (`reserve`). A developer's session claims with `session` and releases its claim, loses it to a refused renew, or has its lapsed claim reopened by the sweep, reserved for its owner; a worker node's lapse (an interactive node's worker included, which may hold a reserved task) is orphaned as before.
 - **Gate:** approve, merge, send back, a human merge, cancel, reopen, and the tracker closing, taking or readying the ticket.
 
-Invariants, in [HubTask.cfg](HubTask.cfg): only the gate sets done, at most one live claim, an old fence changes nothing, an attempt once taken over is never merged by the gate before a human removes the label nor ahead of its own queued park, a task a human canceled never starts again, a twice-orphaned task stays blocked (or canceled) until a human reopens it, and it is requeued at most once until its owner reopens it.
+Invariants, in [HubTask.cfg](HubTask.cfg): only the gate sets done, at most one live claim, an old fence changes nothing, an attempt once taken over is never merged by the gate before a human removes the label nor ahead of its own queued park, a task a human canceled never starts again, a twice-orphaned task stays blocked (or canceled) until a human reopens it, it is requeued at most once until its owner reopens it, a held task is never reserved, at most one live claim counting the developer's, and a session claim is never orphaned.
 
 ## Running
 
@@ -18,7 +19,7 @@ With tla2tools 1.7.4, inside the spec's directory (TLC resolves the spec from th
 java -cp tla2tools.jar tlc2.TLC -workers auto -metadir states HubTask.tla
 ```
 
-Last result: 190,262 distinct states, no error.
+Last result: 621,027 distinct states, no error.
 
 ## Mutants
 
@@ -30,4 +31,6 @@ Each [mut/](mut) directory is the spec with one deliberate bug; run it the same 
 | `resume-unlabels` | `resume` removes the label | `TakenOverNeverMergedByGate` violated |
 | `park-no-fence` | a queued park no longer holds the gate | `TakenOverNeverMergedByGate` violated |
 | `start-no-lease` | a start needs only to be the last holder at its fence, with no live lease, even when the task is canceled | `CanceledNeverStartsAgain` violated |
+| `reserve-held` | `reserve` drops its `open` guard, so a held task can be reserved | `HeldNeverReserved` violated |
+| `session-orphans` | the sweep orphans a lapsed session claim as it does a worker's | `SessionClaimNeverOrphaned` violated |
 | `resume-any-attempt` | `resume` drops the marker whatever the task's state, not only for the holder or the reviewed attempt | survives (217,008 distinct states), as expected: no invariant constrains the marker; the gate's hold is the label, which `resume` leaves alone |

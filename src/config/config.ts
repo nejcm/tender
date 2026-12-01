@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { Config, Profile, Repo, Source } from "../types";
+import type { Config, Profile, Repo, Share, Source } from "../types";
 import { defaultProfile, loadProfile } from "./profile";
 import { MODEL } from "../session/agents";
 import { TRACKERS } from "../trackers";
@@ -34,6 +34,7 @@ const MOVED_KEYS = ["agent", "testPaths"];
 const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "lanes", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify"];
 const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", ...MOVED_KEYS];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
+export const SHARES: readonly Share[] = ["ticket-branch", "explicit"];
 export const validGlob = (v: unknown): v is string => typeof v === "string" && v.trim() === v && /[^/]/.test(v) && !/^!|[{}\\]|\/\/|(^|\/)\.\.?(\/|$)/.test(v);
 export const GLOB_RULES = 'no surrounding spaces, "!", "{}", "\\", "." or ".." segments, or "//"';
 
@@ -191,8 +192,9 @@ export function parseConfig(raw: any, base: string): Config {
     check(hub.mention === undefined || (obj(hub.mention) && Object.entries(hub.mention).every(([k, v]) => Object.hasOwn(TRACKERS, k) && typeof v === "string" && /^\S.{0,199}$/.test(v))), `hub.mention: object of ${Object.keys(TRACKERS).join(", ")} to the text that mentions you there, 1-200 characters on one line`);
   }
   const node = raw.node;
-  check(node === undefined || (obj(node) && Object.keys(node).every((k) => ["hub", "token"].includes(k))), "node: object with hub and token");
+  check(node === undefined || (obj(node) && Object.keys(node).every((k) => ["hub", "token", "share"].includes(k))), "node: object with hub and token, and an optional share");
   if (obj(node)) {
+    check(node.share === undefined || (obj(node.share) && Object.entries(node.share).every(([k, v]) => validRepo(k) && SHARES.includes(v as Share))), `node.share: object of "owner/repo" to ${SHARES.map((m) => `"${m}"`).join(" or ")}`);
     check(typeof node.hub === "string" && /^https?:\/\/[^/?#\s]+\/?$/.test(node.hub) && URL.canParse(node.hub), `node.hub: required, the hub's URL, "http(s)://host:port"`);
     check(typeof node.token === "string" && /^file:./.test(node.token), `node.token: required, "file:<path>" of the file that holds this machine's hub token`);
   }
@@ -200,7 +202,7 @@ export function parseConfig(raw: any, base: string): Config {
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
   return { host: raw.host, defaultHost, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: raw.maxInReview, stallMinutes, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }) } }),
-    ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base) } }),
+    ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(node.share && { share: node.share }) } }),
     ...(raw.notify && { notify: raw.notify }),
   };
 }

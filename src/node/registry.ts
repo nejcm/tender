@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { basename, dirname } from "node:path";
 import { originRepo, validRepo } from "../config/config";
 import { nodeHooks } from "../session/agents";
-import type { Config, Io } from "../types";
+import type { Config, Io, Share } from "../types";
 import { call } from "./cli";
 import { DEAD_MS } from "./client";
 
@@ -70,8 +70,12 @@ export function register(db: Database, now: number, s: Pick<Session, "cli" | "id
   );
 }
 
-/** Makes `task` the task of the live registered session this process runs under, if any, so the node delivers that task's messages to it. */
-export const bind = (db: Database, task: string, proc = sessionProcess()) => !!proc && db.run("UPDATE sessions SET task = ? WHERE pid = ? AND proc_start = ? AND dead_at IS NULL", [task, proc.pid, proc.start]).changes > 0;
+/** Makes `task` the task of the live registered session this process runs under, if any, so the node delivers that task's messages to it, and with `hold` renews that claim while the session lives; a task it was linked to keeps its ticket. */
+export const bind = (db: Database, task: string, proc = sessionProcess(), hold?: { attempt_id: number; fence: number }) =>
+  !!proc && db.run("UPDATE sessions SET ticket = iif(task IS ?1, ticket, NULL), task = ?1, attempt_id = ?2, fence = ?3, link = NULL WHERE pid = ?4 AND proc_start = ?5 AND dead_at IS NULL", [task, hold?.attempt_id ?? null, hold?.fence ?? null, proc.pid, proc.start]).changes > 0;
+
+/** Sets how the live registered session this process runs under shares (`tender private`, `tender share`); false when there is none. */
+export const setShare = (db: Database, share: "private" | Share, proc = sessionProcess()) => !!proc && db.run("UPDATE sessions SET share = ?, branch = NULL, link = NULL WHERE pid = ? AND proc_start = ? AND dead_at IS NULL", [share, proc.pid, proc.start]).changes > 0;
 
 /** `given`, else the task bound to the live registered session this process runs under; throws when neither. */
 export function taskOf(db: Database | undefined, given?: string, proc = sessionProcess()) {
@@ -81,7 +85,11 @@ export function taskOf(db: Database | undefined, given?: string, proc = sessionP
   return t;
 }
 
-export const unregister = (db: Database, cli: Cli, id: string) => db.run("DELETE FROM sessions WHERE cli = ? AND id = ?", [cli, id]);
+// A session holding a claim is only marked dead, so the node releases the claim.
+export function unregister(db: Database, now: number, cli: Cli, id: string) {
+  db.run("DELETE FROM sessions WHERE cli = ? AND id = ? AND attempt_id IS NULL", [cli, id]);
+  db.run("UPDATE sessions SET dead_at = ? WHERE cli = ? AND id = ? AND dead_at IS NULL", [now, cli, id]);
+}
 
 /** Marks dead every live session whose process is gone. */
 export function reap(db: Database, now: number, isAlive = alive) {
@@ -89,8 +97,8 @@ export function reap(db: Database, now: number, isAlive = alive) {
     if (!isAlive({ pid: s.pid!, start: s.proc_start ?? "" })) db.run("UPDATE sessions SET dead_at = ? WHERE cli = ? AND id = ? AND pid = ? AND proc_start IS ? AND dead_at IS NULL", [now, s.cli, s.id, s.pid, s.proc_start]);
 }
 
-/** This node's live sessions for `POST /v1/presence`: working mid-turn, else idle. */
-export const presence = (db: Database) => db.query<{ session_ref: string; state: string }, []>("SELECT cli || ':' || id AS session_ref, iif(busy, 'working', 'idle') AS state FROM sessions WHERE dead_at IS NULL ORDER BY registered_at, cli, id").all();
+/** This node's live sessions that are not private, for `POST /v1/presence`: working mid-turn, else idle, with the task each is bound or linked to. */
+export const presence = (db: Database) => db.query<{ session_ref: string; state: string; task: string | null }, []>("SELECT cli || ':' || id AS session_ref, iif(busy, 'working', 'idle') AS state, task FROM sessions WHERE dead_at IS NULL AND share IS NOT 'private' ORDER BY registered_at, cli, id").all().map(({ task, ...s }) => (task ? { ...s, task } : s));
 
 /** Sends the hub this node's sessions, replacing its last report; `tender node` sends one every minute. */
 export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database) => call(io, node, "POST", "/v1/presence", { sessions: presence(db) }, undefined, AbortSignal.timeout(DEAD_MS));
@@ -126,7 +134,7 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   const id = str(input?.session_id, ID);
   const event = input?.hook_event_name;
   if (!id) return "";
-  if (event === "SessionEnd") return void unregister(db, cli, id), "";
+  if (event === "SessionEnd") return void unregister(db, now, cli, id), "";
   const repo = typeof input.cwd === "string" ? repoOf(input.cwd) : undefined;
   const address = cli === "claude" ? str(env.CLAUDE_CODE_MESSAGING_SOCKET, ABSOLUTE) : id;
   register(db, now, { cli, id, address, repo: validRepo(repo) ? repo! : null, mode: str(input.permission_mode, /^[\w-]{1,32}$/), cwd: str(input.cwd, ABSOLUTE) }, proc);

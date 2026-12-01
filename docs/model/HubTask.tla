@@ -2,6 +2,8 @@
 \* One hub task (src/hub/tasks.ts, gate.ts, outbox.ts) and two worker nodes (src/node/worker.ts), at main after #142.
 \* v6 plus the label-only hand-off: `open` labels the ticket itself, `resume` keeps the label, only a human removes it;
 \* the outbox keeps only a holder's park; a start needs a live lease (standing() holder and live).
+\* reserve(): a human reserves only an open, unclaimed task. A developer's session ("dev") claims with `session`, and the sweep
+\* reopens its lapsed claim, reserved for its owner, instead of orphaning it; a worker's (any node) lapses as before.
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANT Nodes
@@ -17,13 +19,15 @@ VARIABLES
   st, fence, holder, lease, requeueOk, orphans, lastBy, prMerged,
   needsHuman, q, qfence,
   row, nfence, key, sess, handoff, hfence,
-  doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs, cleared
+  doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs, cleared,
+  reserved, reservedHeld, devFence
 
 hub == <<st, fence, holder, lease, requeueOk, orphans, lastBy, prMerged>>
 trk == <<needsHuman, q, qfence>>
 node == <<row, nfence, key, sess, handoff, hfence>>
 ghosts == <<doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs, cleared>>
-vars == <<hub, trk, node, ghosts>>
+rsv == <<reserved, reservedHeld, devFence>>
+vars == <<hub, trk, node, ghosts, rsv>>
 \* What Requeue sets.
 rq == <<st, requeueOk, orphans, lease, lastBy, twiceBlocked, intent, reqs>>
 
@@ -34,6 +38,7 @@ Init ==
   /\ handoff = "none" /\ hfence = 0
   /\ doneBy = "nobody" /\ staleHit = FALSE /\ mergedOver = FALSE /\ humanCanceled = FALSE /\ startedAfterCancel = FALSE
   /\ twiceBlocked = FALSE /\ intent = FALSE /\ reqs = 0 /\ cleared = FALSE
+  /\ reserved = FALSE /\ reservedHeld = FALSE /\ devFence = 0
 
 HoldsF(n, f) == holder = n /\ f = fence /\ st \in Holding /\ lease = "live"
 Holds(n) == HoldsF(n, nfence[n])
@@ -132,7 +137,7 @@ LeaseExpires ==
   /\ UNCHANGED <<st, fence, holder, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts>>
 
 SweepOrphans ==
-  /\ st \in Holding /\ lease = "expired" /\ st' = "orphaned"
+  /\ st \in Holding /\ lease = "expired" /\ holder # "dev" /\ st' = "orphaned"
   /\ UNCHANGED <<fence, holder, lease, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts>>
 
 SweepRequeues ==
@@ -227,18 +232,50 @@ TrackerReady ==
   /\ st' = "open" /\ holder' = "none" /\ lease' = "none" /\ intent' = (intent \/ twiceBlocked)
   /\ UNCHANGED <<fence, requeueOk, orphans, lastBy, prMerged, trk, node, doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, reqs, cleared>>
 
+Reserve ==
+  /\ st = "open" /\ ~reserved
+  /\ reserved' = TRUE /\ reservedHeld' = (st \in Holding \/ \E n \in Nodes : Holds(n))
+  /\ UNCHANGED <<hub, trk, node, ghosts, devFence>>
+
+DevHolds == holder = "dev" /\ devFence = fence /\ st \in Holding /\ lease = "live"
+
+\* The developer's node claims the task for the session on its branch, or `tender task claim` does.
+DevClaim ==
+  /\ Claimable /\ fence < MaxFence /\ devFence = 0
+  /\ st' = "claimed" /\ holder' = "dev" /\ fence' = fence + 1 /\ lease' = "live" /\ requeueOk' = FALSE /\ prMerged' = FALSE /\ devFence' = fence + 1
+  /\ UNCHANGED <<orphans, lastBy, trk, node, ghosts, reserved, reservedHeld>>
+
+\* The session ends, goes private or leaves the branch: the node releases the claim.
+DevReleases ==
+  /\ DevHolds
+  /\ st' = "open" /\ holder' = "none" /\ lease' = "none" /\ devFence' = 0
+  /\ UNCHANGED <<fence, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, reserved, reservedHeld>>
+
+\* A refused renew only unbinds the session; the node claims again from a clean branch.
+DevUnbinds ==
+  /\ devFence # 0 /\ ~DevHolds /\ devFence' = 0
+  /\ UNCHANGED <<hub, trk, node, ghosts, reserved, reservedHeld>>
+
+\* sweep(): an expired session claim reopens, reserved for its owner, rather than waiting orphaned for an exit proof.
+SweepReopens ==
+  /\ st \in Holding /\ lease = "expired" /\ holder = "dev"
+  /\ st' = "open" /\ holder' = "none" /\ lease' = "none" /\ reserved' = TRUE
+  /\ UNCHANGED <<fence, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, reservedHeld, devFence>>
+
 Finished ==
   /\ st \in Closed /\ q = "none" /\ \A n \in Nodes : row[n] \notin {"held", "reviewing"} /\ key[n] = 0 /\ sess[n] = "none"
   /\ UNCHANGED vars
 
 Next ==
-  \/ \E n \in Nodes :
-       \/ Claim(n) \/ ClaimAnswerLost(n) \/ Replay(n) \/ Start(n) \/ Lose(n) \/ SessionEnds(n)
-       \/ ReportsPR(n) \/ ReportsFailed(n) \/ LetsGo(n) \/ TakesOver(n) \/ Resumes(n) \/ HolderParks(n)
-  \/ LeaseExpires \/ SweepOrphans \/ SweepRequeues \/ Deliver \/ HumanUnlabels
-  \/ GateApproves \/ GateMerges \/ GateSendsBack \/ HumanMergesPR \/ GateCloses
-  \/ Cancel \/ Reopen \/ TrackerClosed \/ TrackerTaken \/ TrackerReady
-  \/ Finished
+  \/ Reserve \/ DevClaim \/ DevReleases \/ DevUnbinds \/ SweepReopens
+  \/ /\ UNCHANGED rsv
+     /\ \/ \E n \in Nodes :
+             \/ Claim(n) \/ ClaimAnswerLost(n) \/ Replay(n) \/ Start(n) \/ Lose(n) \/ SessionEnds(n)
+             \/ ReportsPR(n) \/ ReportsFailed(n) \/ LetsGo(n) \/ TakesOver(n) \/ Resumes(n) \/ HolderParks(n)
+        \/ LeaseExpires \/ SweepOrphans \/ SweepRequeues \/ Deliver \/ HumanUnlabels
+        \/ GateApproves \/ GateMerges \/ GateSendsBack \/ HumanMergesPR \/ GateCloses
+        \/ Cancel \/ Reopen \/ TrackerClosed \/ TrackerTaken \/ TrackerReady
+        \/ Finished
 
 Spec == Init /\ [][Next]_vars
 
@@ -250,4 +287,7 @@ TakenOverNeverMergedByGate == ~mergedOver
 CanceledNeverStartsAgain == humanCanceled => (st \notin Holding /\ ~startedAfterCancel)
 TwiceOrphanedStaysBlocked == (twiceBlocked /\ ~intent) => st \in {"blocked", "canceled"}
 RequeuedOnceUntilOwnerReopens == reqs < MaxOrphaned
+HeldNeverReserved == ~reservedHeld
+OneLiveClaimWithDev == Cardinality({n \in Nodes : Holds(n)}) + (IF DevHolds THEN 1 ELSE 0) <= 1
+SessionClaimNeverOrphaned == ~(st = "orphaned" /\ holder = "dev")
 ====

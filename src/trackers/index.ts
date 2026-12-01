@@ -46,3 +46,13 @@ export function refRouter(cfg: Config, io: Io) {
     return { tracker: tracker(s), label: s.needsHumanLabel, site: s.tracker === "jira" ? s.site : undefined, ticket: { id: gh ? `gh-${gh[2]}` : externalId, ref: gh ? gh[2]! : externalId, repo: gh?.[1], externalId, title: "", body: "", url: "" } };
   };
 }
+
+/** The ticket a branch names: `#<n>` for tender's `gh-<n>` or GitHub's `<n>-<slug>`, else an upper-cased `<KEY>-<n>` (Linear's `eng-123-slug`, a Jira key), in its first or a later `/` segment. */
+export function branchTicket(branch: string) {
+  const gh = /(?:^|\/)(?:gh-(\d+)|(\d+)-)/.exec(branch);
+  if (gh) return `#${gh[1] ?? gh[2]}`;
+  return /(?:^|\/)([a-z][a-z0-9]*-\d+)(?![a-z0-9])/i.exec(branch)?.[1]!.toUpperCase();
+}
+
+/** The refs `ticket` (from `branchTicket`) may stand for in `repo`, in the order to try. */
+export const ticketRefs = (repo: string, ticket: string): [system: string, externalId: string][] => (ticket.startsWith("#") ? [["github", `${repo}${ticket}`]] : [["linear", ticket], ["jira", ticket]]);
