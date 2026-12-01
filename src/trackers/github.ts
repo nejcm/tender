@@ -146,6 +146,10 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       const cs: any[] = JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "comments"])).comments ?? [];
       return cs.map((c) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.author?.login ?? undefined }));
     },
+    async ownComments(t, since) {
+      const me = await viewer();
+      return (await this.comments(t, since)).filter((c) => c.author?.toLowerCase() === me);
+    },
     async createPhase(parent, title, body) {
       const url = await create(parent, title, body, ["--parent", parent.ref]);
       if (io.dry) return "";

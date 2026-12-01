@@ -167,6 +167,10 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     parked: async (t) => hasLabel((await fields(t, "labels")).labels, l.needsHumanLabel),
     comment,
     comments,
+    async ownComments(t) {
+      const me = await viewer();
+      return (await comments(t)).filter((c) => c.authorId === me);
+    },
     createPhase: (parent, title, description) => create({ summary: title, description, parent: { key: parent.ref } }, true),
     createTicket: async (_from, title, description) => url(await create({ summary: title, description })),
     fileTicket: async (_target, title, description, ls) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) })),

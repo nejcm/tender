@@ -146,8 +146,8 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, work: string,
     try {
       const view = await tr.view(t);
       if (!view.open || hasLabel(view.labels, s.readyLabel) || hasLabel(view.labels, s.needsHumanLabel)) continue;
-      // The tracker is the truth: a judge comment means a verdict, even with tender.db gone.
-      if ((await tr.comments(t, 0)).some((c) => c.body.startsWith(JUDGE_MARK))) {
+      // The tracker is the truth: a judge comment tender posted means a verdict, even with tender.db gone.
+      if ((await tr.ownComments(t, 0)).some((c) => c.body.startsWith(JUDGE_MARK))) {
         io.event?.("judge", r.key, t.id, { rule: id, fromComment: true }, "verdict");
         continue;
       }

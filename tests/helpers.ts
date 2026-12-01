@@ -95,6 +95,7 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
       if (s.comments) (s.comments[t.id] ??= []).push({ id: `c-${calls.length}`, body: b, createdAt: new Date().toISOString(), author: "tender" });
     },
     comments: async (t) => s.comments?.[t.id] ?? [],
+    ownComments: (t, since) => tr.comments(t, since),
     createPhase: async (t, title, body) => (calls.push(`create ${t.id} ${title}`), subs.push({ ref: `sub-${calls.length}`, title, body }), `sub-${calls.length}`),
     createTicket: async (t, title, body) => (calls.push(`file ${t.id} ${title} | ${body}`), `https://x/acme/web/issues/${calls.length}`),
     fileTicket: async (target, title, body, labels) => (calls.push(`intake ${target.repo} ${title} [${labels}] | ${body}`), `https://github.com/${target.repo}/issues/${100 + calls.length}`),

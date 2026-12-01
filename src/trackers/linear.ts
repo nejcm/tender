@@ -264,6 +264,11 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       }
       throw new Error(`linear comments: more than 2000 on ${t.id}`);
     },
+    async ownComments(t, since) {
+      const me = (await gql(`query { viewer { email } }`, {}))?.viewer?.email;
+      if (typeof me !== "string" || !me) throw new Error("linear viewer: no email");
+      return (await this.comments(t, since)).filter((c) => c.author === me);
+    },
     createPhase: async (parent, title, description) => (await create({ parentId: parent.ref, title, description })).id,
     createTicket: async (_from, title, description) => (await create({ title, description })).url,
     async fileTicket(target, title, description, labels) {
