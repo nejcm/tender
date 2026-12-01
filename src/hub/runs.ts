@@ -32,7 +32,7 @@ export function record(db: Database, at: number, host: string, actor: number | n
 }
 
 function insert(db: Database, at: number, host: string, actor: number | null, e: RunEvent) {
-  if (actor === null && e.once !== undefined) releaseOnce(db, e.kind, e.repo, e.ticket, e.once);
+  if (e.once !== undefined && (actor === null || e.attemptId !== undefined)) releaseOnce(db, e.kind, e.repo, e.ticket, e.once, actor !== null);
   db.run("INSERT OR IGNORE INTO events (at, host, repo, ticket, kind, data, once, actor_id, subject_type, subject_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
     new Date(at).toISOString(),
     host,
