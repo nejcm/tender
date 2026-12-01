@@ -93,6 +93,7 @@ test("a ticket cleared this poll is not re-marked by a lagging listing", () => {
   const parks = parkPoll();
   parks.listed(io, dir(), "gh-1", true);
   parks.ended(io, dir(), "gh-1");
+  expect(readParked(dir(), "gh-1")).toBeNull();
   parks.listed(io, dir(), "gh-1", true);
   expect(readParked(dir(), "gh-1")).toBeNull();
   parkPoll().listed(io, dir(), "gh-1", true);
