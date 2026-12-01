@@ -289,8 +289,8 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
 export function renew(db: Database, at: number, actor: number, h: Hold) {
   return tx(db, () => {
     held(db, at, actor, h);
+    // No event: one a minute per held slot would grow the log without bound, and the lease is on the task.
     db.run("UPDATE tasks SET lease_expires_at = ?, updated_at = ? WHERE id = ?", [at + LEASE, at, h.taskId]);
-    event(db, at, actor, "task.renewed", h.taskId, { attempt_id: h.attemptId, fence: h.fence, lease_expires_at: at + LEASE });
     return at + LEASE;
   });
 }

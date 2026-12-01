@@ -60,8 +60,9 @@ const setup = () => {
     return { ...f, w, live, run, token, hold, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };
   const count = (kind: string) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(kind)!.n;
+  const renews = () => db.query<{ n: number }, []>("SELECT count(*) AS n FROM idempotency WHERE status = 200 AND body LIKE '{\"lease_expires_at\":%'").get()!.n;
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
-  return { db, owner, send, node, count, state, step: (ms: number) => (clock += ms), sweep: () => sweep(db, clock) };
+  return { db, owner, send, node, count, renews, state, step: (ms: number) => (clock += ms), sweep: () => sweep(db, clock) };
 };
 
 test("two worker nodes racing for one ready ticket start exactly one session, every run", async () => {
@@ -277,10 +278,10 @@ test("a renew refused with fence_stale stops the session on that tick; a dead wi
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   await a.w.tick();
-  expect(h.count("task.renewed")).toBe(0);
+  expect(h.renews()).toBe(0);
   a.live.wins = ["acme/web/gh-1"];
   await a.w.tick();
-  expect(h.count("task.renewed")).toBe(1);
+  expect(h.renews()).toBe(1);
   expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
   await a.w.tick();
   expect(a.cmds).toContain("tmux kill-window -t @0");
@@ -455,10 +456,10 @@ test("a claim is renewed while its session still starts, with no window yet", as
   const a = h.node("a");
   expect(await a.w.lease("github", { ...t1(), repo: "acme/web" })).toEqual({ taken: [] });
   await a.w.tick();
-  expect(h.count("task.renewed")).toBe(1);
+  expect(h.renews()).toBe(1);
   a.w.started("acme/web", "gh-1");
   await a.w.tick();
-  expect(h.count("task.renewed")).toBe(1);
+  expect(h.renews()).toBe(1);
 });
 
 test("a session whose claim went a whole lease unrenewed (hub down) is stopped; proof of exit follows once the hub answers", async () => {
