@@ -47,3 +47,14 @@ test("backup keeps the last good copy when the store has an events table but doe
   expect(() => backup(file)).toThrow("not a tender store");
   expect(readFileSync(`${file}.bak`)).toEqual(good);
 });
+
+test("backup keeps the last good copy when the store migrates but restore could not mark it", () => {
+  const file = join(root, "hub.db");
+  openDb(file, undefined, MIGRATIONS.slice(0, 17)).close();
+  const good = readFileSync(backup(file));
+  const damaged = new Database(file);
+  damaged.run("ALTER TABLE events DROP COLUMN host");
+  damaged.close();
+  expect(() => backup(file)).toThrow("no column named host");
+  expect(readFileSync(`${file}.bak`)).toEqual(good);
+});

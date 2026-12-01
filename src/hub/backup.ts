@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HUB_BUSY_MS, migrate, openHubDb, tx } from "../db";
+import { HUB_BUSY_MS, migrate, tx } from "../db";
 
 // More events than a hub writes between two backups: ids handed out after the backup are never given out again.
 export const ID_GAP = 1_000_000_000;
@@ -39,23 +39,19 @@ const rmSidecars = (file: string) => {
 
 const rolledBack = new Error("rolled back");
 
-// `copy` must be a whole tender store that migrates; the trial migration is rolled back, so the copy keeps its version. `from` names it in the error.
-function verify(copy: string, from: string) {
-  const raw = new Database(copy);
+// Restore's own work on a staged copy, inside the caller's transaction: check it, migrate it and append `hub.restored`; returns that event's id.
+function prepare(db: Database, from: string, live: number, now: number) {
+  const ok = db.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
+  if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name = 'events'").get()) throw new Error(`${from}: not a tender store`);
   try {
-    const ok = raw.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
-    if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
-    if (!raw.query("SELECT 1 FROM sqlite_master WHERE name = 'events'").get()) throw new Error(`${from}: not a tender store`);
-    try {
-      raw.transaction(() => {
-        migrate(raw);
-        throw rolledBack;
-      })();
-    } catch (e) {
-      if (e !== rolledBack) throw new Error(`${from}: not a tender store: ${(e as Error).message}`);
-    }
-  } finally {
-    raw.close();
+    migrate(db);
+    const head = headOf(db);
+    const marker = Math.max(head, live, now) + ID_GAP;
+    db.run("INSERT INTO events (id, at, host, repo, ticket, kind, data, subject_type, subject_id) VALUES (?, ?, '', '', '', 'hub.restored', ?, 'hub', 0)", [marker, new Date().toISOString(), JSON.stringify({ from, head, live })]);
+    return marker;
+  } catch (e) {
+    throw new Error(`${from}: not a tender store: ${(e as Error).message}`);
   }
 }
 
@@ -70,7 +66,18 @@ export function backup(file: string, to = `${file}.bak`) {
     db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
     db.run("VACUUM INTO ?", [tmp]);
     chmodSync(tmp, 0o600);
-    verify(tmp, file);
+    // A dry run of restore, rolled back: the copy keeps its version.
+    const trial = new Database(tmp);
+    try {
+      trial.transaction(() => {
+        prepare(trial, file, 0, Date.now());
+        throw rolledBack;
+      })();
+    } catch (e) {
+      if (e !== rolledBack) throw e;
+    } finally {
+      trial.close();
+    }
     sync(tmp);
     renameSync(tmp, to);
     sync(dirname(to));
@@ -89,16 +96,10 @@ export function restore(from: string, file: string, now = Date.now()) {
   try {
     copyFileSync(from, tmp);
     chmodSync(tmp, 0o600);
-    verify(tmp, from);
-    const db = openHubDb(tmp);
+    const db = new Database(tmp);
     let id: number;
     try {
-      id = tx(db, () => {
-        const head = headOf(db);
-        const marker = Math.max(head, live, now) + ID_GAP;
-        db.run("INSERT INTO events (id, at, host, repo, ticket, kind, data, subject_type, subject_id) VALUES (?, ?, '', '', '', 'hub.restored', ?, 'hub', 0)", [marker, new Date().toISOString(), JSON.stringify({ from, head, live })]);
-        return marker;
-      });
+      id = tx(db, () => prepare(db, from, live, now));
       // Back out of WAL, so the renamed file holds every page and leaves no -wal behind.
       db.run("PRAGMA journal_mode = DELETE");
     } finally {
