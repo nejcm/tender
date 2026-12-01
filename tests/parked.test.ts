@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { clearParked, parkPoll, readParked } from "../src/session/parked";
 import { fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
@@ -80,6 +80,13 @@ test("a missing, oversized or invalid marker is not parked", () => {
   }
 });
 
+test("a symlinked marker is not parked", () => {
+  mkdirSync(dir(), { recursive: true });
+  writeFileSync(join(root, "valid"), JSON.stringify({ reason: "label", since: 1 }));
+  symlinkSync(join(root, "valid"), join(dir(), "gh-1.parked"));
+  expect(readParked(dir(), "gh-1")).toBeNull();
+});
+
 test("a ticket cleared this poll is not re-marked by a lagging listing", () => {
   clone();
   const { io } = fakeIo();
@@ -95,16 +102,17 @@ test("a ticket cleared this poll is not re-marked by a lagging listing", () => {
 test("an unlisted marked ticket is cleared when the fresh read says unlabeled and kept when labeled", async () => {
   clone();
   clone("gh-2");
+  clone("ENG-7");
   const { io } = fakeIo();
-  for (const id of ["gh-1", "gh-2"]) writeFileSync(join(dir(), `${id}.parked`), JSON.stringify({ reason: "label", since: 1 }));
+  for (const id of ["gh-1", "gh-2", "ENG-7"]) writeFileSync(join(dir(), `${id}.parked`), JSON.stringify({ reason: "label", since: 1 }));
   const { tr } = fakeTracker({ inProgress: [{ ...ticket(2), labels: ["needs-human"] }] });
   const asked: string[] = [];
   const parked = tr.parked;
   tr.parked = (t) => (asked.push(`${t.repo} ${t.id} ${t.ref}`), parked(t));
   const parks = parkPoll();
-  for (const id of ["gh-1", "gh-2"]) parks.unlisted(io, tr, "acme/web", dir(), id);
+  for (const id of ["gh-1", "gh-2", "ENG-7"]) parks.unlisted(io, tr, "acme/web", dir(), id);
   await parks.reread();
-  expect(asked).toEqual(["acme/web gh-1 1", "acme/web gh-2 2"]);
+  expect(asked).toEqual(["acme/web gh-1 1", "acme/web gh-2 2", "acme/web ENG-7 ENG-7"]);
   expect(readParked(dir(), "gh-1")).toBeNull();
   expect(readParked(dir(), "gh-2")).not.toBeNull();
 });
