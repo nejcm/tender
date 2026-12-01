@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, renameSync, rmSync } from "node:fs";
-import { openHubDb, tx } from "../db";
+import { HUB_BUSY_MS, openHubDb, tx } from "../db";
 
 // More events than a hub writes between two backups: ids handed out after the backup are never given out again.
 export const ID_GAP = 1_000_000_000;
@@ -26,12 +26,13 @@ const rmSidecars = (file: string) => {
   for (const f of [`${file}-wal`, `${file}-shm`]) rmSync(f, { force: true });
 };
 
-/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. */
+/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read, never migrated. */
 export function backup(file: string, to = `${file}.bak`) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
-  const db = openHubDb(file);
+  const db = new Database(file, { readonly: true });
   const tmp = `${to}.tmp`;
   try {
+    db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
     rmSync(tmp, { force: true });
     db.run("VACUUM INTO ?", [tmp]);
     renameSync(tmp, to);

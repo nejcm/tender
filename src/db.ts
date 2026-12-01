@@ -31,7 +31,7 @@ export const MIGRATIONS = [
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
 const BUSY_MS = 250;
 // The hub must not drop a write: three times the longest lock wait measured with 50 writer processes on one file.
-const HUB_BUSY_MS = 5000;
+export const HUB_BUSY_MS = 5000;
 
 export const schemaVersion = (db: Database) => db.query<{ v: number | null }, []>("SELECT max(version) AS v FROM schema_version").get()?.v ?? 0;
 

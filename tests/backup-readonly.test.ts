@@ -1,0 +1,27 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { MIGRATIONS, openDb, schemaVersion } from "../src/db";
+import { backup } from "../src/hub/backup";
+import { root, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+test("backup copies an older store, open or closed, without migrating it", () => {
+  const file = join(root, "hub.db");
+  const live = openDb(file, undefined, MIGRATIONS.slice(0, 16));
+  live.run("INSERT INTO events (at, host, repo, ticket, kind) VALUES ('t', 'box', 'acme/web', 'gh-1', 'start')");
+  const copied = () => {
+    const c = new Database(backup(file), { readonly: true });
+    const out = [schemaVersion(c), c.query("SELECT count(*) AS n FROM events").get()];
+    c.close();
+    return out;
+  };
+  expect(copied()).toEqual([16, { n: 1 }]);
+  expect(schemaVersion(live)).toBe(16);
+  live.close();
+  expect(copied()).toEqual([16, { n: 1 }]);
+  const after = new Database(file, { readonly: true });
+  expect(schemaVersion(after)).toBe(16);
+  after.close();
+});
