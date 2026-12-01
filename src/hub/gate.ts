@@ -5,7 +5,7 @@ import { repoDir } from "../config/config";
 import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
 import { baseBranch, canonical, findPr, sameRepo } from "../github";
-import { type Assessment, checkState, type PrFacts, type PrView, MAX_MERGE_BYTES, mergeDecision, offPossible, parseAssessment, policyBlocked, prFiles, prHatch, prMode, PR_FIELDS, viewPr, WOULD } from "../review/merge";
+import { type Assessment, checkState, type PrFacts, type PrView, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prFiles, prHatch, prMode, PR_FIELDS, viewPr, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { GIT, put, read, readRun, remove, write } from "../util";
@@ -110,8 +110,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   }
   let d = mergeDecision(pr, a, r, t.labels);
   // File gates only refuse, so the files are fetched only when everything else would merge.
-  // A policy hold also fetches them when trust could resolve the PR to off, so a human still gets it as Ready to merge.
-  const fetch = d.merge === true || (policyBlocked(pr) && offPossible(r));
+  const fetch = d.merge === true || policyHoldMayBeOff(pr, r);
   if (fetch) {
     pr.files = await prFiles(io, r.key, n);
     d = mergeDecision(pr, a, r, t.labels);

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addedLines, ESCAPE_HATCHES, escapeHatch, hatchInWorker } from "../src/review/hatch";
-import { type PrFacts, isCritical, isTest, mergeDecision, parseAssessment, prMode } from "../src/review/merge";
+import { type PrFacts, isCritical, isTest, mergeDecision, parseAssessment, policyHoldMayBeOff, prMode } from "../src/review/merge";
 import { openDb, recorder } from "../src/db";
 import { pass } from "../src/pass";
 import { rows } from "../src/ui/status";
@@ -143,6 +143,19 @@ test("merge assessment: strict shape", () => {
   expect(parseAssessment(JSON.stringify(assess({ reviewed: false, reviewer: "gpt-5" }))).reviewed).toBe(false);
   for (const bad of [assess({ reviewed: "yes" }), assess({ reviewer: undefined }), assess({ reviewer: " " }), assess({ reviewer: "a\nb" }), assess({ reviewer: "x".repeat(101) }), assess({ tested: true }), assess({ confidence: "certain" }), assess({ reason: "" }), assess({ reason: "a\nb" }), assess({ reason: "x".repeat(301) }), assess({ extra: 1 }), [assess()], null])
     expect(() => parseAssessment(JSON.stringify(bad))).toThrow("merge: invalid");
+});
+
+test("policy hold: only a blocked PR whose trust could resolve to off", () => {
+  const offRule = [{ paths: ["docs/**"], autoMerge: "off" as const }];
+  const cases: [Partial<PrFacts>, object, boolean][] = [
+    [{ reviewDecision: "REVIEW_REQUIRED" }, { trust: offRule }, true],
+    [{ mergeStateStatus: "BLOCKED" }, { autoMerge: "off" }, true],
+    [{ reviewDecision: "REVIEW_REQUIRED" }, {}, false],
+    [{ mergeStateStatus: "BLOCKED" }, {}, false],
+    [{ reviewDecision: "APPROVED", mergeStateStatus: "CLEAN" }, { trust: offRule }, false],
+    [{}, { autoMerge: "off" }, false],
+  ];
+  for (const [pr, s, want] of cases) expect(policyHoldMayBeOff(prFacts(pr), { ...smart, ...s })).toBe(want);
 });
 
 test("auto-merge pass: merges only when enabled, pinned to the head; not-merged comment once per SHA", async () => {
