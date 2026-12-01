@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { statSync } from "node:fs";
+import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Config, EventKind, Io } from "./types";
 
@@ -51,6 +51,8 @@ function walMode(db: Database) {
 
 /** Opens `file` in WAL mode and migrates it to the current schema of `migrations`. */
 export function openDb(file: string, busyMs = BUSY_MS, migrations = MIGRATIONS) {
+  // Private to its owner: SQLite gives -wal and -shm the main file's mode.
+  if (file !== ":memory:" && !existsSync(file)) closeSync(openSync(file, "a", 0o600));
   const db = new Database(file, { create: true });
   try {
     db.run(`PRAGMA busy_timeout = ${busyMs}`);

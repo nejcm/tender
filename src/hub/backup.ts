@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { HUB_BUSY_MS, openHubDb, tx } from "../db";
 
 // More events than a hub writes between two backups: ids handed out after the backup are never given out again.
@@ -30,15 +31,18 @@ const rmSidecars = (file: string) => {
 export function backup(file: string, to = `${file}.bak`) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
   const db = new Database(file, { readonly: true });
-  const tmp = `${to}.tmp`;
+  // A directory of this run's own (mode 700) beside `to`: no one else reads the copy while it is written, nor shares its name.
+  const dir = mkdtempSync(join(dirname(to), ".backup-"));
+  const tmp = join(dir, "store");
   try {
     db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
-    rmSync(tmp, { force: true });
     db.run("VACUUM INTO ?", [tmp]);
+    chmodSync(tmp, 0o600);
     renameSync(tmp, to);
     return to;
   } finally {
     db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -50,6 +54,7 @@ export function restore(from: string, file: string, now = Date.now()) {
   const live = liveHead(file);
   try {
     copyFileSync(from, tmp);
+    chmodSync(tmp, 0o600);
     const raw = new Database(tmp);
     try {
       const ok = raw.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
