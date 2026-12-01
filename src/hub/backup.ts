@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { HUB_BUSY_MS, openHubDb, tx } from "../db";
 
@@ -23,6 +23,16 @@ function liveHead(file: string) {
   }
 }
 
+// A rename is durable only once its directory is synced too.
+function sync(path: string) {
+  const fd = openSync(path, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const rmSidecars = (file: string) => {
   for (const f of [`${file}-wal`, `${file}-shm`]) rmSync(f, { force: true });
 };
@@ -38,7 +48,9 @@ export function backup(file: string, to = `${file}.bak`) {
     db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
     db.run("VACUUM INTO ?", [tmp]);
     chmodSync(tmp, 0o600);
+    sync(tmp);
     renameSync(tmp, to);
+    sync(dirname(to));
     return to;
   } finally {
     db.close();
@@ -77,8 +89,10 @@ export function restore(from: string, file: string, now = Date.now()) {
     } finally {
       db.close();
     }
+    sync(tmp);
     rmSidecars(file);
     renameSync(tmp, file);
+    sync(dirname(file));
     return id;
   } catch (e) {
     rmSync(tmp, { force: true });
