@@ -64,8 +64,7 @@ async function failedLog(io: Io, repo: string, run: string) {
 export const feedbackFields = (r: Repo) => (r.feedbackAuthors.length ? ",reviews,comments" : "");
 
 // To a live window the cursor is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys.
-// `clear`: true when nothing is left to deliver, false when feedback is pending or was just delivered, undefined when not checked.
-// `delivered`: this call recorded a round in the cursor, for a paste or a relaunch; never in a dry run.
+// `clear`: nothing left (true), pending or just delivered (false), unchecked (undefined). `delivered`: a round was recorded, never in a dry run.
 export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share?: { fields: string; pr?: PrView }, relaunch?: (feedback: string) => Promise<void>): Promise<{ clear: boolean | undefined; delivered: boolean }> {
   let delivered = false;
   const out = (clear?: boolean) => ({ clear, delivered });

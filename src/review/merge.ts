@@ -191,7 +191,7 @@ export const viewPr = async <T = PrView>(io: Io, repo: string, n: string, fields
 export const prFiles = async (io: Io, repo: string, n: string): Promise<PrFile[]> =>
   (await read(io, ["gh", "api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "--jq", ".[] | {filename, previous_filename, status, additions, deletions}"])).split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
-export const offPossible = (s: Trust) => s.autoMerge === "off" || s.trust.some((t) => t.autoMerge === "off");
+const offPossible = (s: Trust) => s.autoMerge === "off" || s.trust.some((t) => t.autoMerge === "off");
 
 /** A policy hold the PR's files could resolve to off: a human then gets it as Ready to merge, so the files are fetched to decide. */
 export const policyHoldMayBeOff = (pr: PrFacts, s: Trust) => policyBlocked(pr) && offPossible(s);
