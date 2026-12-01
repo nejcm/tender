@@ -63,22 +63,25 @@ async function failedLog(io: Io, repo: string, run: string) {
 export const feedbackFields = (r: Repo) => (r.feedbackAuthors.length ? ",reviews,comments" : "");
 
 // To a live window the cursor is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys.
-// True when nothing is left to deliver, false when feedback is pending or was just delivered, undefined when not checked.
-export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share?: { fields: string; pr?: PrView }, relaunch?: (feedback: string) => Promise<void>): Promise<boolean | undefined> {
+// `clear`: true when nothing is left to deliver, false when feedback is pending or was just delivered, undefined when not checked.
+// `delivered`: this call recorded a round in the cursor, for a paste or a relaunch; never in a dry run.
+export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share?: { fields: string; pr?: PrView }, relaunch?: (feedback: string) => Promise<void>): Promise<{ clear: boolean | undefined; delivered: boolean }> {
+  let delivered = false;
+  const out = (clear?: boolean) => ({ clear, delivered });
   const prFile = join(dir, `${t.id}.pr`);
   const url = existsSync(prFile) ? readFileSync(prFile, "utf8") : "";
   const n = /\/pull\/(\d+)$/.exec(url)?.[1];
   const file = join(dir, `${t.id}.feedback`);
   const saved: FeedbackCursor = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { seenAt: 0, rounds: 0 };
-  if (!n || (win && !/^@\d+$/.test(win))) return;
+  if (!n || (win && !/^@\d+$/.test(win))) return out();
   // A capped cursor on an unparked ticket means a human removed the label; confirm fresh (a failed read throws) before the rounds restart.
-  if (saved.capped && (await tr.parked(t))) return;
+  if (saved.capped && (await tr.parked(t))) return out();
   const cur: FeedbackCursor = saved.capped ? { ...saved, rounds: 0, capped: undefined } : saved;
   const talk = r.feedbackAuthors.length > 0;
   // A view taken before the parked read is stale; the fresh one is shared back, so the Ready to merge check judges the same.
   const pr: PrView = share?.pr?.url === url && !saved.capped ? share.pr : JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", r.key, "--json", share ? PR_FIELDS + share.fields : `state,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup${talk ? ",reviews,comments" : ""}`]));
   if (share) share.pr = pr;
-  if (pr.state !== "OPEN") return;
+  if (pr.state !== "OPEN") return out();
   const lines = talk ? await lineComments(io, r.key, n) : [];
   const ok = byOperator(r.feedbackAuthors);
   const at = (c: Item) => Date.parse(c.cursorAt ?? c.createdAt);
@@ -86,28 +89,28 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
     .filter((c) => at(c) > cur.seenAt && ok(c))
     .sort((a, b) => at(a) - at(b));
   const newest = items.length ? at(items.at(-1)!) : undefined;
-  if (newest !== undefined && Date.now() - newest < DEBOUNCE_MS) return false;
+  if (newest !== undefined && Date.now() - newest < DEBOUNCE_MS) return out(false);
   const checks: any[] = pr.statusCheckRollup ?? [];
   const failed = !cur.ciShas?.includes(pr.headRefOid) && !checks.some((c) => checkState(c) === "pending") ? checks.filter((c) => checkState(c) === "failed") : [];
   const dirty = pr.mergeStateStatus === "DIRTY" && !cur.dirtyShas?.includes(pr.headRefOid);
-  if (!items.length && !failed.length && !dirty) return true;
+  if (!items.length && !failed.length && !dirty) return out(true);
   if (cur.rounds >= r.feedbackRounds) {
     // Label first: if adding it fails, this retries next poll instead of leaving a capped cursor that reads as resumed.
     await tr.park(t);
     io.event?.("park", r.key, t.id, { why: "feedback rounds" });
     put(io, file, JSON.stringify({ ...cur, capped: true } satisfies FeedbackCursor));
     await tr.comment(t, `PR feedback stopped after ${r.feedbackRounds} rounds on ${url}: a human is needed`);
-    return false;
+    return out(false);
   }
   if (!win && !relaunch) {
     const seen = `${file}@${newest ?? cur.seenAt}@${pr.headRefOid}`;
     if (!warned.has(seen)) io.log(`${t.id}: PR feedback pending but the session's window is gone and cannot be relaunched now (needs a free session slot, the clone and its prompt, a valid .tender/ and a ticket not ended); act on ${url} by hand or free a slot`);
     warned.add(seen);
-    return false;
+    return out(false);
   }
-  if (win && (await state()) !== "idle") return false;
+  if (win && (await state()) !== "idle") return out(false);
   const pane = win ? await deliveryPane(io, agentOf(dir, t.id), win, `${join(dir, t.id)}.sh`, unit) : null;
-  if (pane === undefined) return false;
+  if (pane === undefined) return out(false);
   const runs = [...new Set(failed.map((c) => /\/actions\/runs\/(\d+)/.exec(c.detailsUrl ?? c.targetUrl ?? "")?.[1]).filter((x): x is string => !!x))].slice(0, MAX_RUNS);
   const logs = await Promise.all(runs.map((id) => failedLog(io, r.key, id)));
   const text = [
@@ -120,6 +123,7 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   ].join("\n");
   const record = () => {
     put(io, file, JSON.stringify({ seenAt: newest ?? cur.seenAt, ciShas: failed.length ? [...(cur.ciShas ?? []), pr.headRefOid].slice(-10) : cur.ciShas, dirtyShas: dirty ? [...(cur.dirtyShas ?? []), pr.headRefOid].slice(-10) : cur.dirtyShas, rounds: cur.rounds + 1 } satisfies FeedbackCursor));
+    delivered = !io.dry;
     io.event?.("feedback-round", r.key, t.id, { round: cur.rounds + 1, comments: items.length, failedChecks: failed.length, conflict: dirty, relaunch: !win });
   };
   const wt = join(dir, t.id);
@@ -131,11 +135,11 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
       const msg = `relaunch ${r.key}/${t.id} failed: ${(e as Error).message}`;
       if (!warned.has(`${file}@${msg}`)) io.log(msg);
       warned.add(`${file}@${msg}`);
-      return false;
+      return out(false);
     }
     record();
     io.log(`${io.dry ? "dry: " : ""}feedback ${t.id} round ${cur.rounds + 1}: relaunched in ${wt} with .tender/run/feedback.md`);
-    return false;
+    return out(false);
   }
   record();
   io.log(`${io.dry ? "dry: " : ""}feedback ${t.id} round ${cur.rounds + 1} to ${wt}/.tender/run/feedback.md`);
@@ -146,5 +150,5 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   } catch (e) {
     io.log(`feedback ${t.id} round ${cur.rounds + 1} not delivered: ${(e as Error).message}`);
   }
-  return false;
+  return out(false);
 }

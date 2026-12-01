@@ -342,11 +342,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       const rounds = loaded?.feedbackRounds ?? r.feedbackRounds;
       const relaunchable = !win && loaded && room(key) && lstatSync(join(dir, t.id), { throwIfNoEntry: false })?.isDirectory() && lstatSync(join(dir, `${t.id}.prompt.md`), { throwIfNoEntry: false })?.isFile() && !existsSync(join(dir, `${t.id}.ended`));
       const again = relaunchable ? async (text: string) => void (await relaunch(cfg, io, loaded, t.id, tenderDir, text), wins.set(winName(key, t.id), "new")) : undefined;
-      const cursor = join(dir, `${t.id}.feedback`);
-      const before = existsSync(cursor) ? readFileSync(cursor, "utf8") : "";
-      await step(io, `feedback ${t.id}`, async () => void (clear = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, t.id), () => state(dir, t.id), warned, share, again)));
-      const after = existsSync(cursor) ? readFileSync(cursor, "utf8") : "";
-      const delivered = !!after && after !== before && !JSON.parse(after).capped;
+      let delivered = false;
+      await step(io, `feedback ${t.id}`, async () => void ({ clear, delivered } = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, t.id), () => state(dir, t.id), warned, share, again)));
       // The gate's bounces and task messages, a pass behind any feedback just delivered.
       if (worker && win && clear !== false) await step(io, `message ${t.id}`, async () => void (await deliverMessages(r, w, io, dir, win, scopeUnit(cfg, key, t.id), () => state(dir, t.id), async () => [], worker.inbox(key, t.id))));
       pr &&= share!.pr;
