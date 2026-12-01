@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { MIGRATIONS, openHubDb, schemaVersion } from "../src/db";
+import { RUN_EVENTS } from "../src/hub/runs";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -23,8 +24,7 @@ test("a claim's observed-area check, an ended attempt's question, sibling pacing
 
 test("a task's run log reads its own and its attempts' events by subject, never by kind across the store", () => {
   const db = openHubDb(join(root, "hub.db"));
-  const sql = `SELECT kind FROM (SELECT * FROM events WHERE subject_type IN ('task', 'run') AND subject_id = 1 UNION ALL SELECT e.* FROM attempts a JOIN events e ON e.subject_type = 'attempt' AND e.subject_id = a.id WHERE a.task_id = 1) e WHERE kind IN (SELECT value FROM json_each('["feedback-round"]')) ORDER BY id`;
-  const p = plan(db, sql);
+  const p = plan(db, RUN_EVENTS);
   expect(p.match(/USING INDEX events_subject/g)).toHaveLength(2);
   expect(p).not.toContain("events_kind");
   db.close();

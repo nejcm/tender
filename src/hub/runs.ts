@@ -23,6 +23,9 @@ type Attempt = {
 type Ev = { kind: string; at: number; op: string | null };
 
 const RUN_KINDS = ["task.done", "task.canceled", "task.tracker_queued", "feedback-round", "handoff", "park"];
+/** A task's run-log events, its own and its attempts', each found by subject. */
+export const RUN_EVENTS =
+  "SELECT kind, at, json_extract(data, '$.op') AS op FROM (SELECT * FROM events WHERE subject_type IN ('task', 'run') AND subject_id = ?1 UNION ALL SELECT e.* FROM attempts a JOIN events e ON e.subject_type = 'attempt' AND e.subject_id = a.id WHERE a.task_id = ?1) e WHERE kind IN (SELECT value FROM json_each(?2)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id";
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const text = (v: unknown) => (typeof v === "string" ? v : null);
 
@@ -79,7 +82,7 @@ export function runs(db: Database, since: number, repos: string[]) {
         task,
         db
           .query<{ kind: string; at: string; op: string | null }, [number, string]>(
-            "SELECT kind, at, json_extract(data, '$.op') AS op FROM (SELECT * FROM events WHERE subject_type IN ('task', 'run') AND subject_id = ?1 UNION ALL SELECT e.* FROM attempts a JOIN events e ON e.subject_type = 'attempt' AND e.subject_id = a.id WHERE a.task_id = ?1) e WHERE kind IN (SELECT value FROM json_each(?2)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id",
+            RUN_EVENTS,
           )
           .all(task, JSON.stringify(RUN_KINDS))
           .map((e) => ({ ...e, at: Date.parse(e.at) })),
