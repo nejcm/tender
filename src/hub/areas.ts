@@ -76,7 +76,7 @@ export function observe(db: Database, at: number, nodeId: number, seen: { repoId
 
 /** The nodes whose unexpired observed areas in the repo overlap `paths`. */
 export function observedBy(db: Database, at: number, repoId: number, paths: string[]) {
-  const rows = db.query<{ name: string; paths: string }, [number, number]>("SELECT i.name, a.paths FROM areas a JOIN identities i ON i.id = a.holder_id WHERE a.repo_id = ? AND a.source = 'observed' AND a.expires_at > ? ORDER BY a.id").all(repoId, at);
+  const rows = db.query<{ name: string; paths: string }, [number, number]>("SELECT i.name, a.paths FROM areas a JOIN identities i ON i.id = a.holder_id WHERE a.repo_id = ? AND a.released_at IS NULL AND a.source = 'observed' AND a.expires_at > ? ORDER BY a.id").all(repoId, at);
   return [...new Set(rows.filter((r) => (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p)))).map((r) => r.name))];
 }
 

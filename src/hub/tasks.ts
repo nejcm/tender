@@ -59,7 +59,7 @@ const refTask = (db: Database, system: string, externalId: string) => db.query<{
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
 export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
   db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
-  db.run("UPDATE asks SET state = 'dismissed' WHERE attempt_id = ? AND kind = 'question' AND state = 'open'", [attemptId]);
+  db.run("UPDATE asks SET state = 'dismissed' WHERE task_id = (SELECT task_id FROM attempts WHERE id = ?1) AND attempt_id = ?1 AND kind = 'question' AND state = 'open'", [attemptId]);
 }
 // Blocked on its holder's open question to the owner: the claim and its lease still hold.
 const AWAITING = "state = 'blocked' AND EXISTS (SELECT 1 FROM asks a WHERE a.task_id = tasks.id AND a.attempt_id = tasks.attempt_id AND a.kind = 'question' AND a.state = 'open')";
