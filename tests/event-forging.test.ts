@@ -25,8 +25,8 @@ const setup = () => {
   const agent = join(db, Date.now(), newAgent(db, Date.now(), "w1")).token;
   for (const n of [1, 2]) propose(db, Date.now(), 1, { repo: "acme/web", title: `Fix ${n}`, refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }] });
   const route = (system: string, id: string) => {
-    const n = system === "github" ? /^acme\/web#(\d+)$/.exec(id)?.[1] : undefined;
-    return n ? { tracker: {} as Tracker, ticket: { id: `gh-${n}`, ref: n, repo: "acme/web", externalId: id, title: "", body: "", url: "" } } : undefined;
+    const [, repo, n] = (system === "github" && /^(acme\/\w+)#(\d+)$/.exec(id)) || [];
+    return n ? { tracker: {} as Tracker, ticket: { id: `gh-${n}`, ref: n, repo, externalId: id, title: "", body: "", url: "" } } : undefined;
   };
   const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route);
   const post = async (url: string, body: object) => {
@@ -63,7 +63,6 @@ test("an agent token's judge, guardrail, merged and done events decide nothing i
 
   h.local("merged", "acme/web", "gh-1", { pr: PR, auto: false }, PR);
   h.local("feedback-round", "acme/web", "gh-1", { round: 1 });
-  // The forged guardrail decision does not stand in for one.
   expect(candidates(h.cfg, h.db, ago(14)).map((c) => [c.ticket, c.pr])).toEqual([["gh-1", PR]]);
   const rows = h.db.query("SELECT kind, actor_id IS NULL AS local, once FROM events WHERE kind IN ('judge', 'merged') ORDER BY id").all();
   expect(rows).toEqual([
@@ -99,4 +98,24 @@ test("a node's feedback round counts for guardrails only from the attempt that h
   ]);
   tx(h.db, () => append(h.db, { at: Date.now(), actorId: null, kind: "task.done", subjectType: "task", subjectId: 1 }));
   expect(runs(h.db, 0, ["*"]).map((r) => r.rounds)).toEqual([3]);
+});
+
+test("a feedback round binds only on its task's ticket in the task's repo, and a token's unbound round never holds its key", async () => {
+  const h = setup();
+  propose(h.db, Date.now(), 1, { repo: "acme/web", title: "Fix api", refs: [{ system: "github", externalId: "acme/api#1", kind: "ticket" }] });
+  h.local("merged", "acme/web", "gh-1", { pr: PR, auto: false }, PR);
+  const foreign = await h.post("/v1/tasks/T-3/claim", {});
+  await h.post("/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-3", attempt_id: foreign.attempt_id, fence: foreign.fence });
+  expect(candidates(h.cfg, h.db, ago(14))).toEqual([]);
+
+  const c = await h.post("/v1/tasks/T-1/claim", {});
+  const round = { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-1", once: "r1" };
+  await h.post("/v1/events", round);
+  await h.post("/v1/events", { ...round, attempt_id: c.attempt_id, fence: c.fence });
+  await h.post("/v1/events", { ...round, attempt_id: c.attempt_id, fence: c.fence });
+  expect(candidates(h.cfg, h.db, ago(14)).map((x) => x.ticket)).toEqual(["gh-1"]);
+  expect(h.db.query("SELECT subject_type, once FROM events WHERE kind = 'feedback-round' AND subject_id <> 3 ORDER BY id").all()).toEqual([
+    { subject_type: "run", once: null },
+    { subject_type: "attempt", once: "r1" },
+  ]);
 });

@@ -102,11 +102,12 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const { task: _, ...wire } = s;
   return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park, standing: { ...wire, pr: undefined } };
 };
-// Intake trusts an agent's feedback round only from the attempt that holds the task or has its PR in review, on the task's own ticket.
-const boundAttempt = (db: Database, at: number, actor: number, h: Hold, ticket: string, route: TicketRoute) => {
+// Intake trusts an agent's feedback round only from the attempt that holds the task or has its PR in review, on the task's own ticket in its own repo.
+const boundAttempt = (db: Database, at: number, actor: number, h: Hold, repo: string, ticket: string, route: TicketRoute) => {
   const s = standing(db, at, actor, h);
   const ok = s.mine && ((s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
-  return ok && routed(db, route, h.taskId)?.hit?.ticket.id === ticket ? h.attemptId : undefined;
+  const hit = ok ? routed(db, route, h.taskId)?.hit : undefined;
+  return hit && hit.ticket.id === ticket && (hit.ticket.repo ?? repo) === repo ? h.attemptId : undefined;
 };
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
@@ -376,7 +377,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const t = ref === undefined ? undefined : findTask(db, ref);
         // Only the holder's events count in a task's run log.
         const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo ? t.id : undefined;
-        const attemptId = kind === "feedback-round" && taskId !== undefined && c.body.attempt_id !== undefined ? boundAttempt(db, c.at, c.caller.identityId, hold(c, taskId), ticket, route) : undefined;
+        const attemptId = kind === "feedback-round" && taskId !== undefined && c.body.attempt_id !== undefined ? boundAttempt(db, now(), c.caller.identityId, hold(c, taskId), repo, ticket, route) : undefined;
         const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
         record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId, attemptId });
         if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null }, `T-${taskId}@${t!.attempt_id}`);
