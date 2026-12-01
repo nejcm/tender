@@ -138,7 +138,7 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, work: string,
     const t = ticketAt(row.ticket_url, r.key);
     return t ? [{ row, t, facts: JSON.parse(row.facts ?? "{}") as Record<string, unknown> }] : [];
   });
-  const judged = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ?");
+  const judged = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL");
   const ready = readyLabels(cfg, s);
   for (const { row, t, facts } of open) {
     if (judged.get(r.key, t.id)) continue;

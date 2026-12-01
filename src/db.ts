@@ -97,6 +97,10 @@ export function memoryDb() {
   return db;
 }
 
+/** Frees a `once` key a hub token's event holds, so the local writer about to use it records its own, authoritative, event. */
+export const releaseOnce = (db: Database, kind: string, repo: string, ticket: string, once: string) =>
+  void db.run("UPDATE events SET once = NULL WHERE kind = ? AND repo = ? AND ticket = ? AND once = ? AND actor_id IS NOT NULL", [kind, repo, ticket, once]);
+
 /** An `Io.event` that appends to `file`, opened on first use; a failed write is logged, never thrown. An event with `once` is kept only the first time. */
 export function recorder(file: string, host: string, log: (m: string) => void): NonNullable<Io["event"]> {
   let db: Database | undefined;
@@ -110,7 +114,11 @@ export function recorder(file: string, host: string, log: (m: string) => void): 
         db = openDb(file);
         ino = statSync(file).ino;
       }
-      db.run("INSERT OR IGNORE INTO events (at, host, repo, ticket, kind, data, once) VALUES (?, ?, ?, ?, ?, ?, ?)", [new Date().toISOString(), host, repo, ticket, kind, data ? JSON.stringify(data) : null, once ?? null]);
+      const d = db;
+      d.transaction(() => {
+        if (once !== undefined) releaseOnce(d, kind, repo, ticket, once);
+        d.run("INSERT OR IGNORE INTO events (at, host, repo, ticket, kind, data, once) VALUES (?, ?, ?, ?, ?, ?, ?)", [new Date().toISOString(), host, repo, ticket, kind, data ? JSON.stringify(data) : null, once ?? null]);
+      })();
     } catch (e) {
       log(`event ${kind} ${repo}/${ticket} not recorded: ${(e as Error).message}`);
     }

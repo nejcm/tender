@@ -106,8 +106,10 @@ export function forward(io: Pick<Io, "fetch">, node: Node, file: string, log: (m
   let db: Database | undefined;
   const send = async (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => {
     db ??= openNodeDb(file);
-    const task = db.query<{ task: string }, [string, string]>("SELECT task FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket)?.task;
-    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task }, undefined, AbortSignal.timeout(DEAD_MS));
+    const a = db.query<{ task: string; attempt_id: number; fence: number }, [string, string]>("SELECT task, attempt_id, fence FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket);
+    // The attempt binds a feedback round, the one event intake reads from a node.
+    const hold = a && kind === "feedback-round" ? { attempt_id: a.attempt_id, fence: a.fence } : {};
+    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task: a?.task, ...hold }, undefined, AbortSignal.timeout(DEAD_MS));
   };
   return (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => send(kind, repo, ticket, data, once).catch((e) => log(`event ${kind} ${repo}/${ticket} not sent: ${(e as Error).message}`));
 }

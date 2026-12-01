@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
+import { releaseOnce } from "../db";
 import type { EventKind, Io } from "../types";
 
-export type RunEvent = { kind: EventKind; repo: string; ticket: string; data?: object; once?: string; taskId?: number };
+export type RunEvent = { kind: EventKind; repo: string; ticket: string; data?: object; once?: string; taskId?: number; attemptId?: number };
 
 type Attempt = {
   id: number;
@@ -25,8 +26,13 @@ const RUN_KINDS = ["task.done", "task.canceled", "task.tracker_queued", "feedbac
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const text = (v: unknown) => (typeof v === "string" ? v : null);
 
-/** Stores a runner event in the `events` columns `tender stats` reads; with `taskId` it also counts in that task's run log, and a `start` names the attempt's CLI and model. */
+/** Stores a runner event in the `events` columns `tender stats` reads; with `taskId` it also counts in that task's run log, and a `start` names the attempt's CLI and model. `attemptId`, on a feedback round the hub bound to that attempt of the task, makes the attempt its subject. */
 export function record(db: Database, at: number, host: string, actor: number | null, e: RunEvent) {
+  db.transaction(() => insert(db, at, host, actor, e))();
+}
+
+function insert(db: Database, at: number, host: string, actor: number | null, e: RunEvent) {
+  if (actor === null && e.once !== undefined) releaseOnce(db, e.kind, e.repo, e.ticket, e.once);
   db.run("INSERT OR IGNORE INTO events (at, host, repo, ticket, kind, data, once, actor_id, subject_type, subject_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
     new Date(at).toISOString(),
     host,
@@ -36,8 +42,8 @@ export function record(db: Database, at: number, host: string, actor: number | n
     e.data ? JSON.stringify(e.data) : null,
     e.once ?? null,
     actor,
-    e.taskId === undefined ? null : "run",
-    e.taskId ?? null,
+    e.attemptId !== undefined ? "attempt" : e.taskId !== undefined ? "run" : null,
+    e.attemptId ?? e.taskId ?? null,
   ]);
   const d = e.data as Record<string, unknown> | undefined;
   if (e.kind === "start" && e.taskId !== undefined) db.run("UPDATE attempts SET cli = ?, model = ? WHERE id = (SELECT attempt_id FROM tasks WHERE id = ?) AND agent_id = ?", [text(d?.agent), text(d?.model), e.taskId, actor]);
@@ -73,7 +79,7 @@ export function runs(db: Database, since: number, repos: string[]) {
         task,
         db
           .query<{ kind: string; at: string; op: string | null }, [number, string]>(
-            "SELECT kind, at, json_extract(data, '$.op') AS op FROM events e WHERE subject_type IN ('task', 'run') AND subject_id = ? AND kind IN (SELECT value FROM json_each(?)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id",
+            "SELECT kind, at, json_extract(data, '$.op') AS op FROM events e WHERE ((subject_type IN ('task', 'run') AND subject_id = ?1) OR (subject_type = 'attempt' AND subject_id IN (SELECT id FROM attempts WHERE task_id = ?1))) AND kind IN (SELECT value FROM json_each(?2)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id",
           )
           .all(task, JSON.stringify(RUN_KINDS))
           .map((e) => ({ ...e, at: Date.parse(e.at) })),
