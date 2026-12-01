@@ -128,7 +128,8 @@ export function authenticate(db: Database, at: number, token: string): Caller {
     )
     .get(hash(token), at);
   if (!row) throw refusal(db, hash(token));
-  db.run("UPDATE tokens SET idle_expires_at = ?1 + idle_expires_at - last_used_at, last_used_at = ?1 WHERE id = ?2", [at, row.id]);
+  // A request that read its body slowly may finish after a later one; it never moves the idle window back.
+  db.run("UPDATE tokens SET idle_expires_at = ?1 + idle_expires_at - last_used_at, last_used_at = ?1 WHERE id = ?2 AND last_used_at < ?1", [at, row.id]);
   return { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key };
 }
 

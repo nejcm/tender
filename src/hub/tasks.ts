@@ -389,7 +389,7 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
 }
 
 /** A node heartbeat: while its identity keeps beating, an orphaned task it held waits for proof of exit. */
-export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ? WHERE id = ?", [at, actor]);
+export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ?1 WHERE id = ?2 AND ifnull(last_seen_at, 0) < ?1", [at, actor]);
 
 /** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
 export function sweep(db: Database, at: number) {
