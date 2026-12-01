@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { hubFile, memoryDb, openDb, openHubDb, tx } from "./db";
+import { hubFile, memoryDb, openHubDb, tx } from "./db";
 import { adapterIdentity } from "./hub/intake";
 import { propose } from "./hub/tasks";
 import { sanitized, unmention } from "./review/findings";
@@ -191,20 +191,17 @@ export async function intake(cfg: Config, io: Io, tenderDir: string, { only, now
   const file = hubFile(cfg);
   if (!io.dry) for (const d of [cfg.workspaceRoot, dirname(file)]) mkdirSync(d, { recursive: true });
   if (!io.dry && only === undefined) heartbeat(cfg, now);
-  const db = io.dry ? memoryDb() : openDb(file);
+  const db = io.dry ? memoryDb() : openHubDb(file);
   let work: string | undefined;
-  let hub: Database | undefined;
   try {
-    hub = io.dry ? db : openHubDb(file);
     // A dry run gets its own clones, so it cannot disturb a live run.
     work = io.dry ? mkdtempSync(join(tmpdir(), "tender-intake-dry-")) : join(cfg.workspaceRoot, ".intake");
     const vis = new Map<string, string>();
     const budget = { left: cfg.judge?.maxPerRun ?? 0 };
-    for (const id of ids) await runRule(cfg, io, db, hub, work, id, tenderDir, only !== undefined, now, tracker, vis, budget).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
+    for (const id of ids) await runRule(cfg, io, db, db, work, id, tenderDir, only !== undefined, now, tracker, vis, budget).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
     if (cfg.judge?.guardrails && only === undefined) await guardrails(cfg, io, db, work, tenderDir, budget, tracker, now).catch((e) => io.log(`guardrail: failed: ${e.message}`));
   } finally {
     if (io.dry && work) rmSync(work, { recursive: true, force: true });
-    if (hub !== db) hub?.close();
     db.close();
   }
 }
