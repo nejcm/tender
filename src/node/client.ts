@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { openDb } from "../db";
+import { HUB_BUSY_MS, openDb } from "../db";
 import { ID_GAP } from "../hub/backup";
 import type { FeedEvent } from "../hub/feed";
 import type { Config, EventKind, Io } from "../types";
@@ -24,7 +24,8 @@ export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;
 const MAX_RETRY_MS = 60_000;
 
-export const openNodeDb = (file: string) => openDb(file, undefined, NODE_MIGRATIONS);
+// The hub's wait, not the recorder's: hooks, the node and workers share it, and its claims must not be dropped.
+export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_MIGRATIONS);
 
 /** The last event this node delivered, or undefined before its first page. */
 export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;
