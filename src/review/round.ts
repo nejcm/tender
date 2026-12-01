@@ -66,7 +66,7 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
   };
   if (worker && ses && merging && pr && policyHoldMayBeOff(pr, ses)) await step(io, `files ${w.id}`, async () => void (merging = prMode(ses, await prFiles(io, key, String(pr!.number))) !== "off"));
   // Auto-merge reports these as a hold; promoting too would post a second, contradicting verdict.
-  const promote = !(merging && policyBlocked(pr!));
+  const promote = !(merging && pr && policyBlocked(pr));
   if (pr && tr.toReadyToMerge) await step(io, `ready ${w.id}`, () => syncReady(w, tr, io, dir, pr!, clear, delivered, done, promote));
 }
 

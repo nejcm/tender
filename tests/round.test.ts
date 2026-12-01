@@ -18,7 +18,7 @@ const facts = (over: object = {}): object => ({
 const nit = facts({ comments: [{ id: "c1", author: { login: "op" }, body: "nit", createdAt: new Date(Date.now() - 600_000).toISOString() }] });
 
 // One In Review ticket whose PR views come from `views` in order, then `pr`; `live` adds an idle session window with its pane.
-function rig(o: { autoMerge?: string; readyToMerge?: boolean; live?: boolean; worker?: boolean; win?: string } = {}) {
+function rig(o: { autoMerge?: string; readyToMerge?: boolean; live?: boolean; worker?: boolean; win?: string; noPr?: boolean } = {}) {
   worktree("gh-1");
   if (o.live) {
     writeFileSync(join(root, "acme/web/gh-1.agent"), "codex");
@@ -31,7 +31,7 @@ function rig(o: { autoMerge?: string; readyToMerge?: boolean; live?: boolean; wo
   const { io, cmds } = fakeIo((a) =>
     a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` }
     : a[1] === "list-windows" ? windowsOut(o.live ? ["acme/web/gh-1"] : [], Math.floor(Date.now() / 1000) - 600)
-    : a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([{ url: URL, state: "OPEN" }]) }
+    : a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify(o.noPr ? [] : [{ url: URL, state: "OPEN" }]) }
     : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(s.views.shift() ?? s.pr) }
     : a[1] === "api" ? { out: "[]" } : undefined);
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: o.autoMerge ?? "off", feedbackAuthors: ["op"] }] });
@@ -87,4 +87,10 @@ test("round: on a node host no local merge verdict or merge call is made", async
   expect(existsSync(join(root, "acme/web/gh-1.merge"))).toBe(false);
   expect(d.cmds.some((c) => c.startsWith("gh pr merge"))).toBe(false);
   expect(d.calls).toEqual([`ready gh-1 ready to merge: ${URL}`]);
+});
+
+test("round: a node host's unparked ticket with no PR yet ends the round quietly", async () => {
+  const d = rig({ autoMerge: "all", worker: true, noPr: true });
+  await d.run();
+  expect(d.calls).toEqual([]);
 });
