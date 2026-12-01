@@ -58,11 +58,13 @@ function prepare(db: Database, from: string, live: number, now: number) {
 /** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read, never migrated. */
 export function backup(file: string, to = `${file}.bak`) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
-  const db = new Database(file, { readonly: true });
   // A directory of this run's own (mode 700) beside `to`: no one else reads the copy while it is written, nor shares its name.
   const dir = mkdtempSync(join(dirname(to), ".backup-"));
   const tmp = join(dir, "store");
+  let db: Database | undefined;
   try {
+    // Read-write but never migrated: closing the last connection checkpoints and removes the -wal and -shm a read-only one would leave.
+    db = new Database(file, { readwrite: true, create: false });
     db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
     db.run("VACUUM INTO ?", [tmp]);
     chmodSync(tmp, 0o600);
@@ -83,7 +85,7 @@ export function backup(file: string, to = `${file}.bak`) {
     sync(dirname(to));
     return to;
   } finally {
-    db.close();
+    db?.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }

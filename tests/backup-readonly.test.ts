@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MIGRATIONS, openDb, schemaVersion } from "../src/db";
 import { backup } from "../src/hub/backup";
@@ -57,4 +57,12 @@ test("backup keeps the last good copy when the store migrates but restore could 
   damaged.close();
   expect(() => backup(file)).toThrow("no column named host");
   expect(readFileSync(`${file}.bak`)).toEqual(good);
+});
+
+test("backup of a closed store leaves no -wal or -shm beside it, and a missing destination fails cleanly", () => {
+  const file = join(root, "hub.db");
+  openDb(file).close();
+  backup(file);
+  expect([existsSync(`${file}-wal`), existsSync(`${file}-shm`)]).toEqual([false, false]);
+  expect(() => backup(file, join(root, "missing", "hub.bak"))).toThrow();
 });
