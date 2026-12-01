@@ -10,6 +10,7 @@ import { configCache, loadSession, promptFor } from "../config/repo-config";
 import type { AgentConfig, Config, Io, Repo, Session, Source, TaskType, Ticket, Tracker } from "../types";
 import { type Bounds, prePush } from "../hub/areas";
 import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { clearParked } from "./parked";
 import { byOperator, historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
 
@@ -511,7 +512,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     remove(io, join(dir, `${id}.question`));
     remove(io, join(dir, `${id}.unposted`));
     remove(io, join(dir, `${id}.resumed`));
-    remove(io, join(dir, `${id}.parked`));
+    clearParked(io, dir, id);
     remove(io, join(dir, `${id}.prfile`));
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seenAt }));
   }

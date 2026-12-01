@@ -5,7 +5,8 @@ import { AGENTS, agentOf, type Lookup } from "../session/agents";
 import { repoDir } from "../config/config";
 import { PR_URL } from "../github";
 import { handedOff, windows, winName } from "../session/launcher";
-import { IN_REVIEW_FILE, readParked, worktreeIds } from "../pass";
+import { IN_REVIEW_FILE, worktreeIds } from "../pass";
+import { readParked } from "../session/parked";
 import { readReady } from "../review/round";
 import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus } from "../review/phases";
@@ -35,7 +36,7 @@ export interface Row {
   merge: "would" | "held" | null;
   /** tender moved the ticket to Ready to merge (the `<ID>.ready` marker, once the move is confirmed). */
   ready: boolean;
-  /** The ticket carries needs-human (the `<ID>.parked` marker the poll writes): why, and since when (ms). */
+  /** The ticket carries needs-human (the parked marker the poll writes, see `readParked`): why, and since when (ms). */
   parked: { reason: string; since: number } | null;
   transcript: string | null;
   /** tmux window id (`@3`) while `running`. */
@@ -71,8 +72,8 @@ function savedType(dir: string, id: string) {
   return typeof t?.name === "string" && typeof t.instructions === "string" ? { name: clean(t.name, 40), instructions: clean(t.instructions, 300) } : null;
 }
 
-function parkedOf(f: string) {
-  const p = readParked(f);
+function parkedOf(dir: string, id: string) {
+  const p = readParked(dir, id);
   return p && { reason: clean(p.reason, 40), since: p.since };
 }
 
@@ -108,7 +109,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         pr,
         merge: mergeMark(join(dir, `${id}.merge`)),
         ready: readReady(join(dir, `${id}.ready`))?.step === "moved",
-        parked: parkedOf(join(dir, `${id}.parked`)),
+        parked: parkedOf(dir, id),
         transcript: t,
         window: session === "running" ? wins.get(winName(r.key, id)) ?? null : null,
       };
