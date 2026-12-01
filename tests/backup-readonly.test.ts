@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MIGRATIONS, openDb, schemaVersion } from "../src/db";
 import { backup } from "../src/hub/backup";
@@ -24,4 +25,13 @@ test("backup copies an older store, open or closed, without migrating it", () =>
   const after = new Database(file, { readonly: true });
   expect(schemaVersion(after)).toBe(16);
   after.close();
+});
+
+test("backup keeps the last good copy when the store is not a tender store", () => {
+  const file = join(root, "hub.db");
+  openDb(file).close();
+  const good = readFileSync(backup(file));
+  writeFileSync(file, "");
+  expect(() => backup(file)).toThrow("not a tender store");
+  expect(readFileSync(`${file}.bak`)).toEqual(good);
 });

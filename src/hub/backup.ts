@@ -37,6 +37,18 @@ const rmSidecars = (file: string) => {
   for (const f of [`${file}-wal`, `${file}-shm`]) rmSync(f, { force: true });
 };
 
+// `copy` must be a whole tender store; `from` names it in the error.
+function verify(copy: string, from: string) {
+  const raw = new Database(copy);
+  try {
+    const ok = raw.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
+    if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
+    if (!raw.query("SELECT 1 FROM sqlite_master WHERE name = 'events'").get()) throw new Error(`${from}: not a tender store`);
+  } finally {
+    raw.close();
+  }
+}
+
 /** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read, never migrated. */
 export function backup(file: string, to = `${file}.bak`) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
@@ -48,6 +60,7 @@ export function backup(file: string, to = `${file}.bak`) {
     db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
     db.run("VACUUM INTO ?", [tmp]);
     chmodSync(tmp, 0o600);
+    verify(tmp, file);
     sync(tmp);
     renameSync(tmp, to);
     sync(dirname(to));
@@ -60,21 +73,13 @@ export function backup(file: string, to = `${file}.bak`) {
 
 /** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` an `ID_GAP` past the newest id of either and past `now`, so no id is ever given out twice and a feed cursor past the backup stays refused; returns that event's id. */
 export function restore(from: string, file: string, now = Date.now()) {
-  const tmp = `${file}.restore`;
-  rmSync(tmp, { force: true });
-  rmSidecars(tmp);
   const live = liveHead(file);
+  const dir = mkdtempSync(join(dirname(file), ".restore-"));
+  const tmp = join(dir, "store");
   try {
     copyFileSync(from, tmp);
     chmodSync(tmp, 0o600);
-    const raw = new Database(tmp);
-    try {
-      const ok = raw.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
-      if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
-      if (!raw.query("SELECT 1 FROM sqlite_master WHERE name = 'events'").get()) throw new Error(`${from}: not a tender store`);
-    } finally {
-      raw.close();
-    }
+    verify(tmp, from);
     const db = openHubDb(tmp);
     let id: number;
     try {
@@ -94,9 +99,7 @@ export function restore(from: string, file: string, now = Date.now()) {
     renameSync(tmp, file);
     sync(dirname(file));
     return id;
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    rmSidecars(tmp);
-    throw e;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
