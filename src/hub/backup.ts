@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HUB_BUSY_MS, openHubDb, tx } from "../db";
+import { HUB_BUSY_MS, migrate, openHubDb, tx } from "../db";
 
 // More events than a hub writes between two backups: ids handed out after the backup are never given out again.
 export const ID_GAP = 1_000_000_000;
@@ -37,13 +37,23 @@ const rmSidecars = (file: string) => {
   for (const f of [`${file}-wal`, `${file}-shm`]) rmSync(f, { force: true });
 };
 
-// `copy` must be a whole tender store; `from` names it in the error.
+const rolledBack = new Error("rolled back");
+
+// `copy` must be a whole tender store that migrates; the trial migration is rolled back, so the copy keeps its version. `from` names it in the error.
 function verify(copy: string, from: string) {
   const raw = new Database(copy);
   try {
     const ok = raw.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
     if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
     if (!raw.query("SELECT 1 FROM sqlite_master WHERE name = 'events'").get()) throw new Error(`${from}: not a tender store`);
+    try {
+      raw.transaction(() => {
+        migrate(raw);
+        throw rolledBack;
+      })();
+    } catch (e) {
+      if (e !== rolledBack) throw new Error(`${from}: not a tender store: ${(e as Error).message}`);
+    }
   } finally {
     raw.close();
   }

@@ -64,18 +64,21 @@ export function openDb(file: string, busyMs = BUSY_MS, migrations = MIGRATIONS) 
     if (current) return db;
     // IMMEDIATE: a second process migrating at the same time waits (long, once per upgrade), then finds nothing left to run.
     db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
-    db.transaction(() => {
-      db.run("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
-      const v = schemaVersion(db);
-      for (const sql of migrations.slice(v)) db.run(sql);
-      if (v < migrations.length) db.run("INSERT INTO schema_version VALUES (?)", [migrations.length]);
-    }).immediate();
+    db.transaction(() => migrate(db, migrations)).immediate();
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
     return db;
   } catch (e) {
     db.close();
     throw e;
   }
+}
+
+/** Runs the migrations `db` lacks, inside the caller's transaction. */
+export function migrate(db: Database, migrations = MIGRATIONS) {
+  db.run("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
+  const v = schemaVersion(db);
+  for (const sql of migrations.slice(v)) db.run(sql);
+  if (v < migrations.length) db.run("INSERT INTO schema_version VALUES (?)", [migrations.length]);
 }
 
 /** `openDb` for the hub: a write waits for another process's lock instead of failing after `BUSY_MS`. */
