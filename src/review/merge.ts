@@ -184,7 +184,8 @@ export async function prHatch(io: Io, repo: string, pr: PrView, extra: string[])
   return hatch;
 }
 
-export const viewPr = async (io: Io, repo: string, n: string, fields = PR_FIELDS): Promise<PrView> => JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", repo, "--json", fields]));
+// T names what `fields` fetches; the default is PR_FIELDS's full view.
+export const viewPr = async <T = PrView>(io: Io, repo: string, n: string, fields = PR_FIELDS): Promise<NoInfer<T>> => JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", repo, "--json", fields]));
 
 // REST, not `gh pr view --json files`: it has a rename's old path and is not capped at 100 files.
 export const prFiles = async (io: Io, repo: string, n: string): Promise<PrFile[]> =>

@@ -32,7 +32,8 @@ const NO_TRACKER = { view: async () => ({ title: "", body: "", labels: [], open:
 const hubOnly = (id: number, repo: string) => ({ tracker: NO_TRACKER, ticket: { id: `T-${id}`, ref: `T-${id}`, title: "", body: "", url: "", repo } satisfies Ticket });
 
 // The URL is the agent's claim, like findPr's filter: only the ticket's own branch.
-const foreign = (pr: PrView, url: string, id: string) => !sameRepo(pr.url, url) || pr.isCrossRepository || pr.headRefName !== `agent/${id}`;
+type Owner = Pick<PrView, "url" | "state" | "isCrossRepository" | "headRefName">;
+const foreign = (pr: Omit<Owner, "state">, url: string, id: string) => !sameRepo(pr.url, url) || pr.isCrossRepository || pr.headRefName !== `agent/${id}`;
 
 // Pinned to the viewed base and head, like prHatch; a rebase that changes no line of the PR keeps it.
 async function patchId(io: Io, repo: string, pr: PrView) {
@@ -69,7 +70,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   const url = hub ? hub.url : await findPr(r.key, t.id, io, dir);
   const n = url && /\/pull\/(\d+)$/.exec(url)?.[1];
   if (!n) return;
-  const view = (fields = PR_FIELDS) => viewPr(io, r.key, n, fields);
+  const view = <T = PrView>(fields = PR_FIELDS) => viewPr<T>(io, r.key, n, fields);
   const signed = (text: string) => (hub?.mark ? `${text}\n\n${hub.mark}` : text);
   const ours = async () => {
     const name = await canonical(io, r.key, true);
@@ -161,7 +162,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
       async (e) => (/^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` when merge queue enabled$/.test(e.message) ? !(await stopped()) && (await merge(), true) : Promise.reject(e)),
     );
     if (!queued) return void io.log(`merge ${t.id}: parked or closed during gh pr merge, so not enqueued`);
-    const state = io.dry ? "MERGED" : (await view("state")).state;
+    const state = io.dry ? "MERGED" : (await view<Pick<PrView, "state">>("state")).state;
     if (state !== "MERGED") return void io.log(`merge ${t.id}: ${pr.url} is ${state} after gh pr merge, rechecking next poll`);
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
     await tr.comment(t, signed(`auto-merged ${pr.url}: ${d.reason}`));
@@ -246,7 +247,7 @@ async function mergedAfterCancel(db: Database, at: number, io: Io) {
     .all(at - DAY);
   for (const c of rows) {
     const n = /\/pull\/(\d+)$/.exec(c.pr ?? "")?.[1];
-    const pr = n ? await viewPr(io, c.slug, n, "state").catch((e) => void io.log(`gate T-${c.id}: ${c.pr} unread: ${e.message}`)) : undefined;
+    const pr = n ? await viewPr<Pick<PrView, "state">>(io, c.slug, n, "state").catch((e) => void io.log(`gate T-${c.id}: ${c.pr} unread: ${e.message}`)) : undefined;
     if (pr?.state === "MERGED") tx(db, () => alert(db, at, c.who, c.id, "merged_after_cancel", { pr: c.pr }, `T-${c.id}@${c.attempt}`));
   }
 }
@@ -273,8 +274,8 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     if (!n || !t.hit || !r || r.autoMerge === "off") continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
-    const own = async (pr: PrView) => (pr.state === "OPEN" && !foreign(pr, t.rep!.pr!, t.hit!.ticket.id) ? prFiles(io, t.slug, n) : undefined);
-    t.files = await viewPr(io, t.slug, n, "url,state,isCrossRepository,headRefName").then(own).catch((e) => void io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`));
+    const own = async (pr: Owner) => (pr.state === "OPEN" && !foreign(pr, t.rep!.pr!, t.hit!.ticket.id) ? prFiles(io, t.slug, n) : undefined);
+    t.files = await viewPr<Owner>(io, t.slug, n, "url,state,isCrossRepository,headRefName").then(own).catch((e) => void io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`));
   }
   let steps = overlap(db, now(), open);
   // Read before any merge this round, so a task waits at least one round after what it needs is done.

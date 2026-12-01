@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkState, PR_FIELDS, type PrView } from "../review/merge";
+import { checkState, PR_FIELDS, type PrView, viewPr } from "../review/merge";
 import { agentOf } from "./agents";
 import { byOperator, deliveryPane, nudge } from "./question";
 import type { State } from "./state";
@@ -23,6 +23,7 @@ export interface FeedbackCursor {
   capped?: boolean;
 }
 
+type FeedbackView = Pick<PrView, "state" | "baseRefName" | "headRefOid" | "mergeStateStatus" | "statusCheckRollup" | "reviews" | "comments">;
 type Item = TicketComment & { on?: string; cursorAt?: string };
 
 // A line comment's created_at is its draft time; updated_at moves on review submission (and edit), so the cursor keys on it.
@@ -79,8 +80,9 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   const cur: FeedbackCursor = saved.capped ? { ...saved, rounds: 0, capped: undefined } : saved;
   const talk = r.feedbackAuthors.length > 0;
   // A view taken before the parked read is stale; the fresh one is shared back, so the Ready to merge check judges the same.
-  const pr: PrView = share?.pr?.url === url && !saved.capped ? share.pr : JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", r.key, "--json", share ? PR_FIELDS + share.fields : `state,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup${talk ? ",reviews,comments" : ""}`]));
-  if (share) share.pr = pr;
+  const pr: FeedbackView = !share
+    ? await viewPr<FeedbackView>(io, r.key, n, `state,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup${talk ? ",reviews,comments" : ""}`)
+    : share.pr?.url === url && !saved.capped ? share.pr : (share.pr = await viewPr(io, r.key, n, PR_FIELDS + share.fields));
   if (pr.state !== "OPEN") return out();
   const lines = talk ? await lineComments(io, r.key, n) : [];
   const ok = byOperator(r.feedbackAuthors);
