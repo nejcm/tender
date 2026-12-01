@@ -8,6 +8,7 @@ import { securityFact } from "./config/repo-config";
 import type { Config, IntakeRule, Io, Session, Source, Ticket, Tracker } from "./types";
 import { clean, hasLabel } from "./util";
 import { defang, readyLabels, ticketAt } from "./intake";
+import { fromHub } from "./hub/outbox";
 
 const SECS = 180;
 const MAX_CANDIDATES = 20;
@@ -146,8 +147,8 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, work: string,
     try {
       const view = await tr.view(t);
       if (!view.open || hasLabel(view.labels, s.readyLabel) || hasLabel(view.labels, s.needsHumanLabel)) continue;
-      // The tracker is the truth: a judge comment tender posted means a verdict, even with tender.db gone.
-      if ((await tr.ownComments(t, 0)).some((c) => c.body.startsWith(JUDGE_MARK))) {
+      // The tracker is the truth: a judge comment tender posted, not one the hub relayed for an agent, means a verdict even with tender.db gone.
+      if ((await tr.ownComments(t, 0)).some((c) => c.body.startsWith(JUDGE_MARK) && !fromHub(c.body))) {
         io.event?.("judge", r.key, t.id, { rule: id, fromComment: true }, "verdict");
         continue;
       }
