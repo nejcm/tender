@@ -73,6 +73,7 @@ Agent sessions: launch, live state, questions and feedback.
 
 - `src/session/question.ts`: agent questions: `.tender/run/question.md` posted to the ticket, the operator's answer picked and pasted back into the session, other operator ticket comments and a worker ticket's hub task messages delivered as messages before the PR, and a restarted ticket's comment history.
 - `src/session/feedback.ts`: PR reviews, comments, failed checks and conflicts fed back into an idle In Review session.
+- `src/session/parked.ts`: the `<ID>.parked` marker: its read, clear and reason guess from the park sidecars, and one poll's guards (no rewrite after a clear, a fresh label read for an unlisted marked ticket).
 - `src/session/agents.ts`: the Claude and Codex adapters: launch env and command (with quoted model and effort flags), the session's recorded agent config, valid model names and efforts, config dirs and transcript files, live state (Claude's session records, read as untrusted files; the Codex hook state file).
 - `src/session/claude-auth.ts`: the host Claude login: finding the host `claude` and `bun`, reading and checking the login, the refresher that keeps it fresh.
 - `src/session/launcher.ts`: base clone, session clone (with a hub claim's pre-push hook), prompt and launcher script, tmux window, stop and resume.
