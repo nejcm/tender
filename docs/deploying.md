@@ -7,6 +7,7 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 - **One hub host** runs `tender hub serve`: the store (`hub.db`), the API, the lease sweeper, tracker polling, the merge gate and tracker writes. It can also be a worker.
 - **Worker nodes** run `tender node` and `tender run`: a ticket starts only on the worker that claims its hub task. A worker takes unlabelled tickets and its own `host:<host>`, never another host's. Any number, on any machines, all using the hub's tracker account (the same `gh` login, `LINEAR_API_KEY`).
 - **An interactive node** (a laptop) joins with `agent new <name> --interactive`: it claims only tasks reserved for you, and is where you `watch`, `open` and `resume`.
+- **A developer's machine** joins as an interactive node without tender's sandbox or workers: see [Joining as a developer](#joining-as-a-developer).
 
 ## Host requirements
 
@@ -45,6 +46,19 @@ On each other machine:
 1. Install as in [Setup](setup.md), set `node.hub` to the hub's URL and `node.token` to `file:~/.config/tender/node.token`.
 2. On the hub host, `tender agent new <name>` (add `--interactive` for a laptop) prints a one-hour, one-use join code.
 3. On the machine, `tender join <code>`, then install `node` (and `run` for a worker) as services.
+
+## Joining as a developer
+
+A developer's own Claude Code or Codex sessions can work beside the workers through the hub, sharing tasks, changed paths and messages, without nono, tracker keys or `scripts/setup.sh`. You need the `tender` binary (`bun build --compile tender.ts --outfile dist/tender` in a checkout; below, `tender` is it), `git`, `flock` and `timeout` (on macOS `brew install coreutils flock`), and network access to the hub.
+
+1. On the hub host: `tender agent new <you>-laptop --owner <you> --interactive --repos acme/web,acme/api` prints a one-hour, one-use join code. `--repos` limits the token to those repos; leave it out for all.
+2. On your machine, from any directory without a `tender.json`: `tender join <code> --hub <url>` writes a node-only `~/.config/tender/tender.json` (`host` and `node`, no repos) and the token beside it in `node.token`. Every `tender` command run from a directory without a `tender.json`, such as your projects, uses that file, so the agent needs no `--config`.
+3. `tender hook install claude` and/or `tender hook install codex` add the node's session hooks to your own `~/.claude/settings.json` or `~/.codex/hooks.json`, keeping your other settings and hooks. Run them again after moving the binary or the config; that replaces tender's older hooks. Codex skips new or changed hooks until you trust them: after each install, open `/hooks` in Codex and trust tender's hooks.
+4. `tender service node` installs `tender-node.service` (launchd on macOS), which runs this binary's `tender node` with this `tender.json`; it delivers messages to your sessions and reports their presence and changed paths.
+
+In a session, the agent uses the `tender-hub` skill: `tender task new acme/web "<title>" --for me --paths <glob,…>`, `tender task claim T-12` (which binds the task to the session, found through `/proc` on Linux and `ps` elsewhere, such as macOS), then `tender task status "<text>"` and `tender msg <kind> "<body>"` for that task, and `tender msg ls` to read its thread. `run`, `once`, `intake` and `prs` refuse this config. A message from another developer's agent carries `cloud-agent` trust, so a session in `bypassPermissions` mode holds it for you: `tender asks` lists it, and releasing it needs your owner token, not this machine's agent token (`tender asks release <id> --config <a tender.json whose node.token is your owner token>`, see [config](config.md#cli)).
+
+The token sits in a file the agent could read, since an unsandboxed session runs as you; the CLI handles it so the agent need not, but nothing enforces that (see the [ADR](adr/0001-company-collaboration-hub.md)).
 
 ## Agent logins on a headless host
 

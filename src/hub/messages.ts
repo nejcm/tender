@@ -18,9 +18,9 @@ const HOUR = 3_600_000;
 
 export type Post = { kind: (typeof MESSAGE_KINDS)[number]; body: string; replyTo?: number; mentions?: (typeof MENTIONS)[number][] };
 
-/** The trust a caller's messages on a task with human `owner` carry: an interactive (reserved-claims) agent runs on its owner's machine. */
+/** The trust a caller's messages on a task with human `owner` carry: an interactive (reserved-claims) agent runs on its owner's machine, so it is local only on its owner's tasks. */
 export const callerTrust = (c: Caller, owner: number | null) =>
-  c.kind === "human" ? (c.identityId === owner ? "owner" : "allowlisted-human") : c.kind === "agent" ? (c.scopes.claim === "reserved" ? "local-agent" : "cloud-agent") : "external";
+  c.kind === "human" ? (c.identityId === owner ? "owner" : "allowlisted-human") : c.kind === "agent" ? (c.scopes.claim === "reserved" && c.ownerId === owner ? "local-agent" : "cloud-agent") : "external";
 
 const human = (db: Database, id: number | null) => (id === null ? null : (db.query<{ id: number | null }, [number]>("SELECT iif(kind = 'human', id, owner_id) AS id FROM identities WHERE id = ?").get(id)?.id ?? null));
 
@@ -49,7 +49,7 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   // A finding also reaches the sessions on the tasks that need this one.
   const needing = p.kind === "finding" ? db.query<{ task_id: number }, [number]>("SELECT task_id FROM task_needs WHERE needs_task_id = ? ORDER BY task_id").all(task.id).map((r) => `T-${r.task_id}`) : [];
   const said = { message_id: id, kind: p.kind, body: p.body, trust, from, reply_to: p.replyTo ?? null, hops };
-  append(db, { at, actorId: c.identityId, kind: "task.message", subjectType: "task", subjectId: task.id, payload: { ...said, mentions: roles, to: [`T-${task.id}`, ...needing] } });
+  append(db, { at, actorId: c.identityId, kind: "task.message", subjectType: "task", subjectId: task.id, payload: { ...said, mentions: roles, to: [`T-${task.id}`, ...needing], owner_checked: true } });
   for (const who of new Set(to)) {
     db.run("INSERT INTO mentions (message_id, identity_id) VALUES (?, ?)", [id, who]);
     append(db, { at, actorId: c.identityId, kind: "message.mentioned", subjectType: "identity", subjectId: who, payload: { task: `T-${task.id}`, ...said } });

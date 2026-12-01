@@ -399,7 +399,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const seen = list(c.body, "sessions");
         if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
+        const partial = c.body.partial === true;
         const known = seen.map(changedPaths).flatMap(({ repo, paths }) => {
+          if (partial && !grants(c.caller.scopes.repos, repo)) return [];
           inScope(c.caller, repo);
           const id = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(repo)?.id;
           return id === undefined || !paths.length ? [] : [{ repoId: id, paths }];

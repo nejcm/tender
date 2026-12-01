@@ -48,5 +48,5 @@ export async function observe(cfg: Config, io: Io, db: Database, tenderDir = TEN
 /** Sends this node's observed areas to the hub, replacing the last report. */
 export async function reportObserved(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database) {
   const sessions = await observe(cfg, io, db);
-  await call(io, cfg.node, "POST", "/v1/scopes/observed", { sessions }, undefined, AbortSignal.timeout(DEAD_MS));
+  await call(io, cfg.node, "POST", "/v1/scopes/observed", { sessions, partial: true }, undefined, AbortSignal.timeout(DEAD_MS));
 }

@@ -20,6 +20,8 @@ const SOCKET_MS = 5000;
 const QUEUE_SECS = 30;
 const ENTITY: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
 const TRACKER_TRUST: Record<string, Trust> = { owner: "owner", allowlisted: "allowlisted-human" };
+// The hub sets trust against the message's own task's owner, who need not own a task it was routed to.
+const ROUTED_TRUST: Partial<Record<Trust, Trust>> = { owner: "allowlisted-human", "local-agent": "cloud-agent" };
 
 const attr = (v: string) => v.replace(/[\x00-\x1f\x7f]/g, " ").replace(/[&<>"]/g, (c) => ENTITY[c]!);
 
@@ -70,8 +72,10 @@ export function message(e: FeedEvent): Message | undefined {
     return { from: "gate", trust: "external", task: `T-${e.subject_id}`, kind: "gate", body: `not merged: ${g.reason ?? "?"} (${g.pr ?? "?"})` };
   }
   if (e.kind === "task.message") {
-    const p = (e.payload ?? {}) as { from?: string; trust?: Trust; kind?: string; body?: string };
-    return { from: p.from ?? "unknown", trust: p.trust ?? "external", task: `T-${e.subject_id}`, kind: p.kind ?? "status", body: String(p.body ?? "") };
+    const p = (e.payload ?? {}) as { from?: string; trust?: Trust; kind?: string; body?: string; owner_checked?: boolean };
+    // An older hub tagged every interactive agent `local-agent`, whoever owned the task.
+    const trust = p.trust === "local-agent" && !p.owner_checked ? "cloud-agent" : (p.trust ?? "external");
+    return { from: p.from ?? "unknown", trust, task: `T-${e.subject_id}`, kind: p.kind ?? "status", body: String(p.body ?? "") };
   }
   if (e.kind !== "task.tracker_comment") return;
   const p = (e.payload ?? {}) as { author?: string | null; trust?: string; body?: string };
@@ -88,11 +92,12 @@ export async function deliverEvent(db: Database, native: Deliverers, e: FeedEven
   const m = message(e);
   if (!m) return;
   const to = new Set([m.task, ...(e.kind === "task.message" ? ((e.payload as { to?: string[] }).to ?? []) : [])]);
-  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, m, log, holder, e.id);
+  const routed = { ...m, trust: ROUTED_TRUST[m.trust] ?? m.trust };
+  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, s.task === m.task ? m : routed, log, holder, e.id);
   // Tracker comments reach a worker session through its own pass; task messages and bounces wait there for its next prompt, in review too.
   if (e.kind === "task.tracker_comment") return;
   for (const a of db.query<{ repo: string; ticket: string; task: string }, []>("SELECT repo, ticket, task FROM attempts WHERE state <> 'lost'").all())
-    if (to.has(a.task)) db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [a.repo, a.ticket, envelope(m)]);
+    if (to.has(a.task)) db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [a.repo, a.ticket, envelope(a.task === m.task ? m : routed)]);
 }
 
 /** Holds at the hub, for the human owner of this node's token, who alone may release it (`tender asks release`). */

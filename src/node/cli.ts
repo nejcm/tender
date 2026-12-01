@@ -1,5 +1,6 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { Config, Io } from "../types";
 import { quote } from "../util";
 
@@ -35,13 +36,48 @@ const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
 const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });
 const show = (r: Wire) => JSON.stringify(r, null, 2);
 
-/** Trades a join code for a session token and saves it to `node.tokenFile`; returns the agent id. */
-export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string) {
-  const r = await call(io, node, "POST", "/v1/join", { code }, "");
+const save = (file: string, text: string) => {
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  try {
+    writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+};
+
+/** Trades a join code for a session token and saves it to `node.tokenFile`, holding `<tokenFile>.lock`; with `config`, a first join that also writes that new config. Returns the agent id. */
+export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, config?: { path: string; text: string }) {
   mkdirSync(dirname(node.tokenFile), { recursive: true, mode: 0o700 });
-  writeFileSync(node.tokenFile, `${r.token}\n`, { mode: 0o600 });
-  chmodSync(node.tokenFile, 0o600);
-  return r.agent_id as number;
+  // One real path per token, so every alias of it takes the same lock.
+  const file = join(realpathSync(dirname(node.tokenFile)), basename(node.tokenFile));
+  if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${node.tokenFile} is a symlink; point node.token at the file itself`);
+  if (config && join(realpathSync(dirname(config.path)), basename(config.path)) === file) throw new Error(`${config.path} is the token file; pass another --config`);
+  const lock = `${file}.lock`;
+  try {
+    closeSync(openSync(lock, "wx"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${lock} exists: another join is running; remove it if none is`);
+    throw e;
+  }
+  try {
+    for (const f of config ? [config.path, file] : []) if (existsSync(f)) throw new Error(`${f} exists; join from another directory or pass another --config`);
+    const r = await call(io, node, "POST", "/v1/join", { code }, "");
+    try {
+      save(file, `${r.token}\n`);
+    } catch (e) {
+      throw new Error(`the code is spent but the token was not saved (${(e as Error).message}); save it yourself: umask 077; echo ${r.token} > ${quote(file)}`);
+    }
+    try {
+      if (config) save(config.path, config.text);
+    } catch (e) {
+      throw new Error(`token saved to ${file}, but ${config!.path} was not written (${(e as Error).message}); write it yourself:\n${config!.text}`);
+    }
+    return r.agent_id as number;
+  } finally {
+    rmSync(lock, { force: true });
+  }
 }
 
 /** Runs `tender task <sub> <args>` against the hub and returns what to print; a granted claim's task id goes to `claimed`. */
@@ -72,6 +108,18 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
   throw new Error(`unknown task command ${sub}`);
 }
+
+/** Posts a `kind` message with `body` on task `id` (`tender msg`, and `tender task status` for a status). */
+export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}) =>
+  show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }));
+
+/** Prints task `id`'s messages, oldest first, one `[<message id>] <kind> from <who> (<trust>): <body as a JSON string>` each (`tender msg ls`). */
+export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (line: string) => void = console.log) =>
+  feed(io, node, 0, false, (line) => {
+    const e = JSON.parse(line);
+    const m = e.payload;
+    if (e.kind === "task.message") print(`[${m.message_id}] ${m.kind} from ${m.from} (${m.trust})${m.reply_to === null ? "" : ` re ${m.reply_to}`}: ${JSON.stringify(m.body)}`);
+  }, id);
 
 /** Runs `tender asks`: the open asks for (or from) the token's identity, or with `answer` or `release` the owner's answer to one. */
 export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[]) {

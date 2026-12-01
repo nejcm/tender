@@ -8,7 +8,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
-import { bind, enqueue, hook, pull, reap, register, sessionProcess, sessions } from "../src/node/registry";
+import { bind, enqueue, hook, installHooks, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/session/agents";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
@@ -228,4 +228,108 @@ test("observed paths: a held worker clone is read under the tender-check profile
   ]);
   expect(f.cmds).toContain(`git --no-optional-locks -C /w/big ${status}`);
   expect(f.cmds.some((c) => c.includes("/w/dead"))).toBe(false);
+});
+
+test("tender task status and msg use the given task, else the one bound to this live session, else refuse", () => {
+  const d = db();
+  expect(() => taskOf(undefined, undefined, self)).toThrow("no <task> given and none bound to this session");
+  expect(taskOf(undefined, "T-9", self)).toBe("T-9");
+  register(d, NOW, { cli: "claude", id: SID, address: null, repo: "acme/web", mode: "default" }, self);
+  expect(() => taskOf(d, undefined, self)).toThrow("none bound");
+  bind(d, "T-3", self);
+  expect(taskOf(d, undefined, self)).toBe("T-3");
+  expect(taskOf(d, "T-4", self)).toBe("T-4");
+  expect(() => taskOf(d, undefined, { pid: self.pid, start: "recycled" })).toThrow("none bound");
+  expect(() => taskOf(d, undefined, undefined)).toThrow("none bound");
+});
+
+test("hook install merges the node hooks into existing Claude Code settings once, keeping the developer's own hooks", () => {
+  const cmd = "cd / && exec '/bin/tender' hook claude --config '/x/tender.json'";
+  const own = { model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "notify-send done" }] }], PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "guard" }] }] } };
+  const once = withHooks(JSON.stringify(own), cmd);
+  const s = JSON.parse(once);
+  expect(s.model).toBe("opus");
+  expect(s.hooks.PreToolUse).toEqual(own.hooks.PreToolUse);
+  expect(s.hooks.Stop).toEqual([...own.hooks.Stop, ...nodeHooks(cmd).Stop!]);
+  for (const e of ["SessionStart", "SessionEnd", "UserPromptSubmit"]) expect(s.hooks[e]).toEqual(nodeHooks(cmd)[e]);
+  expect(withHooks(once, cmd)).toBe(once);
+  expect(JSON.parse(withHooks("", cmd))).toEqual({ hooks: nodeHooks(cmd) });
+  expect(() => withHooks("[]", cmd)).toThrow("not a JSON object");
+  expect(() => withHooks('{"hooks":{"Stop":{}}}', cmd)).toThrow("hooks.Stop is not an array");
+  expect(() => withHooks("{", cmd)).toThrow();
+});
+
+test("hook install merges the Codex node hooks into hooks.json, keeping the developer's own and replacing an older tender path", () => {
+  const old = "cd / && exec '/old/tender' hook codex --config '/x/tender.json'";
+  const cmd = "cd / && exec '/new/tender' hook codex --config '/x/tender.json'";
+  const own = { description: "mine", hooks: { Stop: [{ hooks: [{ type: "command", command: "notify-send done", timeout: 30 }] }], SessionStart: [{ matcher: "startup|resume", hooks: [{ type: "command", command: "python3 s.py" }] }] } };
+  const s = JSON.parse(withHooks(withHooks(JSON.stringify(own), old), cmd));
+  expect(s.description).toBe("mine");
+  expect(s.hooks.Stop).toEqual([...own.hooks.Stop, ...nodeHooks(cmd).Stop!]);
+  expect(s.hooks.SessionStart).toEqual([...own.hooks.SessionStart, ...nodeHooks(cmd).SessionStart!]);
+  expect(JSON.stringify(s)).not.toContain("/old/tender");
+});
+
+test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX_HOME, and is idempotent", () => {
+  const file = join(root, "claude", "settings.json");
+  expect(installHooks(file, "c")).toBe(true);
+  expect(installHooks(file, "c")).toBe(false);
+  const cfgFile = join(root, "tender.json");
+  writeFileSync(cfgFile, JSON.stringify(raw({ node: { hub: "http://h:1", token: `file:${join(root, "t")}` } })));
+  const env = { ...process.env, HOME: root, CLAUDE_CONFIG_DIR: join(root, "cc"), CODEX_HOME: join(root, "cx") };
+  const run = (cli: string) => Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "hook", "install", cli, "--config", cfgFile], { env, stdout: "pipe", stderr: "pipe" });
+  for (const [cli, out] of [["claude", join(root, "cc", "settings.json")], ["codex", join(root, "cx", "hooks.json")]] as const) {
+    const first = run(cli);
+    expect(first.exitCode).toBe(0);
+    expect(first.stderr.toString()).toStartWith(`write ${out}`);
+    expect(readFileSync(out, "utf8")).toContain(`hook ${cli} --config '${cfgFile}'`);
+    expect(run(cli).stderr.toString()).toStartWith(`ok    ${out}`);
+  }
+  writeFileSync(join(root, "cc", "settings.json"), "{");
+  const bad = run("claude");
+  expect(bad.exitCode).toBe(1);
+  expect(bad.stderr.toString()).toStartWith(`skip ${join(root, "cc", "settings.json")}: `);
+});
+
+test("the node's observed report asks the hub to drop sessions outside its token's repos", async () => {
+  const bodies: unknown[] = [];
+  const fetch = (async (r: Request) => (bodies.push(await r.json()), Response.json({ ok: true }))) as typeof globalThis.fetch;
+  writeFileSync(join(root, "t"), "tdr_x");
+  const cfg = config({ node: { hub: "http://h:1", token: `file:${join(root, "t")}` } });
+  await reportObserved(cfg as Config & { node: NonNullable<Config["node"]> }, { ...fakeIo().io, fetch }, db());
+  expect(bodies).toEqual([{ sessions: [], partial: true }]);
+});
+
+test("without /proc, as on macOS, ps gives a process's parent, start time and name", () => {
+  const me = psStat(process.pid);
+  expect(me.ppid).toBe(process.ppid);
+  expect(me.start).toMatch(/^\w{3} \w{3} \d{1,2} \d\d:\d\d:\d\d \d{4}$/);
+  expect(psStat(process.pid).start).toBe(me.start);
+  expect(() => psStat(2 ** 22 + 1)).toThrow("no process");
+});
+
+test("hook install replaces tender's Claude hook from an older path, and a filtered group with the same command does not count", () => {
+  const old = "cd / && exec '/old/tender' hook claude --config '/x/tender.json'";
+  const cmd = "cd / && exec '/new/tender' hook claude --config '/x/tender.json'";
+  const mine = { hooks: [{ type: "command", command: "notify-send done" }] };
+  const filtered = { matcher: "startup", hooks: [{ type: "command", command: cmd }] };
+  const before = JSON.parse(withHooks(JSON.stringify({ hooks: { Stop: [mine] } }), old));
+  before.hooks.SessionStart.unshift(filtered);
+  const s = JSON.parse(withHooks(JSON.stringify(before), cmd));
+  expect(s.hooks.Stop).toEqual([mine, ...nodeHooks(cmd).Stop!]);
+  expect(s.hooks.SessionStart).toEqual([filtered, ...nodeHooks(cmd).SessionStart!]);
+  expect(JSON.stringify(s)).not.toContain("/old/tender");
+});
+
+test("the ps start key does not change with the caller's timezone", () => {
+  const tz = process.env.TZ;
+  try {
+    process.env.TZ = "UTC";
+    const utc = psStat(process.pid).start;
+    process.env.TZ = "Asia/Singapore";
+    expect(psStat(process.pid).start).toBe(utc);
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
 });

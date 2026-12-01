@@ -24,7 +24,7 @@ export const originRepo = (dir: string) => {
   } catch {}
 };
 /** The profile a check of the clone at `dir` validates against: its repo entry's, found by `origin`, else the top-level one. */
-export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.repos[key]!.profile : cfg.profile))(allowedRepo(cfg, originRepo(dir)));
+export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.repos[key]!.profile : cfg.profile.types.length ? cfg.profile : defaultProfile()))(allowedRepo(cfg, originRepo(dir)));
 export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
@@ -79,7 +79,9 @@ export function parseConfig(raw: any, base: string): Config {
       check(false, `${at}: ${(e as Error).message}`);
     }
   };
-  const top = profile(raw.profile, "profile");
+  const nodeOnly = obj(raw.node) && (raw.repos === undefined || (Array.isArray(raw.repos) && !raw.repos.length));
+  // A node-only machine may have only the binary, without the checkout's profile/.
+  const top = nodeOnly && raw.profile === undefined ? { dir: "", types: [] } : profile(raw.profile, "profile");
   check(raw.lanes === undefined, "lanes: replaced by sources + repos + defaults");
   const defaults = raw.defaults ?? {};
   check(obj(defaults) && defaults.path === undefined, "defaults: object without path");
@@ -88,7 +90,7 @@ export function parseConfig(raw: any, base: string): Config {
 
   const shape = `array of "owner/name" or { "name": "owner/name", …overrides }`;
   check(!obj(raw.repos), `repos: now an ${shape}; move each "owner/name": {…} entry to { "name": "owner/name", … }`);
-  check(obj(raw.repos) || (Array.isArray(raw.repos) && raw.repos.length > 0), `repos: non-empty ${shape}`);
+  check(obj(raw.repos) || nodeOnly || (Array.isArray(raw.repos) && raw.repos.length > 0), `repos: non-empty ${shape}, or empty with a "node" section`);
   const repos: Record<string, Repo> = {};
   const keys: string[] = [];
   const ats: Record<string, string> = {};
@@ -141,7 +143,7 @@ export function parseConfig(raw: any, base: string): Config {
     }
   }
 
-  check(Array.isArray(raw.sources) && raw.sources.length > 0, "sources: non-empty array required");
+  check((nodeOnly && raw.sources === undefined) || (Array.isArray(raw.sources) && (nodeOnly || raw.sources.length > 0)), "sources: non-empty array required");
   const sources: Source[] = (Array.isArray(raw.sources) ? raw.sources : []).map((r: any, i: number) => {
     const at = `sources[${i}]${str(r?.name) ? ` (${r.name})` : ""}`;
     r = obj(r) ? r : {};

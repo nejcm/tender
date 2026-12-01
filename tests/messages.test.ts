@@ -4,10 +4,10 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
-import { HOP_LIMIT, MAX_ARTIFACTS, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
+import { callerTrust, HOP_LIMIT, MAX_ARTIFACTS, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
 import { propose } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
-import { deliverEvent } from "../src/node/deliver";
+import { deliverEvent, policy } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import { root, useTempRoot } from "./helpers";
 
@@ -194,4 +194,51 @@ test("the holder attaches typed artifacts under its fence; the task shows them",
   expect(h.events(h.owner).at(-1)).toMatchObject({ kind: "task.artifact", payload: { artifact_id: 1, kind: "plan", attempt_id, fence } });
   for (let i = 1; i < MAX_ARTIFACTS; i++) h.db.run("INSERT INTO artifacts (task_id, kind, body, author_id, created_at) VALUES (1, 'plan', '{}', 1, ?)", [T0]);
   expect((await h.call(h.worker, "/v1/tasks/T-1/artifacts", { attempt_id, fence, kind: "plan", body: plan })).body).toMatchObject({ error: "bad_request", message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts` });
+});
+
+test("an interactive agent is local only on its owner's tasks; another owner's is a cloud agent, so a bypass session holds its message", async () => {
+  const h = setup();
+  const eveLaptop = join(h.db, T0, newAgent(h.db, T0, "eve-laptop", "eve", false, true)).token;
+  const caller = (token: string) => h.who(token);
+  expect(callerTrust(caller(h.laptop), 1)).toBe("local-agent");
+  expect(callerTrust(caller(eveLaptop), 1)).toBe("cloud-agent");
+  expect(callerTrust(caller(eveLaptop), caller(h.stranger).identityId)).toBe("local-agent");
+  expect(callerTrust(caller(h.worker), 1)).toBe("cloud-agent");
+  expect(callerTrust(caller(h.laptop), null)).toBe("cloud-agent");
+  expect((await h.say(eveLaptop, { kind: "finding", body: "eve's agent says" })).body.trust).toBe("cloud-agent");
+  expect((await h.say(h.laptop, { kind: "finding", body: "nejc's agent says" })).body.trust).toBe("local-agent");
+  const bypass = { cli: "claude", id: "s", address: null, repo: null, mode: "bypassPermissions", pid: null, proc_start: null, registered_at: 0, dead_at: null, busy: 0, task: "T-1" } as const;
+  expect(policy({ from: "eve-laptop via eve", trust: "cloud-agent", task: "T-1", kind: "finding", body: "x" }, bypass)).toBe("hold");
+  expect(policy({ from: "laptop via nejc", trust: "local-agent", task: "T-1", kind: "finding", body: "x" }, bypass)).toBe("now");
+});
+
+test("a finding routed to another owner's dependent task loses its origin's local trust, so that owner's bypass session holds it", async () => {
+  const h = setup();
+  const eve = h.who(h.stranger).identityId;
+  propose(h.db, T0, eve, { repo: "acme/web", title: "Eve's use of the api", needs: [1] });
+  await h.say(h.laptop, { kind: "finding", body: "the /v2 route returns 204 now" });
+  const node = openNodeDb(path(root, NODE_DB));
+  for (const [id, task] of [["eve", "T-2"], ["own", "T-1"]]) {
+    register(node, T0, { cli: "claude", id: id!, address: null, repo: "acme/web", mode: "bypassPermissions" });
+    node.run("UPDATE sessions SET task = ? WHERE id = ?", [task!, id!]);
+  }
+  const held: [string, string][] = [];
+  for (const e of h.events(h.owner)) await deliverEvent(node, {}, e, () => {}, async (s, m) => void held.push([s.id, m.trust]));
+  expect(held).toEqual([["eve", "cloud-agent"]]);
+  expect(pull(node, "claude", "own")).toEqual(['<hub-message from="laptop via nejc" trust="local-agent" task="T-1" kind="finding">the /v2 route returns 204 now</hub-message>']);
+  expect(pull(node, "claude", "eve")).toEqual([]);
+});
+
+test("a replayed task.message from a hub without the owner check reads local-agent as cloud-agent, so a bypass session holds it", async () => {
+  const node = openNodeDb(path(root, "legacy-node.db"));
+  register(node, T0, { cli: "claude", id: "bob", address: null, repo: "acme/web", mode: "bypassPermissions" });
+  node.run("UPDATE sessions SET task = 'T-1' WHERE id = 'bob'");
+  const legacy = { id: 7, at: "", kind: "task.message", actor_id: 3, subject_type: "task", subject_id: 1, payload: { message_id: 1, kind: "finding", body: "x", trust: "local-agent", from: "laptop via alice", reply_to: null, hops: 0, mentions: [], to: ["T-1"] } };
+  const held: string[] = [];
+  await deliverEvent(node, {}, legacy, () => {}, async (_s, m) => void held.push(m.trust));
+  expect(held).toEqual(["cloud-agent"]);
+  expect(pull(node, "claude", "bob")).toEqual([]);
+  await deliverEvent(node, {}, { ...legacy, id: 8, payload: { ...legacy.payload, owner_checked: true } }, () => {}, async () => void held.push("held"));
+  expect(held).toEqual(["cloud-agent"]);
+  expect(pull(node, "claude", "bob")).toHaveLength(1);
 });

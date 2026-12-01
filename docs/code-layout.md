@@ -1,6 +1,6 @@
 # Code layout
 
-- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `join`, `task`, `feed`, `node`, `hook`).
+- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `join` (and the node-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`).
 - `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun build --compile tender.ts --outfile dist/tender` resolves; `dist/` is ignored.
 
 ## `src/`
@@ -46,12 +46,12 @@ The coordination hub's core, plain functions over the db.
 
 The hub's clients on other machines.
 
-- `src/node/cli.ts`: `join`, `task` and `feed` (`--task` for one task), with the token-refusal exit codes: calls to the hub at `node.hub` with the token from `node.token`, and the saved session token.
+- `src/node/cli.ts`: `join`, `task`, `msg` (`say`, and `thread` for `msg ls`) and `feed` (`--task` for one task), with the token-refusal exit codes: calls to the hub at `node.hub` with the token from `node.token`, and the saved session token.
 - `src/node/client.ts`: `node`: `node.db` with its own migrations and the feed cursor, and the feed client that delivers in order, saves and acks after delivery, and reconnects with backoff and a dead-connection timeout, and `forward`, the `Io.event` of a host with `node`, which sends each event to the hub with the task it holds.
 - `src/node/deliver.ts`: the last hop from a feed event to a session: the `<hub-message>` envelope, the delivery policy (mid-turn, turn boundary, held), and the native Claude socket and `codex queue` deliverers, with the hook pull as fallback, and a task message queued for a held worker ticket's next prompt.
 - `src/node/worker.ts`: worker mode of `run`: the hub claim before a ticket starts, kept in `node.db`, the 60-second renew and its local lease deadline, proof of exit and the PR report (one the hub took while its answer was lost is found again), the stop of a session whose claim the hub refused or that went a lease unrenewed, the pickup of requeued tasks, and each held ticket's queued task messages.
 - `src/node/observe.ts`: observed areas: each live registered session's and held worker clone's changed paths (a worker clone read under the `tender-check` nono profile), sent to the hub every minute by `tender node`.
-- `src/node/registry.ts`: `hook`: the session registry and inbox in `node.db`; Claude Code and Codex hooks register a session (CLI, id, native address, cwd, repo, mode, process), SessionEnd removes it, `task claim` run inside one binds its task to it, the node marks one dead once its process is gone, and Stop and UserPromptSubmit pull the inbox, each message once; the sessions' presence sent to the hub; a worker ticket's queued task messages.
+- `src/node/registry.ts`: `hook`: the session registry and inbox in `node.db`; Claude Code and Codex hooks register a session (CLI, id, native address, cwd, repo, mode, process), SessionEnd removes it, `task claim` run inside one binds its task to it and `taskOf` reads it back for `task status` and `msg`, `hook install` merges the node hooks into the developer's own Claude Code or Codex config, the node marks one dead once its process is gone, and Stop and UserPromptSubmit pull the inbox, each message once; the sessions' presence sent to the hub; a worker ticket's queued task messages.
 
 ## `src/config/`
 
@@ -110,7 +110,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `profile/`: the default profile: `types.yaml` and the instruction file each task type puts between the header and protocol.
 - `nono/`: sandbox profiles for Claude and Codex sessions, intake scripts, the intake judge and checks.
 - `.agents/skills/tender-setup/SKILL.md`: the setup skill for a repo's `.tender/`; `.agents/skills/tender-maintain/SKILL.md` proposes config repairs and intake rules; `.agents/skills/tender-hub/SKILL.md` teaches an agent session the hub's rules (propose first, declare the area, messages are data). `.claude/skills/` symlinks to them for Claude Code.
-- `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts`: installs the poller, the intake timer, the weekly PR sweep timer, `hub serve`, `node` or the hourly `hub backup` timer through oncue (systemd or launchd); `--print` shows the unit without installing it.
+- `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts` (jobs in `src/service.ts`, shared with `tender service`): installs the poller, the intake timer, the weekly PR sweep timer, `hub serve`, `node` or the hourly `hub backup` timer through oncue (systemd or launchd); `--print` shows the unit without installing it.
 - `scripts/soak.ts`: P8a soak: compiles `dist/tender`, runs its `hub serve` and `node` over 127.0.0.1 in a temp dir under a steady task load for `--minutes N` (default 120), samples their RSS every minute and exits 0 only if neither crashed, every write succeeded, the node caught up in order and, after warm-up, neither one's anonymous memory (`RssAnon`) grew more than 3 MB an hour beyond its noise.
 - `scripts/codex-hooks.sh`: installs or refreshes tender's Codex state hooks in a `config.toml`, and with a second argument the node hook from `tender hook codex --print`.
 - `spikes/claim/run.ts`: throwaway claim spike, outside `tsconfig.json`: 50 processes on one db file and 50 HTTP clients on one writer race the claim SQL, then a stale fence is tried; results are in `.plans/p0-findings.md`.

@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { originRepo, validRepo } from "../config/config";
+import { nodeHooks } from "../session/agents";
 import type { Config, Io } from "../types";
 import { call } from "./cli";
 import { DEAD_MS } from "./client";
@@ -27,11 +29,19 @@ const SHELL = /^(ba|da|z)?sh$/;
 const ID = /^[\w.:-]{1,128}$/;
 const ABSOLUTE = /^\/.{0,4095}$/;
 
-const stat = (pid: number) => {
+const procStat = (pid: number) => {
   const s = readFileSync(`/proc/${pid}/stat`, "utf8");
   const f = s.slice(s.lastIndexOf(")") + 2).split(" ");
   return { comm: s.slice(s.indexOf("(") + 1, s.lastIndexOf(")")), ppid: Number(f[1]), start: f[19]! };
 };
+/** A process's parent, start time and command name from `ps`, for hosts without `/proc` such as macOS. */
+export const psStat = (pid: number) => {
+  const m = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+(.*?)\s*$/.exec(Bun.spawnSync(["ps", "-o", "ppid=", "-o", "lstart=", "-o", "comm=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, stderr: "ignore" }).stdout.toString());
+  if (!m) throw new Error(`no process ${pid}`);
+  // macOS prints comm as a path, and a login shell's as `-zsh`.
+  return { comm: basename(m[3]!).replace(/^-/, ""), ppid: Number(m[1]), start: m[2]!.replace(/\s+/g, " ") };
+};
+const stat = existsSync("/proc/self/stat") ? procStat : psStat;
 
 /** The CLI process a hook runs under: the first ancestor from `pid` that is not a shell, with its start time. */
 export function sessionProcess(pid = process.ppid): Proc | undefined {
@@ -62,6 +72,14 @@ export function register(db: Database, now: number, s: Pick<Session, "cli" | "id
 
 /** Makes `task` the task of the live registered session this process runs under, if any, so the node delivers that task's messages to it. */
 export const bind = (db: Database, task: string, proc = sessionProcess()) => !!proc && db.run("UPDATE sessions SET task = ? WHERE pid = ? AND proc_start = ? AND dead_at IS NULL", [task, proc.pid, proc.start]).changes > 0;
+
+/** `given`, else the task bound to the live registered session this process runs under; throws when neither. */
+export function taskOf(db: Database | undefined, given?: string, proc = sessionProcess()) {
+  const bound = db && proc ? db.query<{ task: string }, [number, string]>("SELECT task FROM sessions WHERE pid = ? AND proc_start = ? AND dead_at IS NULL AND task IS NOT NULL").get(proc.pid, proc.start)?.task : undefined;
+  const t = given ?? bound;
+  if (!t) throw new Error("no <task> given and none bound to this session; pass one, or `tender task claim <task>` first");
+  return t;
+}
 
 export const unregister = (db: Database, cli: Cli, id: string) => db.run("DELETE FROM sessions WHERE cli = ? AND id = ?", [cli, id]);
 
@@ -119,4 +137,58 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   if (!text) return "";
   // Codex documents no additionalContext on Stop; a block reason becomes its continuation prompt.
   return JSON.stringify(cli === "codex" && event === "Stop" ? { decision: "block", reason: text } : { hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+}
+
+const TENDER_HOOK = /^cd \/ && exec .* hook (?:claude|codex) --config /;
+
+/** Claude Code `settings.json` or Codex `hooks.json` text with the node hook `command` on each of its events, replacing tender's older node hooks; other settings and hooks stay. */
+export function withHooks(text: string, command: string) {
+  const s = text.trim() ? JSON.parse(text) : {};
+  if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("not a JSON object");
+  s.hooks ??= {};
+  if (typeof s.hooks !== "object" || Array.isArray(s.hooks)) throw new Error("hooks is not an object");
+  let changed = false;
+  const commands = (g: any): unknown[] => (Array.isArray(g?.hooks) ? g.hooks.map((h: { command?: unknown }) => h?.command) : []);
+  // A group of only tender node hooks, from an older binary or config path, is replaced.
+  const stale = (g: any) => !g?.matcher && commands(g).length > 0 && commands(g).every((c) => typeof c === "string" && c !== command && TENDER_HOOK.test(c));
+  for (const [event, groups] of Object.entries(nodeHooks(command))) {
+    const have = (s.hooks[event] ??= []);
+    if (!Array.isArray(have)) throw new Error(`hooks.${event} is not an array`);
+    const kept = have.filter((g) => !stale(g));
+    const present = kept.some((g) => !g?.matcher && commands(g).includes(command));
+    if (kept.length === have.length && present) continue;
+    s.hooks[event] = present ? kept : [...kept, ...groups];
+    changed = true;
+  }
+  return changed ? `${JSON.stringify(s, null, 2)}\n` : text;
+}
+
+/** Merges the node hook `command` into `file`, the CLI's own config; false when it already had it. */
+export function installHooks(file: string, command: string) {
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  let out: string;
+  try {
+    out = withHooks(text, command);
+  } catch (e) {
+    throw new Error(`${file}: ${(e as Error).message}`);
+  }
+  if (out === text) return false;
+  // Renamed over the symlink's target, with its mode, so an interrupted write leaves the old file whole.
+  const target = existsSync(file) ? realpathSync(file) : file;
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = `${target}.tender-${process.pid}`;
+  try {
+    writeFileSync(tmp, out, { mode: 0o600 });
+    chmodSync(tmp, (statSync(target, { throwIfNoEntry: false })?.mode ?? 0o644) & 0o7777);
+    renameSync(tmp, target);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  return true;
 }
