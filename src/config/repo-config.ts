@@ -218,3 +218,5 @@ export async function loadSession(io: Io, r: Repo, secs?: number): Promise<Sessi
   if (!c.logged) io.log(`${r.key}: .tender/ on ${base} at ${c.sha.slice(0, 12)} is invalid, so no tickets start:\n  ${c.error}`);
   c.logged = true;
 }
+
+export const sessionOf = (io: Io, sessions: Map<string, Promise<Session | undefined>>, r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, loadSession(io, r)).get(r.key)!;
