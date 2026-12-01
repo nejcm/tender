@@ -7,7 +7,7 @@ import { agentOf, codexHome } from "./session/agents";
 import { BadPr, baseBranch, canonical, findPr, openPr, sameRepo } from "./github";
 import { authStamp, claim, cloned, CODEX_AUTH, codexIdentity, codexLogin, codexRecorded, handedOff, nonoRun, refreshCodexCopy, relaunch, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
 import { autoMerge } from "./hub/gate";
-import { checkState, MAX_MERGE_BYTES, offPossible, policyBlocked, PR_FIELDS, prFiles, prMode, prReady, viewPr } from "./review/merge";
+import { checkState, MAX_MERGE_BYTES, offPossible, policyBlocked, PR_FIELDS, prFiles, prMode, prReady, type PrView, viewPr } from "./review/merge";
 import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
@@ -312,8 +312,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       const parked = handoff || hasLabel(w.labels, s.needsHumanLabel);
       await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, true));
       if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir));
-      const share: { fields: string; pr?: any } | undefined = parked ? undefined : { fields: feedbackFields(r) };
-      let pr: any;
+      const share: { fields: string; pr?: PrView } | undefined = parked ? undefined : { fields: feedbackFields(r) };
+      let pr: PrView | undefined;
       // Fetched once per repo per pass, so a policy tightened on the base branch applies to PRs already in review.
       const fresh = r.autoMerge === "off" ? undefined : sessionOf(io, sessions, r);
       const ses = await fresh?.catch((e) => void io.log(`merge ${t.id} failed: ${e.message}`));
@@ -358,10 +358,10 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         return now.has(name) ? Date.now() / 1000 - now.activity.get(name)! >= IDLE_SECS : now.listed;
       };
       // As in autoMerge: a policy hold on files trust resolves to off is left to a human, so it is promoted.
-      if (worker && ses && merging && pr && policyBlocked(pr) && offPossible(ses)) await step(io, `files ${t.id}`, async () => void (merging = prMode(ses, await prFiles(io, key, String(pr.number))) !== "off"));
+      if (worker && ses && merging && pr && policyBlocked(pr) && offPossible(ses)) await step(io, `files ${t.id}`, async () => void (merging = prMode(ses, await prFiles(io, key, String(pr!.number))) !== "off"));
       // Auto-merge reports these as a hold; promoting too would post a second, contradicting verdict.
-      const promote = !(merging && policyBlocked(pr));
-      if (pr && tr.toReadyToMerge) await step(io, `ready ${t.id}`, () => syncReady(w, tr, io, dir, pr, clear, delivered, done, promote));
+      const promote = !(merging && policyBlocked(pr!));
+      if (pr && tr.toReadyToMerge) await step(io, `ready ${t.id}`, () => syncReady(w, tr, io, dir, pr!, clear, delivered, done, promote));
     }
   });
   return free;
@@ -405,7 +405,7 @@ export function readReady(f: string): ReadyMark | undefined {
 const writeReady = (io: Io, f: string, m: ReadyMark) => put(io, f, m.step === "moved" ? m.head : m.step === "demote" ? `${m.head} demote ${m.why}` : `${m.head} ${m.step}`);
 
 // Promoted from GitHub's view and tender's own state only.
-async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: any, clear: boolean | undefined, delivered: boolean, done: () => Promise<boolean>, promote: boolean) {
+async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: PrView, clear: boolean | undefined, delivered: boolean, done: () => Promise<boolean>, promote: boolean) {
   const f = join(dir, `${t.id}.ready`);
   if (pr.state === "MERGED") return;
   const m = readReady(f);

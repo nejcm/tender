@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkState, PR_FIELDS } from "../review/merge";
+import { checkState, PR_FIELDS, type PrView } from "../review/merge";
 import { agentOf } from "./agents";
 import { byOperator, deliveryPane, nudge } from "./question";
 import type { State } from "./state";
@@ -26,7 +26,7 @@ export interface FeedbackCursor {
 type Item = TicketComment & { on?: string; cursorAt?: string };
 
 // A line comment's created_at is its draft time; updated_at moves on review submission (and edit), so the cursor keys on it.
-export function prItems(pr: any, lines: any[]): Item[] {
+export function prItems(pr: Pick<PrView, "reviews" | "comments">, lines: any[]): Item[] {
   return [
     ...(pr.reviews ?? []).filter((r: any) => r.body?.trim() || r.state === "CHANGES_REQUESTED").map((r: any) => ({ id: String(r.id), body: r.body?.trim() || "(changes requested)", createdAt: r.submittedAt ?? "", author: r.author?.login })),
     ...(pr.comments ?? []).map((c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.author?.login })),
@@ -64,7 +64,7 @@ export const feedbackFields = (r: Repo) => (r.feedbackAuthors.length ? ",reviews
 
 // To a live window the cursor is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys.
 // True when nothing is left to deliver, false when feedback is pending or was just delivered, undefined when not checked.
-export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share?: { fields: string; pr?: any }, relaunch?: (feedback: string) => Promise<void>): Promise<boolean | undefined> {
+export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share?: { fields: string; pr?: PrView }, relaunch?: (feedback: string) => Promise<void>): Promise<boolean | undefined> {
   const prFile = join(dir, `${t.id}.pr`);
   const url = existsSync(prFile) ? readFileSync(prFile, "utf8") : "";
   const n = /\/pull\/(\d+)$/.exec(url)?.[1];
@@ -76,7 +76,7 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   const cur: FeedbackCursor = saved.capped ? { ...saved, rounds: 0, capped: undefined } : saved;
   const talk = r.feedbackAuthors.length > 0;
   // A view taken before the parked read is stale; the fresh one is shared back, so the Ready to merge check judges the same.
-  const pr = share?.pr?.url === url && !saved.capped ? share.pr : JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", r.key, "--json", share ? PR_FIELDS + share.fields : `state,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup${talk ? ",reviews,comments" : ""}`]));
+  const pr: PrView = share?.pr?.url === url && !saved.capped ? share.pr : JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", r.key, "--json", share ? PR_FIELDS + share.fields : `state,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup${talk ? ",reviews,comments" : ""}`]));
   if (share) share.pr = pr;
   if (pr.state !== "OPEN") return;
   const lines = talk ? await lineComments(io, r.key, n) : [];
