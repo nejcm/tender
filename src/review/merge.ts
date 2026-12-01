@@ -83,6 +83,18 @@ export interface PrFacts {
   updatedAt?: string;
 }
 
+/** What `viewPr` returns with PR_FIELDS, plus feedback's reviews and comments and the hub's headRefName and mergedAt. */
+export interface PrView extends PrFacts {
+  number: number;
+  url: string;
+  baseRefOid: string;
+  headRefOid: string;
+  reviews?: any[];
+  comments?: any[];
+  headRefName?: string;
+  mergedAt?: string;
+}
+
 const OPT_OUT = "no-automerge";
 // updatedAt moves on every push, so with zero checks it bounds how long CI had to register one.
 const CI_GRACE_MS = 2 * 60_000;
@@ -156,7 +168,7 @@ export const PR_FIELDS = "number,url,state,isDraft,isCrossRepository,baseRefName
 export const hatchCache = new Map<string, { key: string; hatch: string }>();
 
 // Pinned to both SHAs, so a head pushed after the view cannot land in the cache under it; `head` bounds what is buffered.
-export async function prHatch(io: Io, repo: string, pr: any, extra: string[]) {
+export async function prHatch(io: Io, repo: string, pr: PrView, extra: string[]) {
   const range = `${pr.baseRefOid}...${pr.headRefOid}`;
   const key = `${range}\0${extra.join("\0")}`;
   const hit = hatchCache.get(`${repo}#${pr.number}`);
@@ -172,10 +184,14 @@ export async function prHatch(io: Io, repo: string, pr: any, extra: string[]) {
   return hatch;
 }
 
-export const viewPr = async (io: Io, repo: string, n: string, fields = PR_FIELDS) => JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", repo, "--json", fields]));
+// T names what `fields` fetches; the default is PR_FIELDS's full view.
+export const viewPr = async <T = PrView>(io: Io, repo: string, n: string, fields = PR_FIELDS): Promise<NoInfer<T>> => JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", repo, "--json", fields]));
 
 // REST, not `gh pr view --json files`: it has a rename's old path and is not capped at 100 files.
 export const prFiles = async (io: Io, repo: string, n: string): Promise<PrFile[]> =>
   (await read(io, ["gh", "api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "--jq", ".[] | {filename, previous_filename, status, additions, deletions}"])).split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
-export const offPossible = (s: Trust) => s.autoMerge === "off" || s.trust.some((t) => t.autoMerge === "off");
+const offPossible = (s: Trust) => s.autoMerge === "off" || s.trust.some((t) => t.autoMerge === "off");
+
+/** A policy hold the PR's files could resolve to off: a human then gets it as Ready to merge, so the files are fetched to decide. */
+export const policyHoldMayBeOff = (pr: PrFacts, s: Trust) => policyBlocked(pr) && offPossible(s);

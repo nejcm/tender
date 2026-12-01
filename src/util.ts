@@ -14,6 +14,19 @@ export class Kept extends Error {
   }
 }
 
+export const warned = new Set<string>();
+
+export async function step(io: Io, what: string, fn: () => Promise<unknown>) {
+  try {
+    await fn();
+  } catch (e) {
+    const msg = `${what} failed: ${(e as Error).message}`;
+    if (e instanceof Kept && warned.has(e.key)) return;
+    if (e instanceof Kept) warned.add(e.key);
+    io.log(msg);
+  }
+}
+
 export const validBranch = (b: string) => /^[\w.][\w./-]*$/.test(b) && !b.includes("..");
 
 /** One single-quoted shell word. */

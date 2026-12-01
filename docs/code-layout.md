@@ -17,8 +17,8 @@ The poll, intake and the helpers every folder shares.
 - `src/stats.ts`: `stats`: merged and reverted agent PRs per trust path from GitHub, shadow, judge and recheck agreement from events in the hub's store (`hub.db`, else `tender.db`), the recommendation thresholds and the table, and with `--by type` a table per task type.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): ordered SQL migrations and the best-effort event recorder; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
 - `src/notify.ts`: `notify`: wraps the event recorder to run the configured command, without blocking, on `park`, `question` and `ready-to-merge`, with the event JSON on stdin, killed after 10 s; a failure is logged, never retried.
-- `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile (the stall check: one resume prompt, then the park).
-- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`).
+- `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile (the stall check: one resume prompt, then the park; In Review listing, hand-off and park marking, then the round).
+- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, the per-step error logger, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`).
 
 ## `src/hub/`
 
@@ -88,6 +88,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `src/review/findings.ts`: `.tender/run/findings.json` validation, sanitizing and filing.
 - `src/review/hatch.ts`: escape-hatch patterns, the added-line diff parser and the time-limited worker that runs them.
 - `src/review/merge.ts`: `.tender/run/merge.json`, critical paths, trust per path, the merge decision (auto-merge itself is in `src/hub/gate.ts`) and the Ready to merge check.
+- `src/review/round.ts`: one In Review ticket's poll: the merge verdict (none on a node host), PR feedback and hub messages, then the Ready to merge move and its `<ID>.ready` marker.
 
 ## `src/ui/`
 
