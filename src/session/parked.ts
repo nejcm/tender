@@ -31,7 +31,7 @@ function markParked(io: Io, dir: string, id: string, labeled: boolean) {
   put(io, marker(dir, id), JSON.stringify({ reason, since: Date.now() }));
 }
 
-/** One poll's marker guards; reread the unlisted tickets after every listing. */
+/** One poll's marker guards; reread the unlisted tickets after all listings. */
 export function parkPoll() {
   // Tickets whose marker cleanup removed this poll: a listing that lags it must not write the marker back.
   const unparked = new Set<string>();
@@ -56,4 +56,5 @@ export function parkPoll() {
     },
   };
 }
+
 export type ParkPoll = ReturnType<typeof parkPoll>;
