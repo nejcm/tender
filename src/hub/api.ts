@@ -532,12 +532,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
-    // One commit, so one WAL sync, for both writes every authenticated request makes.
-    const caller = tx(db, () => {
-      const who = authenticate(db, at, bearer);
-      heartbeat(db, at, who.identityId);
-      return who;
-    });
+    const caller = authenticate(db, at, bearer, (who) => heartbeat(db, at, who.identityId));
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
     const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
     if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);

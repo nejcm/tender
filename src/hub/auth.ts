@@ -121,16 +121,20 @@ function refusal(db: Database, tokenHash: string) {
 }
 
 /** The caller behind bearer `token`, refused once it is unknown, revoked, replaced, idle too long, past its absolute expiry or its identity disabled; each use restarts the idle window. */
-export function authenticate(db: Database, at: number, token: string): Caller {
+export function authenticate(db: Database, at: number, token: string, touch?: (c: Caller) => void): Caller {
   const row = db
     .query<{ id: number; identity_id: number; kind: Kind; owner_id: number | null; scopes: string; session_key: string | null }, [string, number]>(
       "SELECT t.id, t.identity_id, i.kind, i.owner_id, t.scopes, t.session_key FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ?1 AND t.revoked_at IS NULL AND t.idle_expires_at > ?2 AND t.expires_at > ?2 AND i.disabled_at IS NULL",
     )
     .get(hash(token), at);
   if (!row) throw refusal(db, hash(token));
-  // A request that read its body slowly may finish after a later one; it never moves the idle window back.
-  db.run("UPDATE tokens SET idle_expires_at = ?1 + idle_expires_at - last_used_at, last_used_at = ?1 WHERE id = ?2 AND last_used_at < ?1", [at, row.id]);
-  return { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key };
+  const caller: Caller = { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key };
+  // Only a known token takes the write lock, and its writes commit as one; a slow request never moves the idle window back.
+  tx(db, () => {
+    db.run("UPDATE tokens SET idle_expires_at = ?1 + idle_expires_at - last_used_at, last_used_at = ?1 WHERE id = ?2 AND last_used_at < ?1", [at, row.id]);
+    touch?.(caller);
+  });
+  return caller;
 }
 
 /** Revokes token `tokenId`; allowed for its own identity and that identity's owner. */
