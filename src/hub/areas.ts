@@ -43,8 +43,8 @@ export function trespass(db: Database, at: number, repoId: number, taskId: numbe
   return why.length ? why.join("; ") : undefined;
 }
 
-/** What a claim's PR must keep to, as the claim answered it: its declared area's globs, and the other tasks' active exclusive ones. */
-export type Bounds = { area?: string[]; taken: { task: string; paths: string[] }[] };
+/** What a claim's PR must keep to, as the claim answered it: its declared area's globs, and the other tasks' active exclusive ones; `coAuthor`, the trailer its commits carry. */
+export type Bounds = { area?: string[]; taken: { task: string; paths: string[] }[]; coAuthor?: string };
 
 /** A session clone's pre-push hook that gives the gate's `trespass` answer before the push, from the areas known at claim time; advice only, since the session controls its `.git`. */
 export function prePush(base: string, { area, taken: others }: Bounds) {
@@ -64,6 +64,9 @@ export function prePush(base: string, { area, taken: others }: Bounds) {
     "",
   ].join("\n");
 }
+
+/** A session clone's prepare-commit-msg hook adding the `Co-authored-by` trailer once; advice only, like the pre-push hook. */
+export const coAuthorHook = (trailer: string) => `#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer ${quote(trailer)} "$1"\n`;
 
 /** How long a node's report of its sessions' changed paths holds without a newer one. */
 export const OBSERVED_MS = 3 * 60_000;

@@ -164,7 +164,7 @@ export interface Config {
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
   prs: { staleDays: number; digestIssue?: string };
   /** Set on the hub host: `tender hub serve` listens on `hostname:port`, keeps the hub in `db`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
-  hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string> };
+  hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
   /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
   /** `share`: this machine's sharing rule per repo, over the repo's own. */
   /** `trackerWrites: "hub"`: this worker host sends its tracker writes through the hub's outbox, so its tracker keys may be read-only. */

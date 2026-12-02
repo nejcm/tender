@@ -9,6 +9,7 @@ import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
+import { type GithubApp, repoToken } from "./github-app";
 import { adapterIdentity, linkPr, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { type Op, parkQueued, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
@@ -17,7 +18,7 @@ import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, prOwners, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
+import { accepted, alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, prOwners, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -38,7 +39,8 @@ const MAX_EVENT_DATA = 4096;
 
 type Body = Record<string, unknown>;
 type Ctx = { caller: Caller; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]> };
-type Route = { method: "GET" | "POST"; path: string; action?: string; run: (c: Ctx) => unknown };
+// `secret`: a write whose answer is never stored for replay.
+type Route = { method: "GET" | "POST"; path: string; action?: string; secret?: true; run: (c: Ctx) => unknown };
 type Waiter = { caller: Caller; after: number; done: (p: Page) => void };
 
 const bad = (message: string) => new HubError("bad_request", 400, message);
@@ -228,8 +230,8 @@ const grants = (granted: string[], wanted: string) => granted.includes("*") || g
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
 const HOUR = 3_600_000;
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit` and claims paced per repo by `pace`; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace` and worker GitHub tokens minted by `app`; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp) {
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
@@ -412,6 +414,20 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     },
     { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },
     { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c)) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/github-token",
+      action: "tasks:claim",
+      secret: true,
+      run: (c) => {
+        // First, so a node never empties its token file over a refusal when there is no App to fall back from.
+        if (!app) throw new HubError("not_configured", 404, "this hub has no GitHub App; use the shared gh login");
+        const h = hold(c);
+        const s = standing(db, c.at, c.caller.identityId, h);
+        accepted(s, c.caller.identityId, h, (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
+        return repoToken(db, app, c.at, slug(c.task.repo_id), c.task);
+      },
+    },
     { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },
     { method: "POST", path: "/v1/tasks/:id/reopen", action: "tasks:cancel", run: (c) => reopen(db, c.at, c.caller.identityId, c.task.id) },
     {
@@ -637,6 +653,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (req.method === "GET") {
       const out = await m.route.run(c);
       return out instanceof Response ? out : Response.json(out);
+    }
+    // Exempt from replay like join: a stored answer would keep the token in clear.
+    if (m.route.secret) {
+      limit(caller.identityId, at);
+      return Response.json(await m.route.run(c));
     }
     const key = req.headers.get("idempotency-key");
     if (!key || !KEY.test(key)) throw new HubError("idempotency_key_required", 400, "a write needs an Idempotency-Key header of 1-200 printable characters");

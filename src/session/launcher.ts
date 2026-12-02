@@ -8,7 +8,7 @@ import { canonical, sameRepo } from "../github";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import type { AgentConfig, Config, Io, Repo, Session, Source, TaskType, Ticket, Tracker } from "../types";
-import { type Bounds, prePush } from "../hub/areas";
+import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
 import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { clearParked } from "./parked";
 import { byOperator, historyFrame } from "./question";
@@ -76,6 +76,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, sessionGrants(wt, l.path, ports), quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // gh exits if it cannot read its config dir; <ID>.gh is never created, so gh runs on defaults plus nono's GH_TOKEN.
+  // nono's capture reads the App token at `${GH_CONFIG_DIR}token` (`appTokenFile`): keep the two in step.
   // A private XDG cache: the host's ~/.cache (Claude's claude-cli-nodejs included) stays out of the sandbox.
   const box = nono ? `unset CLAUDE_CODE_OAUTH_TOKEN\nexport GH_CONFIG_DIR=${quote(wt)}.gh XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : "";
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
@@ -543,7 +544,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".git", "hooks", "pre-push")}`);
     try {
       // A reused clone's .git is the last session's, so pinned like .tender/run.
-      if (!io.dry) inDir(join(wt, ".git"), (g) => (mkdirSync(`${g}/hooks`, { recursive: true }), inDir(`${g}/hooks`, (d) => (rmSync(`${d}/pre-push`, { recursive: true, force: true }), writeFileSync(`${d}/pre-push`, prePush(r.baseBranch, bounds), { flag: "wx", mode: 0o755 })))));
+      const hooks: [string, string | undefined][] = [["pre-push", prePush(r.baseBranch, bounds)], ["prepare-commit-msg", bounds.coAuthor && coAuthorHook(bounds.coAuthor)]];
+      if (!io.dry) inDir(join(wt, ".git"), (g) => (mkdirSync(`${g}/hooks`, { recursive: true }), inDir(`${g}/hooks`, (d) => hooks.forEach(([name, text]) => (rmSync(`${d}/${name}`, { recursive: true, force: true }), text && writeFileSync(`${d}/${name}`, text, { flag: "wx", mode: 0o755 }))))));
     } catch (e) {
       io.log(`${id}: pre-push hook not written, so only the gate checks its areas: ${(e as Error).message}`);
     }

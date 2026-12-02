@@ -182,7 +182,7 @@ export function parseConfig(raw: any, base: string): Config {
   const digest = /^([^#]+)#([1-9]\d{0,9})$/.exec(typeof prs.digestIssue === "string" ? prs.digestIssue : "");
   check(prs.digestIssue === undefined || (digest && keys.includes(digest[1]!)), `prs.digestIssue: "owner/name#<issue number>" for a repo in repos`);
   const hub = raw.hub;
-  check(hub === undefined || (obj(hub) && Object.keys(hub).every((k) => ["listen", "db", "limits", "mention"].includes(k))), "hub: object with listen, db, limits and mention");
+  check(hub === undefined || (obj(hub) && Object.keys(hub).every((k) => ["listen", "db", "limits", "mention", "githubApp"].includes(k))), "hub: object with listen, db, limits and mention, and an optional githubApp");
   const listen = obj(hub) ? /^(?:\[([0-9A-Fa-f:]+)\]|([A-Za-z0-9.-]+)):([1-9]\d{0,4})$/.exec(hub.listen === undefined ? "127.0.0.1:7420" : typeof hub.listen === "string" ? hub.listen : "") : null;
   if (obj(hub)) {
     check(listen && Number(listen[3]) <= 65535, `hub.listen: "host:port"`);
@@ -191,6 +191,8 @@ export function parseConfig(raw: any, base: string): Config {
     check(hub.limits === undefined || (obj(hub.limits) && Object.keys(hub.limits).every((k) => ["hopLimit", "staggerSeconds"].includes(k)) && between(hub.limits.hopLimit, 100) && between(hub.limits.staggerSeconds, 3600)), "hub.limits: object with hopLimit, an integer 1-100, and staggerSeconds, an integer 1-3600");
     check(hub.mention === undefined || (obj(hub.mention) && Object.entries(hub.mention).every(([k, v]) => Object.hasOwn(TRACKERS, k) && typeof v === "string" && /^\S.{0,199}$/.test(v))), `hub.mention: object of ${Object.keys(TRACKERS).join(", ")} to the text that mentions you there, 1-200 characters on one line`);
   }
+  const app = obj(hub) ? hub.githubApp : undefined;
+  check(app === undefined || (obj(app) && Object.keys(app).every((k) => ["id", "key"].includes(k)) && Number.isSafeInteger(app.id) && app.id > 0 && typeof app.key === "string" && /^file:./.test(app.key)), `hub.githubApp: object with id, the App's id, and key, "file:<path>" of its PEM private key`);
   const node = raw.node;
   check(node === undefined || (obj(node) && Object.keys(node).every((k) => ["hub", "token", "share", "trackerWrites"].includes(k))), "node: object with hub and token, and an optional share and trackerWrites");
   if (obj(node)) {
@@ -202,7 +204,7 @@ export function parseConfig(raw: any, base: string): Config {
   check(raw.notify === undefined || (Array.isArray(raw.notify) && raw.notify.length > 0 && raw.notify.every(str)), "notify: non-empty array of non-empty strings, the command's argv");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
   return { host: raw.host, defaultHost, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: raw.maxInReview, stallMinutes, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
-    ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }) } }),
+    ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(node.share && { share: node.share }), ...(node.trackerWrites === "hub" && { trackerWrites: "hub" as const }) } }),
     ...(raw.notify && { notify: raw.notify }),
   };

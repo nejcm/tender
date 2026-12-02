@@ -22,7 +22,8 @@ export type Post = { kind: (typeof MESSAGE_KINDS)[number]; body: string; replyTo
 export const callerTrust = (c: Caller, owner: number | null) =>
   c.kind === "human" ? (c.identityId === owner ? "owner" : "allowlisted-human") : c.kind === "agent" ? (c.scopes.claim === "reserved" && c.ownerId === owner ? "local-agent" : "cloud-agent") : "external";
 
-const human = (db: Database, id: number | null) => (id === null ? null : (db.query<{ id: number | null }, [number]>("SELECT iif(kind = 'human', id, owner_id) AS id FROM identities WHERE id = ?").get(id)?.id ?? null));
+/** The human behind identity `id`: itself, or an agent's owner. */
+export const human = (db: Database, id: number | null) => (id === null ? null : (db.query<{ id: number | null }, [number]>("SELECT iif(kind = 'human', id, owner_id) AS id FROM identities WHERE id = ?").get(id)?.id ?? null));
 
 const ownerOf = (db: Database, t: Task) => human(db, t.claimed_by) ?? t.reserved_for ?? human(db, t.created_by);
 /** The name of the human a task's messages count as its owner: its holder's, else the one it is reserved for, else its creator's; null when none. */

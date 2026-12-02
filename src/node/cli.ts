@@ -36,7 +36,9 @@ const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
 const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });
 const show = (r: Wire) => JSON.stringify(r, null, 2);
 
-const save = (file: string, text: string) => {
+/** Writes `text` to `file` (mode 600) through a fresh temp file and a rename, making missing parents (mode 700). */
+export const save = (file: string, text: string) => {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
     writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });

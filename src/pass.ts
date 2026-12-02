@@ -121,7 +121,8 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
     if (bounds === false) return;
     let started = false;
     try {
-      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, bounds, worker && ((open) => worker.held(key, t.id, open)));
+      const coAuthor = worker && (await worker.github(key, t.id));
+      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, bounds && { ...bounds, coAuthor }, worker && ((open) => worker.held(key, t.id, open)));
     } finally {
       worker?.started(key, t.id);
       if (!started) await worker?.release(key, t.id, "session not started").catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
@@ -235,6 +236,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         if (!pr && !parked)
           await step(io, `open pr ${t.id}`, async () => {
             try {
+              await worker?.fresh(key, t.id);
               pr = await openPr(cfg.repos[key]!, w, io, dir);
             } catch (e) {
               pending = !(e instanceof BadPr);

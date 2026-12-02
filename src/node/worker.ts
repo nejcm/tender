@@ -1,12 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { rmSync, statSync } from "node:fs";
 import { repoDir } from "../config/config";
+import { appTokenFile } from "../github";
 import type { Bounds } from "../hub/areas";
 import { HOLDING, LAUNCH_MARGIN, LEASE, PLANNER, REVIEWING, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
 import type { Config, Io, Ticket, TicketComment, Tracker } from "../types";
-import { call, token, type Wire } from "./cli";
+import { call, save, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
 
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
@@ -15,6 +17,8 @@ type Standing = { as: "holder" | "orphan" | "review" | "canceled" | "stale"; of?
 
 export const RENEW_MS = 60_000;
 const CALL_MS = 30_000;
+// Above nono's 15 min capture cache plus a tick, so a cached App token never outlives its hour.
+export const APP_REFRESH_MS = 20 * 60_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
 // The hub's own refusals of a claim (stored with its key, or before any grant); anything else may hide a lost grant.
 const CLAIM_REFUSED = ["not_claimable", "not_reserved", "reserved", "needs_open", "scope_conflict", "backpressure", "staggered", "idempotency_conflict"];
@@ -84,9 +88,35 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return true;
     });
 
+  // When each claim's App token expires, by this clock; unknown after a restart, so refreshed at once.
+  const expiry = new Map<string, number>();
+  const appFile = (r: Row) => appTokenFile(repoDir(cfg, r.repo), r.ticket);
+  // A hub with no App (or older than the route) leaves the session on the shared gh login; a refusal empties the file, so nono's capture fails instead.
+  const mint = async (r: Row): Promise<string | undefined> => {
+    const k = winName(r.repo, r.ticket);
+    try {
+      const got = await post(at(r, "github-token"), hold(r));
+      save(appFile(r), got.token);
+      expiry.set(k, Date.parse(got.expires_at));
+      return got.co_author;
+    } catch (e) {
+      expiry.delete(k);
+      // shortcut: a hub older than the route answers not_found "no route"; drop this once every hub has it.
+      if ((e as { code?: string }).code === "not_configured" || /: no route /.test((e as Error).message)) return void rmSync(appFile(r), { force: true });
+      if (refused(e)) save(appFile(r), "");
+      throw e;
+    }
+  };
+  const minted = (r: Row) => (statSync(appFile(r), { throwIfNoEntry: false })?.size ?? 0) > 0;
+  const fresh = (repo: string, ticket: string) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      if (!r || r.state === "lost" || !minted(r) || (expiry.get(winName(repo, ticket)) ?? 0) - Date.now() > APP_REFRESH_MS) return;
+      await mint(r).catch((e) => io.log(`github token ${r.task}: not refreshed: ${(e as Error).message}`));
+    });
+
   let ticking = false;
-  const renewAll = async () => {
-    const wins = await windows(cfg, io);
+  const renewAll = async (wins: Awaited<ReturnType<typeof windows>>) => {
     for (const { repo, ticket, attempt_id } of db.query<Row, []>("SELECT * FROM attempts WHERE state = 'held'").all()) {
       const k = winName(repo, ticket);
       if (wins.listed && !wins.has(k) && !starting.has(k) && !handedOff(repoDir(cfg, repo), ticket)) continue;
@@ -242,13 +272,27 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const s = standingOf(r, got);
         if (s.as === "review" && s.of === "work" && typeof got.pr === "string") {
           if (r.state === "held") mark(r, "ended");
+          await mint(r);
           await open();
           return true;
         }
-        if (same(r, task) && r.state === "held") return confirmed(r, open, "resume");
+        if (same(r, task) && r.state === "held") {
+          // Before the check, so the mint's round trips never eat into the launch margin; a refusal is left for the check to lose.
+          await mint(r).catch((e) => { if (!refused(e)) throw e; });
+          return confirmed(r, open, "resume");
+        }
         if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
         return false;
       }),
+    /** Mints the claim's GitHub App token into `<ID>.ghtoken` before its session starts, answering the `Co-authored-by` trailer for its task's human; no live claim here leaves the shared gh login. */
+    github: (repo: string, ticket: string) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        if (r && r.state !== "lost") return mint(r);
+        rmSync(appTokenFile(repoDir(cfg, repo), ticket), { force: true });
+      }),
+    /** Mints the claim's App token again when it nears expiry; the tick does this for every live session. */
+    fresh,
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
     /** Gives back a claim whose session did not start. */
@@ -335,7 +379,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       if (ticking) return;
       ticking = true;
       try {
-        await renewAll();
+        const wins = await windows(cfg, io);
+        await renewAll(wins);
+        for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state IN ('held', 'ended')").all()) if (wins.has(winName(r.repo, r.ticket))) await fresh(r.repo, r.ticket);
       } finally {
         ticking = false;
       }

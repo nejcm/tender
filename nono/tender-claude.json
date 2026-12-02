@@ -214,18 +214,18 @@
   "credential_capture": {
     "github": {
       "command": [
-        "gh",
-        "auth",
-        "token"
+        "/bin/sh",
+        "-c",
+        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\") && [ -n \"$t\" ] && printf '%s' \"$t\"; else exec gh auth token; fi"
       ],
       "timeout_secs": 5,
       "cache_ttl_secs": 900
     },
     "github_git": {
       "command": [
-        "sh",
+        "/bin/sh",
         "-c",
-        "printf 'x-access-token:%s' \"$(gh auth token)\""
+        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\"); else t=$(gh auth token); fi && [ -n \"$t\" ] && printf 'x-access-token:%s' \"$t\""
       ],
       "timeout_secs": 5,
       "cache_ttl_secs": 900

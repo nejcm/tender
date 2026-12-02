@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { createPrivateKey } from "node:crypto";
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -382,7 +383,11 @@ async function main(argv: string[]) {
       const ses = await loadSession(io, r);
       return ses && (ses.areas ?? {});
     };
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs })).url}, store ${hubDb}`);
+    const gh = cfg.hub.githubApp;
+    const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
+    // Parsed now, so a bad key stops `hub serve` instead of failing every mint.
+    if (app) createPrivateKey(app.key);
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs }), app).url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {

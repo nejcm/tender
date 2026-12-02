@@ -51,7 +51,7 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
   const loaded = await sessionOf(io, sessions, r).catch((e) => void (fresh || io.log(`feedback ${w.id}: .tender/ unavailable, using the host's feedback rounds: ${e.message}`)));
   const rounds = loaded?.feedbackRounds ?? r.feedbackRounds;
   const relaunchable = !win && loaded && room(key) && lstatSync(join(dir, w.id), { throwIfNoEntry: false })?.isDirectory() && lstatSync(join(dir, `${w.id}.prompt.md`), { throwIfNoEntry: false })?.isFile() && !existsSync(join(dir, `${w.id}.ended`));
-  const again = relaunchable ? async (text: string) => void (await relaunch(cfg, io, loaded, w.id, tenderDir, text), wins.set(winName(key, w.id), "new")) : undefined;
+  const again = relaunchable ? async (text: string) => void (await worker?.github(key, w.id), await relaunch(cfg, io, loaded, w.id, tenderDir, text), wins.set(winName(key, w.id), "new")) : undefined;
   let delivered = false;
   await step(io, `feedback ${w.id}`, async () => void ({ clear, delivered } = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, w.id), () => state(dir, w.id), warned, share, again)));
   // The gate's bounces and task messages, a pass behind any feedback just delivered.
