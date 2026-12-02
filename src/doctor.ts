@@ -7,6 +7,7 @@ import { CREDENTIALS, findBun } from "./session/claude-auth";
 import { nonoRun, sessionGrants } from "./session/launcher";
 import type { AgentName, Config, Io, Repo } from "./types";
 import { secretEnv } from "./trackers";
+import { pluginLines } from "./trackers/plugins";
 import { GIT, quote, read } from "./util";
 
 export interface Check {
@@ -108,6 +109,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
   let ok = true;
+  for (const l of pluginLines()) say(l);
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
     const agents = await agentsOf(io, nono, say);

@@ -23,12 +23,12 @@ export const globRe = (glob: string) => {
 export const globKey = (field: string, glob: string) => `contract:${field}:${glob.replace(/[^A-Za-z0-9./-]/g, "-").slice(0, 60)}-${createHash("sha256").update(glob).digest("hex").slice(0, 8)}`;
 
 // undefined when tender's parser is not beside this script: under tender, the rule ran only because the config parsed.
-// TENDER_CONFIG (a tender.json) selects the repo's profile, as `tender check --config` does.
-async function configError(dir: string, parser: string, host = process.env.TENDER_CONFIG) {
+// --config or TENDER_CONFIG (a tender.json) selects the repo's profile, as `tender check --config` does; only --config loads its plugins, as a checkout's .env can set the variable.
+async function configError(dir: string, parser: string, host: string | undefined, plugins: boolean) {
   if (!existsSync(parser)) return undefined;
   const { dirEntries, parseRepoConfig } = await import(parser);
-  const { checkProfile, parseConfig } = await import(join(dirname(parser), "config.ts"));
-  const profile = host ? checkProfile(parseConfig(JSON.parse(readFileSync(host, "utf8")), dirname(resolve(host))), dir) : undefined;
+  const { checkProfile, loadConfig } = await import(join(dirname(parser), "config.ts"));
+  const profile = host ? checkProfile(await loadConfig(resolve(host), plugins), dir) : undefined;
   try {
     parseRepoConfig(dirEntries(dir), profile);
     return "";
@@ -64,13 +64,18 @@ function unmatched(dir: string, globs: Map<string, [string, string]>): Item[] {
   });
 }
 
-/** stdout for `argv` (none, or `--recheck <key>`), checking the repo at `dir`. */
-export async function main(argv: string[], dir = process.cwd(), parser = PARSER) {
+/** stdout for `args` (`--config <tender.json>`, then none or `--recheck <key>`), checking the repo at `dir`. */
+export async function main(args: string[], dir = process.cwd(), parser = PARSER) {
+  const usage = "usage: contract.ts [--config <tender.json>] [--recheck contract:<check>:<subject>]";
+  const configured = args[0] === "--config" ? args[1] : undefined;
+  if (args[0] === "--config" && !configured) throw new Error(usage);
+  const argv = configured ? args.slice(2) : args;
   const recheck = argv[0] === "--recheck" && argv.length === 2 ? argv[1]! : undefined;
-  if (argv.length && !KEY.test(recheck ?? "")) throw new Error("usage: contract.ts [--recheck contract:<check>:<subject>]");
+  if (argv.length && !KEY.test(recheck ?? "")) throw new Error(usage);
   if (recheck === CONFIG_KEY && !existsSync(parser)) throw new Error(`--recheck ${CONFIG_KEY}: tender's parser is not at ${parser}`);
-  const err = await configError(dir, parser);
-  const cmd = `bun <tender>/tender.ts check .${process.env.TENDER_CONFIG ? " --config <tender.json>" : ""}`;
+  const host = configured ?? process.env.TENDER_CONFIG;
+  const err = await configError(dir, parser, host, configured !== undefined);
+  const cmd = `bun <tender>/tender.ts check .${host ? " --config <tender.json>" : ""}`;
   const config = err ? [{ key: CONFIG_KEY, title: "tender contract: .tender/ fails tender check", body: `\`${cmd}\` reports:\n\n\`\`\`\n${err}\n\`\`\`\n\nUntil it passes on the base branch, tender starts no tickets in this repo.`, facts: { check: "config" } }] : [];
   let globs = new Map<string, [string, string]>();
   if (recheck !== CONFIG_KEY) {

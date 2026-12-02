@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { fromHub, hubMarker } from "../src/hub/outbox";
-import { adapter, refRouter, register, secretEnv, withoutTrackerSecrets } from "../src/trackers";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadConfig } from "../src/config/config";
+import { adapter, makeTracker, refRouter, register, secretEnv, withoutTrackerSecrets } from "../src/trackers";
+import { loadPlugins } from "../src/trackers/plugins";
 import { github } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, LINEAR_ISSUES, linear } from "../src/trackers/linear";
 import { restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, lin, oddAdapter, src, two, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, oddAdapter, raw, root, src, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -274,6 +278,36 @@ describe("odd", () => {
   beforeEach(() => void (off = register(oddAdapter())));
   afterEach(() => off());
   adapterContract("odd", () => ({ system: "odd", s: { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" }, externalId: "ODD-7", id: "odd-7", url: "https://odd.example/t?key=ODD-7", repo: "acme/web", label: "ODD-7", foreign: "acme/web#7" }));
+});
+
+describe("files example plugin, loaded from beside a --config file", () => {
+  let cfg: Config;
+  let prev: string | undefined;
+  const tickets = () => join(root, "tickets");
+  const put = (n: number, status: string) => writeFileSync(join(tickets(), `${n}.json`), JSON.stringify({ title: `Fix ${n}`, body: "", repo: "acme/web", status, labels: ["agent"], updatedAt: `2026-11-28T10:00:0${n % 10}.000Z` }));
+  beforeEach(async () => {
+    mkdirSync(join(root, "cfg/trackers"), { recursive: true });
+    mkdirSync(tickets());
+    for (const [n, st] of [[12, "todo"], [15, "todo"], [13, "done"], [14, "canceled"]] as const) put(n, st);
+    copyFileSync(join(import.meta.dir, "../docs/examples/trackers/files.ts"), join(root, "cfg/trackers/files.ts"));
+    writeFileSync(join(root, "cfg/tender.json"), JSON.stringify(raw({ sources: [{ name: "local", tracker: "files" }] })));
+    prev = process.env.FILES_TRACKER_DIR;
+    process.env.FILES_TRACKER_DIR = tickets();
+    cfg = await loadConfig(join(root, "cfg/tender.json"), true);
+  });
+  afterEach(async () => {
+    await loadPlugins(undefined, []);
+    if (prev === undefined) delete process.env.FILES_TRACKER_DIR;
+    else process.env.FILES_TRACKER_DIR = prev;
+  });
+  trackerContract("files", () => {
+    const snap = () => readdirSync(tickets()).sort().map((f) => readFileSync(join(tickets(), f), "utf8")).join("\n");
+    let last = snap();
+    let writes = 0;
+    const tr = makeTracker(cfg.sources[0]!, "box", fakeIo().io, true, ["acme/web"]);
+    return { tr, done: ["file-13", "acme/web"], canceled: ["file-14", "acme/web"], system: "files", cfg, writes: () => (snap() === last ? writes : ((last = snap()), ++writes)) };
+  });
+  adapterContract("files", () => ({ system: "files", s: cfg.sources[0]!, externalId: "file-12", id: "file-12", url: `file://${tickets()}/12.json`, repo: "acme/web", label: "file-12", foreign: "acme/web#12" }));
 });
 
 test("restJson waits out a read's 429 as told, at most a minute, and retries it once; a write's 429 is never resent; a dry mutation is logged and not sent", async () => {

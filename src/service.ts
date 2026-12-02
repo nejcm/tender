@@ -40,15 +40,15 @@ export const JOBS: Record<string, { description: string; schedule: Schedule; hin
 
 const mac = process.platform === "darwin";
 
-/** The service job `name` running `tender` (its argv, before the subcommand) with `config` from `cwd`. */
-export function serviceJob(name: string, tender: [string, ...string[]], config: string, cwd: string): Job {
+/** The service job `name` running `tender` (its argv, before the subcommand) with `config` from `cwd`; without `plugins` the job loads none. */
+export function serviceJob(name: string, tender: [string, ...string[]], config: string, cwd: string, plugins: boolean): Job {
   const spec = JOBS[name]!;
   const tools = ["bun", "claude", "codex", "gh", "nono", "tmux", "git", ...(mac ? ["gtimeout", "flock"] : [])];
   return {
     namespace: "tender",
     name,
     description: spec.description,
-    command: [...tender, ...(spec.args ?? [name]), "--config", config],
+    command: [...tender, ...(spec.args ?? [name]), "--config", config, ...(plugins ? [] : ["--no-plugins"])],
     cwd,
     env: { PATH: capturePath(tools) },
     schedule: spec.schedule,

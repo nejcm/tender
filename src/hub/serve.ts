@@ -34,7 +34,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
   const pollAll = async () => {
     if (polling) return;
     polling = true;
-    for (const w of watches) await poll(db, Date.now, w, log).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
+    for (const w of watches) if (w.tracker.changes) await poll(db, Date.now, w, log).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
     try {
       api.reconcile();
     } catch (e) {

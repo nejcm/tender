@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { globKey, globRe, main } from "../intake/contract";
@@ -142,5 +142,30 @@ test("with TENDER_CONFIG, the config check and its recheck use the repo's profil
     if (prev === undefined) delete process.env.TENDER_CONFIG;
     else process.env.TENDER_CONFIG = prev;
     rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test("only --config loads the tracker plugins beside its tender.json; TENDER_CONFIG, which a checkout's .env can set, loads none", async () => {
+  const host = join(dir, "..", `${dir.split("/").at(-1)}-host`);
+  const marker = join(host, "imported");
+  mkdirSync(join(host, "trackers"), { recursive: true });
+  const tracker = `{ globalIds: false, ${["describe", "restartHint", "listReady", "listInProgress", "listInReview", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"].map((f) => `${f}: () => {}`).join(", ")} }`;
+  writeFileSync(join(host, "trackers/plug.ts"), `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "1");\nexport default { apiVersion: 1, system: "plug", parse: () => ({}), make: () => (${tracker}), ticket: () => undefined, ownsId: () => false, label: (t) => t.id, secretEnv: [] };\n`);
+  const cfg = join(host, "tender.json");
+  writeFileSync(cfg, JSON.stringify({ host: "h", defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(host, "web") }], sources: [{ name: "p", tracker: "plug" }] }));
+  config(YAML);
+  for (const f of ["src/db/a.ts", "migrations/1.sql", "docs/x.md"]) put(f);
+  writeFileSync(join(dir, ".env"), `TENDER_CONFIG=${cfg}\n`);
+  try {
+    const run = Bun.spawnSync(["bun", SCRIPT], { cwd: dir, env: { ...process.env, TENDER_CONFIG: undefined }, stdout: "pipe", stderr: "pipe" });
+    expect(run.exitCode).not.toBe(0);
+    expect(run.stderr.toString()).toContain('sources[0] (p).tracker: "github" | "linear" | "jira"');
+    expect(existsSync(marker)).toBe(false);
+    expect(parseCollect(await main(["--config", cfg], dir))).toEqual([]);
+    expect(existsSync(marker)).toBe(true);
+    expect(await main(["--config"], dir).catch((e: Error) => e.message)).toStartWith("usage: contract.ts [--config <tender.json>]");
+  } finally {
+    await (await import("../src/trackers/plugins")).loadPlugins(undefined, []);
+    rmSync(host, { recursive: true, force: true });
   }
 });

@@ -1,0 +1,81 @@
+# Tracker plugins
+
+A tracker plugin connects tender to a ticket tracker it has no built-in for. It is a TypeScript or JavaScript module that default-exports an `Adapter`; tender imports it in-process when a source names it.
+
+## Trust
+
+A plugin runs inside tender with tender's full trust: it can read every token tender holds (the hub token, `gh`'s login, every tracker key) and run anything tender can. Install only code you would run as yourself. tender checks where the code comes from, not what it does:
+
+- Plugins load only from `<dir>/trackers/`, where `<dir>` holds the `tender.json` given with `--config` or the user config at `~/.config/tender/tender.json` when no `tender.json` is in the working directory. A `tender.json` picked up from the working directory never loads one (not even in `~/.config/tender/` itself), so running tender inside a checkout imports no code from it; the hooks and services generated from such a config carry `--no-plugins`. A bare `tender check` (no `--config`) loads no config, so no plugin either. `scripts/run.sh` uses the checkout's own `tender.json`, found in the working directory, so it loads no plugins: to use them, run `tender` directly with `--config`, or keep the config in `~/.config/tender/`.
+- Only a tracker some source names as `tracker` is imported; other files in `trackers/` are never read.
+- Before the import runs any of the plugin's code: the name must match `[a-z][a-z0-9-]{0,31}` (a hub ref system) and not be `pr`; the file's real path (symlinks resolved) must stay inside `trackers/` and be a regular file; every directory from `trackers/` down to it, and for a folder plugin every file and directory under its folder and under the folder its entry resolves to (`node_modules` included), must be owned by the user running tender and not group- or world-writable; and every directory above `trackers/`, along both the path given and its real path, and along every hop of any symlink chain in a folder plugin, must be owned by root or that user and not group- or world-writable, except a sticky one (such as `/tmp`) whose next component is owned by root or that user, as OpenSSH's `StrictModes` checks. So no other user can swap a checked path before the import. There is no opt-out; a shared install dir needs `chmod go-w`. Code a plugin imports from outside its own file or folder (a sibling file in `trackers/`, `../shared`, a `node_modules` further up) is not checked: keep a multi-file plugin in a folder.
+- A plugin cannot take a built-in's name (`github`, `linear`, `jira`, or `tender`, the built-in source of hub tasks with no ticket): a `trackers/github.ts` next to a source using `github` fails config load.
+
+Any refusal, a bad export, a throw while the module loads or in `parse` or `make`, or a tracker `make` returns without a required member, fails config load with the file named.
+
+## Layout
+
+A source `{ "name": "local", "tracker": "files" }` loads the first of:
+
+- `trackers/files.ts`
+- `trackers/files.js`
+- `trackers/files/index.ts`
+- `trackers/files/index.js`
+
+A folder plugin may bring its own `package.json` and `node_modules`; tender installs nothing. Both `.ts` and `.js` load in the compiled binary as well as from a checkout (checked on Bun 1.4.5).
+
+Install a plugin on every host whose config names a source that uses it, the hub host included: the hub polls the source or takes its webhooks, routes hub refs to it, and, for workers with `node.trackerWrites: "hub"`, makes every tracker write for it. A hub without the plugin fails at config load. A host resolves only the trackers its own config loads: `tender task new --ticket <key>` checks the key against them, and the hub's registry decides what a proposed ticket names.
+
+## The contract
+
+Plugins import the types from `src/trackers/adapter.ts` by path from the tender install, e.g. `import type { Adapter } from "/opt/tender/src/trackers/adapter"`; type imports are erased at runtime, so the plugin needs no tender code. A types package and an exported contract suite come later. The export is checked at load: `apiVersion` is `1`, `system` equals the file name, `parse`, `make`, `ticket`, `ownsId` and `label` are functions, and `secretEnv` is an array of environment variable names.
+
+`Adapter`:
+
+| member | required | |
+|---|---|---|
+| `apiVersion` | yes | `1` |
+| `system` | yes | the tracker name sources give as `tracker`, and the hub ref system |
+| `parse(raw, at, check)` | yes | the source's own keys from its `tender.json` entry; report errors through `check(ok, message)` |
+| `make(s, ctx)` | yes | builds the source's `Tracker`; `ctx` has `host`, `io` (`run`, `fetch`, `dry`, `log`), `defaultHost`, `repos`, `bases` and `repoTargets()`. It runs once at config load, with an inert `io` that refuses commands and network, so it must not call them, nor throw for a missing secret |
+| `ticket(s, externalId)` | yes | the ticket a hub ref names, when it is one of `s`'s |
+| `ownsId(id, s?)` | yes | whether a local id or bare key has this tracker's shape; with `s`, whether it is one of `s`'s. Used for `--ticket`, branch names and recovery of older worktrees |
+| `label(t)` | yes | how a ticket is shown, e.g. `ENG-1` |
+| `secretEnv` | yes | environment names it reads secrets from, webhook secrets included. They join the reserved intake secrets, are unset in every session launcher, the tmux server and `open --exec`, and are probed by `tender doctor` |
+| `parseRepo(raw, at, check)` | no | parses a repo's `.tender/config.yaml` `tracker.<system>` block; a repo with one files its intake tickets here |
+| `files(s, target)` | no | whether a repo's parsed `tracker.<system>` block files into `s` |
+| `repoNative` | no | tickets live in the repo itself; the hub still reads PRs through its own `github.prs` watch unless a GitHub source is configured |
+| `fromUrl(s, url, repo)` | no | the ticket behind a URL this tracker returned, for intake and findings |
+| `issuePath` | no | a RegExp matching the path of any ticket URL on the tracker's origin: how a stored link is checked |
+| `site(s)` | no | the site a source is on, when the tracker has several |
+| `ownLabels(s)` | no | lifecycle labels beyond the ready and needs-human ones, which intake must not set |
+| `escape(text)` | no | neutralizes text this tracker would turn into a mention or link, applied only to text sent there |
+| `repoHint` | no | another way a ticket finds its repo, told when it has none |
+| `closes(t)` | no | the PR body line that closes `t` on merge |
+| `refOf(id)` | no | the ref a tracker call takes for a local id it lists |
+| `user` | no | `normalize(id)` and an optional `lookup(io, login)`, for `hub link` and trust |
+
+`Tracker` (`src/types.ts`) has a required core: `globalIds`, `describe`, `restartHint`, `listReady`, `listInProgress`, `listInReview`, `closed`, `claim`, `toReview`, `done`, `park`, `parked`, `comment`, `comments`, `view`. Each optional capability group is all or none, and tender skips a feature, logging once per source, when the group is missing:
+
+- phases: `createPhase`, `listPhases`, `setPhase`
+- intake: `fileTicket`, `findMarker`, `reopen`, `addLabels` (with `fromUrl` on the adapter)
+- judge: `ownComments`
+- singles: `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`
+- hub feed: `changes`, or `webhook` with `verifyWebhook`. A tracker whose `webhook` and `verifyWebhook` are not both functions or both absent, or whose `changes` is set but not a function, fails config load; so does one missing a core member or whose `globalIds` is not a boolean. `hub serve` checks the tracker it builds, with live I/O, the same way before it starts. `hub serve` refuses to start with a source whose tracker has neither `changes` nor `webhook`, since the hub would never make a task for its tickets. A source with `changes` is polled every 20 s; one with `webhook` takes `POST /v1/hooks/<system>`; one with both does both.
+
+Rules the core relies on: `park` and `toReview` call `go` immediately before their write and send nothing when it throws; a listed `id` matches `[A-Za-z0-9][A-Za-z0-9-]{0,63}`; `closed` returns `"deleted"` for a ticket that no longer exists and `undefined` while it is open.
+
+## Example
+
+[`docs/examples/trackers/files.ts`](examples/trackers/files.ts) is a file-backed tracker with no network: ticket `file-<n>` is `<n>.json` in the directory `FILES_TRACKER_DIR` names, with `title`, `body`, `repo`, `status` (`todo`, `in-progress`, `in-review`, `done`, `canceled`) and `labels`. Its `changes` reports a file by its modification time, and a file that cannot be read or parsed fails the call rather than counting as deleted. To run it:
+
+```sh
+mkdir -p ~/.config/tender/trackers ~/tickets
+cp docs/examples/trackers/files.ts ~/.config/tender/trackers/
+chmod go-w ~/.config/tender/trackers ~/.config/tender/trackers/files.ts
+echo '{"title":"Fix the footer","body":"","repo":"acme/web","status":"todo","labels":["agent"]}' > ~/tickets/1.json
+# with a source { "name": "local", "tracker": "files" } in ~/.config/tender/tender.json
+FILES_TRACKER_DIR=~/tickets bun tender.ts once --dry-run --config ~/.config/tender/tender.json
+```
+
+The tests copy it next to a `--config` file and run it through the shared tracker and adapter contract suites (`tests/tracker-contract.test.ts`) and a pass from ready to in review (`tests/plugins.test.ts`).
