@@ -79,8 +79,8 @@ function appEnv(dir: string, id: string) {
   return { env: { ...(process.env as Record<string, string>), GH_TOKEN: token } };
 }
 
-/** Opens the PR from the session's `.tender/run/pr.md` once per version of that file; the URL, or undefined if there is nothing to open (or a dry run). */
-export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string): Promise<string | undefined> {
+/** Opens the PR from the session's `.tender/run/pr.md` once per version of that file, labeled `tender` when `labeled`; the URL, or undefined if there is nothing to open (or a dry run). */
+export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, labeled = true): Promise<string | undefined> {
   const bad = (m: string) => new BadPr(`pr.md: ${m}`, `${t.repo}/${t.id}:pr:${m}`);
   let raw: string | undefined;
   try {
@@ -119,7 +119,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     url ??= await findPr(t.repo, t.id, io, dir);
     if (!url) throw new Error("gh api pulls: GitHub says the PR exists but does not list it yet");
     put(io, mark, hash);
-    await label(io, t.repo, url.slice(url.lastIndexOf("/") + 1)).catch((e) => io.log(`${t.id}: tender label not added: ${(e as Error).message}`));
+    if (labeled) await label(io, t.repo, url.slice(url.lastIndexOf("/") + 1)).catch((e) => io.log(`${t.id}: tender label not added: ${(e as Error).message}`));
     return url;
   } catch (e) {
     throw e instanceof Kept ? e : new Kept((e as Error).message, `${t.repo}/${t.id}:pr:${(e as Error).message}`);

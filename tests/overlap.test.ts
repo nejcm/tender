@@ -264,6 +264,21 @@ test("an interactive claim's declared area overlaps another task's edits, and it
   expect(status(h.db, T0, { identityId: id(h.db, "bob"), scopes: all }, new Set()).overlaps).toEqual([{ session: "claude:s2", repo: "acme/web", task: `T-${t2}`, other: `T-${t1}`, by: "alice", files: "1", dirs: ["src/"] }]);
 });
 
+test("a session is never told it overlaps the interactive claim it held, once its presence no longer names that claim", async () => {
+  for (const unboundFirst of [true, false]) {
+    const h = hubOf();
+    const t2 = propose(h.db, T0, id(h.db, "bob"), { repo: "acme/web", title: "signup", reservedFor: id(h.db, "bob") }).task.id;
+    const won = claim(h.db, T0, id(h.db, "bob-laptop"), t2, true, { paths: ["src/**"], mode: "exclusive" }, {}, true) as { attemptId: number };
+    await h.post("b", "/v1/presence", { sessions: [{ session_ref: "claude:s2", state: "idle", task: `T-${t2}`, attempt_id: won.attemptId }] });
+    h.later(60_000);
+    // The claim went to review and the node unbound the session: presence and paths may reach the hub in either order.
+    if (unboundFirst) await h.post("b", "/v1/presence", { sessions: [{ session_ref: "claude:s2", state: "idle" }] });
+    await h.send("b", [{ repo: "acme/web", session_ref: "claude:s2", paths: ["src/a.ts"] }]);
+    expect(h.notices()).toEqual([]);
+    expect(status(h.db, T0, { identityId: id(h.db, "bob"), scopes: all }, new Set()).overlaps).toBeUndefined();
+  }
+});
+
 test("a clean claim's session hears of an overlap whether its presence arrives before or after the edit", async () => {
   for (const presenceFirst of [true, false]) {
     const h = hubOf();

@@ -238,7 +238,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           await step(io, `open pr ${t.id}`, async () => {
             try {
               await worker?.fresh(key, t.id);
-              pr = await openPr(cfg.repos[key]!, w, io, dir);
+              pr = await openPr(cfg.repos[key]!, w, io, dir, cfg.node?.trackerWrites !== "hub");
             } catch (e) {
               pending = !(e instanceof BadPr);
               throw e;

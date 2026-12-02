@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -10,6 +10,7 @@ import { adapterIdentity } from "../src/hub/intake";
 import { fromHub } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
 import { cancel, claim, findTask, follow, linkRef, propose, report } from "../src/hub/tasks";
+import { task } from "../src/node/cli";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
@@ -72,6 +73,31 @@ test("a task with no ticket is judged on its own agent/T-<n> branch and reaches 
   h.gh.pr = facts({ headRefName: "agent/T-1" });
   expect(await h.round()).toBe(2);
   expect([h.state(), h.steps(), h.f.calls]).toEqual(["done", [["task.verifying", "autoMerge all"], ["task.done", "merged"]], []]);
+});
+
+test("task new --ticket ties the task to its issue, which the gate comments on and closes once its PR merges; --ref only links it", async () => {
+  for (const flag of ["--ticket", "--ref", "both"]) {
+    const db = memoryDb();
+    const f = fakeTracker({});
+    const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, (system, id) => (system === "github" && id === "acme/web#20" ? { tracker: f.tr, ticket: { ...ticket(20), externalId: id } } : undefined));
+    const node = { hub: "http://hub.test", tokenFile: join(root, "node.token") };
+    writeFileSync(node.tokenFile, `${ownerToken(db, T0, "nejc")}\n`);
+    await task({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node, "new", ["acme/web", "Add a shout() util"], flag === "both" ? { "--ticket": "20", "--ref": "github:acme/web#20" } : { [flag]: flag === "--ticket" ? "20" : "github:acme/web#20" });
+    expect(db.query<{ kind: string }, []>("SELECT kind FROM external_refs").all().map((r) => r.kind)).toEqual([flag === "--ref" ? "other" : "ticket"]);
+    const c = claim(db, T0, 1, 1);
+    // The session's own PR on its developer branch, as the hub links it.
+    report(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR, branch: "dev-shout" });
+    let merged = false;
+    const { io } = fakeIo((a) =>
+      a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(facts({ headRefName: "dev-shout", ...(merged && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) })) }
+      : a[1] === "pr" && a[2] === "merge" ? void (merged = true)
+      : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
+      : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
+      : undefined);
+    await gate(db, () => T0, config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] }), io, (system, id) => (system === "github" && id === "acme/web#20" ? { tracker: f.tr, ticket: { ...ticket(20), externalId: id } } : undefined));
+    expect([flag, merged, db.query<{ state: string }, []>("SELECT state FROM tasks").get()!.state]).toEqual([flag, true, "done"]);
+    expect(f.calls).toEqual(flag !== "--ref" ? [`comment gh-20 auto-merged ${PR}: autoMerge all${MARK}`, "done gh-20"] : []);
+  }
 });
 
 test("a failing decision keeps the task in review and bounces it once per head with a reason its session receives", async () => {

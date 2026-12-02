@@ -390,6 +390,13 @@ test("openPr: a 422 PR GitHub does not list yet stays pending, and a failed labe
   expect(next.cmds).toContain("gh api repos/acme/web/labels/tender");
 });
 
+test("openPr: unlabeled, as on a host whose tracker writes go through the hub, it writes no label", async () => {
+  prMd("fix: x\n");
+  const { io, cmds } = prIo();
+  expect(await openPr(web(config()), t1(), io, dirOf(), false)).toBe(PULL);
+  expect(cmds.filter((x) => x.includes("/labels"))).toEqual([]);
+});
+
 test("openPr: a dry run logs the POST and records nothing", async () => {
   const c = config();
   prMd("fix: x\n");

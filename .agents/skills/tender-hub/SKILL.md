@@ -9,7 +9,7 @@ A tender hub keeps the tasks of several agents and people from colliding. Run th
 
 ## 1. Propose first, with paths
 
-Before starting work nobody assigned, propose it with the files you expect to touch: `tender task new <owner/repo> "<title>" --paths <glob,…> [--for me] [--body <text>] [--ref <system:id>]`. `--for me` reserves it for the user, so only their sessions can claim it. Paths given early let the hub spot duplicates. Read the answer before you start:
+Before starting work nobody assigned, propose it with the files you expect to touch: `tender task new <owner/repo> "<title>" --paths <glob,…> [--for me] [--body <text>] [--ticket <n|KEY-n>] [--ref <system:id>]`. `--for me` reserves it for the user, so only their sessions can claim it. `--ticket` ties the task to its tracker ticket (a GitHub issue number of the repo, or a Linear or Jira key), which the hub comments on and closes once the PR merges; `--ref` only links an id and is never written to. Paths given early let the hub spot duplicates. Read the answer before you start:
 
 - `created`: the task is yours to claim.
 - `existing`: the work already has a task; work on that one, or leave it to whoever holds it.

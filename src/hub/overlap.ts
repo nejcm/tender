@@ -13,6 +13,8 @@ type Pair = { a: Unit; b: Unit; shared: Set<string>; truncated: boolean; sources
 /** What a receiving session or worker task (`to`) shares with one counterpart (`other`): another task, or a session with no task; a worker's counterpart is always the session. */
 export type Overlap = { to: Unit; other: string; task: number | null; withs: Unit[]; sources: number[]; files: string | null; dirs: string[]; tops: string[] };
 
+// An interactive claim with no reported session may be the claim of any session of its node, so it never overlaps them.
+const ownClaim = (claim: Unit, u: Unit) => !claim.ref && !claim.attempt && u.holder === claim.holder;
 const isDir = (p: string) => p.endsWith("/");
 const ancestors = (p: string) => [...p.slice(0, -1).matchAll(/\//g)].map((m) => p.slice(0, m.index + 1)).slice(1);
 const dir = (p: string) => p.slice(1, p.lastIndexOf("/") + 1) || "./";
@@ -67,7 +69,7 @@ function pairs(db: Database, at: number, repoId: number) {
   const out = new Map<string, Pair>();
   const add = (x: Row, y: Row, ...paths: string[]) => {
     const [a, b] = [x.unit, y.unit].sort((u, v) => (u.key < v.key ? -1 : 1)) as [Unit, Unit];
-    if (a === b || (a.task !== null && a.task === b.task) || (a.task === null && b.task === null) || (!a.ref && !b.ref)) return;
+    if (a === b || (a.task !== null && a.task === b.task) || (a.task === null && b.task === null) || (!a.ref && !b.ref) || ownClaim(a, b) || ownClaim(b, a)) return;
     const k = `${a.key}\n${b.key}`;
     const p = out.get(k) ?? (out.set(k, { a, b, shared: new Set(), truncated: false, sources: new Map([[a.key, new Set()], [b.key, new Set()]]) }), out.get(k)!);
     for (const s of paths) p.shared.add(s);

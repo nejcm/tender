@@ -121,7 +121,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>]
   join <code> [--hub <url>]
-  task new <owner/repo> <title> [--body <text>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
+  task new <owner/repo> <title> [--body <text>] [--ticket <n|KEY-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me]
   task show | cancel | reopen <T-12 | system:id>
   task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
@@ -138,7 +138,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   hook claude | codex [--print]
   hook install claude | codex
   service run | intake | prs | hub | node | backup [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
   once: ["--dry-run"],
@@ -156,7 +156,7 @@ const CMD_FLAGS: Record<string, string[]> = {
   agent: ["--owner", "--force", "--interactive", "--repos"],
   join: ["--hub"],
   task: [],
-  "task new": ["--body", "--ref", "--for", "--areas", "--paths"],
+  "task new": ["--body", "--ticket", "--ref", "--for", "--areas", "--paths"],
   "task claim": ["--areas", "--paths"],
   "task ls": ["--state", "--repo", "--for"],
   "task renew": ["--attempt", "--fence"],
@@ -255,6 +255,8 @@ export function parseArgs(argv: string[]) {
     if (id === "report" && !Object.hasOwn(OUTCOMES, outcome!)) return fail(`outcome must be one of ${Object.keys(OUTCOMES).join(", ")}`);
     if (id === "status" && extra.length === 2 && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
     if (id === "status" && !extra.at(-1)!.trim()) return fail("usage: task status [<task>] <text>");
+    const ticket = vals.get("--ticket");
+    if (ticket !== undefined && !/^(#?\d+|[A-Z][A-Z0-9]*-\d+)$/.test(ticket)) return fail("--ticket must be a GitHub issue number of the repo (12 or #12) or a Linear or Jira key (ENG-12)");
     const ref = vals.get("--ref");
     if (ref !== undefined && !/^[a-z][a-z0-9_-]{0,31}:./.test(ref)) return fail("--ref must be <system>:<external id>, e.g. github:acme/web#12");
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
