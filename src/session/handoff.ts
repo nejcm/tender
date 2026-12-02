@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AGENTS, agentOf } from "./agents";
+import { AGENTS, recordedAgent } from "./agents";
 import { repoDir, validRepo } from "../config/config";
 import { stopSession, windows } from "./launcher";
 import { refRouter } from "../trackers";
@@ -89,8 +89,9 @@ export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefi
 
 async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) {
   const { key, dir, id, wt } = ticketClone(cfg, target);
-  const agent = agentOf(dir, id);
-  const use = tool ?? agent;
+  const agent = recordedAgent(dir, id);
+  // A clone whose first launch stopped before recording its agent opens in Claude, the default agent.
+  const use = tool ?? agent ?? "claude";
   // A missing editor fails before anything is stopped.
   if (use === "editor") toolArgv(use, undefined, "", editor);
   await park?.(key, id);
@@ -99,7 +100,7 @@ async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | u
   const wins = await windows(cfg, io);
   if (!wins.listed) throw new Error("tmux windows unknown; not handed off");
   await stopSession(cfg, io, key, id, wins);
-  const session = use === agent ? adopt(agent, wt, stores[agent]) : undefined;
+  const session = agent && use === agent ? adopt(agent, wt, stores[agent]) : undefined;
   if (session) io.log("this history was written inside the sandbox; resuming it runs with your own login, settings and permissions");
   const tx = transcript(wt, agent, "");
   const prompt = `Continue ticket ${id} in this clone, on branch agent/${id}. The task is in ${join(dir, `${id}.prompt.md`)}${tx ? `; the earlier session's transcript is ${tx}` : ""}; tender's run files are in .tender/run/. Check git status and git log first.`;

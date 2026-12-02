@@ -45,7 +45,6 @@ const itemLine = (i: Wire) => {
 /** `tender inbox`: one page from offset `after` of what waits on the token's human, a line each, then how to get the next page. */
 export async function inbox(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, after = 0) {
   const page = (await call(io, node, "GET", `/v1/status?inbox=${after}`)).inbox as Inbox;
-  if (!page) throw new Error("this hub has no inbox; upgrade it");
   return [...page.items.map(itemLine), ...(page.next === null ? [] : [`more: tender inbox --after ${page.next}`])].join("\n");
 }
 

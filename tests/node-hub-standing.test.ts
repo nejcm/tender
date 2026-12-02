@@ -60,9 +60,3 @@ test("a node follows the hub's standing over the task's state", async () => {
   expect(await w.check("github", t1)).toBeUndefined();
   expect(f.logs.some((l) => l.includes("stopped acme/web/gh-1"))).toBe(true);
 });
-
-test("a hub that does not answer standing is read from the task's state, as before", async () => {
-  const { w } = setup(() => undefined);
-  expect(await w.lease("github", t1)).toBeTruthy();
-  expect(await w.check("github", t1)).toBe("mine");
-});

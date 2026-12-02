@@ -31,22 +31,18 @@ test("config: defaults applied and errors listed", () => {
     }
     return "";
   };
-  const e1 = err({ host: "a b", maxConcurrent: 0, sources: [{ name: "Bad Name", tracker: "gitlab", repo: "x", repoPath: "/x" }] });
-  for (const k of ["host:", "maxConcurrent:", "repos:", ".name:", ".tracker:", ".repo: moved", ".repoPath: moved"]) expect(e1).toContain(k);
+  const e1 = err({ host: "a b", maxConcurrent: 0, sources: [{ name: "Bad Name", tracker: "gitlab" }] });
+  for (const k of ["host:", "maxConcurrent:", "repos:", ".name:", ".tracker:"]) expect(e1).toContain(k);
   const e2 = err(raw({ defaults: {}, repos: [{ name: "acme/web", sandbox: "vm" }, "../x", { name: "-x/y" }, "a/b/c", { path: "/p" }, 7] }));
   for (const k of [`repos[0] (acme/web).sandbox: "nono" | "none" (here or in defaults)`, `repos[1]: must be "owner/name"`, `repos[2].name: must be "owner/name"`, `repos[3]: must be`, `repos[4].name: must be`, `repos[5]: array of`])
     expect(e2).toContain(k);
   expect(err(raw({ repos: [{ name: "acme/web", path: "/a" }, { name: "ACME/Web", path: "/b" }] }))).toContain("unique ignoring case");
   expect(err(raw({ repos: [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/a" }] }))).toContain("paths must be unique");
-  expect(err(raw({ repos: { "acme/web": {} } }))).toContain("repos: now an array");
   expect(err(raw({ repos: [] }))).toContain("repos: non-empty array");
-  expect(err(raw({ sources: [src({ repos: ["acme/web"] })] }))).toContain(".repos: removed; a GitHub source polls every repo in repos");
-  expect(err(raw({ lanes: [] }))).toContain("lanes: replaced by sources");
   expect(err(raw({ sources: [src({ tracker: "linear" })] }))).toMatch(/team/);
   for (const tracker of ["gitlab", ["github"], { toString: null }, "toString"]) expect(err(raw({ host: "a b", sources: [src({ tracker })] }))).toContain(`sources[0] (web).tracker: "github" | "linear"`);
   const e3 = err(raw({ sources: [src({ name: "gh", team: "ENG", done: ["Done"], bogus: 1 }), src({ name: "lin", tracker: "linear", team: "ENG", inProgressLabel: "x" })] }));
   for (const k of ["sources[0] (gh).team: not a github source key", "sources[0] (gh).done: not a github source key", "sources[0] (gh).bogus: not a github source key", "sources[1] (lin).inProgressLabel: not a linear source key"]) expect(e3).toContain(k);
-  expect(err(raw({ sources: [src({ repos: ["acme/web"] })] }))).not.toContain("not a github source key");
   expect(err(raw({ defaultHost: "yes" }))).toMatch(/defaultHost/);
 });
 
@@ -91,22 +87,6 @@ test("config: stallMinutes per repo entry, else defaults, else the top level; fe
   expect(web(config({ stallMinutes: 45 }))).toMatchObject({ stallMinutes: 45, feedbackRounds: 3 });
   for (const v of [0, 1.5, "5"]) expect(() => config({ repos: [{ name: "acme/web", stallMinutes: v }] })).toThrow("repos[0] (acme/web).stallMinutes: positive integer");
   for (const f of [3, { maxRounds: 0 }, { maxRounds: 11 }, { maxRounds: 2, x: 1 }, {}]) expect(() => config({ repos: [{ name: "acme/web", feedback: f }] })).toThrow("repos[0] (acme/web).feedback: { maxRounds: integer 1-10 }");
-});
-
-test("config: work keys moved to the repo's .tender/config.yaml are rejected", () => {
-  const keys = ["agent", "testPaths"];
-  const one = Object.fromEntries(keys.map((k) => [k, "x"]));
-  let msg = "";
-  try {
-    config({ defaults: { sandbox: "nono", ...one }, repos: [{ name: "acme/web", ...one }] });
-  } catch (e) {
-    msg = (e as Error).message;
-  }
-  for (const k of keys) {
-    expect(msg).toContain(`defaults.${k}: moved to .tender/config.yaml in the repo`);
-    expect(msg).toContain(`repos[0] (acme/web).${k}: moved to .tender/config.yaml in the repo`);
-  }
-  expect(msg).not.toContain("unknown key");
 });
 
 test("config: a profile at the top level, in defaults or on a repo entry, each validated once; tender's own by default", () => {

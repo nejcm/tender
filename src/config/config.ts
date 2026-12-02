@@ -29,10 +29,8 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: questions are posted but ${cfg.node ? "" : "answers, "}operator messages and PR comments are never delivered`);
-const LANE_KEYS = ["repo", "repoPath", "baseBranch", "agent", "sandbox", "maxConcurrent"];
-const MOVED_KEYS = ["agent", "testPaths"];
-const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "lanes", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify"];
-const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", ...MOVED_KEYS];
+const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify"];
+const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile"];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
 export const SHARES: readonly Share[] = ["ticket-branch", "explicit"];
 export const validGlob = (v: unknown): v is string => typeof v === "string" && v.trim() === v && /[^/]/.test(v) && !/^!|[{}\\]|\/\/|(^|\/)\.\.?(\/|$)/.test(v);
@@ -83,15 +81,12 @@ export function parseConfig(raw: any, base: string): Config {
   const nodeOnly = obj(raw.node) && (raw.repos === undefined || (Array.isArray(raw.repos) && !raw.repos.length));
   // A node-only machine may have only the binary, without the checkout's profile/.
   const top = nodeOnly && raw.profile === undefined ? { dir: "", types: [] } : profile(raw.profile, "profile");
-  check(raw.lanes === undefined, "lanes: replaced by sources + repos + defaults");
   const defaults = raw.defaults ?? {};
   check(obj(defaults) && defaults.path === undefined, "defaults: object without path");
-  if (obj(defaults)) for (const k of MOVED_KEYS) check(defaults[k] === undefined, `defaults.${k}: moved to .tender/config.yaml in the repo`);
   if (obj(defaults)) for (const k of Object.keys(defaults)) check(k === "path" || REPO_KEYS.includes(k), `defaults.${k}: unknown key`);
 
   const shape = `array of "owner/name" or { "name": "owner/name", …overrides }`;
-  check(!obj(raw.repos), `repos: now an ${shape}; move each "owner/name": {…} entry to { "name": "owner/name", … }`);
-  check(obj(raw.repos) || nodeOnly || (Array.isArray(raw.repos) && raw.repos.length > 0), `repos: non-empty ${shape}, or empty with a "node" section`);
+  check(nodeOnly || (Array.isArray(raw.repos) && raw.repos.length > 0), `repos: non-empty ${shape}, or empty with a "node" section`);
   const repos: Record<string, Repo> = {};
   const keys: string[] = [];
   const ats: Record<string, string> = {};
@@ -102,7 +97,6 @@ export function parseConfig(raw: any, base: string): Config {
     if (!validRepo(key)) continue;
     const at = `repos[${i}] (${key})`;
     const v = { ...(obj(defaults) ? defaults : {}), ...o };
-    for (const k of MOVED_KEYS) check(o[k] === undefined, `${at}.${k}: moved to .tender/config.yaml in the repo`);
     for (const k of Object.keys(o)) check(REPO_KEYS.includes(k), `${at}.${k}: unknown key`);
     for (const k of ["path", "baseBranch"]) check(v[k] === undefined || str(v[k]), `${at}.${k}: non-empty string`);
     const own = v.profile === undefined ? top : profile(v.profile, `${at}.profile`);
@@ -148,15 +142,13 @@ export function parseConfig(raw: any, base: string): Config {
   const sources: Source[] = (Array.isArray(raw.sources) ? raw.sources : []).map((r: any, i: number) => {
     const at = `sources[${i}]${str(r?.name) ? ` (${r.name})` : ""}`;
     r = obj(r) ? r : {};
-    for (const k of LANE_KEYS) check(r[k] === undefined, `${at}.${k}: moved to repos / defaults`);
-    check(r.repos === undefined, `${at}.repos: removed; a GitHub source polls every repo in repos`);
     const common = { name: r.name, tracker: r.tracker, readyLabel: r.readyLabel ?? "agent", needsHumanLabel: r.needsHumanLabel ?? "needs-human" };
     check(typeof common.name === "string" && NAME.test(common.name), `${at}.name: required, [a-z0-9-]`);
     for (const k of ["readyLabel", "needsHumanLabel"] as const) check(str(common[k]), `${at}.${k}: non-empty string`);
     const adapter = typeof common.tracker === "string" && Object.hasOwn(TRACKERS, common.tracker) ? TRACKERS[common.tracker as Source["tracker"]] : undefined;
     check(adapter, `${at}.tracker: ${Object.keys(TRACKERS).map((k) => `"${k}"`).join(" | ")}`);
     const s = { ...common, ...adapter?.parse(r, at, check) } as Source;
-    if (adapter) for (const k of Object.keys(r)) check(Object.hasOwn(s, k) || LANE_KEYS.includes(k) || k === "repos", `${at}.${k}: not a ${s.tracker} source key`);
+    if (adapter) for (const k of Object.keys(r)) check(Object.hasOwn(s, k), `${at}.${k}: not a ${s.tracker} source key`);
     return s;
   });
   const names = sources.map((s) => s.name);

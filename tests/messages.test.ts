@@ -212,6 +212,18 @@ test("an interactive agent is local only on its owner's tasks; another owner's i
   expect(policy({ from: "laptop via nejc", trust: "local-agent", task: "T-1", kind: "finding", body: "x" }, bypass)).toBe("now");
 });
 
+test("a local-agent message reaches its own task's bypass session at once, not held", async () => {
+  const h = setup();
+  await h.say(h.laptop, { kind: "finding", body: "x" });
+  const node = openNodeDb(path(root, NODE_DB));
+  register(node, T0, { cli: "claude", id: "bob", address: null, repo: "acme/web", mode: "bypassPermissions" });
+  node.run("UPDATE sessions SET task = 'T-1' WHERE id = 'bob'");
+  const held: string[] = [];
+  for (const e of h.events(h.owner)) await deliverEvent(node, {}, e, () => {}, async (_s, m) => void held.push(m.trust));
+  expect(held).toEqual([]);
+  expect(pull(node, "claude", "bob")).toEqual(['<hub-message from="laptop via nejc" trust="local-agent" task="T-1" kind="finding">x</hub-message>']);
+});
+
 test("a finding routed to another owner's dependent task loses its origin's local trust, so that owner's bypass session holds it", async () => {
   const h = setup();
   const eve = h.who(h.stranger).identityId;
@@ -227,18 +239,4 @@ test("a finding routed to another owner's dependent task loses its origin's loca
   expect(held).toEqual([["eve", "cloud-agent"]]);
   expect(pull(node, "claude", "own")).toEqual(['<hub-message from="laptop via nejc" trust="local-agent" task="T-1" kind="finding">the /v2 route returns 204 now</hub-message>']);
   expect(pull(node, "claude", "eve")).toEqual([]);
-});
-
-test("a replayed task.message from a hub without the owner check reads local-agent as cloud-agent, so a bypass session holds it", async () => {
-  const node = openNodeDb(path(root, "legacy-node.db"));
-  register(node, T0, { cli: "claude", id: "bob", address: null, repo: "acme/web", mode: "bypassPermissions" });
-  node.run("UPDATE sessions SET task = 'T-1' WHERE id = 'bob'");
-  const legacy = { id: 7, at: "", kind: "task.message", actor_id: 3, subject_type: "task", subject_id: 1, payload: { message_id: 1, kind: "finding", body: "x", trust: "local-agent", from: "laptop via alice", reply_to: null, hops: 0, mentions: [], to: ["T-1"] } };
-  const held: string[] = [];
-  await deliverEvent(node, {}, legacy, () => {}, async (_s, m) => void held.push(m.trust));
-  expect(held).toEqual(["cloud-agent"]);
-  expect(pull(node, "claude", "bob")).toEqual([]);
-  await deliverEvent(node, {}, { ...legacy, id: 8, payload: { ...legacy.payload, owner_checked: true } }, () => {}, async () => void held.push("held"));
-  expect(held).toEqual(["cloud-agent"]);
-  expect(pull(node, "claude", "bob")).toHaveLength(1);
 });

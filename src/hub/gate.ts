@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
-import { baseBranch, canonical, findPr, prKey, sameRepo } from "../github";
+import { baseBranch, canonical, findPr, sameRepo } from "../github";
 import { type Assessment, checkState, type PrFacts, type PrView, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prFiles, prHatch, prMode, PR_FIELDS, viewPr, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
@@ -312,7 +312,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         const why = db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(rep.attempt) !== null && unmergeable(pr.state.toLowerCase(), pr.isDraft, pr.baseRefName === rs.baseBranch);
         if (!why) step("canceled", "ticket closed");
         // A PR observation by intake since this read began supersedes it.
-        else if (tx(db, () => db.query("SELECT 1 FROM prs WHERE url = ? AND seen_at >= ?").get(prKey(url), read) === null && pinned(db, now(), id, prKey(url), why, rep.attempt))) steps++;
+        else if (tx(db, () => db.query("SELECT 1 FROM prs WHERE url = ? AND seen_at >= ?").get(url, read) === null && pinned(db, now(), id, url, why, rep.attempt))) steps++;
       }
     } catch (e) {
       io.log(`gate T-${id} failed: ${(e as Error).message}`);

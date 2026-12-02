@@ -61,11 +61,9 @@ function readFiled(dir: string, id: string, origin: string): Filed[] {
   if (raw === undefined) return [];
   const a = JSON.parse(raw);
   const ok = (r: any) =>
-    (typeof r === "string" && HASH.test(r)) ||
-    (r && typeof r.h === "string" && HASH.test(r.h) && typeof r.title === "string" && r.title.length <= 120 && (r.url === null || (typeof r.url === "string" && issueUrl(r.url, origin))) && typeof r.posted === "boolean");
+    r && typeof r.h === "string" && HASH.test(r.h) && typeof r.title === "string" && r.title.length <= 120 && (r.url === null || (typeof r.url === "string" && issueUrl(r.url, origin))) && typeof r.posted === "boolean";
   if (!Array.isArray(a) || a.length > MAX_FINDINGS || !a.every(ok)) throw new Error(`${id}.findings: invalid`);
-  // Older sidecars hold bare hashes, already linked.
-  return a.map((r) => (typeof r === "string" ? { h: r, title: "", url: null, posted: true } : r));
+  return a;
 }
 
 const hashOf = (f: Finding) => createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex");
@@ -99,10 +97,10 @@ export async function fileFindings(t: Ticket, tr: Tracker, io: Io, dir: string) 
 
 const LINKS = "out-of-scope findings from this session, filed as new tickets (not picked up automatically):";
 
-// The marker line lets a retry see a comment that posted though its response or the sidecar write was lost. Reads aw's pre-rename comments too.
+// The marker line lets a retry see a comment that posted though its response or the sidecar write was lost.
 async function postLinks(t: Ticket, tr: Tracker, io: Io, file: string, filed: Filed[]) {
   const seen = new Set(
-    (await tr.comments(t, 0)).filter((c) => ["aw", "tender"].some((p) => c.body.trimStart().startsWith(`${p}: ${LINKS}`))).flatMap((c) => [...c.body.matchAll(/^(?:aw|tender)-findings((?: [0-9a-f]{12})+)[ \t]*$/gm)].flatMap((m) => m[1]!.trim().split(" "))),
+    (await tr.comments(t, 0)).filter((c) => c.body.trimStart().startsWith(`tender: ${LINKS}`)).flatMap((c) => [...c.body.matchAll(/^tender-findings((?: [0-9a-f]{12})+)[ \t]*$/gm)].flatMap((m) => m[1]!.trim().split(" "))),
   );
   for (const r of filed) if (seen.has(r.h.slice(0, 12))) r.posted = true;
   const pending = filed.filter((r) => !r.posted);

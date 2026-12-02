@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { MIGRATIONS, openDb } from "../src/db";
+import { openDb } from "../src/db";
 import { LIMIT, MIN_MERGED, MIN_SHADOW, recommend, stats, statsTable } from "../src/stats";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
 
@@ -237,17 +236,15 @@ test("stats: PRs under several trust rules, one of them off, never get a recomme
 
 const content = () => readFileSync(join(root, "tender.db")).toString("hex");
 
-test("stats never creates, migrates or writes tender.db's content, live or not", async () => {
+test("stats never creates or writes tender.db's content, live or not, and refuses a store of another version", async () => {
   const none = setup([]);
   rmSync(join(root, "tender.db"));
   expect((await none.go()).repos[0]!.judge).toEqual({ agreed: 0, disagreed: 0, ignored: 0 });
   expect(existsSync(join(root, "tender.db"))).toBe(false);
 
-  const old = new Database(join(root, "tender.db"));
-  old.run(MIGRATIONS[0]!);
-  old.run("CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (1)");
-  old.run("INSERT INTO events (at, host, repo, ticket, kind, data) VALUES (?, 'box', 'acme/web', 'gh-1', 'recheck', '{\"state\":\"still\"}')", [ago(1)]);
-  old.close();
+  const closed = openDb(join(root, "tender.db"));
+  closed.run("INSERT INTO events (at, host, repo, ticket, kind, data) VALUES (?, 'box', 'acme/web', 'gh-1', 'recheck', '{\"state\":\"still\"}')", [ago(1)]);
+  closed.close();
   const before = content();
   expect((await none.go()).repos[0]!.recheck).toEqual({ rechecked: 1, reopened: 1 });
   expect(content()).toBe(before);
@@ -258,7 +255,9 @@ test("stats never creates, migrates or writes tender.db's content, live or not",
   const live = [content(), readFileSync(join(root, "tender.db-wal")).toString("hex")];
   expect((await none.go()).repos[0]!.recheck).toEqual({ rechecked: 1, reopened: 0 });
   expect([content(), readFileSync(join(root, "tender.db-wal")).toString("hex")]).toEqual(live);
+  writer.run("PRAGMA user_version = 2");
   writer.close();
+  expect(none.go()).rejects.toThrow("tender.db is not a tender store of this tender version (application_id");
 });
 
 test("stats: an unreadable .tender/ keeps the totals but recommends nothing, and says so", async () => {

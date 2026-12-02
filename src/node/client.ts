@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { HUB_BUSY_MS, openDb } from "../db";
+import { HUB_BUSY_MS, openDb, type Schema } from "../db";
 import { ID_GAP } from "../hub/backup";
 import type { FeedEvent } from "../hub/feed";
 import type { Config, EventKind, Io } from "../types";
@@ -9,26 +9,24 @@ type Node = NonNullable<Config["node"]>;
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
 export const NODE_DB = "node.db";
-// Append only, like `MIGRATIONS` in src/db.ts.
-const NODE_MIGRATIONS = [
-  "CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
-  "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, PRIMARY KEY (cli, id)); CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq)",
-  "ALTER TABLE sessions ADD COLUMN busy INTEGER NOT NULL DEFAULT 0; ALTER TABLE sessions ADD COLUMN task TEXT; CREATE TABLE held (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL)",
-  "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), PRIMARY KEY (repo, ticket))",
-  "ALTER TABLE sessions ADD COLUMN cwd TEXT",
-  "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq)",
-  "CREATE TABLE claim_keys (repo TEXT NOT NULL, ticket TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, ticket))",
-  "CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
-  "ALTER TABLE sessions ADD COLUMN attempt_id INTEGER; ALTER TABLE sessions ADD COLUMN fence INTEGER; ALTER TABLE sessions ADD COLUMN ticket TEXT; ALTER TABLE sessions ADD COLUMN branch TEXT; ALTER TABLE sessions ADD COLUMN share TEXT; ALTER TABLE sessions ADD COLUMN link TEXT",
-  "ALTER TABLE sessions ADD COLUMN head TEXT",
-  "ALTER TABLE ticket_inbox ADD COLUMN attempt_id INTEGER",
-];
+const NODE_SCHEMA: Schema = {
+  name: "node store",
+  id: 0x746e6f64,
+  version: 1,
+  sql: [
+    "CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL); CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
+    "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, busy INTEGER NOT NULL DEFAULT 0, task TEXT, cwd TEXT, attempt_id INTEGER, fence INTEGER, ticket TEXT, branch TEXT, share TEXT, link TEXT, head TEXT, PRIMARY KEY (cli, id))",
+    "CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq); CREATE TABLE held (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL)",
+    "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), PRIMARY KEY (repo, ticket)); CREATE TABLE claim_keys (repo TEXT NOT NULL, ticket TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, ticket))",
+    "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL, attempt_id INTEGER); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq)",
+  ],
+};
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;
 const MAX_RETRY_MS = 60_000;
 
 // The hub's wait, not the recorder's: hooks, the node and workers share it, and its claims must not be dropped.
-export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_MIGRATIONS);
+export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_SCHEMA);
 
 /** The last event this node delivered, or undefined before its first page. */
 export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;

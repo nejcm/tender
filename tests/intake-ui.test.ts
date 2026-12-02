@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { utimesSync, writeFileSync } from "node:fs";
 import { holdLock } from "../tender";
 import { join } from "node:path";
-import { MIGRATIONS, openDb } from "../src/db";
+import { openDb } from "../src/db";
 import { header, type Line, palette } from "../src/ui/dash-view";
 import { type IntakeInfo, intakeChip, intakeInfo, intakeScreen, nextRun, tickAt } from "../src/ui/intake";
 import { config, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
@@ -67,16 +67,12 @@ test("info: judge without a judge in tender.json is judge(off); stale or missing
   expect(i.timer).toBe("late");
 });
 
-test("info: a db from before the error column still reads", async () => {
+test("info: a still-empty db is no history; one of another version is a db problem", async () => {
   const s = setup();
-  const d = new Database(join(root, "tender.db"), { create: true });
-  d.run("CREATE TABLE schema_version (version INTEGER NOT NULL)");
-  for (const sql of MIGRATIONS.slice(0, 3)) d.run(sql);
-  d.run("INSERT INTO intake_runs VALUES ('acme/web:errs', ?)", [at(NOW - 30 * MIN)]);
-  d.close();
-  const i = (await s.info())!;
-  expect(i.rules[0]).toMatchObject({ ranAt: NOW - 30 * MIN, error: undefined });
-  expect(i.errors).toBe(0);
+  writeFileSync(join(root, "tender.db"), "");
+  expect((await s.info())!.problem).toBeUndefined();
+  db((d) => d.run("PRAGMA user_version = 2"));
+  expect((await s.info())!.problem).toContain("tender.db unreadable: ");
 });
 
 test("info: another intake host shows definitions, never the local db", async () => {

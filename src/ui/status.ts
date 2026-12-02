@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENTS, agentOf, type Lookup } from "../session/agents";
+import { AGENTS, recordedAgent, type Lookup } from "../session/agents";
 import { repoDir } from "../config/config";
 import { PR_URL } from "../github";
 import { handedOff, windows, winName } from "../session/launcher";
@@ -85,18 +85,18 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const wt = join(dir, id);
       const started = mtime(join(dir, `${id}.sh`)) ?? mtime(wt);
       const ended = mtime(join(dir, `${id}.ended`));
-      const agent = agentOf(dir, id);
+      const agent = recordedAgent(dir, id);
       const t = transcript(wt, agent, home, started) ?? null;
       const session = ended !== undefined ? "ended" : wins.has(winName(r.key, id)) ? "running" : handedOff(dir, id) ? "handoff" : "orphan";
       const idleMs = t ? Math.max(0, now - (mtime(t) ?? now)) : null;
-      const resolved = resolve(session, feeds[agent]?.(wt, started ?? 0, now), idleMs, now);
+      const resolved = resolve(session, agent && feeds[agent]?.(wt, started ?? 0, now), idleMs, now);
       const pr = savedPr(dir, id);
       // Answers are only delivered before a PR exists, so an open question after it is not news.
       const live = resolved.state === "idle" && !pr && openQuestion(dir, id) ? { ...resolved, state: "question" as const } : resolved;
       return {
         id,
         repo: r.key,
-        agent,
+        agent: agent ?? "claude",
         type: savedType(dir, id),
         session,
         state: live.state,
@@ -124,7 +124,8 @@ export async function snapshot(cfg: Config, io: Io, home = homedir(), now = Date
   for (const w of wins.keys()) {
     const key = w.slice(0, w.lastIndexOf("/"));
     const [dir, id] = [repoDir(cfg, key), w.slice(key.length + 1)];
-    if (cfg.repos[key]) up.set(agentOf(dir, id), [...(up.get(agentOf(dir, id)) ?? []), join(dir, id)]);
+    const agent = cfg.repos[key] && recordedAgent(dir, id);
+    if (agent) up.set(agent, [...(up.get(agent) ?? []), join(dir, id)]);
   }
   return rows(cfg, wins, home, now, Object.fromEntries(await Promise.all([...up].map(async ([a, wts]) => [a, await prepare(a, wts)]))));
 }

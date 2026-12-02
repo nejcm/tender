@@ -358,7 +358,6 @@ const trusted = (toml: string, root: string) => {
 
 // Shares the base clone's objects (--shared): the session never writes the base, and tender never prunes it (maintenance.auto=false, gc.pruneExpire=never).
 async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
-  const old = await io.run([...GIT, "-C", r.path, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
   const url = (await read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"])).trim();
   const base = `refs/remotes/origin/${r.baseBranch}`;
   await write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]);
@@ -369,8 +368,7 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
     // file:// only for this copy of tender's own clone; the session clone then pushes to the real origin.
     await write(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", base, "--", r.path, tmp], undefined, SLOW_SECS);
     for (const a of [["remote", "set-url", "origin", url], ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], ["config", "remote.origin.tagOpt", "--no-tags"], ["update-ref", base, "HEAD"]]) await write(io, [...GIT, "-C", tmp, ...a]);
-    // A branch left in the base by a legacy worktree keeps its commits.
-    await write(io, [...GIT, "-C", tmp, "switch", "-q", "-c", branch, ...(old.code === 0 && old.out.trim() ? [old.out.trim()] : [])], undefined, SLOW_SECS);
+    await write(io, [...GIT, "-C", tmp, "switch", "-q", "-c", branch], undefined, SLOW_SECS);
   } catch (e) {
     if (!io.dry) rmSync(tmp, { recursive: true, force: true });
     throw e;
@@ -409,7 +407,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const ses = withAgent(r, picked.agent);
   const t0 = Date.now();
   const cs = await tr.comments(t, 0);
-  const rerun = existsSync(join(dir, t.id)) || cs.some((c) => /^\s*(aw|tender): picked up on /i.test(c.body));
+  const rerun = existsSync(join(dir, t.id)) || cs.some((c) => /^\s*tender: picked up on /i.test(c.body));
   const history = rerun ? historyFrame(cs, t.id, host.feedbackAuthors) : undefined;
   // Past every included operator comment, so none is re-sent as a message even when the tracker's clock is ahead.
   const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);

@@ -18,7 +18,7 @@ import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, prOwners, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
+import { accepted, alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -330,8 +330,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           } catch (e) {
             log(`${url}: not linked: ${(e as Error).message}`);
           }
-          const owners = taskId === undefined ? [] : prOwners(db, url);
-          if (owners.length && !owners.includes(taskId!)) held.set(key, now() + HOUR);
+          const owner = taskId === undefined ? undefined : prOwner(db, url);
+          if (owner !== undefined && owner !== taskId) held.set(key, now() + HOUR);
           else if (taskId !== undefined) held.delete(key);
         });
   };

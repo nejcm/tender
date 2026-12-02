@@ -536,20 +536,6 @@ test("a PR self-reported in another spelling is owned by its task, so a second t
   }
 });
 
-test("a session review reported before URLs were canonical still blocks and unblocks on its PR", async () => {
-  const h = world();
-  const t = h.task("Login loops");
-  const c = h.sessionClaim(t);
-  report(h.db, T0, h.laptop, { taskId: t, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: url(7) });
-  h.db.run("UPDATE events SET data = json_set(data, '$.pr', 'https://github.com/Acme/Web/pull/7') WHERE kind = 'task.in_review'");
-  h.prs.set(7, pr(7, "fix-login", { draft: true }));
-  await h.send("converted_to_draft", 7);
-  expect(h.state(t)).toBe("blocked");
-  h.prs.set(7, pr(7, "fix-login"));
-  await h.send("ready_for_review", 7);
-  expect(h.state(t)).toBe("in_review");
-});
-
 test("a cached PR off the merge base that closed before presence gets no ref from it", async () => {
   const h = world();
   h.prs.set(7, pr(7, "fix-login", { target: "staging" }));

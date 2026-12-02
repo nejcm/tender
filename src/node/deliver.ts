@@ -78,10 +78,8 @@ export function message(e: FeedEvent): Message | undefined {
     return { from: "gate", trust: "external", task: `T-${e.subject_id}`, kind: "gate", body: `not merged: ${g.reason ?? "?"} (${g.pr ?? "?"})` };
   }
   if (e.kind === "task.message") {
-    const p = (e.payload ?? {}) as { from?: string; trust?: Trust; kind?: string; body?: string; owner_checked?: boolean };
-    // An older hub tagged every interactive agent `local-agent`, whoever owned the task.
-    const trust = p.trust === "local-agent" && !p.owner_checked ? "cloud-agent" : (p.trust ?? "external");
-    return { from: p.from ?? "unknown", trust, task: `T-${e.subject_id}`, kind: p.kind ?? "status", body: String(p.body ?? "") };
+    const p = (e.payload ?? {}) as { from?: string; trust?: Trust; kind?: string; body?: string };
+    return { from: p.from ?? "unknown", trust: p.trust ?? "external", task: `T-${e.subject_id}`, kind: p.kind ?? "status", body: String(p.body ?? "") };
   }
   if (e.kind !== "task.tracker_comment") return;
   const p = (e.payload ?? {}) as { author?: string | null; trust?: string; body?: string };

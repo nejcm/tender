@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node
 import { join } from "node:path";
 import { allowedRepo, repoDir, validRepo } from "./config/config";
 import { fileFindings } from "./review/findings";
-import { agentOf, codexHome } from "./session/agents";
+import { codexHome, recordedAgent } from "./session/agents";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { BadPr, baseBranch, canonical, findPr, openPr, sameRepo } from "./github";
 import { authStamp, claim, cloned, CODEX_AUTH, codexIdentity, codexLogin, codexRecorded, handedOff, nonoRun, refreshCodexCopy, relaunch, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
@@ -134,7 +134,8 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
 function lastMessage(dir: string, id: string) {
   const wt = join(dir, id);
   try {
-    return lastSay(wt, agentOf(dir, id), mtime(`${wt}.sh`) ?? mtime(wt) ?? 0);
+    const agent = recordedAgent(dir, id);
+    return agent && lastSay(wt, agent, mtime(`${wt}.sh`) ?? mtime(wt) ?? 0);
   } catch {
     return undefined;
   }
@@ -166,12 +167,12 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: Tracker, io: Io
   const resumed = join(dir, `${t.id}.resumed`);
   if (!quiet(started, limit / 2)) return;
   if ((await state(dir, t.id, now, true)) !== "working") return remove(io, resumed);
-  const tx = transcript(wt, agentOf(dir, t.id), io.home, started);
+  const tx = transcript(wt, recordedAgent(dir, t.id), io.home, started);
   const at = Math.max(started, (tx ? mtime(tx) : undefined) ?? 0);
   if (!/^@\d+$/.test(win)) return;
   if (!quiet(at)) {
     if (!quiet(at, limit / 2) || existsSync(resumed)) return;
-    const pane = await deliveryPane(io, agentOf(dir, t.id), win, `${wt}.sh`, scopeUnit(cfg, t.repo!, t.id)).catch(() => undefined);
+    const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${wt}.sh`, scopeUnit(cfg, t.repo!, t.id)).catch(() => undefined);
     if (pane === undefined) return;
     put(io, resumed, String(now));
     io.log(`resume ${t.id}: no activity for ${Math.floor((now - at) / 60_000)} min`);

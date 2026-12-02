@@ -176,6 +176,7 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
     for (const id of ["PER-1", "PER-2"]) {
       const run = join(dir, "ws/acme/web", id, ".tender/run");
       mkdirSync(run, { recursive: true });
+      writeFileSync(join(dir, "ws/acme/web", `${id}.agent`), "claude");
       writeFileSync(join(run, "phases.json"), JSON.stringify([{ key: "verify", title: "Verify behavior", status: "in-progress" }, { key: "review", title: "Review result", status: "todo" }]));
     }
     mkdirSync(join(dir, "bin"));

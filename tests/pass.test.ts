@@ -697,16 +697,16 @@ test("seedClaude: a fresh dir with template links, account keys and trust only; 
   expect(logs).toEqual([`dry: seed ${dir} from ${tpl}`, `seed ${dir} from ${tpl}`]);
 });
 
-test("reuses an existing session dir; a branch a legacy worktree left in the base clone carries over", async () => {
+test("reuses an existing session dir", async () => {
   const c = config();
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   for (const f of ["gh-1.question", "gh-1/.tender/run/question.md", "gh-1/.tender/run/answer.md"]) writeFileSync(join(root, "acme/web", f), "{}");
   const { tr } = fakeTracker({ ready: [ticket(1), ticket(2)] });
-  const { io, cmds, logs } = fakeIo((a) => (a[5] === "--quiet" ? { out: "abc123\n" } : noPr(a)));
+  const { io, cmds, logs } = fakeIo(noPr);
   await pass(c, io, () => tr, "/tender");
   expect(logs.some((l) => l.includes(`reuse ${root}/acme/web/gh-1`))).toBe(true);
   expect(cmds.filter((x) => x.includes(`${root}/acme/web/gh-1 `) || x.endsWith(`${root}/acme/web/gh-1`)).filter((x) => x.startsWith("git"))).toEqual([]);
-  expect(cmds).toContain(`git -C ${root}/acme/web/gh-2.tmp switch -q -c agent/gh-2 abc123`);
+  expect(cmds).toContain(`git -C ${root}/acme/web/gh-2.tmp switch -q -c agent/gh-2`);
   for (const f of ["gh-1.question", "gh-1/.tender/run/question.md", "gh-1/.tender/run/answer.md"]) expect(existsSync(join(root, "acme/web", f))).toBe(false);
 });
 
@@ -1411,6 +1411,7 @@ test("tender's git calls run no hook files, fsmonitor or auto-gc planted in the 
 test("ended without a PR: quotes the last claude or codex message from the ticket's own dir; bare notice when none", async () => {
   const say = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } });
   claudeFile(join(root, "acme/web/gh-1"), "s.jsonl", say("Blocked: tests need a DB."));
+  writeFileSync(join(root, "acme/web/gh-1.agent"), "claude");
   const sd = join(root, "acme/web/gh-2.codex/sessions/2026/11/12");
   mkdirSync(sd, { recursive: true });
   const meta = JSON.stringify({ type: "session_meta", payload: { cwd: join(root, "acme/web/gh-2") } });
@@ -1571,10 +1572,6 @@ test("a session gets its own clone sharing the base's objects; cleanup deletes i
   expect(sh("git", "clone", "-q", origin, base).exitCode).toBe(0);
   commit(base, "i");
   expect(sh("git", "-C", base, "push", "-q", "origin", "HEAD:main").exitCode).toBe(0);
-  expect(sh("git", "-C", base, "branch", "agent/gh-2").exitCode).toBe(0);
-  expect(sh("git", "-C", base, "switch", "-q", "agent/gh-2").exitCode).toBe(0);
-  commit(base, "legacy");
-  const legacy = out("git", "-C", base, "rev-parse", "agent/gh-2");
   const baseRefs = () => out("git", "-C", base, "for-each-ref");
   const real = (x: string[]) => {
     const argv = x[0] === "nono" ? x.slice(x.indexOf("--") + 1) : x[0] === "git" ? [...GIT, "-c", "protocol.file.allow=always", ...x.slice(1)] : x;
@@ -1597,7 +1594,7 @@ test("a session gets its own clone sharing the base's objects; cleanup deletes i
   }
   expect(out("git", "-C", wt1, "for-each-ref", "--format=%(refname)")).toBe("refs/heads/agent/gh-1\nrefs/remotes/origin/main");
   expect(out("git", "-C", wt1, "config", "remote.origin.tagOpt")).toBe("--no-tags");
-  expect(out("git", "-C", wt2, "rev-parse", "HEAD")).toBe(legacy);
+  commit(wt2, "unpushed");
   expect(baseRefs()).toBe(refsBefore);
   expect(out("git", "-C", base, "config", "gc.pruneExpire")).toBe("never");
   writeFileSync(join(root, "target"), "keep");

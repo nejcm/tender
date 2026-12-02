@@ -7,7 +7,7 @@ import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
 import { fromHub } from "./outbox";
 import { STALE_MS } from "./presence";
-import { CLOSED, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwned, prOwners, propose, report, REVIEWING, unmergeable } from "./tasks";
+import { CLOSED, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, REVIEWING, unmergeable } from "./tasks";
 
 export const POLL_MS = 20_000;
 
@@ -64,8 +64,7 @@ export function linkPr(db: Database, at: number, actor: number, pr: SeenPr, log:
   const why = unmergeable(row.state, !!row.draft, !!row.on_base);
   let changed = 0;
   const scope = repoId === undefined ? db.query<{ id: number; pr: string | null }, [string]>(`${PINNED} AND lower((SELECT slug FROM repos WHERE id = t.repo_id)) = lower(?)`).all(row.repo) : db.query<{ id: number; pr: string | null }, [number]>(`${PINNED} AND t.repo_id = ?`).all(repoId);
-  // A report from before URLs were stored as `prKey`s keeps its spelling.
-  for (const p of scope) if (p.pr && prKey(p.pr) === pr.url && pinned(db, at, p.id, pr.url, why)) changed++;
+  for (const p of scope) if (p.pr === pr.url && pinned(db, at, p.id, pr.url, why)) changed++;
   return (row.branch ? settle(db, at, actor, row.repo, row.branch, log, repoId, pr.url) : 0) + changed > 0;
 }
 
@@ -103,10 +102,10 @@ export function settle(db: Database, at: number, actor: number, repo: string, br
   const first = holds && eligible.length === 1 ? eligible[0]! : undefined;
   const linking = holds && !(first && first === fresh);
   // Read fresh: an unowned PR, for its ref, and while the first link waits, each that could be it (one off the merge base hourly, for a changed `baseBranch`).
-  if (verify) for (const p of prs) if (p.state === "open" && p.url !== fresh && (!prOwned(db, p.url) || (linking && !p.draft && (p.on_base || p.seen_at < at - REREAD_MS)))) verify(p.url);
+  if (verify) for (const p of prs) if (p.state === "open" && p.url !== fresh && (prOwner(db, p.url) === undefined || (linking && !p.draft && (p.on_base || p.seen_at < at - REREAD_MS)))) verify(p.url);
   if (first && first === fresh) attempt(first, () => report(db, at, t.claimed_by!, { taskId: t.id, attemptId: t.attempt_id!, fence: t.fence, outcome: "in_review", pr: first, branch }));
   // A ref only from the PR just read, never from a cached row.
-  if (fresh && prs.some((p) => p.url === fresh && p.state === "open") && !prOwners(db, fresh).includes(t.id)) attempt(fresh, () => linkRef(db, at, actor, t.id, { system: "pr", externalId: fresh, kind: "pr", url: fresh }));
+  if (fresh && prs.some((p) => p.url === fresh && p.state === "open") && prOwner(db, fresh) !== t.id) attempt(fresh, () => linkRef(db, at, actor, t.id, { system: "pr", externalId: fresh, kind: "pr", url: fresh }));
   return changed;
 }
 
@@ -117,7 +116,7 @@ export const unlinked = (db: Database) =>
     .all()
     .filter((p) => {
       const ticket = branchTicket(p.branch);
-      return ticket && ticketRefs(p.repo, ticket).some(([system, id]) => !CLOSED.includes(findTask(db, `${system}:${id}`)?.state ?? "done")) && !prOwned(db, p.url);
+      return ticket && ticketRefs(p.repo, ticket).some(([system, id]) => !CLOSED.includes(findTask(db, `${system}:${id}`)?.state ?? "done")) && prOwner(db, p.url) === undefined;
     })
     .map((p) => p.url);
 

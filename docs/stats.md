@@ -6,7 +6,7 @@
 bun tender.ts stats [--days 90] [--by type] [--json]
 ```
 
-`--json` prints the same data as the table. Log lines go to stderr. It reads the hub's store: [`hub.db`](config.md#hub-and-node) when set, else `<workspaceRoot>/tender.db`, opened read-only: its content is never written, and it is never created or migrated (SQLite may create its `-wal` and `-shm` sidecars). A missing file, or tables an older schema lacks, count as no history.
+`--json` prints the same data as the table. Log lines go to stderr. It reads the hub's store: [`hub.db`](config.md#hub-and-node) when set, else `<workspaceRoot>/tender.db`, opened read-only: its content is never written, and it is never created (SQLite may create its `-wal` and `-shm` sidecars). A missing or still-empty file counts as no history; any other file that is not this version's store is an error.
 
 ## Window and bounds
 
@@ -36,7 +36,7 @@ Per repo, also from events:
 
 ## By task type
 
-`--by type` adds one table of repo × [task type](config.md#repo-config), to see which type's instructions produce feedback rounds, parks and reverts. Each ticket counts under the type its latest `start` event in the window names; tickets whose `start` predates the type field, or has none in the window, go under `(unknown)`. `merged`, `reverted`, `rounds` and `hours` are as above, over that type's agent PRs. `parks` is tickets tender parked at least once (a `park` event) out of tickets started, e.g. `3/12`; a park label a human added is not counted, as the note under the table says. `--json` adds `byType` per repo (`started` and `parked` give the ratio). No recommendations are made per type. Without the flag the output is unchanged.
+`--by type` adds one table of repo × [task type](config.md#repo-config), to see which type's instructions produce feedback rounds, parks and reverts. Each ticket counts under the type its latest `start` event in the window names; tickets with no `start` naming a type in the window go under `(unknown)`. `merged`, `reverted`, `rounds` and `hours` are as above, over that type's agent PRs. `parks` is tickets tender parked at least once (a `park` event) out of tickets started, e.g. `3/12`; a park label a human added is not counted, as the note under the table says. `--json` adds `byType` per repo (`started` and `parked` give the ratio). No recommendations are made per type. Without the flag the output is unchanged.
 
 ## Recommendations
 

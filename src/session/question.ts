@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENTS, agentOf, INBOX_WAITER, type Lookup } from "./agents";
+import { AGENTS, INBOX_WAITER, type Lookup, recordedAgent } from "./agents";
 import { resolve, type State } from "./state";
 import type { AgentName, Io, Repo, Ticket, TicketComment, Tracker } from "../types";
 import { INVISIBLE, mtime, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
@@ -11,7 +11,7 @@ const MAX_QUESTION_BYTES = 64 * 1024;
 const MAX_QUESTION_CHARS = 8000;
 const MAX_ANSWER_CHARS = 8000;
 const MAX_HISTORY_CHARS = 32_000;
-const OWN = /^\s*(aw|tender):\s*/i;
+const OWN = /^\s*tender:\s*/i;
 export const POINTER = "Your question was answered by the operator: read .tender/run/answer.md";
 export const MESSAGE_POINTER = "The operator commented on the ticket: read .tender/run/message.md";
 export const HUB_POINTER = "New messages on this task: read .tender/run/message.md";
@@ -24,10 +24,10 @@ export interface QuestionSidecar {
   answeredAt?: number;
 }
 
-/** A comment by a listed author (case-insensitive) that tender (or aw, its old name) did not post. */
+/** A comment by a listed author (case-insensitive) that tender did not post. */
 export function byOperator(authors: string[]) {
   const allowed = new Set(authors.map((a) => a.toLowerCase()));
-  return (c: TicketComment) => !!c.author && allowed.has(c.author.toLowerCase()) && !/^\s*(aw|tender):/i.test(c.body);
+  return (c: TicketComment) => !!c.author && allowed.has(c.author.toLowerCase()) && !/^\s*tender:/i.test(c.body);
 }
 
 /** The operator's answer: the earliest comment after postedAt (ms epoch) by a listed author that tender did not post. */
@@ -107,7 +107,10 @@ export function liveStates(home = homedir(), prepare = (a: AgentName, wts: strin
   const feeds = new Map<string, Promise<Lookup>>();
   return async (dir: string, id: string, now = Date.now(), raw = false): Promise<State> => {
     const wt = join(dir, id);
-    if (!feeds.has(wt)) feeds.set(wt, prepare(agentOf(dir, id), [wt]));
+    if (!feeds.has(wt)) {
+      const agent = recordedAgent(dir, id);
+      feeds.set(wt, agent ? prepare(agent, [wt]) : Promise.resolve(() => undefined));
+    }
     const session = existsSync(join(dir, `${id}.ended`)) ? "ended" : "running";
     const live = (await feeds.get(wt)!)(wt, mtime(join(dir, `${id}.sh`)) ?? mtime(wt) ?? 0, now);
     return raw && session === "running" ? live?.state ?? "unknown" : resolve(session, live, null, now).state;
@@ -135,7 +138,7 @@ export async function nudge(io: Io, id: string, wt: string, pane: string | null,
 }
 
 /** null when a Claude inbox waiter runs in the session's scope; otherwise the launcher's pane, undefined if missing or in copy mode. */
-export async function deliveryPane(io: Io, agent: AgentName, win: string, script: string, unit: string) {
+export async function deliveryPane(io: Io, agent: AgentName | undefined, win: string, script: string, unit: string) {
   return agent === "claude" && (await waiterLive(io, unit)) ? null : agentPane(io, win, script);
 }
 
@@ -176,7 +179,7 @@ export async function deliverAnswer(r: Repo, t: Ticket, comments: (since: number
   if (!q || q.answerId !== undefined || (!r.feedbackAuthors.length && !hub) || !/^@\d+$/.test(win)) return;
   const a = hub ? await hub(q.hash) : pickAnswer(await comments(q.postedAt), q.postedAt, r.feedbackAuthors);
   if (!a || (await state()) !== "idle") return;
-  const pane = await deliveryPane(io, agentOf(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
+  const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
   if (pane === undefined) return;
   // A hub answer's time is the hub's: operator comments made while the question waited still go out as messages.
   put(io, file, JSON.stringify({ ...q, answerId: a.id, answeredAt: hub ? q.postedAt : Date.parse(a.createdAt) } satisfies QuestionSidecar));
@@ -209,7 +212,7 @@ export async function deliverMessages(r: Repo, t: Ticket, io: Io, dir: string, w
     ? (await comments(from)).filter((c) => Date.parse(c.createdAt) > from && Date.parse(c.createdAt) <= until && ok(c)).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
     : [];
   if (!due.length && !queued.length) return false;
-  const pane = await deliveryPane(io, agentOf(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
+  const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
   if (pane === undefined) return false;
   // Cursor first, as answerId: a failure after it loses the delivery, never repeats it.
   if (due.length) put(io, file, JSON.stringify({ seenAt: Date.parse(due.at(-1)!.createdAt) }));

@@ -4,7 +4,7 @@ import { rmSync, statSync } from "node:fs";
 import { repoDir } from "../config/config";
 import { appTokenFile } from "../github";
 import type { Bounds } from "../hub/areas";
-import { HOLDING, LAUNCH_MARGIN, LEASE, PLANNER, REVIEWING, type State } from "../hub/tasks";
+import { LAUNCH_MARGIN, LEASE, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
 import type { Config, Io, Ticket, TicketComment, Tracker } from "../types";
@@ -37,16 +37,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
   const same = (r: Row, t: HubTask) => t.attempt_id === r.attempt_id && t.fence === r.fence;
   const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
-  // shortcut: a hub older than `standing` is read from the task's state as before; drop this once every hub answers it.
-  const standingOf = (r: Row, got: Wire): Standing => {
-    const t: HubTask = got.task;
-    if (got.standing) return got.standing;
-    if (!same(r, t)) return { as: "stale" };
-    if (HOLDING.includes(t.state) || t.awaiting_human) return { as: "holder" };
-    return REVIEWING.includes(t.state) ? { as: "review", of: t.kind === PLANNER ? "plan" : "work" } : { as: "stale" };
-  };
   // A held row whose report the hub took, but whose answer was lost or never recorded.
-  const reported = (r: Row) => send("GET", fenced(r)).then((got) => standingOf(r, got).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
+  const reported = (r: Row) => send("GET", fenced(r)).then((got) => (got.standing as Standing).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
   // When each held claim was last claimed or renewed, by this clock.
   const since = new Map<string, number>();
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
@@ -91,7 +83,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // When each claim's App token expires, by this clock; unknown after a restart, so refreshed at once.
   const expiry = new Map<string, number>();
   const appFile = (r: Row) => appTokenFile(repoDir(cfg, r.repo), r.ticket);
-  // A hub with no App (or older than the route) leaves the session on the shared gh login; a refusal empties the file, so nono's capture fails instead.
+  // A hub with no App leaves the session on the shared gh login; a refusal empties the file, so nono's capture fails instead.
   const mint = async (r: Row): Promise<string | undefined> => {
     const k = winName(r.repo, r.ticket);
     try {
@@ -101,8 +93,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return got.co_author;
     } catch (e) {
       expiry.delete(k);
-      // shortcut: a hub older than the route answers not_found "no route"; drop this once every hub has it.
-      if ((e as { code?: string }).code === "not_configured" || /: no route /.test((e as Error).message)) return void rmSync(appFile(r), { force: true });
+      if ((e as { code?: string }).code === "not_configured") return void rmSync(appFile(r), { force: true });
       if (refused(e)) save(appFile(r), "");
       throw e;
     }
@@ -147,8 +138,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     } catch (e) {
       if (!refused(e)) return io.log(`${what} ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
     }
-    // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
-    if (got && got.holds === undefined) return io.log(`${what} ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
     // A reply buffered past its lease margin may predate a reassignment, so it is not trusted.
     if (Date.now() - sent >= LAUNCH_MARGIN) return io.log(`${what} ${r.task}: claim unconfirmed: the hub answered too late for its lease margin`), false;
     // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
@@ -269,7 +258,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (!r || r.state === "lost") return false;
         const got = await send("GET", fenced(r));
         const task: HubTask = got.task;
-        const s = standingOf(r, got);
+        const s: Standing = got.standing;
         if (s.as === "review" && s.of === "work" && typeof got.pr === "string") {
           if (r.state === "held") mark(r, "ended");
           await mint(r);
@@ -313,7 +302,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return;
         }
         const task = got.task;
-        const s = live && standingOf(live, got);
+        const s: Standing | undefined = live && got.standing;
         const free = (task.state === "orphaned" && task.requeue_ok === 1) || (task.state === "open" && task.attempt_id !== null);
         if (live && s && (s.as === "review" || (live.state === "held" && s.as === "holder"))) {
           if (live.state === "held" && s.as === "review") mark(live, "ended");

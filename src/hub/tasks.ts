@@ -57,23 +57,9 @@ export const NEEDS_MET = (id: string) => `NOT EXISTS (SELECT 1 FROM task_needs n
 const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const exactRef = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
-/** Whether a task has a `pr` ref to `url`, by the indexed exact id before the scan for older spellings. */
-export const prOwned = (db: Database, url: string) => exactRef(db, "pr", prKey(url)) !== undefined || prOwners(db, url).length > 0;
-/** The tasks with a `pr` ref to `url` in any spelling: a pre-upgrade spelling that collided was kept as it was. */
-export const prOwners = (db: Database, url: string) => {
-  const key = prKey(url);
-  const n = /^https:\/\/github\.com\/.*\/pull\/(\d+)$/.exec(key)?.[1];
-  if (!n) return [exactRef(db, "pr", key) ?? []].flat();
-  const refs = db.query<{ task_id: number; external_id: string }, [string]>("SELECT task_id, external_id FROM external_refs WHERE system = 'pr' AND external_id LIKE ?").all(`%/pull/${n}%`);
-  return [...new Set(refs.filter((r) => prKey(r.external_id) === key).map((r) => r.task_id))];
-};
-// A `pr` ref resolves as written first, so a pre-upgrade alias keeps its task, then by its one owner in any spelling.
-const refTask = (db: Database, system: string, externalId: string) => {
-  const exact = exactRef(db, system, externalId);
-  if (exact !== undefined || system !== "pr") return exact;
-  const owners = prOwners(db, externalId);
-  return owners.length === 1 ? owners[0] : undefined;
-};
+/** The task with a `pr` ref to `url` in any spelling, since refs are stored as `prKey`s. */
+export const prOwner = (db: Database, url: string) => exactRef(db, "pr", prKey(url));
+const refTask = (db: Database, system: string, externalId: string) => (system === "pr" ? prOwner(db, externalId) : exactRef(db, system, externalId));
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
 export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
   db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
@@ -113,9 +99,8 @@ function must(db: Database, id: number) {
 
 function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" | "link") {
   if (r.system === "pr") r = { ...r, externalId: prKey(r.externalId), url: r.url && prKey(r.url) };
-  const owners = r.system === "pr" ? prOwners(db, r.externalId) : [refTask(db, r.system, r.externalId) ?? []].flat();
-  if (owners.includes(task)) return false;
-  const owner = owners[0];
+  const owner = refTask(db, r.system, r.externalId);
+  if (owner === task) return false;
   if (owner !== undefined) throw new HubError("ref_taken", 409, `${r.system}:${r.externalId} already links T-${owner}`);
   db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [task, r.system, r.kind ?? "other", r.externalId, r.url ?? null, role, at]);
   return true;
@@ -341,7 +326,7 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     const s = standing(db, at, actor, h);
     if (h.outcome === "in_review" && s.as === "review" && s.of === "work" && s.mine) {
       const pr = s.pr();
-      if (h.pr && h.pr !== (pr && prKey(pr))) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
+      if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
       // Keeps the branch the hub linked, which the gate reads from the latest report.
       const branch = db.query<{ branch: string | null }, [number, number]>("SELECT json_extract(data, '$.branch') AS branch FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(h.taskId, h.attemptId)?.branch;
       return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(branch && { branch }), ...(h.merge !== undefined && { merge: h.merge }) });
