@@ -226,13 +226,16 @@ test("hub and node config keys are validated; neither section leaves the config 
     expect(() => config(over)).toThrow(msg);
 });
 
-test("a node-only config needs no repos or sources; without a node section it still does", () => {
+test("a node config needs no sources, with or without repos; without a node section it still does", () => {
   const node = { hub: "http://h:1", token: "file:node.token" };
   expect(parseConfig({ host: "laptop", node }, root)).toMatchObject({ repos: {}, sources: [], node: { hub: "http://h:1", tokenFile: join(root, "node.token") } });
   expect(parseConfig({ host: "laptop", node, repos: [], sources: [] }, root).repos).toEqual({});
   expect(() => parseConfig({ host: "laptop" }, root)).toThrow("repos: non-empty");
   expect(() => parseConfig({ host: "laptop", repos: [] }, root)).toThrow("sources: non-empty array required");
-  expect(() => parseConfig({ host: "laptop", node, sources: [], repos: ["acme/web"] }, root)).toThrow("sources: non-empty array required");
+  const repos = [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }];
+  expect(parseConfig({ host: "laptop", node, sources: [], repos }, root).sources).toEqual([]);
+  expect(parseConfig({ host: "laptop", node, repos }, root).sources).toEqual([]);
+  expect(() => parseConfig({ host: "laptop", repos }, root)).toThrow("sources: non-empty array required");
 });
 
 test("task status, msg and msg ls take an optional leading task; hook install and agent new --repos are checked", () => {

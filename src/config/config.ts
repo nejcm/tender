@@ -4,7 +4,8 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Config, Profile, Repo, Share, Source } from "../types";
 import { defaultProfile, loadProfile } from "./profile";
 import { MODEL } from "../session/agents";
-import { adapter, adapters, sourceSystems } from "../trackers";
+import { adapter, sourceSystems } from "../trackers";
+import { NATIVE } from "../trackers/tender";
 import { validBranch } from "../util";
 import { DB_FILE } from "../db";
 
@@ -141,12 +142,14 @@ export function parseConfig(raw: any, base: string): Config {
     }
   }
 
-  check((nodeOnly && raw.sources === undefined) || (Array.isArray(raw.sources) && (nodeOnly || raw.sources.length > 0)), "sources: non-empty array required");
+  // A node host runs hub tasks with no ticket, so it needs no tracker source.
+  check((obj(raw.node) && raw.sources === undefined) || (Array.isArray(raw.sources) && (obj(raw.node) || raw.sources.length > 0)), "sources: non-empty array required");
   const sources: Source[] = (Array.isArray(raw.sources) ? raw.sources : []).map((r: any, i: number) => {
     const at = `sources[${i}]${str(r?.name) ? ` (${r.name})` : ""}`;
     r = obj(r) ? r : {};
     const common = { name: r.name, tracker: r.tracker, readyLabel: r.readyLabel ?? "agent", needsHumanLabel: r.needsHumanLabel ?? "needs-human" };
     check(typeof common.name === "string" && NAME.test(common.name), `${at}.name: required, [a-z0-9-]`);
+    check(common.name !== NATIVE.name, `${at}.name: "${NATIVE.name}" is the built-in source of hub tasks with no ticket`);
     for (const k of ["readyLabel", "needsHumanLabel"] as const) check(str(common[k]), `${at}.${k}: non-empty string`);
     const a = typeof common.tracker === "string" && sourceSystems().includes(common.tracker) ? adapter(common.tracker) : undefined;
     check(a, `${at}.tracker: ${sourceSystems().map((k) => `"${k}"`).join(" | ")}`);
@@ -190,7 +193,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(hub.db === undefined || str(hub.db), "hub.db: non-empty string, a path");
     const between = (v: unknown, max: number) => v === undefined || (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= max);
     check(hub.limits === undefined || (obj(hub.limits) && Object.keys(hub.limits).every((k) => ["hopLimit", "staggerSeconds"].includes(k)) && between(hub.limits.hopLimit, 100) && between(hub.limits.staggerSeconds, 3600)), "hub.limits: object with hopLimit, an integer 1-100, and staggerSeconds, an integer 1-3600");
-    check(hub.mention === undefined || (obj(hub.mention) && Object.entries(hub.mention).every(([k, v]) => adapter(k) !== undefined && typeof v === "string" && /^\S.{0,199}$/.test(v))), `hub.mention: object of ${adapters().map((a) => a.system).join(", ")} to the text that mentions you there, 1-200 characters on one line`);
+    check(hub.mention === undefined || (obj(hub.mention) && Object.entries(hub.mention).every(([k, v]) => sourceSystems().includes(k) && typeof v === "string" && /^\S.{0,199}$/.test(v))), `hub.mention: object of ${sourceSystems().join(", ")} to the text that mentions you there, 1-200 characters on one line`);
   }
   const app = obj(hub) ? hub.githubApp : undefined;
   check(app === undefined || (obj(app) && Object.keys(app).every((k) => ["id", "key"].includes(k)) && Number.isSafeInteger(app.id) && app.id > 0 && typeof app.key === "string" && /^file:./.test(app.key)), `hub.githubApp: object with id, the App's id, and key, "file:<path>" of its PEM private key`);

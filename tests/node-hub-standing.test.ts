@@ -20,7 +20,7 @@ function setup(rewrite: (standing: unknown) => unknown) {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const api = hub(db, () => T0, [], () => {});
-  propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1" }] });
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const ws = join(root, "vps");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "vps")).token);

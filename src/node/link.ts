@@ -94,7 +94,9 @@ export async function bindClaim(io: Pick<Io, "fetch" | "log" | "run">, node: Nod
   if (!ticket || was.ticket === ticket) return true;
   for (const [system, id] of ticketRefs(was.repo!, ticket)) {
     const named = await call(io, node, "GET", `/v1/tasks/${encodeURIComponent(`${system}:${id}`)}`).catch(() => undefined);
-    if ((named?.task as Wire | undefined)?.id === task) db.run("UPDATE sessions SET ticket = ?, branch = ? WHERE cli = ? AND id = ? AND task = ?", [ticket, where!.branch, was.cli, was.id, task]);
+    if ((named?.task as Wire | undefined)?.id !== task) continue;
+    db.run("UPDATE sessions SET ticket = ?, branch = ? WHERE cli = ? AND id = ? AND task = ?", [ticket, where!.branch, was.cli, was.id, task]);
+    break;
   }
   return true;
 }

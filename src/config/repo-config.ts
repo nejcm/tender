@@ -97,7 +97,7 @@ export const DURATION = /^([1-9]\d{0,3})([mhd])$/;
 export const securityFact = (v: unknown) => typeof v === "string" && v.toUpperCase().split(",").some((c) => c.trim() === "SECURITY");
 const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
 // No gh token and no tracker key ever reach a script: every tracker's `<SYSTEM>_` prefix and secret names; the rest is the environment tender sets itself.
-const trackerPrefixes = () => ["GH", ...adapters().map((a) => a.system.toUpperCase().replace(/-/g, "_"))];
+const trackerPrefixes = () => ["GH", ...adapters().filter((a) => a.parse).map((a) => a.system.toUpperCase().replace(/-/g, "_"))];
 const reserved = (k: string) =>
   [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", "CLAUDE", "ANTHROPIC", "OPENAI", "CODEX"].some((p) => k.startsWith(`${p}_`)) || secretEnv().includes(k) || /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP)$/.test(k);
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;

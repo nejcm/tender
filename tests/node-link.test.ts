@@ -173,6 +173,14 @@ test("a session on a hub task's own agent/T-<n> branch links that task, even wit
   expect(h.logs).toEqual([]);
 });
 
+test("a claim made in a session on a hub task's own agent/T-<n> branch records that task as its ticket", async () => {
+  const h = setup("agent/T-1");
+  const t = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Native", reservedFor: 1 }).task.id;
+  const mine = claim(h.hubDb, h.now(), 3, t, true, undefined, {}, true);
+  expect(await bindClaim(h.io, h.node, h.d, "T-1", { attempt_id: mine.attemptId, fence: mine.fence }, self)).toBe(true);
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: mine.attemptId, ticket: "T-1" });
+});
+
 test("a paused native task on the session's branch is never reserved: the same session claims it after unpark, and one gone private leaves it free", async () => {
   for (const when of ["before", "after propose", "private"]) {
     const h = setup("agent/T-1", (system) => (system === "linear" ? ({} as ReturnType<Route>) : undefined));

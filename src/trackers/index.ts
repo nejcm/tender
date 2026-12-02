@@ -4,6 +4,7 @@ import type { Adapter, Context, SourceBase } from "./adapter";
 import { type GitHubSource, github, githubAdapter, parseGitHub } from "./github";
 import { jiraAdapter } from "./jira";
 import { linearAdapter } from "./linear";
+import { tenderAdapter } from "./tender";
 
 export type { Adapter, Context, SourceBase } from "./adapter";
 export type { GitHubSource } from "./github";
@@ -12,7 +13,7 @@ export type { LinearSource } from "./linear";
 
 // Built on first use: the built-ins import modules that import this one.
 let registry: Map<string, Adapter<any>> | undefined;
-const reg = () => (registry ??= new Map([githubAdapter, linearAdapter, jiraAdapter].map((a) => [a.system, a as Adapter<any>])));
+const reg = () => (registry ??= new Map([tenderAdapter, githubAdapter, linearAdapter, jiraAdapter].map((a) => [a.system, a as Adapter<any>])));
 
 export const adapter = (system: string): Adapter | undefined => reg().get(system);
 export const adapters = (): Adapter[] => [...reg().values()];
