@@ -64,7 +64,7 @@ types:
     needs: { ports: 1 }
 ```
 
-The placeholders are `{{id}} {{title}} {{body}} {{url}} {{branch}} {{base}} {{verify}} {{repo}}`.
+The placeholders are `{{id}} {{title}} {{body}} {{url}} {{branch}} {{base}} {{verify}} {{repo}} {{owner}}`.
 
 ## 5. Validate
 

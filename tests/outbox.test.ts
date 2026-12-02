@@ -7,7 +7,7 @@ import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, type Route, trackerWrite } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
-import { alert, claim, propose } from "../src/hub/tasks";
+import { alert, claim, propose, report } from "../src/hub/tasks";
 import type { Ticket, TicketComment } from "../src/types";
 import { refRouter } from "../src/trackers";
 import { config, fakeIo, fakeTracker, root, src, useTempRoot, withOdd } from "./helpers";
@@ -196,4 +196,13 @@ test("an owner alert is escaped by the tracker of the ticket it is posted to, an
     await drain(db, () => T0, (system) => ({ tracker: tr, ticket: system === "odd" ? { ...TICKET, id: "odd-7", repo: "acme/web" } : TICKET }), () => {});
     expect(calls.map((c) => c.split("\n")[0])).toEqual(["comment odd-7 T-1: the gate refused p: [odd escaped]", "comment gh-12 T-2: the gate refused p: NEEDLE"]);
   }, tr);
+});
+
+test("to_ready on a tracker with no Ready to merge status sends nothing and keeps the row with its error", async () => {
+  const s = setup();
+  report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "to_ready", note: "ready to merge: x" });
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual([]);
+  expect(s.rows()[0]).toMatchObject({ attempts: 1, done_at: null, error: "github has no Ready to merge status here" });
 });

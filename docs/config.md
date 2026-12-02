@@ -286,7 +286,7 @@ A session's prompt is tender's `prompts/header.md` (the ticket and the rules tha
 
 ### Prompt placeholders
 
-`{{id}} {{title}} {{body}} {{url}} {{branch}} {{base}} {{verify}} {{repo}} {{owner}}`, in tender's prompt files and instruction files alike. The whole prompt is rendered once, so placeholders in ticket text stay literal. `{{verify}}` is "the project's checks (find how they run: README, CI config, package or build files)"; `{{owner}}` is the owner part of `{{repo}}`.
+`{{id}} {{title}} {{body}} {{url}} {{branch}} {{base}} {{verify}} {{repo}} {{owner}}`, in tender's prompt files and instruction files alike. The whole prompt is rendered once, so placeholders in ticket text stay literal. `{{verify}}` is "the project's checks (find how they run: README, CI config, package or build files)"; `{{owner}}` is the owner part of `{{repo}}`. Tender's protocol also has `{{mirror}}` and `{{filing}}`, filled only there (they stay literal in instruction files): its sentences on whether phases are mirrored to sub-tickets and findings filed as tickets, which depend on what the source's tracker supports.
 
 ## Environment
 

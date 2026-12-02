@@ -203,24 +203,24 @@ export interface Tracker {
   /** Comments created after `since` (ms epoch); a tracker may return older ones too. */
   comments(t: Ticket, since: number): Promise<TicketComment[]>;
   /** `comments`, only those tender's own tracker user wrote. */
-  ownComments(t: Ticket, since: number): Promise<TicketComment[]>;
+  ownComments?(t: Ticket, since: number): Promise<TicketComment[]>;
   /** Creates a sub-ticket of `parent` with no labels; returns its ref ("" in dry-run). */
-  createPhase(parent: Ticket, title: string, body: string): Promise<string>;
+  createPhase?(parent: Ticket, title: string, body: string): Promise<string>;
   /** Creates a standalone ticket with no labels in `from`'s repo or team; returns its URL ("" in dry-run). */
-  createTicket(from: Ticket, title: string, body: string): Promise<string>;
+  createTicket?(from: Ticket, title: string, body: string): Promise<string>;
   /** Creates a ticket for a repo, where its target `config` says when set; returns its URL ("" in dry-run). */
-  fileTicket(target: Target, title: string, body: string, labels: string[]): Promise<string>;
+  fileTicket?(target: Target, title: string, body: string, labels: string[]): Promise<string>;
   /** The URL of a ticket in any state whose body contains `marker`, if any. */
-  findMarker(target: Target, marker: string): Promise<string | undefined>;
+  findMarker?(target: Target, marker: string): Promise<string | undefined>;
   /** Reopens a closed ticket (to its tracker's todo state) and removes the ready label. */
-  reopen(t: Ticket): Promise<void>;
+  reopen?(t: Ticket): Promise<void>;
   /** The ticket's current title, body, labels and whether it is open, read fresh. */
   view(t: Ticket): Promise<{ title: string; body: string; labels: string[]; open: boolean }>;
   /** Open tickets blocking `t`, as ids or URLs; throws when they cannot all be read. */
-  blockers(t: Ticket): Promise<string[]>;
-  addLabels(t: Ticket, labels: string[]): Promise<void>;
-  listPhases(parent: Ticket): Promise<{ ref: string; title: string; body: string }[]>;
-  setPhase(parent: Ticket, ref: string, status: "in-progress" | "done"): Promise<void>;
+  blockers?(t: Ticket): Promise<string[]>;
+  addLabels?(t: Ticket, labels: string[]): Promise<void>;
+  listPhases?(parent: Ticket): Promise<{ ref: string; title: string; body: string }[]>;
+  setPhase?(parent: Ticket, ref: string, status: "in-progress" | "done"): Promise<void>;
   /** Whether a webhook request carries this tracker's signature; it reads a clone, so the body stays unread. */
   verifyWebhook?(req: Request): Promise<boolean>;
   /** Links a PR in the tracker's own field, where it has one; linking the same URL again changes nothing. */
@@ -232,6 +232,13 @@ export interface Tracker {
   /** A verified webhook request's delivery id, and a read of the changes it names: tickets and PRs read fresh, new comments from the body. */
   webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }
+
+/** Optional capability groups: a tracker has all of a group's members or none. */
+export const PHASES = ["createPhase", "listPhases", "setPhase"] as const;
+export const INTAKE = ["fileTicket", "findMarker", "reopen", "addLabels"] as const;
+export type With<K extends keyof Tracker> = Tracker & Required<Pick<Tracker, K>>;
+/** A tracker with the phases and intake groups, `ownComments`, `createTicket` and `blockers`, as the built-ins are. */
+export type FullTracker = With<(typeof PHASES)[number] | (typeof INTAKE)[number] | "ownComments" | "createTicket" | "blockers">;
 
 /** Where intake files: the repo, and its `tracker.<system>` block for the filing source, if any. */
 export type Target = { repo: string; config?: unknown };

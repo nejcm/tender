@@ -6,7 +6,7 @@ import { fileFindings, parseFindings } from "../src/review/findings";
 import { github } from "../src/trackers/github";
 import { linear } from "../src/trackers/linear";
 import { pass } from "../src/pass";
-import { config, fakeIo, fakeTracker, gh, lin, oddTicket, root, src, ticket, useTempRoot, windowsOut, withLinearKey, withOdd, worktree } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, oddTicket, requiredOnly, root, src, ticket, useTempRoot, windowsOut, withLinearKey, withOdd, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -277,4 +277,23 @@ test("findings: text is escaped by the tracker it is filed and posted to, and on
       expect(calls.at(-1)).toContain(`- not confirmed filed: T ${want}\n`);
     }
   });
+});
+
+test("findings: a tracker without createTicket files and posts nothing, and says so once per source", async () => {
+  const { tr, calls } = fakeTracker({});
+  const { io, logs } = fakeIo();
+  writeFindings("gh-1", [f(1)]);
+  await fileFindings(ticket(1), requiredOnly(tr), io, dir(), { ...src({ name: "no-create" }), readyLabel: "agent", needsHumanLabel: "needs-human" });
+  await fileFindings(ticket(1), requiredOnly(tr), io, dir(), { ...src({ name: "no-create" }), readyLabel: "agent", needsHumanLabel: "needs-human" });
+  expect(calls).toEqual([]);
+  expect(logs).toEqual(["source no-create: no findings filing, its tracker has no createTicket"]);
+});
+
+test("with hub writes a tracker without createTicket still logs the findings skip", async () => {
+  const { tr, calls } = fakeTracker({});
+  const { io, logs } = fakeIo();
+  writeFindings("gh-1", [f(1)]);
+  await fileFindings(ticket(1), { ...requiredOnly(tr), outbox: true }, io, dir(), { ...src({ name: "hub-create" }), readyLabel: "agent", needsHumanLabel: "needs-human" });
+  expect(calls).toEqual([]);
+  expect(logs).toEqual(["source hub-create: no findings filing, its tracker has no createTicket"]);
 });

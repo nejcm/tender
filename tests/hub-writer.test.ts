@@ -14,7 +14,7 @@ import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { type Poll, reviewRound } from "../src/review/round";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -27,7 +27,7 @@ const WRITES = ["claim", "toReview", "toReadyToMerge", "done", "park", "comment"
 const readOnly = (tr: Tracker, direct: string[]) => ({ ...tr, ...Object.fromEntries(WRITES.map((w) => [w, async () => (direct.push(w), Promise.reject(new Error("read-only key")))])) }) as Tracker;
 
 // One hub with its gate and one worker node that sends its tracker writes through the hub; only the hub's tracker can write.
-const world = () => {
+const world = (key = (tr: Tracker) => tr) => {
   const repos = [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }];
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
@@ -35,18 +35,18 @@ const world = () => {
   const t1 = { ...ticket(1), externalId: "acme/web#1" };
   const lists = { ready: [t1], inProgress: [] as Ticket[], inReview: [] as Ticket[] };
   const f = fakeTracker(lists);
-  const hubTr: Tracker = { ...f.tr, claim: async (t, by) => void f.calls.push(`claim ${t.id} by ${by}`) };
+  const hubTr: Tracker = key({ ...f.tr, claim: async (t, by) => void f.calls.push(`claim ${t.id} by ${by}`) });
   const w: Watch = { adapter: "web", system: "github", tracker: { ...f.tr, changes: async () => ({ cursor: "c1", tickets: [{ ...t1, state: "ready" as const }], comments: [] }) } };
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "box")).token);
   const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}`, trackerWrites: "hub" }, repos });
-  const live = { wins: [] as string[], pr: "" };
-  const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  const live = { wins: [] as string[], pr: "", view: "" };
+  const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && a[2] === "view" && live.view ? { out: live.view } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
   const wk = worker({ ...cfg, node: cfg.node! }, node.io, openNodeDb(join(ws, NODE_DB)));
   const direct: string[] = [];
-  const run = () => pass(cfg, node.io, () => readOnly(f.tr, direct), "/tender", async () => "idle", wk);
+  const run = () => pass(cfg, node.io, () => key(readOnly(f.tr, direct)), "/tender", async () => "idle", wk);
   const gh = { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] };
   let merged = false;
   const hubIo = fakeIo((a) =>
@@ -58,7 +58,7 @@ const world = () => {
   const route: Route = (system, externalId) => (system === "github" && externalId === "acme/web#1" ? { tracker: hubTr, ticket: t1 } : undefined);
   const ops = () => db.query<{ op: string }, []>("SELECT op FROM outbox WHERE done_at IS NULL ORDER BY id").all().map((r) => r.op);
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks").get()!.state;
-  return { db, f, lists, live, direct, run, ops, state, t1, drain: () => drain(db, () => T0, route, () => {}), round: () => gate(db, () => T0, config({ repos }), hubIo.io, route), poll: () => poll(db, () => T0, w, () => {}) };
+  return { db, f, lists, live, node, direct, run, ops, state, t1, drain: () => drain(db, () => T0, route, () => {}), round: () => gate(db, () => T0, config({ repos }), hubIo.io, route), poll: () => poll(db, () => T0, w, () => {}) };
 };
 
 // A claimed task on ticket acme/web#12.
@@ -195,4 +195,31 @@ test("round: with hub writes a queued Ready to merge move or move back waits for
   await reviewRound(p, t, false);
   await reviewRound(p, t, false);
   expect([queued, marker()]).toEqual([[`back in review, new commits: ${URL}`, `back in review, new commits: ${URL}`], "a demote new commits"]);
+});
+
+test("a required-only tracker runs a ticket end to end with hub writes, and the wrapper gives it no optional member", async () => {
+  const h = world(requiredOnly);
+  writeFileSync(join(root, "token"), "t");
+  const cfg = config({ node: { hub: "http://hub", token: `file:${join(root, "token")}`, trackerWrites: "hub" } });
+  const wk = worker({ ...cfg, node: cfg.node! }, fakeIo().io, openNodeDb(join(root, NODE_DB)));
+  const keys = Object.keys(wk.tracker(requiredOnly(h.f.tr)));
+  expect(WRITES.filter((w) => keys.includes(w))).toEqual(["claim", "toReview", "done", "park", "comment"]);
+  await claimed(h);
+  await h.drain();
+  h.live.wins = ["acme/web/gh-1"];
+  h.live.pr = PR;
+  await h.run();
+  expect([h.state(), h.ops()]).toEqual(["in_review", ["to_review"]]);
+  await h.drain();
+  h.lists.inProgress = [];
+  h.lists.inReview = [h.t1];
+  h.live.view = JSON.stringify({ number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefName: "agent/gh-1", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", statusCheckRollup: [ok], labels: [], reviews: [], comments: [] });
+  const before = h.node.cmds.length;
+  await h.run();
+  expect(h.node.cmds.slice(before).filter((x) => x.startsWith("gh pr view 1 --repo acme/web"))).toHaveLength(1);
+  expect(h.node.logs.filter((l) => l.includes("failed"))).toEqual([]);
+  expect(await h.round()).toBe(2);
+  expect(h.state()).toBe("done");
+  expect(h.f.calls).toEqual(["claim gh-1 by box", expect.stringMatching(/^review gh-1 PR: https:\/\/github.com\/acme\/web\/pull\/1\n\ntender-hub: T-1 /), expect.stringMatching(/^comment gh-1 auto-merged /), "done gh-1"]);
+  expect(h.direct).toEqual([]);
 });

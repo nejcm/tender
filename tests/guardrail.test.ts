@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { DB_FILE, openDb, recorder } from "../src/db";
 import { intake } from "../src/intake";
 import { candidates, guardrailMarker, guardrailPrompt, guardrails, parseProposal, rejected } from "../src/guardrail";
+import { register } from "../src/trackers";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, repoFiles, oddAdapter, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -263,3 +264,30 @@ for (const [to, want] of [["odd", "[odd escaped]"], ["github", "NEEDLE"]] as con
       expect(s.filed()[0]).toContain(`Why: why ${want}`);
     });
   });
+
+test("a source whose tracker has no intake group is no filing target: no model call, a skip decision, one log line", async () => {
+  const s = setup({ source: { name: "no-file" } });
+  const tr = requiredOnly(fakeTracker({}).tr);
+  const prompts: string[] = [];
+  const go = () => guardrails(s.cfg, s.io, s.db, join(root, ".intake"), TENDER_DIR, { left: 10 }, () => tr, Date.now(), async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: proposal() })));
+  await go();
+  await go();
+  expect(prompts).toEqual([]);
+  expect(s.decisions()).toEqual([{ ticket: "gh-1", pr: PR(1), skipped: "source no-file cannot file tickets" }]);
+  expect(s.logs.filter((l) => l.includes("no-file"))).toEqual(["source no-file: no guardrails, its tracker has no fileTicket, findMarker, reopen, addLabels"]);
+});
+
+test("a source whose adapter has no fromUrl is no filing target either, even with the tracker group", async () => {
+  const off = register({ ...oddAdapter(fakeTracker({}).tr), fromUrl: undefined });
+  try {
+    repoFiles["config.yaml"] = "tracker:\n  odd:\n    space: web\n";
+    const s = setup({ source: { name: "odd", tracker: "odd", space: "S" } });
+    await s.go();
+    expect(s.prompts).toEqual([]);
+    expect(s.filed()).toEqual([]);
+    expect(s.decisions()).toEqual([{ ticket: "gh-1", pr: PR(1), skipped: "source odd cannot file tickets" }]);
+    expect(s.logs.filter((l) => l.includes("source odd"))).toEqual(["source odd: no guardrails, its adapter has no fromUrl"]);
+  } finally {
+    off();
+  }
+});

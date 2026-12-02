@@ -1,4 +1,4 @@
-import type { Changes, Check, Io, Seen, Ticket, TicketComment, Tracker } from "../types";
+import type { Changes, Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, ours, signed } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { ticketRepo } from "./shared";
@@ -99,7 +99,7 @@ export async function linearUserId(io: Io, email: string) {
   return nodes[0].id as string;
 }
 
-export function linear(l: LinearSource, host: string, io: Io, defaultHost = false, repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): Tracker {
+export function linear(l: LinearSource, host: string, io: Io, defaultHost = false, repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): FullTracker {
   const gql = (query: string, variables: object, mutate = false) => graphql(io, query, variables, mutate);
   let states: Map<string, string> | undefined;
   let teamId = "";

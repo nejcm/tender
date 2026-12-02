@@ -6,7 +6,7 @@ import { codexLogin, nonoRun } from "./session/launcher";
 import { findBun, findExe } from "./session/claude-auth";
 import { securityFact } from "./config/repo-config";
 import type { Config, IntakeRule, Io, Session, Source, Ticket, Tracker } from "./types";
-import { clean, hasLabel } from "./util";
+import { can, clean, hasLabel } from "./util";
 import { defang, readyLabels, ticketAt } from "./intake";
 import { fromHub } from "./hub/outbox";
 import { adapter } from "./trackers";
@@ -133,6 +133,7 @@ type Row = { key: string; ticket_url: string; facts: string | null };
 
 /** Scores this rule's open shadow tickets that have no verdict yet, at most `budget.left` agent calls across the whole run. */
 export async function judgeRule(cfg: Config, io: Io, db: Database, work: string, tenderDir: string, id: string, r: Session, rule: IntakeRule, s: Source, tr: Tracker, budget: { left: number }, call = callJudge) {
+  if (!can(io, tr, s.name, "judge", "ownComments", "addLabels")) return;
   const rows = db.query<Row, [string]>("SELECT key, ticket_url, facts FROM intake_seen WHERE rule = ? AND ticket_url IS NOT NULL AND state IN ('open', 'reopened') ORDER BY filed_at").all(id);
   const open = rows.flatMap((row) => {
     const t = ticketAt(row.ticket_url, r.key, [s]);

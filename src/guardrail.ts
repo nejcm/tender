@@ -4,7 +4,7 @@ import { byOperator } from "./session/question";
 import { lineComments, prItems } from "./session/feedback";
 import { loadSession } from "./config/repo-config";
 import { agentReply, callJudge, safeReason, type Spec } from "./judge";
-import { defang, intakeSource, intakeTarget, ownLabels } from "./intake";
+import { canFile, defang, intakeSource, intakeTarget, ownLabels } from "./intake";
 import type { Config, Io, Session, Source, Tracker } from "./types";
 import { clean, hasLabel, read, SLOW_SECS } from "./util";
 
@@ -144,6 +144,10 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
       const s = intakeSource(cfg, r);
       if (hasLabel(ownLabels(s), LABEL)) throw new Error(`source ${s.name} uses ${LABEL} as a workflow label, so no guardrail is filed`);
       const tr = tracker(s);
+      if (!canFile(io, tr, s, "guardrails")) {
+        decide({ skipped: `source ${s.name} cannot file tickets` });
+        continue;
+      }
       const target = intakeTarget(r, s);
       const m = guardrailMarker(c.repo, Number(n));
       const existing = await tr.findMarker(target, m);

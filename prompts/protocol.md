@@ -19,8 +19,7 @@ If you split the work into phases, record them in the phases file (below) before
 and keep it current as you go.
 
 Phases file: `.tender/run/phases.json` in this clone (git ignores `.tender/run/`; never commit it).
-A tool outside this session mirrors each phase as a sub-ticket of {{id}}, as history only.
-It is not a gate: never wait for it, and do not touch the tracker yourself. Format:
+{{mirror}}Format:
 
 ```json
 [
@@ -37,8 +36,7 @@ It is not a gate: never wait for it, and do not touch the tracker yourself. Form
 - Mark every finished phase `done` before you write the PR file.
 
 Findings file: `.tender/run/findings.json` in this clone (git ignores `.tender/run/`; never commit it), out-of-scope
-problems you noticed but did not touch. A tool outside this session files each one once as a new,
-unlabelled ticket and links them from {{id}}; nobody works on them automatically. At most 5 entries,
+problems you noticed but did not touch. {{filing}}At most 5 entries,
 `title` one line (max 120 chars), `body` what and where, short (max 4000 chars). Mention no one. Format:
 
 ```json
