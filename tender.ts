@@ -545,7 +545,7 @@ async function main(argv: string[]) {
     const err = (m: string) => console.error(m);
     const hio = { ...io, log: err, event: record(err) };
     const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && labelHandoff(cfg, hio, node.parkTarget)).catch((e) => {
+    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && (cfg.node!.trackerWrites === "hub" ? (key, id) => node.track(key, id, { op: "park" }) : labelHandoff(cfg, hio, node.parkTarget))).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });

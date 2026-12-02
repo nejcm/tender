@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { alert, held, type Hold, pinBlocked, type Standing, standing } from "./tasks";
+import { accepted, alert, type Hold, pinBlocked, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -12,7 +12,9 @@ const MAX_BACKOFF = 3_600_000;
 // Linear filters comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "to_review"; note: string } | { op: "link_pr"; url: string };
+export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string } | { op: "link_pr"; url: string };
+// Sent in queue order per attempt: a retried claim must not land after the move to review.
+const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` is the needs-human label of the source the ref routes to. */
 export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined;
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null };
@@ -34,32 +36,38 @@ export const routed = (db: Database, route: Route, taskId: number) => {
   return ref && { ref, hit: route(ref.system, ref.external_id) };
 };
 
-/** Queues `op` for the task's tracker ticket inside the caller's transaction, as attempt `by`'s when set; a key queued before is a no-op. Returns the row id. */
+/** Queues `op` for the task's tracker ticket inside the caller's transaction, as attempt `by`'s when set; a key queued before, or the same write `by` still has queued, is a no-op. Returns the row id. */
 export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold) {
   const ref = ticketRef(db, taskId);
   if (!ref) throw new HubError("no_tracker", 409, `T-${taskId} has no tracker ticket`);
   const { op: name, ...args } = op;
+  const payload = JSON.stringify({ external_id: ref.external_id, ...args });
+  const queued = by && db.query<{ id: number }, [number, number, string, string]>("SELECT id FROM outbox WHERE task_id = ? AND attempt_id = ? AND op = ? AND payload = ? AND done_at IS NULL").get(taskId, by.attemptId, name, payload);
+  if (queued) return queued.id;
   const row = db
     .query<{ id: number }, [string, number, string, string, string, number | null, number, number, number | null, number | null]>(
       "INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, requested_by, next_try_at, created_at, attempt_id, fence) VALUES (?, ?, ?, ?, ?, ?, ?, ?8, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
     )
-    .get(ref.system, taskId, name, JSON.stringify({ external_id: ref.external_id, ...args }), key, actor, at, at, by?.attemptId ?? null, by?.fence ?? null);
+    .get(ref.system, taskId, name, payload, key, actor, at, at, by?.attemptId ?? null, by?.fence ?? null);
   if (!row) return db.query<{ id: number }, [string]>("SELECT id FROM outbox WHERE idempotency_key = ?").get(key)!.id;
   append(db, { at, actorId: actor, kind: "task.tracker_queued", subjectType: "task", subjectId: taskId, payload: { outbox_id: row.id, op: name } });
   return row.id;
 }
 
-/** `POST /v1/tasks/:id/tracker`: the holder queues a write to its task's tracker ticket. */
+/** `POST /v1/tasks/:id/tracker`: the attempt that holds the task, or has its PR in review, queues a write to its task's tracker ticket. */
 export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & Op) =>
   tx(db, () => {
     const { taskId, attemptId, fence, ...op } = h;
-    held(db, at, actor, { taskId, attemptId, fence });
+    const s = standing(db, at, actor, { taskId, attemptId, fence });
+    accepted(s, actor, h, (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
 // The standings of its attempt a holder's park or to_review still goes out under; comments always go.
 const DELIVERS: Partial<Record<Op["op"], (s: Standing) => boolean>> = {
   park: (s) => s.as === "holder" || (s.as === "review" && s.of === "work" && s.pr() !== null),
+  claim: (s) => s.as === "holder" || (s.as === "review" && s.of === "work"),
+  to_ready: (s) => s.as === "review" && s.of === "work" && s.pr() !== null,
   to_review: (s) => (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work" && s.pr() !== null),
 };
 const superseded = (db: Database, at: number, r: Row) => {
@@ -82,7 +90,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route) {
   const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)?.slug;
   if (t.repo !== undefined && t.repo !== repo) throw new Error(`${r.adapter_id}:${p.external_id} is not in T-${r.task_id}'s repo ${repo}`);
   const marker = hubMarker(r.task_id, r.idempotency_key);
-  const note: string | undefined = r.op === "comment" ? p.body : r.op === "to_review" ? p.note : r.op === "link_pr" && !tr.linkPr ? `PR: ${p.url}` : undefined;
+  const note: string | undefined = r.op === "comment" ? p.body : r.op === "to_review" || r.op === "to_ready" ? p.note : r.op === "link_pr" && !tr.linkPr ? `PR: ${p.url}` : undefined;
   // A try that may have landed (the hub died or the answer was lost) left its marker, which stops a second comment.
   if (note !== undefined && r.attempts > 0 && (await tr.comments(t, r.created_at - SKEW)).some((c) => hasMarker(c.body, marker))) return;
   const text = `${defang(note ?? "")}\n\n${marker}`;
@@ -92,7 +100,12 @@ async function send(db: Database, now: () => number, r: Row, route: Route) {
   };
   go();
   if (r.op === "park") await tr.park(t, go);
-  else if (r.op === "to_review") await tr.toReview(t, text, go);
+  else if (r.op === "claim") await tr.claim(t, db.query<{ name: string }, [number | null]>("SELECT name FROM identities WHERE id = ?").get(r.requested_by)?.name);
+  else if (r.op === "to_review") await tr.toReview({ ...t, readyToMerge: p.ready }, text, go);
+  else if (r.op === "to_ready") {
+    if (!tr.toReadyToMerge) throw new Error(`${r.adapter_id} has no Ready to merge status here`);
+    await tr.toReadyToMerge(t, text);
+  }
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
   else await tr.comment(t, text);
 }
@@ -149,7 +162,9 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     // The try is recorded before the send, so a hub that dies mid-send retries after the backoff, never at once.
     const r = tx(db, () => {
       for (;;) {
-        const due = db.query<Row, [number]>("SELECT * FROM outbox WHERE done_at IS NULL AND next_try_at <= ? ORDER BY next_try_at, id LIMIT 1").get(at);
+        const due = db
+          .query<Row, [number]>(`SELECT * FROM outbox o WHERE done_at IS NULL AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND p.done_at IS NULL AND p.op IN ${MOVES})) ORDER BY next_try_at, id LIMIT 1`)
+          .get(at);
         if (!due || !superseded(db, at, due)) {
           if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);
           return due;

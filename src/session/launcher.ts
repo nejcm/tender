@@ -414,7 +414,9 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);
   await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
-  if (picked.error) await tr.comment(t, `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`));
+  const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
+  // Not a state change, so with hub writes it is only logged.
+  if (picked.error) await (tr.outbox ? io.log(`${t.id}: ${ignored}`) : tr.comment(t, ignored).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`)));
   await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   return true;
 }

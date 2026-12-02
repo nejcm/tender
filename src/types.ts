@@ -167,7 +167,8 @@ export interface Config {
   hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string> };
   /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
   /** `share`: this machine's sharing rule per repo, over the repo's own. */
-  node?: { hub: string; tokenFile: string; share?: Record<string, Share> };
+  /** `trackerWrites: "hub"`: this worker host sends its tracker writes through the hub's outbox, so its tracker keys may be read-only. */
+  node?: { hub: string; tokenFile: string; share?: Record<string, Share>; trackerWrites?: "hub" };
   /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
   notify?: string[];
 }
@@ -219,8 +220,8 @@ export interface Tracker {
   listInReview(complete?: boolean): Promise<Ticket[]>;
   /** Done or deleted (cleanup), canceled (stop, keep data) or still open. */
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
-  /** The "picked up" write-back after a session starts; on a node host the hub lease, not this, is the claim. */
-  claim(t: Ticket): Promise<void>;
+  /** The "picked up" write-back after a session starts, naming host `by` (default this one); on a node host the hub lease, not this, is the claim. */
+  claim(t: Ticket, by?: string): Promise<void>;
   /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort; `go`, when given, runs right before the move is sent and throws to stop it. */
   toReview(t: Ticket, note: string, go?: () => void): Promise<void>;
   /** Unset when the tracker has no Ready to merge status; `note` is best-effort, as for toReview. */
@@ -228,6 +229,8 @@ export interface Tracker {
   done(t: Ticket): Promise<void>;
   /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it; `go` as for toReview. */
   park(t: Ticket, go?: () => void | Promise<void>, label?: string): Promise<void>;
+  /** Set when writes are queued on the hub, which posts only state changes: a caller skips a comment that is not one. */
+  outbox?: true;
   /** Whether the ticket has the needs-human label now, read fresh rather than from a listing. */
   parked(t: Ticket): Promise<boolean>;
   comment(t: Ticket, body: string): Promise<void>;

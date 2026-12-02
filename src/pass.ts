@@ -63,6 +63,8 @@ const notAllowed = (t: Ticket) => (!t.repo ? NO_REPO : validRepo(t.repo) ? `repo
 
 // One comment per ticket whatever the reason, ever. Marked before posting: a crash loses the comment rather than repeating it.
 async function reject(cfg: Config, t: Ticket, tr: Tracker, io: Io, reason: string) {
+  // Not a state change of a task the hub holds, so with hub writes it is only logged.
+  if (tr.outbox) return once(io, `skip ${t.id}: ${reason}`);
   const f = rejectFile(cfg, t.id);
   if (existsSync(f)) return;
   put(io, f, reason);
@@ -180,10 +182,11 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: Tracker, io: Io
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const lines = pane ? await read(io, ["tmux", "capture-pane", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
   await tr.park(t);
-  io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000) });
+  io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000) }, tr.outbox && String(at));
   io.event?.("park", t.repo!, t.id, { why: "stall" });
   t.labels = [...(t.labels ?? []), s.needsHumanLabel];
-  await tr.comment(t, quoted(`session working with no activity for ${Math.floor((now - at) / 60_000)} min; parked with ${s.needsHumanLabel}, left running`, "Last pane lines", lines));
+  // With hub writes the hub comments from the stall event.
+  if (!tr.outbox) await tr.comment(t, quoted(`session working with no activity for ${Math.floor((now - at) / 60_000)} min; parked with ${s.needsHumanLabel}, left running`, "Last pane lines", lines));
   put(io, file, String(at));
 }
 
@@ -199,7 +202,8 @@ async function stopReassigned(cfg: Config, tr: Tracker, io: Io, t: Ticket & { re
     put(io, ended, new Date().toISOString());
     io.log(`stopped ${t.repo}/${t.id}: reassigned to ${JSON.stringify(t.otherAssignee)}; clone and files kept`);
   }
-  if (existsSync(told)) return;
+  // A human's reassignment is already on the ticket: with hub writes, which post only tender's state changes, it gets no comment.
+  if (tr.outbox || existsSync(told)) return;
   put(io, told, t.otherAssignee!);
   try {
     await tr.comment(t, `stopped, reassigned to ${t.otherAssignee}`);
@@ -269,7 +273,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           return io.log(`${key}/${t.id}: session ended, ticket still in progress; ${tr.restartHint()} to start it again`);
         }
         if ((await tr.closed(t.id, key)) || (worker && !(await worker.exited(key, t.id)))) return;
-        await tr.comment(w, endedNotice(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`))));
+        // With hub writes the hub comments from the exit (`alert.session_dead`).
+        if (!tr.outbox) await tr.comment(w, endedNotice(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`))));
         put(io, ended, new Date().toISOString());
       });
   });
@@ -415,7 +420,8 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
   const srcs = new Map(
     cfg.sources.map((s) => {
       const sio = { ...io, log: (m: string) => io.log(`[${s.name}] ${m}`) };
-      return [s.name, { s, io: sio, tr: tracker(s, cfg.host, sio, cfg.defaultHost, Object.keys(cfg.repos), claims) }];
+      const tr = tracker(s, cfg.host, sio, cfg.defaultHost, Object.keys(cfg.repos), claims);
+      return [s.name, { s, io: sio, tr: worker && cfg.node?.trackerWrites === "hub" ? worker.tracker(tr) : tr }];
     }),
   );
   const wins = await windows(cfg, io);

@@ -146,7 +146,8 @@ export function standing(db: Database, at: number, actor: number | null, h: Hold
 export const reportedPr = (db: Database, h: Hold) =>
   db.query<{ pr: string | null }, [number, number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(h.taskId, h.attemptId)?.pr ?? null;
 
-function accepted(s: Standing, actor: number, h: Hold, ok: boolean) {
+/** The task when `ok`; else the refusal for a stale attempt (409) or another holder (403). */
+export function accepted(s: Standing, actor: number, h: Hold, ok: boolean) {
   if (!ok) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);
   if (!s.mine) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
   return s.task;

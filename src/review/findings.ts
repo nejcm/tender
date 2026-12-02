@@ -72,6 +72,8 @@ const hashOf = (f: Finding) => createHash("sha256").update(`${f.title}\n${f.body
 
 // Each entry is recorded before its create and never removed: a crash or lost response loses a finding rather than filing it twice.
 export async function fileFindings(t: Ticket, tr: Tracker, io: Io, dir: string) {
+  // The hub files no tickets for a host whose writes it sends.
+  if (tr.outbox) return;
   const file = join(dir, `${t.id}.findings`);
   const origin = new URL(t.url).origin;
   const filed = readFiled(dir, t.id, origin);

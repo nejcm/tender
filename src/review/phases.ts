@@ -68,6 +68,8 @@ export function phaseProgress(dir: string, id: string) {
 
 // `done` is held at in-progress until `final` (PR exists) so Linear's parent auto-close can't end the session mid-work.
 export async function syncPhases(t: Ticket, tr: Tracker, io: Io, dir: string, final: boolean) {
+  // Sub-tickets are progress, not state changes, so the hub does not write them.
+  if (tr.outbox) return;
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
   const sidecar = join(dir, `${t.id}.phases.json`);

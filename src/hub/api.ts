@@ -11,7 +11,7 @@ import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import { adapterIdentity, linkPr, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
-import { type Op, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
+import { type Op, parkQueued, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
@@ -82,10 +82,14 @@ const note = (b: Body, k: string) => {
 };
 const trackerOp = (b: Body): Op => {
   const op = str(b, "op");
-  if (op === "park") return { op };
+  if (op === "park" || op === "claim") return { op };
   if (op === "comment") return { op, body: note(b, "body") };
-  if (op === "to_review") return { op, note: note(b, "note") };
-  if (op !== "link_pr") throw bad("op must be one of comment, park, to_review, link_pr");
+  if (op === "to_ready") return { op, note: note(b, "note") };
+  if (op === "to_review") {
+    if (b.ready !== undefined && b.ready !== true) throw bad("ready must be true when set");
+    return { op, note: note(b, "note"), ...(b.ready === true && { ready: true as const }) };
+  }
+  if (op !== "link_pr") throw bad("op must be one of comment, park, claim, to_review, to_ready, link_pr");
   const url = str(b, "url");
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
@@ -102,7 +106,7 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const r = (holds || reviewing) && routed(db, route, t.id);
   const park = r && r.hit?.label ? { system: r.ref.system, external_id: r.ref.external_id, label: r.hit.label, site: r.hit.site } : null;
   const { task: _, ...wire } = s;
-  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park, standing: { ...wire, pr: undefined } };
+  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park, park_queued: (holds || reviewing) && parkQueued(db, t.id), standing: { ...wire, pr: undefined } };
 };
 // Intake trusts an agent's feedback round only from the attempt that holds the task or has its PR in review, on the task's own ticket in its own repo.
 const boundAttempt = (db: Database, at: number, actor: number, h: Hold, repo: string, ticket: string, route: TicketRoute) => {
@@ -432,7 +436,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const attemptId = kind === "feedback-round" && taskId !== undefined && c.body.attempt_id !== undefined ? boundAttempt(db, now(), c.caller.identityId, hold(c, taskId), repo, ticket, route) : undefined;
         const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
         record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId, attemptId });
-        if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null }, `T-${taskId}@${t!.attempt_id}`);
+        if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null }, `T-${taskId}@${t!.attempt_id}${once === undefined ? "" : `:${once}`}`);
       },
     },
     {

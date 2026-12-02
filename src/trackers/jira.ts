@@ -146,11 +146,11 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
       if (!isDone(i)) return;
       return l.done.some((d) => same(i.fields.status.name, d)) ? "done" : "canceled";
     },
-    async claim(t) {
+    async claim(t, by = host) {
       await api("PUT", `${issue(t.ref)}/assignee`, { accountId: await viewer() });
       await move(t.ref, l.inProgress);
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${host}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note, go) {
       await move(t.ref, l.inReview, go);

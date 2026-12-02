@@ -139,10 +139,10 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       const i = JSON.parse(r.out);
       if (i.state === "CLOSED") return ["NOT_PLANNED", "DUPLICATE"].includes(i.stateReason) ? "canceled" : "done";
     },
-    async claim(t) {
+    async claim(t, by = host) {
       await edit(t, l.inProgressLabel, "--add-assignee", "@me");
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${host}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note) {
       await edit(t, l.inReviewLabel, "--remove-label", t.readyToMerge ? l.readyToMergeLabel : l.inProgressLabel);

@@ -5,7 +5,7 @@ import type { Bounds } from "../hub/areas";
 import { HOLDING, LAUNCH_MARGIN, LEASE, PLANNER, REVIEWING, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
-import type { Config, Io, Ticket, TicketComment } from "../types";
+import type { Config, Io, Ticket, TicketComment, Tracker } from "../types";
 import { call, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
 
@@ -146,6 +146,21 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const r = row(repo, ticket);
       return r?.state === "held" && confirmed(r, open, "start");
     });
+  // A held claim, or one whose PR is in review.
+  const track = (repo: string, ticket: string, op: object) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to write its ticket through the hub with`);
+      await post(at(r, "tracker"), { ...hold(r), ...op });
+    });
+  const parkQueued = (repo: string, ticket: string) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      return !!r && r.state !== "lost" && (await send("GET", fenced(r))).park_queued === true;
+    });
+  const readOnly = async () => {
+    throw new Error("this host writes its tracker through the hub");
+  };
 
   return {
     /** Claims the hub task linked to `t` before its session starts, answering the areas its PR must keep to; false when it has none yet or another holder has it. */
@@ -195,6 +210,28 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         }
       }),
     held,
+    /** `tr`'s reads, with every write queued on the hub for the ticket's claim here (`trackerWrites: "hub"`). */
+    tracker: (tr: Tracker): Tracker => ({
+      ...tr,
+      outbox: true,
+      claim: (t) => track(t.repo!, t.id, { op: "claim" }),
+      toReview: (t, note) => track(t.repo!, t.id, { op: "to_review", note, ...(t.readyToMerge && { ready: true }) }),
+      ...(tr.toReadyToMerge && { toReadyToMerge: (t: Ticket, note: string) => track(t.repo!, t.id, { op: "to_ready", note }) }),
+      park: (t) => track(t.repo!, t.id, { op: "park" }),
+      comment: (t, body) => track(t.repo!, t.id, { op: "comment", body }),
+      // A park still queued holds the ticket as its label will.
+      parked: async (t) => (await tr.parked(t)) || parkQueued(t.repo!, t.id),
+      ...(tr.linkPr && { linkPr: readOnly }),
+      done: readOnly,
+      createPhase: readOnly,
+      createTicket: readOnly,
+      fileTicket: readOnly,
+      reopen: readOnly,
+      addLabels: readOnly,
+      setPhase: readOnly,
+    }),
+    /** Queues `op` on the hub for the ticket's claim here, as the `tracker` writes do. */
+    track,
     /** Opens a resumed hand-off's window by the hub's task: past a start's check while this attempt holds it, at once while the gate reviews its PR. */
     resumed: (repo: string, ticket: string, open: () => Promise<unknown>) =>
       serial(async () => {
