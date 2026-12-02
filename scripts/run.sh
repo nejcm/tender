@@ -5,7 +5,7 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 export PATH="$HOME/.local/bin:$PATH"
 
 [ -e tender.json ] || { echo "tender.json missing: run scripts/setup.sh first"; exit 1; }
-sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log([...Object.values(c.repos).map((r) => r.sandbox), c.intake?.host === c.host && "intake"].filter(Boolean).join(" "))' 2>/dev/null || echo nono) "
+sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log([...Object.values(c.repos).map((r) => r.sandbox), c.intake?.host === c.host && "intake", !c.node && !c.sources.length && "local"].filter(Boolean).join(" "))' 2>/dev/null || echo nono) "
 case $sandboxes in *" nono "* | *" intake "*) nono=nono ;; *) nono= ;; esac
 mac=; [ "$(uname)" = Darwin ] && mac=1
 for c in bun git gh tmux $nono $([ -n "$mac" ] && echo gtimeout flock || echo systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c (run scripts/setup.sh)"; exit 1; }; done
@@ -15,7 +15,8 @@ grep -F ': feedbackAuthors is empty' <<<"$out" || true
 
 case "${1:-run}" in
   run) exec bun tender.ts run ;;
-  once) exec bun tender.ts once ;;
+  once) case $sandboxes in *" local "*) echo "once is refused with no sources: a local hub needs a running tender run to renew its sessions; use scripts/run.sh"; exit 1 ;; esac
+    exec bun tender.ts once ;;
   service) exec bun scripts/service.ts run ;;
   intake-service) exec bun scripts/service.ts intake ;;
   prs-service) exec bun scripts/service.ts prs ;;

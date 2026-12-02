@@ -6,7 +6,7 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 
 - **Watch and steer locally.** `tmux attach -t tender`, or open its clone in your editor. Codex sessions are interactive, so they also land in the ChatGPT/Codex app history. Claude sessions run without Remote Control: they hold an inference-only token (nono's phantom, or the setup-token without a sandbox), which cannot open Remote Control sessions.
 - **Runs where you are.** Directly on your machine (sandboxed by nono), or on a VM (`sandbox: "none"`, the VM is the boundary). Same code, same config.
-- **No moving parts to babysit.** A small Bun + TypeScript program, no database server, nothing to back up: state is the tracker, the tmux windows and the session clones. Polls instead of webhooks, so nothing listens on a port.
+- **No moving parts to babysit.** A small Bun + TypeScript program, no database server, state is the tracker, the tmux windows and the session clones (with no tracker, the [local hub](docs/config.md#local-hub)'s `tender.db`: back that up). Polls instead of webhooks, so nothing listens on a port.
 - **Your setup, read-only.** Agents use your `CLAUDE.md`, `AGENTS.md` and skills, but run from their own config dirs (a fresh `<ID>.claude` per Claude ticket and `<ID>.codex` per ticket) and cannot modify yours.
 
 ![tender watch: ticket list with phase progress bars, selected ticket detail and live transcript](docs/dashboard.png)
@@ -17,7 +17,7 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 
 ```bash
 bun install
-scripts/setup.sh owner/repo   # config dirs, labels, .env, tender.json for these repos, nono if a repo needs it, login check, `tender doctor`
+scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (no tracker; --github for issues and their labels), nono if a repo needs it, login check, `tender doctor`
 scripts/run.sh                # preflight (dry run), then poll in the foreground
 ```
 
@@ -25,7 +25,7 @@ Details in [docs/setup.md](docs/setup.md).
 
 ## Features
 
-- **[Picking up work](docs/lifecycle.md):** GitHub issues, Linear or Jira tickets and a hub's tasks with no ticket, side by side; ready = the `agent` label plus `host:<host>` (or unlabelled with `defaultHost`); waits on open blockers; routes to an allowlisted repo; most urgent first; `maxConcurrent` and `maxInReview` limits.
+- **[Picking up work](docs/lifecycle.md):** GitHub issues, Linear or Jira tickets and a hub's tasks with no ticket, side by side (with no tracker, `tender task new` and a [local hub](docs/config.md#local-hub) inside `tender run`); ready = the `agent` label plus `host:<host>` (or unlabelled with `defaultHost`); waits on open blockers; routes to an allowlisted repo; most urgent first; `maxConcurrent` and `maxInReview` limits.
 - **[Running agents](docs/sandbox.md):** Claude Code or Codex per repo, sandboxed by nono in a tmux window per ticket, with its own clone, `agent/<ID>` branch, config dir and [Claude login refresh](docs/auth.md#claude-auth); [task types](docs/config.md#profile) (shipped: `planned`, `bug`, `docs`, `default`) pick instructions and agent (`agent-model:` / `agent-effort:` labels override) and get [ports and services](docs/sandbox.md#ports-and-services).
 - **[While it works](docs/lifecycle.md#phases):** phases mirrored to sub-tickets, [questions](docs/lifecycle.md#questions) posted and answers and comments delivered back (also after [restarts](docs/lifecycle.md#restarts)), out-of-scope [findings](docs/lifecycle.md#findings) filed as tickets, stalls parked with `needs-human`.
 - **[After the PR](docs/lifecycle.md#pr-feedback):** In Review, then [Ready to merge](docs/lifecycle.md#ready-to-merge) once clean; review comments, failed checks and conflicts go back to the session for up to `feedback.maxRounds`; [auto-merge](docs/auto-merge.md) `off`, `all`, `shadow` or `intelligent` per path; done tickets end their session and delete the clone once nothing is unpushed; canceled or reassigned ones end it and keep the clone.
@@ -49,7 +49,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 
 ## History: `tender.db`
 
-`run`, `once` and `open` append an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff, question; `intake` adds intake-filed, judge, recheck, guardrail; `prs` adds pr-closed) to `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. It is history for later stats, never state: the tracker stays the truth. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. Safe to delete at any time (with its `-wal` and `-shm` files); the next event creates a fresh one, though deleting it also drops the hub's owners, agents and tokens made by `hub owner-token` and `agent new` ([CLI](docs/config.md#cli)). [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
+`run`, `once` and `open` append an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff, question; `intake` adds intake-filed, judge, recheck, guardrail; `prs` adds pr-closed) to `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. With tracker sources it is history for later stats, never state: the tracker stays the truth. With no sources it is also the [local hub](docs/config.md#local-hub)'s store, the only copy of its tasks, attempts and messages: never delete it, and copy it with `hub backup` and `hub restore`. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. On a host with tracker sources and no hub it can be deleted while nothing runs (with its `-wal` and `-shm` files); the next event creates a fresh one, though deleting it also drops the hub's owners, agents and tokens made by `hub owner-token` and `agent new` ([CLI](docs/config.md#cli)). [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
 
 ## Docs
 

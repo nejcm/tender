@@ -6,13 +6,13 @@ Install, configure and run `tender`. Agent logins are in [auth.md](auth.md); how
 
 ```bash
 bun install                   # @opentui/core for the watch dashboard, typescript and bun-types for typecheck
-scripts/setup.sh owner/repo   # config dirs, labels, .env, tender.json for these repos, nono if a repo needs it, login check, `tender doctor`
+scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (no tracker; --github for issues and their labels), nono if a repo needs it, login check, `tender doctor`
 scripts/run.sh                # preflight (dry run, stops on errors), then poll in the foreground
 ```
 
 To set up each repo, run the `tender-setup` skill in it. The skill writes `.tender/config.yaml` and any type overrides, runs `bun tender.ts check`, prints the `tender.json` `repos` entry for you to add, and, if the repo has no verification skill and `create-verification` is installed, offers to hand off to it. Later, the `tender-maintain` skill proposes fixes for what the [contract check](intake.md#contract) reports, and intake rules the repo now qualifies for. Both live in this repo's `.agents/skills/` (Codex) with `.claude/skills/` symlinks (Claude Code), so a session in the tender clone has them. To use them in another repo, run there `npx skills add nejcm/tender --skill tender-setup tender-maintain` ([skills.sh](https://skills.sh)).
 
-The same are available as `bun run setup owner/repo`, `bun run start`, `bun run once`, `bun run service`, `bun run status`, `bun run watch`, `bun run dry`, `bun run test` and `bun run typecheck` (`tsc --noEmit`). Run `bun install` before the first `scripts/run.sh service|intake-service|prs-service` and after each upgrade: the installers import oncue, which Bun does not fetch into an existing `node_modules`. Without it, `watch` also falls back to plain output and `typecheck` fails. Check `repos` and `sources` in `tender.json` before running, and add a [`.tender/config.yaml`](config.md#repo-config) to each repo (optional; `bun tender.ts check <repo>` validates it). `scripts/run.sh once` does a single pass; `scripts/run.sh service` installs and starts the poller as a user service, `scripts/run.sh intake-service` the [intake](intake.md) timer and `scripts/run.sh prs-service` the [PR sweep](prs.md) timer. `run` and `once` hold a kernel lock on `<workspaceRoot>/.lock` while they live, so a second one on the same workspace exits with an error (`--dry-run`, `status`, `watch` and `tail` take no lock). The agent logins below are interactive; `scripts/setup.sh` prints what is still missing.
+The same are available as `bun run setup owner/repo`, `bun run start`, `bun run once`, `bun run service`, `bun run status`, `bun run watch`, `bun run dry`, `bun run test` and `bun run typecheck` (`tsc --noEmit`). Run `bun install` before the first `scripts/run.sh service|intake-service|prs-service` and after each upgrade: the installers import oncue, which Bun does not fetch into an existing `node_modules`. Without it, `watch` also falls back to plain output and `typecheck` fails. Check `repos` and `sources` in `tender.json` before running, and add a [`.tender/config.yaml`](config.md#repo-config) to each repo (optional; `bun tender.ts check <repo>` validates it). `scripts/run.sh once` does a single pass (refused with no sources, see [Local hub](config.md#local-hub)); `scripts/run.sh service` installs and starts the poller as a user service, `scripts/run.sh intake-service` the [intake](intake.md) timer and `scripts/run.sh prs-service` the [PR sweep](prs.md) timer. `run` and `once` hold a kernel lock on `<workspaceRoot>/.lock` while they live, so a second one on the same workspace exits with an error (`--dry-run`, `status`, `watch` and `tail` take no lock). The agent logins below are interactive; `scripts/setup.sh` prints what is still missing.
 
 ## 1. Requirements
 
@@ -30,9 +30,11 @@ curl -fsSL https://nono.sh/install.sh | sh
 scripts/setup.sh owner/repo
 ```
 
-Idempotent, never overwrites real files. It creates `~/.claude-tender` and `~/.codex-tender` (symlinking your `CLAUDE.md`, `AGENTS.md`, skills), creates `~/agent-ws` and `~/agent-repos`, writes `.env` and `tender.json` (see [Config](#4-config)), installs nono and validates its profiles when `tender.json` needs it, and creates the labels for each repo you pass. Then check the logins.
+Idempotent, never overwrites real files. It creates `~/.claude-tender` and `~/.codex-tender` (symlinking your `CLAUDE.md`, `AGENTS.md`, skills), creates `~/agent-ws` and `~/agent-repos`, writes `.env` and `tender.json` (see [Config](#4-config)), installs nono and validates its profiles when `tender.json` needs it, and with `--github` creates the labels for each repo you pass. Then check the logins.
 
 ## 3. Tracker
+
+**None:** the default. With no sources, add work with `bun tender.ts task new <owner/repo> <title>` and `tender run` works it on a [local hub](config.md#local-hub); skip to [Config](#4-config).
 
 **GitHub:** create the labels in each repo (`scripts/setup.sh` prints these with your host name):
 
@@ -48,7 +50,7 @@ A Linear ticket names its GitHub repo with a label `repo:owner/name` or a line `
 
 ## 4. Config
 
-`scripts/setup.sh [--linear] [--sandbox=none] owner/repo …` writes `tender.json` from [`tender.example.json`](../tender.example.json) when it is missing: `host` is `hostname -s`, `repos` the repos you pass, `defaults.sandbox` `nono` (or `none`), and only the GitHub source unless `--linear` adds the example Linear one (fill in its `team` and states). Without repos it keeps the example's placeholder repos. Each repo's `feedbackAuthors` is your GitHub login (`gh api user --jq .login`); if that lookup fails it stays empty and setup says so, and `--linear` reminds you to add your Linear email. An existing `tender.json` is never edited.
+`scripts/setup.sh [--github] [--linear] [--sandbox=none] owner/repo …` writes `tender.json` from [`tender.example.json`](../tender.example.json) when it is missing: `host` is `hostname -s`, `repos` the repos you pass, `defaults.sandbox` `nono` (or `none`), and `"sources": []` (no tracker: hub tasks on a [local hub](config.md#local-hub)) unless `--github` adds the GitHub source or `--linear` the example Linear one (fill in its `team` and states). Without repos it keeps the example's placeholder repos. Each repo's `feedbackAuthors` is your GitHub login (`gh api user --jq .login`); if that lookup fails it stays empty and setup says so, and `--linear` reminds you to add your Linear email. An existing `tender.json` is never edited.
 
 Check `host` is the name in your `host:` label, list every repo `tender` may work on under `repos` (a plain `"owner/name"` takes the `defaults`; `{ "name": "owner/name", … }` overrides them), and add one source per GitHub label set / Linear team. `tender.json` is gitignored. See [Config reference](config.md#config-reference).
 
@@ -60,7 +62,14 @@ Dry run — logs every side effect instead of doing it:
 bun tender.ts once --dry-run
 ```
 
-Then label one test issue `agent` + `host:<host>` and run a single real pass:
+With no tracker (the default), add one test task and start the poller; it works the task on the [local hub](config.md#local-hub) (`once` is refused there):
+
+```bash
+bun tender.ts task new owner/repo "Fix the typo in the README"
+scripts/run.sh
+```
+
+With `--github` or `--linear`, label one test issue `agent` + `host:<host>` instead and run a single real pass:
 
 ```bash
 bun tender.ts once

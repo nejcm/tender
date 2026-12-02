@@ -183,3 +183,18 @@ test("config: tender is the built-in source of hub tasks with no ticket, so no s
   expect(() => config({ sources: [src({ tracker: "tender" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
   expect(() => config({ hub: { mention: { tender: "@me" } } })).toThrow("hub.mention: object of github, linear, jira to");
 });
+
+test("config: no node and no sources is a local hub when repos are set; sources must be an array, and neither repos nor node still fails", () => {
+  const c = config({ sources: [] });
+  expect([c.sources, c.node]).toEqual([[], undefined]);
+  expect(() => config({ sources: {} })).toThrow("sources: array");
+  expect(() => config({ sources: "web" })).toThrow("sources: array");
+  expect(() => config({ repos: [], sources: [] })).toThrow("sources: non-empty array required, or repos to run hub tasks on a local hub");
+});
+
+test("config: a local hub's host names its agent, so it must be a valid agent name; a tracker host keeps the wider host rule", () => {
+  expect(() => config({ host: "_x", sources: [] })).toThrow("host: on a local hub it names the run's agent");
+  expect(() => config({ host: "x".repeat(65), sources: [] })).toThrow("host: on a local hub it names the run's agent");
+  expect(config({ host: "Box.1_a", sources: [] }).host).toBe("Box.1_a");
+  expect(config({ host: "_x" }).host).toBe("_x");
+});

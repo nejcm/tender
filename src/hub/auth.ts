@@ -36,7 +36,7 @@ export const OWNER_LIFE = { idle: 90 * DAY, ttl: 365 * DAY };
 export const SESSION_LIFE = { idle: DAY, ttl: 30 * DAY };
 export const JOIN_TTL = HOUR;
 const ALL: Scopes = { repos: ["*"], actions: ["*"] };
-const NAME = /^[A-Za-z0-9][\w.-]{0,63}$/;
+export const NAME = /^[A-Za-z0-9][\w.-]{0,63}$/;
 const LIVE = "identity_id = ?1 AND session_key IS NOT NULL AND revoked_at IS NULL AND idle_expires_at > ?2 AND expires_at > ?2";
 
 // Secrets are 120+ random bits, so a plain sha256 is enough to keep them out of the db.

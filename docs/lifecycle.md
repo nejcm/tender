@@ -2,7 +2,7 @@
 
 What `tender` does on every poll, from a ready ticket to a merged PR.
 
-`tender.json` has three parts: `repos`, the allowlist of GitHub repos `tender` may work on (with per-repo settings); `defaults` for those settings; and `sources`, where tickets come from (a GitHub label set over the allowlisted repos, or a Linear team); a worker host joined to a hub also runs the hub's [tasks with no ticket](config.md#sources). Every `pollIntervalMs` (default 60 s), for each source:
+`tender.json` has three parts: `repos`, the allowlist of GitHub repos `tender` may work on (with per-repo settings); `defaults` for those settings; and `sources`, where tickets come from (a GitHub label set over the allowlisted repos, or a Linear team); a worker host joined to a hub also runs the hub's [tasks with no ticket](config.md#sources), and a host with no sources runs them on a [local hub](config.md#local-hub) inside `tender run` (`tender task new` adds one). Every `pollIntervalMs` (default 60 s), for each source:
 
 ```
 ready ticket ──► resolve its repo; not in `repos`, or GitHub redirects it ──► one comment, skipped
