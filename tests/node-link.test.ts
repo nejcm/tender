@@ -11,10 +11,10 @@ import { NODE_DB, openNodeDb } from "../src/node/client";
 import { bindClaim, repoShare, tend } from "../src/node/link";
 import { observe } from "../src/node/observe";
 import { hook, presence, pull, register, reportPresence, sessionProcess, setShare } from "../src/node/registry";
-import { branchTicket } from "../src/trackers";
+import { branchTicket, refRouter } from "../src/trackers";
 import { parseArgs, spawnRun } from "../tender";
 import { TENDER_DIR } from "../src/util";
-import { config, root, useTempRoot } from "./helpers";
+import { config, fakeIo, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -25,7 +25,7 @@ const git = (dir: string, ...a: string[]) => expect(Bun.spawnSync(["git", "-C", 
 // Linear team ENG is the hub's only tracker source.
 const eng: Route = (system, id) => (system === "linear" && id.startsWith("ENG-") ? ({} as ReturnType<Route>) : undefined);
 
-function setup(branch = "eng-123-foo") {
+function setup(branch = "eng-123-foo", route: Route = eng) {
   let clock = T0;
   const hubDb = memoryDb();
   ownerToken(hubDb, T0, "nejc");
@@ -33,7 +33,7 @@ function setup(branch = "eng-123-foo") {
   const eve = hubDb.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'eve'").get()!.id;
   const laptop = redeem(hubDb, T0, newAgent(hubDb, T0, "laptop", "nejc", false, true)).token;
   const cloud = createIdentity(hubDb, T0, "agent", "cloud", 1);
-  const api = hub(hubDb, () => clock, [], () => {}, undefined, undefined, undefined, eng);
+  const api = hub(hubDb, () => clock, [], () => {}, undefined, undefined, undefined, route);
   const dir = mkdtempSync(join(root, "s-"));
   writeFileSync(join(dir, "token"), laptop);
   const node = { hub: "http://hub", tokenFile: join(dir, "token") };
@@ -459,4 +459,28 @@ test("the hub takes session: true only from a human's or an interactive agent's 
   sweep(h.hubDb, h.now() + LEASE);
   expect(findTask(h.hubDb, `T-${a}`)).toMatchObject({ state: "orphaned", reserved_for: null });
   expect(findTask(h.hubDb, `T-${b}`)).toMatchObject({ state: "open", reserved_for: 1, claimed_by: null });
+});
+
+test("a branch naming a registered tracker's key links through that tracker's ref, and only while it is registered", async () => {
+  const odd: Route = (system, id) => (system === "odd" && id === "ODD-7" ? ({} as ReturnType<Route>) : undefined);
+  const before = setup("odd-7-fix", odd);
+  await before.run();
+  expect(before.logs).toEqual([expect.stringContaining("ticket_unknown")]);
+  await withOdd(async () => {
+    const h = setup("odd-7-fix", odd);
+    await h.run();
+    expect(findTask(h.hubDb, "odd:ODD-7")).toMatchObject({ state: "claimed", title: "odd-7-fix" });
+    expect(h.row()).toMatchObject({ task: "T-1", ticket: "ODD-7" });
+    expect(h.logs).toEqual([]);
+  });
+});
+
+test("a bare key both a Linear and a Jira source take is proposed as the ref of the first source in the hub's config that takes it", async () => {
+  const sources = [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" }), src({ name: "lin", tracker: "linear", team: "ENG" })];
+  const ops = src({ name: "ops", tracker: "jira", site: "https://acme.atlassian.net", project: "OPS" });
+  for (const [order, system] of [[sources, "jira"], [[...sources].reverse(), "linear"], [[ops, ...[...sources].reverse()], "linear"]] as const) {
+    const h = setup("eng-7-fix", refRouter(config({ sources: order }), fakeIo().io));
+    await h.run();
+    expect(h.hubDb.query("SELECT system, external_id FROM external_refs").all()).toEqual([{ system, external_id: "ENG-7" }]);
+  }
 });

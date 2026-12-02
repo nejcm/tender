@@ -6,6 +6,7 @@ import { makeTracker, pass } from "../src/pass";
 import { BadPr, findPr, openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/github";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { register } from "../src/trackers";
 import { config, fakeIo, root, gh, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, writePhases } from "./helpers";
 
 useTempRoot();
@@ -421,4 +422,22 @@ test("githubUserId resolves a login to its numeric id and refuses an answer with
   expect(await githubUserId(io, "NejcM")).toBe("1001");
   expect(cmds).toEqual(["gh api users/NejcM --jq .id"]);
   await expect(githubUserId(io, "nobody")).rejects.toThrow("no user id");
+});
+
+test("openPr: only the ticket's own tracker writes the closing line, not another registered one whose id shape overlaps", async () => {
+  const off = register({ apiVersion: 1, system: "rogue", ticket: () => undefined, ownsId: (id) => /^[A-Z]+-\d+$/.test(id), label: (t) => t.id, closes: () => "Closes #99", refOf: () => "99", secretEnv: [] });
+  try {
+    const c = config();
+    const t = { ...t1(), id: "ENG-4", ref: "ENG-4" };
+    prMd("# fix: it\n", "ENG-4");
+    for (const s of [src({ name: "lin", tracker: "linear", team: "ENG" }), src({ name: "r", tracker: "rogue" }), undefined]) {
+      rmSync(join(dirOf(), "ENG-4.prfile"), { force: true });
+      const { io, cmds } = prIo();
+      await openPr(web(c), t, io, dirOf(), true, s as any);
+      const post = cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
+      expect(post.includes("Closes #99")).toBe(s?.tracker === "rogue");
+    }
+  } finally {
+    off();
+  }
 });

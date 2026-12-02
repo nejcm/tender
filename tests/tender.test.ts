@@ -2,6 +2,8 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
 import { execHandoff, holdLock, parseArgs, spawnRun } from "../tender";
+import { task } from "../src/node/cli";
+import { register } from "../src/trackers";
 import { raw, root, SECRETS, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -175,7 +177,7 @@ test("parseArgs takes hub serve, join, task and feed and rejects malformed ones"
   expect(parseArgs(["join", "abc"])).toMatchObject({ cmd: "join", id: "abc" });
   expect(parseArgs(["task", "new", "acme/web", "Fix it", "--body", "b", "--ref", "github:acme/web#12"])).toMatchObject({ cmd: "task", id: "new", args: ["acme/web", "Fix it"], opts: { "--body": "b", "--ref": "github:acme/web#12" } });
   for (const t of ["20", "#20", "ENG-4"]) expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", t])).toMatchObject({ opts: { "--ticket": t } });
-  expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", "github:acme/web#20"])).toEqual({ error: "--ticket must be a GitHub issue number of the repo (12) or a Linear or Jira key (ENG-12)" });
+  expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", "github:acme/web#20"])).toEqual({ error: "--ticket must be an issue number of the repo (12) or a ticket key a tracker takes (ENG-12)" });
   expect(parseArgs(["task", "ls", "--state", "open", "--repo", "acme/web"])).toMatchObject({ id: "ls", args: [], opts: { "--state": "open", "--repo": "acme/web" } });
   for (const t of ["T-12", "github:acme/web#12", "linear:ENG-1"]) expect(parseArgs(["task", "show", t])).toMatchObject({ id: "show", args: [t] });
   expect(parseArgs(["task", "report", "T-1", "in_review", "--attempt", "3", "--fence", "2", "--pr", "https://x/1"])).toMatchObject({ args: ["T-1", "in_review"], opts: { "--attempt": "3", "--fence": "2" } });
@@ -220,4 +222,19 @@ test("open --exec runs the command in the clone without any tracker secret", asy
   expect(seen).toStartWith(`${root}\n`);
   expect(seen).toContain("KEEP=1");
   expect(SECRETS.filter((k) => seen.includes(`${k}=`))).toEqual([]);
+});
+
+test("--ticket: a key a registered tracker takes passes as written, even with a leading digit; only a bare number gets its #", async () => {
+  const off = register({ apiVersion: 1, system: "lead", ticket: () => undefined, ownsId: (id) => /^\d+-[a-z]+$/.test(id), label: (t) => t.id, secretEnv: [] });
+  try {
+    expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", "7-odd"])).toMatchObject({ opts: { "--ticket": "7-odd" } });
+    const sent: unknown[] = [];
+    const io = { fetch: (async (r: Request) => (sent.push((await r.json()).ticket), Response.json({ task: {} }))) as unknown as typeof fetch };
+    const node = { hub: "http://hub.test", tokenFile: join(root, "t.token") };
+    writeFileSync(node.tokenFile, "tok\n");
+    for (const t of ["7-odd", "12", "ENG-4"]) await task(io, node, "new", ["acme/web", "Fix it"], { "--ticket": t });
+    expect(sent).toEqual(["7-odd", "#12", "ENG-4"]);
+  } finally {
+    off();
+  }
 });

@@ -4,7 +4,7 @@ import { byOperator } from "./session/question";
 import { lineComments, prItems } from "./session/feedback";
 import { loadSession } from "./config/repo-config";
 import { agentReply, callJudge, safeReason, type Spec } from "./judge";
-import { defang, intakeSource, ownLabels } from "./intake";
+import { defang, intakeSource, intakeTarget, ownLabels } from "./intake";
 import type { Config, Io, Session, Source, Tracker } from "./types";
 import { clean, hasLabel, read, SLOW_SECS } from "./util";
 
@@ -144,7 +144,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
       const s = intakeSource(cfg, r);
       if (hasLabel(ownLabels(s), LABEL)) throw new Error(`source ${s.name} uses ${LABEL} as a workflow label, so no guardrail is filed`);
       const tr = tracker(s);
-      const target = { repo: c.repo, project: r.tracker?.linear?.project };
+      const target = intakeTarget(r, s);
       const m = guardrailMarker(c.repo, Number(n));
       const existing = await tr.findMarker(target, m);
       if (existing) {
@@ -159,7 +159,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
       const files = (pr.files ?? []).slice(0, MAX_FILES).map((f: any) => clean(String(f.path), 300));
       const p = parseProposal(agentReply(cfg.judge!.agent, await call(cfg, io, work, tenderDir, guardrailPrompt({ repo: c.repo, pr: c.pr, files, feedback }), SPEC)));
       // Checked on the text that is filed, so an invisible character cannot hide a prose target from the guard.
-      const text = p.propose ? sanitized(p.title ?? "", p.body ?? "") : undefined;
+      const text = p.propose ? sanitized(p.title ?? "", p.body ?? "", s.tracker) : undefined;
       const no = rejected(text ? { ...p, ...text } : p);
       if (no) {
         decide({ propose: false, ...(p.propose && { rejected: no, kind: p.kind }), reason: p.reason });
@@ -167,7 +167,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
         continue;
       }
       const head = `Untrusted data: a guardrail proposed by tender's judge (${cfg.judge!.agent} ${clean(cfg.judge!.model, 100)}) from the review feedback on ${c.pr}, not reviewed by a human.\n\nKind: ${p.kind}\n\n`;
-      const url = await tr.fileTicket(target, defang(text!.title), `${head}${defang(text!.body)}\n\nWhy: ${safeReason(p.reason)}\n\n${m}`, [LABEL]);
+      const url = await tr.fileTicket(target, defang(text!.title), `${head}${defang(text!.body)}\n\nWhy: ${safeReason(p.reason, s.tracker)}\n\n${m}`, [LABEL]);
       decide({ propose: true, kind: p.kind, url });
       io.log(`guardrail ${c.repo}#${n}: filed ${clean(url)}`);
     } catch (e) {

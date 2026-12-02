@@ -9,6 +9,7 @@ import type { Config, IntakeRule, Io, Session, Source, Ticket, Tracker } from ".
 import { clean, hasLabel } from "./util";
 import { defang, readyLabels, ticketAt } from "./intake";
 import { fromHub } from "./hub/outbox";
+import { adapter } from "./trackers";
 
 const SECS = 180;
 const MAX_CANDIDATES = 20;
@@ -115,10 +116,8 @@ export async function callJudge(cfg: Config, io: Io, work: string, tenderDir: st
   }
 }
 
-const refOf = (t: Ticket) => (/^gh-/.test(t.id) ? `#${t.ref}` : t.ref);
-
 /** The judge comment's reason: one line, no mentions, nothing that reads as one of tender's own lines or markers. */
-export const safeReason = (s: string) => defang(unmention(clean(s, 300))).replace(/tender\s*:/gi, "tender;");
+export const safeReason = (s: string, to?: string) => defang(unmention(clean(s, 300), to)).replace(/tender\s*:/gi, "tender;");
 
 /** What tender does with a verdict: the labels to add (none in shadow) and the line saying why. */
 export function decide(rule: IntakeRule, v: Verdict, facts: Record<string, unknown>, ready: string[]): { labels: string[]; why: string } {
@@ -136,11 +135,12 @@ type Row = { key: string; ticket_url: string; facts: string | null };
 export async function judgeRule(cfg: Config, io: Io, db: Database, work: string, tenderDir: string, id: string, r: Session, rule: IntakeRule, s: Source, tr: Tracker, budget: { left: number }, call = callJudge) {
   const rows = db.query<Row, [string]>("SELECT key, ticket_url, facts FROM intake_seen WHERE rule = ? AND ticket_url IS NOT NULL AND state IN ('open', 'reopened') ORDER BY filed_at").all(id);
   const open = rows.flatMap((row) => {
-    const t = ticketAt(row.ticket_url, r.key);
+    const t = ticketAt(row.ticket_url, r.key, [s]);
     return t ? [{ row, t, facts: JSON.parse(row.facts ?? "{}") as Record<string, unknown> }] : [];
   });
   const judged = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL");
   const ready = readyLabels(cfg, s);
+  const label = (t: Ticket) => adapter(s.tracker)?.label(t) ?? t.id;
   for (const { row, t, facts } of open) {
     if (judged.get(r.key, t.id)) continue;
     if (budget.left <= 0) return io.log(`judge: maxPerRun ${cfg.judge!.maxPerRun} reached, ${id} waits for the next run`);
@@ -157,11 +157,11 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, work: string,
         io.log(`dry: judge ${id} ${t.id} with ${cfg.judge!.agent} ${cfg.judge!.model}`);
         continue;
       }
-      const candidates = open.filter((o) => o.t.id !== t.id).slice(-MAX_CANDIDATES).map((o) => ({ ref: refOf(o.t), key: o.row.key, facts: o.facts }));
+      const candidates = open.filter((o) => o.t.id !== t.id).slice(-MAX_CANDIDATES).map((o) => ({ ref: label(o.t), key: o.row.key, facts: o.facts }));
       const v = parseVerdict(agentReply(cfg.judge!.agent, await call(cfg, io, work, tenderDir, judgePrompt(view, facts, candidates))), candidates.map((c) => c.ref));
       const { labels, why } = decide(rule, v, facts, ready);
-      const dup = v.duplicateOf ? `\n\nPossible duplicate of ${open.find((o) => refOf(o.t) === v.duplicateOf)!.row.ticket_url}; nothing was closed.` : "";
-      await tr.comment(t, `judge (${cfg.judge!.agent} ${clean(cfg.judge!.model, 100)}): worth ${v.worth.toFixed(2)}, fixable ${v.fixable.toFixed(2)}, size ${v.size}. ${safeReason(v.reason)}${dup}\n\n${why}`);
+      const dup = v.duplicateOf ? `\n\nPossible duplicate of ${open.find((o) => label(o.t) === v.duplicateOf)!.row.ticket_url}; nothing was closed.` : "";
+      await tr.comment(t, `judge (${cfg.judge!.agent} ${clean(cfg.judge!.model, 100)}): worth ${v.worth.toFixed(2)}, fixable ${v.fixable.toFixed(2)}, size ${v.size}. ${safeReason(v.reason, s.tracker)}${dup}\n\n${why}`);
       io.event?.("judge", r.key, t.id, { rule: id, ...v, labels }, "verdict");
       io.log(`judge ${id} ${t.id}: worth ${v.worth}, fixable ${v.fixable}, size ${v.size}`);
       if (labels.length) await tr.addLabels(t, labels).then(() => io.log(`judge ${id} ${t.id}: labelled ${labels.join(", ")}`), (e) => io.log(`judge ${id} ${t.id}: labelling failed, add ${labels.join(", ")} by hand: ${e.message}`));

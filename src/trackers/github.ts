@@ -1,6 +1,14 @@
 import { canonical, sameRepo } from "../github";
-import type { Changes, Check, GitHubSource, Io, Seen, SeenPr, Ticket, Tracker } from "../types";
+import type { Changes, Check, Io, Seen, SeenPr, Ticket, Tracker } from "../types";
 import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, signed, write } from "../util";
+import type { Adapter, SourceBase } from "./adapter";
+
+export type GitHubSource = SourceBase & {
+  tracker: "github";
+  inProgressLabel: string;
+  inReviewLabel: string;
+  readyToMergeLabel: string;
+};
 
 export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
   const s = { inProgressLabel: r.inProgressLabel ?? "in-progress", inReviewLabel: r.inReviewLabel ?? "in-review", readyToMergeLabel: r.readyToMergeLabel ?? "ready-to-merge" };
@@ -144,7 +152,8 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
       await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
-    async toReview(t, note) {
+    async toReview(t, note, go) {
+      await go?.();
       await edit(t, l.inReviewLabel, "--remove-label", t.readyToMerge ? l.readyToMergeLabel : l.inProgressLabel);
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
@@ -157,7 +166,10 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       // Best-effort: the close is what counts; a leftover label only misleads.
       if (t.readyToMerge || hasLabel(t.labels, l.readyToMergeLabel)) await write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--remove-label", l.readyToMergeLabel]).catch((e) => io.log(`${t.id}: ${l.readyToMergeLabel} label not removed: ${e.message}`));
     },
-    park: (t, _go, label = l.needsHumanLabel) => edit(t, label).then(() => {}),
+    async park(t, go, label = l.needsHumanLabel) {
+      await go?.();
+      await edit(t, label);
+    },
     parked: async (t) => hasLabel((JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "labels"])).labels ?? []).map((x: any) => x.name), l.needsHumanLabel),
     comment,
     async comments(t) {
@@ -284,3 +296,32 @@ export async function githubUserId(io: Io, login: string) {
   if (!/^\d+$/.test(id)) throw new Error(`gh api users/${login}: no user id`);
   return id;
 }
+
+const ISSUE_REF = /^([^/#\s]+\/[^/#\s]+)#(\d+)$/;
+const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)$/;
+const issueNumber = (id: string) => /^gh-(\d+)$/.exec(id)?.[1];
+const issue = (repo: string, n: string, url = ""): Ticket => ({ id: `gh-${n}`, ref: n, externalId: `${repo}#${n}`, title: "", body: "", url, repo });
+
+export const githubAdapter: Adapter<GitHubSource> = {
+  apiVersion: 1,
+  system: "github",
+  parse: parseGitHub,
+  repoNative: true,
+  make: (s, c) => github(s, c.host, c.io, c.defaultHost, c.repos, false, c.bases),
+  ticket(_s, externalId) {
+    const m = ISSUE_REF.exec(externalId);
+    return m ? issue(m[1]!, m[2]!) : undefined;
+  },
+  ownsId: (id) => issueNumber(id) !== undefined,
+  issuePath: /^\/[\w.-]+\/[\w.-]+\/issues\/\d+$/,
+  fromUrl(_s, url, repo) {
+    const m = ISSUE_URL.exec(url);
+    return m && m[1]!.toLowerCase() === repo.toLowerCase() ? issue(repo, m[2]!, url) : undefined;
+  },
+  label: (t) => `#${issueNumber(t.id) ?? t.ref}`,
+  ownLabels: (s) => [s.inProgressLabel, s.inReviewLabel, s.readyToMergeLabel],
+  closes: (t) => issueNumber(t.id) && `Closes #${issueNumber(t.id)}`,
+  refOf: issueNumber,
+  user: { normalize: (id) => id.toLowerCase(), lookup: githubUserId },
+  secretEnv: ["GITHUB_WEBHOOK_SECRET"],
+};

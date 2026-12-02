@@ -1,3 +1,5 @@
+import type { SourceBase } from "./trackers/adapter";
+
 export type AgentName = "claude" | "codex";
 export interface AgentConfig {
   name: AgentName;
@@ -60,8 +62,8 @@ export interface RepoConfig {
   escapeHatches: string[];
   /** The profile's types with the repo's `types` over them by name; the first that matches a ticket is its type. */
   types: TaskType[];
-  /** The Linear project whose tickets go to this repo; `team` is only checked against the ticket's source. */
-  tracker?: { linear?: { project: string; team?: string } };
+  /** Each `tracker.<system>` block, as that adapter's `parseRepo` returned it: where the repo's intake tickets are filed. */
+  tracker?: Record<string, unknown>;
   intake: IntakeRule[];
   feedbackRounds?: number;
   /** The `scopes:` key: named areas, each a list of globs, that a claim may declare by name. */
@@ -101,46 +103,10 @@ export type AutoMerge = "off" | "shadow" | "intelligent" | "all";
 /** Whether a session on a ticket-named branch takes that ticket's task (`ticket-branch`) or only what it claims itself (`explicit`). */
 export type Share = "ticket-branch" | "explicit";
 
-interface SourceBase {
-  name: string;
-  readyLabel: string;
-  needsHumanLabel: string;
-}
-
-export interface GitHubSource extends SourceBase {
-  tracker: "github";
-  inProgressLabel: string;
-  inReviewLabel: string;
-  readyToMergeLabel: string;
-}
-
-export interface LinearSource extends SourceBase {
-  tracker: "linear";
-  team: string;
-  todo: string;
-  inProgress: string;
-  inReview: string;
-  /** Unset: tickets stay In Review. */
-  readyToMerge?: string;
-  done: string[];
-}
-
-export interface JiraSource extends SourceBase {
-  tracker: "jira";
-  /** The Jira Cloud site, e.g. https://acme.atlassian.net. */
-  site: string;
-  project: string;
-  todo: string;
-  inProgress: string;
-  inReview: string;
-  /** Unset: tickets stay In Review. */
-  readyToMerge?: string;
-  done: string[];
-  /** The issue type tender files tickets as. */
-  issueType: string;
-}
-
-export type Source = GitHubSource | LinearSource | JiraSource;
+export type { GitHubSource, JiraSource, LinearSource } from "./trackers";
+export type { SourceBase };
+/** A configured source: the common fields and its tracker's own. */
+export type Source = SourceBase & Record<string, unknown>;
 export type Check = (ok: unknown, msg: string) => unknown;
 
 export interface Config {
@@ -179,10 +145,10 @@ export interface Ticket {
   title: string;
   body: string;
   url: string;
-  /** The id hub refs use, set by every adapter's listings: GitHub `owner/name#<n>`, Linear the identifier, Jira the issue key. */
+  /** The id hub refs use, set by every adapter's listings, e.g. GitHub `owner/name#<n>`. */
   externalId?: string;
   labels?: string[];
-  /** GitHub: the allowlisted repo it was listed from. Linear and Jira: the untrusted resolved string, if any. */
+  /** Repo-native trackers: the allowlisted repo it was listed from. Others: the untrusted resolved string, if any. */
   repo?: string;
   /** 1 (urgent) to 4 (low); undefined = no priority, started last. */
   priority?: number;
@@ -242,11 +208,11 @@ export interface Tracker {
   createPhase(parent: Ticket, title: string, body: string): Promise<string>;
   /** Creates a standalone ticket with no labels in `from`'s repo or team; returns its URL ("" in dry-run). */
   createTicket(from: Ticket, title: string, body: string): Promise<string>;
-  /** Creates a ticket for a repo, in its Linear project when set; returns its URL ("" in dry-run). */
+  /** Creates a ticket for a repo, where its target `config` says when set; returns its URL ("" in dry-run). */
   fileTicket(target: Target, title: string, body: string, labels: string[]): Promise<string>;
   /** The URL of a ticket in any state whose body contains `marker`, if any. */
   findMarker(target: Target, marker: string): Promise<string | undefined>;
-  /** Reopens a closed ticket (Linear: back to Todo) and removes the ready label. */
+  /** Reopens a closed ticket (to its tracker's todo state) and removes the ready label. */
   reopen(t: Ticket): Promise<void>;
   /** The ticket's current title, body, labels and whether it is open, read fresh. */
   view(t: Ticket): Promise<{ title: string; body: string; labels: string[]; open: boolean }>;
@@ -267,7 +233,8 @@ export interface Tracker {
   webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }
 
-export type Target = { repo: string; project?: string };
+/** Where intake files: the repo, and its `tracker.<system>` block for the filing source, if any. */
+export type Target = { repo: string; config?: unknown };
 
 /** `env` replaces the inherited environment; output past `max` bytes on either stream kills the command. */
 export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number }) => Promise<{ code: number; out: string; err: string }>;

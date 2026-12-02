@@ -1,55 +1,72 @@
 import type { Watch } from "../hub/intake";
-import type { Check, Config, GitHubSource, Io, Source, Ticket, Tracker } from "../types";
-import { github, parseGitHub } from "./github";
-import { jira, parseJira } from "./jira";
-import { linear, parseLinear, type ProjectClaim } from "./linear";
+import type { Config, Io, Source, Ticket, Tracker } from "../types";
+import type { Adapter, Context, SourceBase } from "./adapter";
+import { type GitHubSource, github, githubAdapter, parseGitHub } from "./github";
+import { jiraAdapter } from "./jira";
+import { linearAdapter } from "./linear";
 
-export type Adapter<S extends Source> = {
-  make(s: S, host: string, io: Io, defaultHost: boolean, repos: string[], claims: () => Promise<ProjectClaim[]>): Tracker;
-  /** The source's tracker-specific fields with defaults; every returned key is one the source may set. */
-  parse(raw: Record<string, any>, at: string, check: Check): Omit<S, "name" | "tracker" | "readyLabel" | "needsHumanLabel">;
-};
+export type { Adapter, Context, SourceBase } from "./adapter";
+export type { GitHubSource } from "./github";
+export type { JiraSource } from "./jira";
+export type { LinearSource } from "./linear";
 
-export const TRACKERS: { [K in Source["tracker"]]: Adapter<Extract<Source, { tracker: K }>> } = {
-  github: { make: (s, host, io, defaultHost, repos) => github(s, host, io, defaultHost, repos), parse: parseGitHub },
-  linear: { make: linear, parse: parseLinear },
-  jira: { make: jira, parse: parseJira },
-};
+// Built on first use: the built-ins import modules that import this one.
+let registry: Map<string, Adapter<any>> | undefined;
+const reg = () => (registry ??= new Map([githubAdapter, linearAdapter, jiraAdapter].map((a) => [a.system, a as Adapter<any>])));
 
-const make = (cfg: Config, io: Io, s: Source) => (TRACKERS[s.tracker] as Adapter<Source>).make(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos), async () => []);
+export const adapter = (system: string): Adapter | undefined => reg().get(system);
+export const adapters = (): Adapter[] => [...reg().values()];
+/** The systems a source may name as `tracker`. */
+export const sourceSystems = () => adapters().filter((a) => a.parse && a.make).map((a) => a.system);
 
-/** The sources `hub serve` polls: those whose tracker lists its changes, and, with no GitHub source, `github.prs`, which reads the repos' PRs alone. */
-export function watches(cfg: Config, io: Io): Watch[] {
-  const bases = Object.fromEntries(Object.entries(cfg.repos).flatMap(([k, r]) => (r.baseBranch ? [[k, r.baseBranch]] : [])));
-  const ws = cfg.sources.flatMap((s) => {
-    const tracker = s.tracker === "github" ? github(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos), false, bases) : make(cfg, io, s);
-    return tracker.changes ? [{ adapter: s.name, system: s.tracker, tracker: tracker as Watch["tracker"] }] : [];
-  });
-  if (cfg.sources.some((s) => s.tracker === "github") || !Object.keys(cfg.repos).length) return ws;
-  const prs: GitHubSource = { name: "github.prs", tracker: "github", readyLabel: "-", needsHumanLabel: "-", ...parseGitHub({}, "github.prs", () => {}) };
-  return [...ws, { adapter: prs.name, system: "github", tracker: github(prs, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos), true, bases) as Watch["tracker"] }];
+/** Adds `a` to the registry until the returned function removes it. */
+export function register<S extends Source>(a: Adapter<S>) {
+  if (a.apiVersion !== 1 || !/^[a-z0-9-]+$/.test(a.system) || reg().has(a.system)) throw new Error(`tracker ${JSON.stringify(a.system)}: bad apiVersion or name, or already registered`);
+  reg().set(a.system, a);
+  return () => void reg().delete(a.system);
 }
 
-/** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: `github` in an allowlisted repo, `linear` in a configured team, `jira` in a configured project. */
+/** Every registered adapter's secret environment names: kept from session launchers, the tmux server, `codex queue` and `open --exec`; probed by doctor. */
+export const secretEnv = () => [...new Set(adapters().flatMap((a) => a.secretEnv))];
+export const withoutTrackerSecrets = (env: Record<string, string | undefined> = process.env) => {
+  const secrets = secretEnv();
+  return Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined && !secrets.includes(e[0])));
+};
+
+/** Builds `s`'s tracker; `repoTargets` lists each repo's `tracker.<system>` block for adapters that route by it. */
+export function makeTracker(s: Source, host: string, io: Io, defaultHost: boolean, repos: string[], repoTargets: Context["repoTargets"] = async () => [], bases: Record<string, string> = {}): Tracker {
+  const a = adapter(s.tracker);
+  if (!a?.make) throw new Error(`source ${s.name}: tracker ${s.tracker} is not registered`);
+  return a.make(s, { host, io, defaultHost, repos, bases, repoTargets });
+}
+
+/** The sources `hub serve` polls: those whose tracker lists its changes, and, with no repo-native source, `github.prs`, which reads the repos' PRs alone. */
+export function watches(cfg: Config, io: Io): Watch[] {
+  const repos = Object.keys(cfg.repos);
+  const bases = Object.fromEntries(Object.entries(cfg.repos).flatMap(([k, r]) => (r.baseBranch ? [[k, r.baseBranch]] : [])));
+  const ws = cfg.sources.flatMap((s) => {
+    const tracker = makeTracker(s, cfg.host, io, cfg.defaultHost, repos, undefined, bases);
+    return tracker.changes ? [{ adapter: s.name, system: s.tracker, tracker: tracker as Watch["tracker"] }] : [];
+  });
+  if (cfg.sources.some((s) => adapter(s.tracker)?.repoNative) || !repos.length) return ws;
+  const prs: GitHubSource = { name: "github.prs", tracker: "github", readyLabel: "-", needsHumanLabel: "-", ...parseGitHub({}, "github.prs", () => {}) };
+  return [...ws, { adapter: prs.name, system: "github", tracker: github(prs, cfg.host, io, cfg.defaultHost, repos, true, bases) as Watch["tracker"] }];
+}
+
+/** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: the first source of that system whose adapter takes the id, on `site` when given, for an allowlisted repo when the id names one. */
 export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
-  const tracker = (s: Source) => made.get(s) ?? made.set(s, make(cfg, io, s)).get(s)!;
-  return (system: string, externalId: string, site?: string): { tracker: Tracker; ticket: Ticket; label: string; site?: string } | undefined => {
-    const gh = system === "github" ? /^([^/#\s]+\/[^/#\s]+)#(\d+)$/.exec(externalId) : null;
-    const team = system === "linear" ? /^([A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;
-    const project = system === "jira" ? /^([A-Z][A-Z0-9]+)-\d+$/.exec(externalId)?.[1] : undefined;
-    const s = gh
-      ? cfg.sources.find((x) => x.tracker === "github")
-      : team
-        ? cfg.sources.find((x) => x.tracker === "linear" && x.team === team)
-        : project
-          ? cfg.sources.find((x) => x.tracker === "jira" && x.project === project && (site === undefined || x.site === site))
-          : undefined;
-    if (!s || (gh && !repos.includes(gh[1]!))) return;
-    // Linear and Jira take an identifier or key wherever they take an issue id.
-    return { tracker: tracker(s), label: s.needsHumanLabel, site: s.tracker === "jira" ? s.site : undefined, ticket: { id: gh ? `gh-${gh[2]}` : externalId, ref: gh ? gh[2]! : externalId, repo: gh?.[1], externalId, title: "", body: "", url: "" } };
+  const tracker = (s: Source) => made.get(s) ?? made.set(s, makeTracker(s, cfg.host, io, cfg.defaultHost, repos)).get(s)!;
+  const route = (system: string, externalId: string, site?: string): { tracker: Tracker; ticket: Ticket; label: string; site?: string } | undefined => {
+    const a = adapter(system);
+    for (const s of a ? cfg.sources.filter((x) => x.tracker === system) : []) {
+      const ticket = a!.ticket(s, externalId);
+      if (!ticket || (site !== undefined && a!.site?.(s) !== site) || (ticket.repo !== undefined && !repos.includes(ticket.repo))) continue;
+      return { tracker: tracker(s), label: s.needsHumanLabel, site: a!.site?.(s), ticket };
+    }
   };
+  return Object.assign(route, { sources: cfg.sources });
 }
 
 /** The ticket a branch names: `#<n>` for tender's `gh-<n>` or GitHub's `<n>-<slug>`, else an upper-cased `<KEY>-<n>` (Linear's `eng-123-slug`, a Jira key), in its first or a later `/` segment. */
@@ -59,5 +76,31 @@ export function branchTicket(branch: string) {
   return /(?:^|\/)([a-z][a-z0-9]*-\d+)(?![a-z0-9])/i.exec(branch)?.[1]!.toUpperCase();
 }
 
-/** The refs `ticket` (from `branchTicket`) may stand for in `repo`, in the order to try. */
-export const ticketRefs = (repo: string, ticket: string): [system: string, externalId: string][] => (ticket.startsWith("#") ? [["github", `${repo}${ticket}`]] : [["linear", ticket], ["jira", ticket]]);
+/** A `--ticket` value as `propose` takes it: a bare issue number gets its `#`. */
+export const ticketArg = (t: string) => (/^\d+$/.test(t) ? `#${t}` : t);
+
+/** The refs `ticket` (from `branchTicket`) may stand for in `repo`, in the order to try: `#<n>` is a repo-native issue, anything else a key of every other registered tracker whose `ownsId` takes it, ordered by the first of `sources` that owns it, then registry order. */
+export const ticketRefs = (repo: string, ticket: string, sources: Source[] = []): [system: string, externalId: string][] => {
+  if (/^#\d+$/.test(ticket)) return adapters().flatMap((a) => (a.repoNative ? [[a.system, `${repo}${ticket}`] as [string, string]] : []));
+  const rank = (a: Adapter) => {
+    const i = sources.findIndex((s) => s.tracker === a.system && a.ownsId(ticket, s));
+    return i < 0 ? sources.length : i;
+  };
+  return adapters()
+    .filter((a) => !a.repoNative && a.ownsId(ticket))
+    .sort((a, b) => rank(a) - rank(b))
+    .map((a) => [a.system, ticket]);
+};
+
+/** The adapter of `s`, the source a ticket came from; without one, the first registered adapter whose id shape takes `id`. */
+export const adapterOf = (id: string, s?: SourceBase) => (s ? adapter(s.tracker) : adapters().find((a) => a.ownsId(id)));
+
+/** `user` as `system` stores it for trust: looked up (a login to its immutable id) and normalized. */
+export async function linkUser(io: Io, system: string, user: string) {
+  const a = adapter(system);
+  if (!a?.user) throw new Error(`tracker must be one of ${adapters().filter((x) => x.user).map((x) => x.system).join(", ")}`);
+  return a.user.normalize(a.user.lookup ? await a.user.lookup(io, user) : user);
+}
+
+/** An external user id as `system` compares it. */
+export const userKey = (system: string, id: string) => adapter(system)?.user?.normalize(id) ?? id;

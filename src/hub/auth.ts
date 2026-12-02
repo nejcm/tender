@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { append, tx } from "../db";
+import { userKey } from "../trackers";
 
 export type Kind = "human" | "agent" | "node" | "adapter";
 export type Trust = "owner" | "allowlisted" | "other";
@@ -147,9 +148,9 @@ export function revokeToken(db: Database, at: number, by: number, tokenId: numbe
   });
 }
 
-/** Maps a tracker user (case-insensitive, as GitHub logins and emails are) to an identity with the trust its comments carry. */
+/** Maps a tracker user (compared as that tracker's adapter normalizes it) to an identity with the trust its comments carry. */
 export function linkExternal(db: Database, at: number, by: number, identityId: number, tracker: string, user: string, trust: Trust) {
-  const externalUserId = user.toLowerCase();
+  const externalUserId = userKey(tracker, user);
   tx(db, () => {
     if (!identity(db, identityId)) throw new HubError("not_found", 404, `no identity ${identityId}`);
     db.run("INSERT OR REPLACE INTO external_identities (identity_id, tracker, external_user_id, trust) VALUES (?, ?, ?, ?)", [identityId, tracker, externalUserId, trust]);
@@ -159,7 +160,7 @@ export function linkExternal(db: Database, at: number, by: number, identityId: n
 
 /** The trust of a tracker user's comments: `other` unless mapped. */
 export const trustOf = (db: Database, tracker: string, externalUserId: string): Trust =>
-  db.query<{ trust: Trust }, [string, string]>("SELECT trust FROM external_identities WHERE tracker = ? AND external_user_id = ?").get(tracker, externalUserId.toLowerCase())?.trust ?? "other";
+  db.query<{ trust: Trust }, [string, string]>("SELECT trust FROM external_identities WHERE tracker = ? AND external_user_id = ?").get(tracker, userKey(tracker, externalUserId))?.trust ?? "other";
 
 /** Local bootstrap on the hub host: maps tracker user `user` to the human `name`, created if missing. */
 export const linkHuman = (db: Database, at: number, name: string, tracker: string, user: string, trust: Trust) =>

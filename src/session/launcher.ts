@@ -9,7 +9,8 @@ import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import type { AgentConfig, Config, Io, Repo, Session, Source, TaskType, Ticket, Tracker } from "../types";
 import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
-import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, TRACKER_SECRETS, write, writeRun } from "../util";
+import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { secretEnv } from "../trackers";
 import { clearParked } from "./parked";
 import { byOperator, historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
@@ -86,7 +87,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const author = `export GIT_AUTHOR_NAME=${quote(`Tender ${agentLabel(l.agent, l.model)}`)} GIT_AUTHOR_EMAIL=tender@tender.invalid\n`;
   // From `/`, so bun reads no bunfig.toml or .env the agent wrote in the clone.
   const up = services ? `(cd / && exec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/session/needs.ts"))} ${quote(services)}) || exit 1\n` : "";
-  return `#!/usr/bin/env bash\ncd ${quote(wt)} || exit 1\nunset ${TRACKER_SECRETS.join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${env}\n${author}${expand}exec ${[...scope, ...wrap, ...cmd].join(" ")}\n`;
+  return `#!/usr/bin/env bash\ncd ${quote(wt)} || exit 1\nunset ${secretEnv().join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${env}\n${author}${expand}exec ${[...scope, ...wrap, ...cmd].join(" ")}\n`;
 }
 
 /** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */
@@ -505,7 +506,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const fresh = !existsSync(wt);
   if (!fresh) io.log(`reuse ${wt}`);
   else await cloneSession(io, r, wt, branch);
-  // After the clone: a lone `<ID>.source` would route a Linear ticket to this repo with nothing to clean it up.
+  // After the clone: a lone `<ID>.source` would route a non-repo-native ticket to this repo with nothing to clean it up.
   if (source !== undefined) {
     put(io, join(dir, `${id}.source`), source);
     remove(io, join(dir, `${id}.ended`));

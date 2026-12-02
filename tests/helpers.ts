@@ -9,6 +9,7 @@ import { parseConfig } from "../src/config/config";
 import { canonCache, labelCache } from "../src/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
+import { type Adapter, register, type SourceBase } from "../src/trackers";
 import type { Config, GitHubSource, Io, LinearSource, Ticket, TicketComment, Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
 
@@ -74,7 +75,8 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
       return has(s.canceled) ? "canceled" : has(s.deleted) ? "deleted" : has(s.done) ? "done" : undefined;
     },
     claim: async (t) => void calls.push(`claim ${t.id}`),
-    toReview: async (t, note) => {
+    toReview: async (t, note, go) => {
+      await go?.();
       calls.push(`review ${t.id} ${note}`);
       for (const x of s.inReview ?? []) if (x.id === t.id) x.readyToMerge = undefined;
     },
@@ -85,7 +87,8 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
       },
     }),
     done: async (t) => void calls.push(`done ${t.id}`),
-    park: async (t) => {
+    park: async (t, go) => {
+      await go?.();
       calls.push(`park ${t.id}`);
       for (const x of [...(s.inProgress ?? []), ...(s.inReview ?? [])]) if (x.id === t.id) x.labels = [...(x.labels ?? []), "needs-human"];
     },
@@ -113,6 +116,41 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     setPhase: async (_t, ref, st) => void calls.push(`set ${ref} ${st}`),
   };
   return { tr, calls, subs, asked };
+}
+
+export type OddSource = SourceBase & { space: string };
+const oddRef = (n: string, repo?: string): Ticket => ({ id: `odd-${n}`, ref: `r${n}`, externalId: `ODD-${n}`, title: "", body: "", url: `https://odd.example/t?key=ODD-${n}`, repo });
+export const oddTicket = (n: number, repo = "acme/web"): Ticket => ({ ...oddRef(String(n), repo), title: `Odd ${n}`, body: "odd body" });
+/** A tracker shaped like none of the built-ins: local id `odd-7`, external id `ODD-7`, ref `r7`, URL `https://odd.example/t?key=ODD-7`, escaping `NEEDLE`, and no optional capabilities beyond parsing, making and URL recovery. */
+export function oddAdapter(tr: Tracker = fakeTracker({}).tr): Adapter<OddSource> {
+  return {
+    apiVersion: 1,
+    system: "odd",
+    parse: (raw, at, check) => (check(typeof raw.space === "string" && raw.space, `${at}.space: non-empty string`), { space: raw.space as string }),
+    parseRepo: (raw, at, check) => (check(typeof (raw as any)?.space === "string", `${at}.space: string`), { spaceKey: String((raw as any)?.space).toUpperCase() }),
+    make: () => tr,
+    ticket: (_s, externalId) => {
+      const n = /^ODD-(\d+)$/.exec(externalId)?.[1];
+      return n ? oddRef(n) : undefined;
+    },
+    ownsId: (id) => /^odd-\d+$/i.test(id),
+    fromUrl: (_s, url, repo) => {
+      const n = /^https:\/\/odd\.example\/t\?key=ODD-(\d+)$/.exec(url)?.[1];
+      return n ? oddRef(n, repo) : undefined;
+    },
+    label: (t) => t.id.toUpperCase(),
+    escape: (text) => text.replaceAll("NEEDLE", "[odd escaped]"),
+    secretEnv: ["ODD_TOKEN", "ODDHOOK_KEY"],
+  };
+}
+/** Runs `f` with the odd adapter registered, making `tr`. */
+export async function withOdd<T>(f: () => T | Promise<T>, tr?: Tracker): Promise<T> {
+  const off = register(oddAdapter(tr));
+  try {
+    return await f();
+  } finally {
+    off();
+  }
 }
 
 export function fakeIo(respond: (argv: string[]) => { code?: number; out?: string; err?: string } | undefined = () => undefined, dry = false) {

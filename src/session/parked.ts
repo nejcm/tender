@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Io, Ticket, Tracker } from "../types";
+import type { Io, Source, Ticket, Tracker } from "../types";
+import { adapterOf } from "../trackers";
 import { withFile } from "../ui/tail";
 import { mtime, put, remove, step } from "../util";
 
@@ -47,9 +48,10 @@ export function parkPoll() {
       clearParked(io, dir, id);
     },
     // An open ticket whose labels a human removed is in neither listing, so they never clear its marker.
-    unlisted(io: Io, tr: Tracker, key: string, dir: string, id: string) {
-      // No listing holds the ticket, so its ref is rebuilt from the id (`gh-<n>` is GitHub's issue number).
-      if (readParked(dir, id)) recheck.set(marker(dir, id), () => step(io, `parked ${key}/${id}`, async () => void (readParked(dir, id) && !(await tr.parked({ id, ref: /^gh-(\d+)$/.exec(id)?.[1] ?? id, repo: key } as Ticket)) && clearParked(io, dir, id))));
+    unlisted(io: Io, tr: Tracker, key: string, dir: string, id: string, s?: Source) {
+      // No listing holds the ticket, so its ref is rebuilt from the id by its source's tracker.
+      const ref = adapterOf(id, s)?.refOf?.(id) ?? id;
+      if (readParked(dir, id)) recheck.set(marker(dir, id), () => step(io, `parked ${key}/${id}`, async () => void (readParked(dir, id) && !(await tr.parked({ id, ref, repo: key } as Ticket)) && clearParked(io, dir, id))));
     },
     async reread() {
       for (const read of recheck.values()) await read();

@@ -4,7 +4,7 @@ import { createConnection } from "node:net";
 import { tx } from "../db";
 import type { FeedEvent } from "../hub/feed";
 import type { Config, Io } from "../types";
-import { withoutTrackerSecrets } from "../util";
+import { withoutTrackerSecrets } from "../trackers";
 import { call } from "./cli";
 import { DEAD_MS, fatal } from "./client";
 import { type Cli, enqueue, type Session, sessions } from "./registry";

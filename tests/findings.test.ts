@@ -6,7 +6,7 @@ import { fileFindings, parseFindings } from "../src/review/findings";
 import { github } from "../src/trackers/github";
 import { linear } from "../src/trackers/linear";
 import { pass } from "../src/pass";
-import { config, fakeIo, fakeTracker, gh, lin, root, src, ticket, useTempRoot, windowsOut, withLinearKey, worktree } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, oddTicket, root, src, ticket, useTempRoot, windowsOut, withLinearKey, withOdd, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -128,7 +128,7 @@ test("findings: a tampered sidecar files and posts nothing, and published titles
   rmSync(join(dir(), "gh-1/.tender/run/findings.json"));
   writeFileSync(join(dir(), "gh-1.findings"), JSON.stringify([{ ...rec, title: "hi @bob https://linear.app/a/profiles/b \x1b[2J a%0Ab%1Bc" }]));
   await fileFindings(ticket(1), tr, io, dir());
-  expect(calls).toEqual([`${HEAD}- not confirmed filed: hi @\u200bbob ${GONE} a%0Ab%1Bc\n\ntender-findings ${"a".repeat(12)}`]);
+  expect(calls).toEqual([`${HEAD}- not confirmed filed: hi @\u200bbob https://linear.app/a/profiles/b a%0Ab%1Bc\n\ntender-findings ${"a".repeat(12)}`]);
 });
 
 test("findings: malformed or oversized input files nothing; text is capped, stripped and mentions neutralized", async () => {
@@ -139,11 +139,11 @@ test("findings: malformed or oversized input files nothing; text is capped, stri
   expect(x!.title.startsWith("@​alice and @​org/team t")).toBe(true);
   expect(x!.body.startsWith("hi @​bob, mail a@b.com\n line two\n")).toBe(true);
   expect(x!.body).toHaveLength(4000);
-  const [l] = parseFindings(JSON.stringify([{ title: "see https://Linear.app/acme/profiles/bob", body: "[x](https://linear.app/acme/profiles/bob) linear.app/acme/profiles/eve\nkeep https://github.com/a/b?q=%20 as is" }]));
+  const [l] = parseFindings(JSON.stringify([{ title: "see https://Linear.app/acme/profiles/bob", body: "[x](https://linear.app/acme/profiles/bob) linear.app/acme/profiles/eve\nkeep https://github.com/a/b?q=%20 as is" }]), "linear");
   expect(l).toEqual({ title: `see ${GONE}`, body: `${GONE} ${GONE}\nkeep https://github.com/a/b?q=%20 as is` });
   const hosts = ["%6cinear.app", "linear%2eapp", "linear%252eapp", "%EF%BD%8Cinear.app", "linear%E3%80%82app", "li%E2%80%8Bnear.app", "linear\u200d.app", "linear\u3002app", "linear\uff0eapp", "\uff4cinear.app", "LINEAR.APP", "x.linear.app"];
   for (const host of hosts) {
-    const [e] = parseFindings(JSON.stringify([{ title: `t https://${host}/a/profiles/b`, body: `see:https://${host}/a/profiles/b%0A%1B[2J` }]));
+    const [e] = parseFindings(JSON.stringify([{ title: `t https://${host}/a/profiles/b`, body: `see:https://${host}/a/profiles/b%0A%1B[2J` }]), "linear");
     expect(e).toEqual({ title: `t ${GONE}`, body: GONE });
   }
   const host = (u: string) => URL.parse(u)?.hostname ?? "";
@@ -207,4 +207,74 @@ test("findings: a Jira issue URL counts as filed", async () => {
   writeFindings("gh-1", [f(1)]);
   await fileFindings(ticket(1), tr, io, dir());
   expect(calls.filter((c) => c.startsWith("comment"))).toEqual([`${HEAD}- https://x/browse/ENG-4 Bug 1${mark(1)}`]);
+});
+
+test("findings: a child ticket of a registered tracker whose parent has no URL is recorded by its adapter's URL shape", async () => {
+  await withOdd(async () => {
+    const t = { ...oddTicket(7), url: "" };
+    const { tr, calls } = fakeTracker({});
+    let n = 0;
+    tr.createTicket = async () => (n++ ? "https://odd.example/other/8" : "https://odd.example/t?key=ODD-8");
+    const { io, logs } = fakeIo();
+    writeFindings("odd-7", [f(1), f(2)]);
+    await fileFindings(t, tr, io, dir(), { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human" });
+    expect(JSON.parse(readFileSync(join(dir(), "odd-7.findings"), "utf8")).map((r: { url: string | null }) => r.url)).toEqual(["https://odd.example/t?key=ODD-8", null]);
+    expect(logs).toContain("findings odd-7: unexpected ticket URL https://odd.example/other/8, recorded as not confirmed filed");
+    expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment odd-7 out-of-scope findings from this session, filed as new tickets (not picked up automatically):\n- https://odd.example/t?key=ODD-8 Bug 1\n- not confirmed filed: Bug 2" + mark(1, 2)]);
+  });
+});
+
+test("findings: a sidecar link off the parent's origin is refused even when the parent's tracker would read it", async () => {
+  const { tr, calls } = fakeTracker({});
+  const { io } = fakeIo();
+  const s = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const t = { id: "ENG-7", ref: "ENG-7", title: "", body: "", url: "https://issues.example.invalid/acme/issue/ENG-7", repo: "acme/web" };
+  writeFindings("ENG-7", []);
+  writeFileSync(join(dir(), "ENG-7.findings"), JSON.stringify([{ h: "a".repeat(64), title: "T", url: "https://linear.app/acme/issue/ENG-9", posted: false }]));
+  await expect(fileFindings(t, tr, io, dir(), s)).rejects.toThrow("ENG-7.findings: invalid");
+  expect(calls).toEqual([]);
+});
+
+test("findings: a sidecar link on the parent's origin must still be a ticket URL; a legacy issue URL with a trailing slash still is one", async () => {
+  const s = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const rec = (url: string) => [{ h: "a".repeat(64), title: "T", url, posted: false }];
+  const parents: [string, string[]][] = [
+    ["https://linear.app/acme/issue/ENG-7", ["https://linear.app/acme/profiles/bob", "https://linear.app/bob"]],
+    ["https://github.com/acme/web/issues/1", ["https://github.com/settings/profile", "https://github.com/acme/web/pull/2", "https://github.com/bob"]],
+    ["https://acme.atlassian.net/browse/PROJ-1", ["https://acme.atlassian.net/jira/people/5b10", "https://acme.atlassian.net/secure/ViewProfile.jspa"]],
+  ];
+  for (const [url, bad] of parents)
+    for (const u of bad)
+      for (const by of [s, undefined]) {
+        const { tr, calls } = fakeTracker({});
+        writeFindings("ENG-7", []);
+        writeFileSync(join(dir(), "ENG-7.findings"), JSON.stringify(rec(u)));
+        await expect(fileFindings({ id: "ENG-7", ref: "ENG-7", title: "", body: "", url, repo: "acme/web" }, tr, fakeIo().io, dir(), by)).rejects.toThrow("ENG-7.findings: invalid");
+        expect(calls).toEqual([]);
+      }
+  for (const by of [s, undefined]) {
+    const { tr, calls } = fakeTracker({});
+    const legacy = "https://issues.example.invalid/acme/issue/ENG-9/";
+    writeFileSync(join(dir(), "ENG-7.findings"), JSON.stringify(rec(legacy)));
+    await fileFindings({ id: "ENG-7", ref: "ENG-7", title: "", body: "", url: "https://issues.example.invalid/acme/issue/ENG-7", repo: "acme/web" }, tr, fakeIo().io, dir(), by);
+    expect(calls).toEqual([expect.stringContaining(`- ${legacy} T`)]);
+  }
+});
+
+test("findings: text is escaped by the tracker it is filed and posted to, and only by that one", async () => {
+  await withOdd(async () => {
+    const odd = { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human" };
+    for (const [t, s, want] of [[{ ...oddTicket(7), url: "" }, odd, "[odd escaped]"], [ticket(1), undefined, "NEEDLE"]] as const) {
+      const { tr, calls } = fakeTracker({});
+      const made: string[] = [];
+      tr.createTicket = async (_p, title, body) => (made.push(title, body.split("\n")[0]!), t.url ? "https://x/acme/web/issues/9" : "https://odd.example/t?key=ODD-8");
+      writeFindings(t.id, [{ title: "Bug NEEDLE", body: "see NEEDLE" }]);
+      await fileFindings(t, tr, fakeIo().io, dir(), s);
+      expect(made).toEqual([`Bug ${want}`, `see ${want}`]);
+      expect(calls.filter((c) => c.startsWith("comment"))[0]).toContain(` Bug ${want}\n`);
+      writeFileSync(join(dir(), `${t.id}.findings`), JSON.stringify([{ h: "a".repeat(64), title: "T NEEDLE", url: null, posted: false }]));
+      await fileFindings(t, tr, fakeIo().io, dir(), s);
+      expect(calls.at(-1)).toContain(`- not confirmed filed: T ${want}\n`);
+    }
+  });
 });

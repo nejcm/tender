@@ -1,6 +1,22 @@
-import type { Check, Io, JiraSource, Seen, Ticket, TicketComment, Tracker } from "../types";
+import type { Check, Io, Seen, Ticket, TicketComment, Tracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, ours } from "../util";
-import { linearRepo } from "./linear";
+import type { Adapter, SourceBase } from "./adapter";
+import { restJson, ticketRepo } from "./shared";
+
+export type JiraSource = SourceBase & {
+  tracker: "jira";
+  /** The Jira Cloud site, e.g. https://acme.atlassian.net. */
+  site: string;
+  project: string;
+  todo: string;
+  inProgress: string;
+  inReview: string;
+  /** Unset: tickets stay In Review. */
+  readyToMerge?: string;
+  done: string[];
+  /** The issue type tender files tickets as. */
+  issueType: string;
+};
 
 export function parseJira(r: Record<string, any>, at: string, check: Check) {
   const s = { site: r.site, project: r.project, todo: r.todo ?? "To Do", inProgress: r.inProgress ?? "In Progress", inReview: r.inReview ?? "In Review", readyToMerge: r.readyToMerge, done: r.done ?? ["Done"], issueType: r.issueType ?? "Task" };
@@ -27,20 +43,12 @@ const iso = (s: unknown) => {
 const jql = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
 const same = (a: unknown, b: string) => String(a).toLowerCase() === b.toLowerCase();
 
-async function rest(io: Io, site: string, method: string, path: string, body?: object, mutate = method !== "GET"): Promise<any> {
-  if (mutate) io.log(`${io.dry ? "dry: " : ""}jira ${method} ${path}${body ? ` ${JSON.stringify(body)}` : ""}`);
-  if (mutate && io.dry) return {};
+function rest(io: Io, site: string, method: string, path: string, body?: object, mutate = method !== "GET"): Promise<any> {
   const user = process.env.JIRA_EMAIL;
   const token = process.env.JIRA_API_TOKEN;
-  if (!user || !token) throw new Error("JIRA_EMAIL and JIRA_API_TOKEN must be set");
-  const r = await io.fetch(`${site}/rest/api/2/${path}`, {
-    method,
-    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}` },
-    ...(body && { body: JSON.stringify(body) }),
-  });
-  const text = await r.text();
-  if (!r.ok) throw new Error(`jira ${r.status}: ${text.slice(0, 300)}`);
-  return text ? JSON.parse(text) : {};
+  if (!(mutate && io.dry) && (!user || !token)) throw new Error("JIRA_EMAIL and JIRA_API_TOKEN must be set");
+  const headers = { Accept: "application/json", "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}` };
+  return restJson(io, "jira", `${site}/rest/api/2/`, path, { method, headers, body }, mutate);
 }
 
 export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, repos: string[] = []): Tracker {
@@ -73,7 +81,7 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
   const ticket = async (i: any): Promise<Ticket> => {
     const f = i.fields ?? {};
     const labels: string[] = Array.isArray(f.labels) ? f.labels.map(String) : [];
-    const t: Ticket = { id: i.key, ref: i.key, externalId: i.key, title: String(f.summary ?? ""), body: String(f.description ?? ""), url: url(i.key), labels, repo: linearRepo(labels, f.description), priority: PRIORITY[String(f.priority?.name).toLowerCase()] };
+    const t: Ticket = { id: i.key, ref: i.key, externalId: i.key, title: String(f.summary ?? ""), body: String(f.description ?? ""), url: url(i.key), labels, repo: ticketRepo(labels, f.description), priority: PRIORITY[String(f.priority?.name).toLowerCase()] };
     if (nonEmpty(f.assignee?.accountId) && f.assignee.accountId !== (await viewer())) t.otherAssignee = String(f.assignee.displayName || f.assignee.accountId);
     return t;
   };
@@ -163,7 +171,10 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
       },
     }),
     done: (t) => move(t.ref, l.done[0]!),
-    park: (t, _go, label = l.needsHumanLabel) => labels(t.ref, "add", [label]),
+    async park(t, go, label = l.needsHumanLabel) {
+      await go?.();
+      await labels(t.ref, "add", [label]);
+    },
     parked: async (t) => hasLabel((await fields(t, "labels")).labels, l.needsHumanLabel),
     comment,
     comments,
@@ -226,3 +237,30 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     },
   };
 }
+
+const keyTicket = (key: string, url = "", repo?: string): Ticket => ({ id: key, ref: key, externalId: key, title: "", body: "", url, repo });
+const projectOf = (key: string) => (KEY.test(key) ? key.slice(0, key.lastIndexOf("-")) : undefined);
+
+export const jiraAdapter: Adapter<JiraSource> = {
+  apiVersion: 1,
+  system: "jira",
+  parse: parseJira,
+  make: (s, c) => jira(s, c.host, c.io, c.defaultHost, c.repos),
+  ticket: (s, externalId) => (jiraAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
+  ownsId: (id, s) => projectOf(id) !== undefined && (!s || projectOf(id) === s.project),
+  issuePath: /^\/(?:[\w.-]+\/)*browse\/[A-Z][A-Z0-9_]*-\d+$/,
+  fromUrl(s, url, repo) {
+    const key = url.startsWith(`${s.site}/browse/`) ? url.slice(s.site.length + 8) : "";
+    return jiraAdapter.ownsId(key, s) ? keyTicket(key, url, repo) : undefined;
+  },
+  label: (t) => t.id,
+  site: (s) => s.site,
+  user: {
+    normalize: (id) => id.toLowerCase(),
+    async lookup(_io, accountId) {
+      if (!/^[\w:-]{1,128}$/.test(accountId)) throw new Error("a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
+      return accountId;
+    },
+  },
+  secretEnv: ["JIRA_EMAIL", "JIRA_API_TOKEN"],
+};

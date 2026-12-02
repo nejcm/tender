@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeF
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { hostLogin } from "./src/session/claude-auth";
-import { checkProfile, feedbackWarnings, parseConfig, validRepo } from "./src/config/config";
+import { checkProfile, feedbackWarnings, loadConfig, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { doctor } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
@@ -37,11 +37,9 @@ import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-conf
 import { hubLines, hubStatus, inbox } from "./src/ui/hub";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
-import { refRouter, TRACKERS, watches } from "./src/trackers";
-import { githubUserId } from "./src/trackers/github";
-import { linearUserId } from "./src/trackers/linear";
+import { linkUser, refRouter, ticketArg, ticketRefs, watches, withoutTrackerSecrets } from "./src/trackers";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { COMPILED, passLocked, quote, TENDER_DIR, withoutTrackerSecrets } from "./src/util";
+import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
@@ -260,7 +258,7 @@ export function parseArgs(argv: string[]) {
     if (id === "status" && extra.length === 2 && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
     if (id === "status" && !extra.at(-1)!.trim()) return fail("usage: task status [<task>] <text>");
     const ticket = vals.get("--ticket");
-    if (ticket !== undefined && !/^(#?\d+|[A-Z][A-Z0-9]*-\d+)$/.test(ticket)) return fail("--ticket must be a GitHub issue number of the repo (12) or a Linear or Jira key (ENG-12)");
+    if (ticket !== undefined && !ticketRefs(target!, ticketArg(ticket)).length) return fail("--ticket must be an issue number of the repo (12) or a ticket key a tracker takes (ENG-12)");
     const ref = vals.get("--ref");
     if (ref !== undefined && !/^[a-z][a-z0-9_-]{0,31}:./.test(ref)) return fail("--ref must be <system>:<external id>, e.g. github:acme/web#12");
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
@@ -278,10 +276,8 @@ export function parseArgs(argv: string[]) {
   if (repos && !repos.every(validRepo)) return fail("--repos must be owner/repo,… with no spaces");
   if (cmd === "hook" && id === "install" && !["claude", "codex"].includes(extra[0]!)) return fail("usage: hook install claude | codex");
   if (cmd === "hub" && id === "link") {
-    const [, tracker, user, trust] = extra;
-    if (!Object.hasOwn(TRACKERS, tracker!)) return fail(`tracker must be one of ${Object.keys(TRACKERS).join(", ")}`);
+    const trust = extra[3];
     if (!TRUSTS.includes(trust!)) return fail(`trust must be one of ${TRUSTS.join(", ")}`);
-    if (tracker === "jira" && !/^[\w:-]{1,128}$/.test(user!)) return fail("a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
   }
   if (!count(vals.get("--after"), 0)) return fail(`--after must be ${cmd === "inbox" ? "a page offset" : "an event id"}, 0 or more`);
   if (vals.has("--for") && vals.get("--for") !== "me") return fail("--for takes me");
@@ -320,7 +316,7 @@ async function main(argv: string[]) {
   }
   let cfg: Config;
   try {
-    cfg = parseConfig(JSON.parse(readFileSync(path, "utf8")), dirname(path));
+    cfg = loadConfig(path);
   } catch (e) {
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
     console.error(missing ? `${path}: not found; run from the directory with tender.json, keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a node-only one" : ""}` : `${path}: ${(e as Error).message}`);
@@ -415,8 +411,7 @@ async function main(argv: string[]) {
     let user = rest[2];
     try {
       const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
-      if (id === "link" && rest[1] === "github") user = await githubUserId(io, user!);
-      if (id === "link" && rest[1] === "linear") user = await linearUserId(io, user!);
+      if (id === "link") user = await linkUser(io, rest[1]!, user!);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.admin.lock`, true)) throw new Error(`hub restore is replacing ${hubDb}; run this again after it`);
       const db = openHubDb(hubDb);

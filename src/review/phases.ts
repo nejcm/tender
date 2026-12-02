@@ -66,7 +66,7 @@ export function phaseProgress(dir: string, id: string) {
   }
 }
 
-// `done` is held at in-progress until `final` (PR exists) so Linear's parent auto-close can't end the session mid-work.
+// `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.
 export async function syncPhases(t: Ticket, tr: Tracker, io: Io, dir: string, final: boolean) {
   // Sub-tickets are progress, not state changes, so the hub does not write them.
   if (tr.outbox) return;

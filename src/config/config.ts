@@ -1,10 +1,10 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Config, Profile, Repo, Share, Source } from "../types";
 import { defaultProfile, loadProfile } from "./profile";
 import { MODEL } from "../session/agents";
-import { TRACKERS } from "../trackers";
+import { adapter, adapters, sourceSystems } from "../trackers";
 import { validBranch } from "../util";
 import { DB_FILE } from "../db";
 
@@ -40,6 +40,9 @@ const expand = (p: string, base: string) => resolve(base, p.replace(/^~(?=$|\/)/
 // Missing segments resolve as written; any other error (EACCES, ENOTDIR) throws.
 const real = (p: string): string => (lstatSync(p, { throwIfNoEntry: false }) || dirname(p) === p ? realpathSync(p) : join(real(dirname(p)), basename(p)));
 const within = (p: string, dir: string) => [p, real(p)].some((a) => [dir, real(dir)].some((d) => !/^\.\.(\/|$)/.test(relative(d, a))));
+
+/** Reads and validates the tender.json at `path`; the one place a config file becomes a `Config`. */
+export const loadConfig = (path: string): Config => parseConfig(JSON.parse(readFileSync(path, "utf8")), dirname(path));
 
 export function parseConfig(raw: any, base: string): Config {
   const errs: string[] = [];
@@ -120,7 +123,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(r.maxInReview === undefined || posInt(r.maxInReview), `${at}.maxInReview: positive integer`);
     check(AUTO_MERGE.includes(r.autoMerge), `${at}.autoMerge: ${AUTO_MERGE.map((m) => `"${m}"`).join(" | ")}`);
     check(Array.isArray(r.criticalPaths) && r.criticalPaths.every(validGlob), `${at}.criticalPaths: array of non-empty glob strings (${GLOB_RULES})`);
-    check(Array.isArray(r.feedbackAuthors) && r.feedbackAuthors.every(str), `${at}.feedbackAuthors: array of non-empty strings (GitHub logins / Linear emails)`);
+    check(Array.isArray(r.feedbackAuthors) && r.feedbackAuthors.every(str), `${at}.feedbackAuthors: array of non-empty strings (comment author names, e.g. GitHub logins or emails)`);
     check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
     check(v.feedback === undefined || (obj(v.feedback) && Object.keys(v.feedback).every((k) => k === "maxRounds") && rounds(r.feedbackRounds)), `${at}.feedback: { maxRounds: integer 1-10 }`);
     repos[key] = r;
@@ -145,14 +148,20 @@ export function parseConfig(raw: any, base: string): Config {
     const common = { name: r.name, tracker: r.tracker, readyLabel: r.readyLabel ?? "agent", needsHumanLabel: r.needsHumanLabel ?? "needs-human" };
     check(typeof common.name === "string" && NAME.test(common.name), `${at}.name: required, [a-z0-9-]`);
     for (const k of ["readyLabel", "needsHumanLabel"] as const) check(str(common[k]), `${at}.${k}: non-empty string`);
-    const adapter = typeof common.tracker === "string" && Object.hasOwn(TRACKERS, common.tracker) ? TRACKERS[common.tracker as Source["tracker"]] : undefined;
-    check(adapter, `${at}.tracker: ${Object.keys(TRACKERS).map((k) => `"${k}"`).join(" | ")}`);
-    const s = { ...common, ...adapter?.parse(r, at, check) } as Source;
-    if (adapter) for (const k of Object.keys(r)) check(Object.hasOwn(s, k), `${at}.${k}: not a ${s.tracker} source key`);
+    const a = typeof common.tracker === "string" && sourceSystems().includes(common.tracker) ? adapter(common.tracker) : undefined;
+    check(a, `${at}.tracker: ${sourceSystems().map((k) => `"${k}"`).join(" | ")}`);
+    const s = { ...common, ...a?.parse!(r, at, check) } as Source;
+    if (a) for (const k of Object.keys(r)) check(Object.hasOwn(s, k), `${at}.${k}: not a ${s.tracker} source key`);
     return s;
   });
   const names = sources.map((s) => s.name);
   check(new Set(names).size === names.length, "source names must be unique");
+  // Hub refs and their store carry no site, so one ticket key on two sites would collide.
+  for (const system of sourceSystems().filter((x) => adapter(x)!.site)) {
+    const on = sources.filter((s) => s.tracker === system);
+    const sites = new Set(on.map((s) => adapter(system)!.site!(s)).filter((x) => typeof x === "string").map((x) => (URL.canParse(x) ? new URL(x).origin : x)));
+    check(sites.size <= 1, `sources: ${on.map((s) => s.name).join(", ")} are on different ${system} sites (${[...sites].join(", ")}); hub refs carry no site yet, so use one`);
+  }
   const intake = raw.intake;
   check(intake === undefined || (obj(intake) && Object.keys(intake).every((k) => ["enabled", "host"].includes(k))), "intake: object with enabled and host");
   if (obj(intake)) {
@@ -181,7 +190,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(hub.db === undefined || str(hub.db), "hub.db: non-empty string, a path");
     const between = (v: unknown, max: number) => v === undefined || (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= max);
     check(hub.limits === undefined || (obj(hub.limits) && Object.keys(hub.limits).every((k) => ["hopLimit", "staggerSeconds"].includes(k)) && between(hub.limits.hopLimit, 100) && between(hub.limits.staggerSeconds, 3600)), "hub.limits: object with hopLimit, an integer 1-100, and staggerSeconds, an integer 1-3600");
-    check(hub.mention === undefined || (obj(hub.mention) && Object.entries(hub.mention).every(([k, v]) => Object.hasOwn(TRACKERS, k) && typeof v === "string" && /^\S.{0,199}$/.test(v))), `hub.mention: object of ${Object.keys(TRACKERS).join(", ")} to the text that mentions you there, 1-200 characters on one line`);
+    check(hub.mention === undefined || (obj(hub.mention) && Object.entries(hub.mention).every(([k, v]) => adapter(k) !== undefined && typeof v === "string" && /^\S.{0,199}$/.test(v))), `hub.mention: object of ${adapters().map((a) => a.system).join(", ")} to the text that mentions you there, 1-200 characters on one line`);
   }
   const app = obj(hub) ? hub.githubApp : undefined;
   check(app === undefined || (obj(app) && Object.keys(app).every((k) => ["id", "key"].includes(k)) && Number.isSafeInteger(app.id) && app.id > 0 && typeof app.key === "string" && /^file:./.test(app.key)), `hub.githubApp: object with id, the App's id, and key, "file:<path>" of its PEM private key`);

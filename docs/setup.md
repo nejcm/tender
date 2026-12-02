@@ -42,7 +42,7 @@ for l in agent in-progress in-review ready-to-merge needs-human tender "host:$(h
 
 **Linear:** create the labels `agent`, `needs-human` and `host:<host>` in the team (`needs-human` may be a workspace label; `tender` does not create it and parking fails with an error naming it when it is missing), make sure it has `Todo`, `In Progress`, `In Review`, `Done` states (or set your names in the config) and, for [Ready to merge](lifecycle.md#ready-to-merge), a state named in `readyToMerge`, and set `LINEAR_API_KEY` to a personal API key in `.env` (gitignored, loaded by Bun from the working directory; `scripts/setup.sh` writes it from `.env.example` with the key commented out).
 
-**Jira** (Jira Cloud): make a bot user with access to the project, put its email and an API token in `.env` as `JIRA_EMAIL` and `JIRA_API_TOKEN`, and make sure the project's workflow reaches `To Do`, `In Progress`, `In Review` and `Done` (or set your names in the config). Labels need no setup in Jira. Hand a ticket over with the `agent` label or by assigning it to the bot user. For `hub link`, pass a Jira user's accountId (from their profile URL).
+**Jira** (Jira Cloud): make a bot user with access to the project, put its email and an API token in `.env` as `JIRA_EMAIL` and `JIRA_API_TOKEN`, and make sure the project's workflow reaches `To Do`, `In Progress`, `In Review` and `Done` (or set your names in the config). Labels need no setup in Jira. Hand a ticket over with the `agent` label or by assigning it to the bot user. For `hub link`, pass a Jira user's accountId (from their profile URL). Several Jira sources must share one site.
 
 A Linear ticket names its GitHub repo with a label `repo:owner/name` or a line `repo: owner/name` in its description; otherwise its project picks the repo whose `.tender/config.yaml` has `tracker: { linear: { project: "<name>" } }`. With none, it is skipped with one comment (see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to)).
 
@@ -109,5 +109,5 @@ Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --san
 - [ ] Inside a sandboxed session, `tmux -S /tmp/tmux-$(id -u)/default list-sessions` fails with `Permission denied`. *(doctor)*
 - [ ] Inside a sandboxed session, `mktemp` prints a path under `<ID>.tmpdir` and `touch /tmp/x` fails. *(doctor)*
 - [ ] Inside a sandboxed session, writing anything under `~/agent-repos` (the base clone's objects, refs, config included) or another session's clone fails; commit, fetch, rebase and `push -u` still work; `gh api user` works, and `gh api -X POST repos/<owner>/<name>/issues/<n>/comments -f body=x` and `gh pr view` fail with HTTP 401.
-- [ ] A Linear ticket for a repo not in `repos` gets one comment and no worktree, also after restarting `tender`.
+- [ ] A ticket that names a repo not in `repos` gets one comment and no worktree, also after restarting `tender`.
 - [ ] Issue → PR → `in-review`; closing the issue removes the window and the session clone.

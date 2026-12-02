@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryDb, openDb, openHubDb } from "../src/db";
 import { createIdentity, HubError, linkHuman } from "../src/hub/auth";
-import { poll, type Watch } from "../src/hub/intake";
+import { poll, unlinked, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
 import { cancel, claim, findTask, propose, renew } from "../src/hub/tasks";
@@ -12,7 +12,7 @@ import { watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, two, useTempRoot, withLinearKey } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -437,3 +437,11 @@ test("linear: a listing cut short resumes after its last issue, and a failed one
     expect(cursor()).toBe(at(40));
     expect(broken.logs).toEqual(["linear ENG: changes skipped: linear 503: {}"]);
   }));
+
+test("an open PR whose branch names a registered tracker's ticket is a link candidate only while that tracker is registered", async () => {
+  const { db, agent } = hub();
+  propose(db, T0, agent, { repo: "acme/web", title: "Odd", refs: [{ system: "odd", externalId: "ODD-7", kind: "ticket" }] });
+  db.run("INSERT INTO prs (url, repo, branch, state, draft, on_base, seen_at) VALUES (?, 'acme/web', 'odd-7-fix', 'open', 0, 1, ?)", ["https://github.com/acme/web/pull/3", T0]);
+  expect(unlinked(db)).toEqual([]);
+  await withOdd(() => expect(unlinked(db)).toEqual(["https://github.com/acme/web/pull/3"]));
+});

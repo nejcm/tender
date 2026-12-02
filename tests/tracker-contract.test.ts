@@ -1,12 +1,13 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { fromHub, hubMarker } from "../src/hub/outbox";
-import { refRouter } from "../src/trackers";
+import { adapter, refRouter, register, secretEnv, withoutTrackerSecrets } from "../src/trackers";
 import { github } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, LINEAR_ISSUES, linear } from "../src/trackers/linear";
-import type { Config, JiraSource, Ticket, Tracker } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, lin, src, two, useTempRoot } from "./helpers";
+import { restJson } from "../src/trackers/shared";
+import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
+import { config, fakeIo, fakeTracker, gh, lin, oddAdapter, src, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -31,6 +32,8 @@ type World = {
   // The config refs are routed through; unset: two().
   cfg?: Config;
   sign?: (body: string, secret?: string) => Record<string, string>;
+  // Ticket writes sent so far.
+  writes: () => number;
 };
 
 function trackerContract(name: string, make: () => World) {
@@ -76,6 +79,42 @@ function trackerContract(name: string, make: () => World) {
     expect(back.every((c) => typeof c.id === "string" && typeof c.createdAt === "string")).toBe(true);
   });
 
+  test(`${name}: park and toReview send nothing when go throws, and run go right before their write`, async () => {
+    const w = make();
+    const t = (await w.tr.listReady())[0]!;
+    const start = w.writes();
+    const stop = () => {
+      throw new Error("stop");
+    };
+    await expect(w.tr.park(t, stop)).rejects.toThrow("stop");
+    await expect(w.tr.toReview(t, "note", stop)).rejects.toThrow("stop");
+    expect(w.writes()).toBe(start);
+    let at = -1;
+    await w.tr.park(t, () => void (at = w.writes()));
+    expect(at).toBe(start);
+    const mid = w.writes();
+    expect(mid).toBeGreaterThan(start);
+    await w.tr.toReview(t, "note", () => void (at = w.writes()));
+    expect(at).toBe(mid);
+    expect(w.writes()).toBeGreaterThan(mid);
+  });
+
+  test(`${name}: park waits for an async go, sending nothing while it is pending or when it rejects`, async () => {
+    const w = make();
+    const t = (await w.tr.listReady())[0]!;
+    const start = w.writes();
+    await expect(w.tr.park(t, async () => Promise.reject(new Error("stale")))).rejects.toThrow("stale");
+    expect(w.writes()).toBe(start);
+    let open!: () => void;
+    const parked = w.tr.park(t, () => new Promise<void>((r) => (open = r)));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await Bun.sleep(5);
+    expect(w.writes()).toBe(start);
+    open();
+    await parked;
+    expect(w.writes()).toBeGreaterThan(start);
+  });
+
   test(`${name}: linkPr and verifyWebhook hold their contract where present`, async () => {
     const w = make();
     const t = (await w.tr.listReady())[0]!;
@@ -99,7 +138,10 @@ function trackerContract(name: string, make: () => World) {
 }
 
 const fakeTicket = (n: number): Ticket => ({ id: `gh-${n}`, ref: String(n), externalId: `acme/web#${n}`, title: `Fix ${n}`, body: "", url: `https://x/${n}`, repo: "acme/web" });
-trackerContract("fakeTracker", () => ({ tr: fakeTracker({ ready: [fakeTicket(12), fakeTicket(15)], done: ["gh-13"], canceled: ["gh-14"], comments: {} }).tr, done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"] }));
+trackerContract("fakeTracker", () => {
+  const { tr, calls } = fakeTracker({ ready: [fakeTicket(12), fakeTicket(15)], done: ["gh-13"], canceled: ["gh-14"], comments: {} });
+  return { tr, done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], writes: () => calls.length };
+});
 
 // Shaped like `gh issue list --json ...` and `gh issue view --json ...` output.
 const GH_ISSUES = [
@@ -109,7 +151,7 @@ const GH_ISSUES = [
 const GH_STATES: Record<string, object> = { "12": { state: "OPEN", stateReason: "" }, "15": { state: "OPEN", stateReason: "" }, "13": { state: "CLOSED", stateReason: "COMPLETED" }, "14": { state: "CLOSED", stateReason: "NOT_PLANNED" } };
 trackerContract("github", () => {
   const comments: object[] = [];
-  const { io } = fakeIo((a) => {
+  const { io, cmds } = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
     if (a[1] === "issue" && a[2] === "list") return { out: JSON.stringify(GH_ISSUES) };
     if (a[1] === "api" && a[2] === "--paginate" && a[3]!.includes("/comments?")) return { out: "" };
@@ -121,7 +163,7 @@ trackerContract("github", () => {
     if (a[1] === "issue" && a[2] === "view" && a.at(-1) === "comments") return { out: JSON.stringify({ comments }) };
     if (a[1] === "issue" && a[2] === "view") return { out: JSON.stringify(GH_STATES[a[3]!]) };
   });
-  return { tr: github(gh(), "box", io, true, ["acme/web"]), done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], system: "github", sign: (b, s = ENV.GITHUB_WEBHOOK_SECRET) => ({ "x-hub-signature-256": `sha256=${hmac(s, b)}` }) };
+  return { tr: github(gh(), "box", io, true, ["acme/web"]), done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], system: "github", sign: (b, s = ENV.GITHUB_WEBHOOK_SECRET) => ({ "x-hub-signature-256": `sha256=${hmac(s, b)}` }), writes: () => cmds.filter((c) => /^gh (issue (edit|comment|close|reopen)|label create)/.test(c)).length };
 });
 
 // Shaped like Linear GraphQL answers.
@@ -130,9 +172,11 @@ const LIN_STATES: Record<string, object> = { "ENG-12": { trashed: false, state: 
 trackerContract("linear", () => {
   const comments: object[] = [];
   const attachments: object[] = [];
+  let writes = 0;
   const { io } = fakeIo();
   io.fetch = (async (_url: string, init: any) => {
     const { query, variables } = JSON.parse(init.body);
+    if (query.trimStart().startsWith("mutation")) writes++;
     const data = (d: object) => Response.json({ data: d });
     if (query === LINEAR_ISSUES || query === LINEAR_CHANGED) return data({ issues: { nodes: [LIN_NODE(12), LIN_NODE(15)], pageInfo: { hasNextPage: false, endCursor: null } } });
     if (query === LINEAR_COMMENTS) return data({ comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } });
@@ -143,10 +187,14 @@ trackerContract("linear", () => {
     if (query.includes("comments(")) return data({ issue: { comments: { nodes: comments, pageInfo: { hasNextPage: false, endCursor: null } } } });
     if (query.includes("attachmentCreate")) return data({ attachmentCreate: { success: !!attachments.push(variables.i) } });
     if (query.includes("trashed state { name type }")) return data({ issue: LIN_STATES[variables.id] });
+    if (query.includes("workflowStates(")) return data({ workflowStates: { nodes: ["Todo", "In Progress", "In Review"].map((name, i) => ({ id: `st-${i}`, name, team: { id: "team-1" } })) } });
+    if (query.includes("issueLabels(")) return data({ issueLabels: { nodes: [{ id: "lb-1", parent: null }] } });
+    if (query.includes("issueUpdate(")) return data({ issueUpdate: { success: true } });
+    if (query.includes("issueAddLabel(")) return data({ issueAddLabel: { success: true } });
     return Response.json({ errors: [{ message: `unexpected query ${query.slice(0, 60)}` }] });
   }) as any;
   const l = lin(two(), 1);
-  return { tr: linear(l, "box", io, true), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "linear", sign: (b, s = ENV.LINEAR_WEBHOOK_SECRET) => ({ "linear-signature": hmac(s, b) }) };
+  return { tr: linear(l, "box", io, true), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "linear", sign: (b, s = ENV.LINEAR_WEBHOOK_SECRET) => ({ "linear-signature": hmac(s, b) }), writes: () => writes };
 });
 
 // Shaped like Jira Cloud REST v2 answers.
@@ -156,10 +204,12 @@ const jiraConfig = () => config({ sources: [src({ name: "jira", tracker: "jira",
 trackerContract("jira", () => {
   const comments: object[] = [];
   const links = new Map<string, object>();
+  let writes = 0;
   const { io } = fakeIo();
   io.fetch = (async (url: string, init: any) => {
     const path = url.replace("https://acme.atlassian.net/rest/api/2/", "");
     const body = init.body && JSON.parse(init.body);
+    if (init.method !== "GET" && path !== "search/jql") writes++;
     if (init.method === "GET" && path === "myself") return Response.json({ accountId: "bot-1" });
     if (init.method === "POST" && path === "search/jql") return Response.json({ issues: [JIRA_ISSUE(12), JIRA_ISSUE(15)], isLast: true });
     if (init.method === "POST" && path.endsWith("/comment")) {
@@ -168,12 +218,15 @@ trackerContract("jira", () => {
     }
     if (init.method === "GET" && path.includes("/comment?")) return Response.json({ startAt: 0, maxResults: 100, total: comments.length, comments });
     if (init.method === "POST" && path.endsWith("/remotelink")) return Response.json({ id: links.set(body.globalId, body).size }, { status: links.size === 1 ? 201 : 200 });
+    const moving = /^issue\/([A-Z0-9-]+)\?fields=status&expand=transitions$/.exec(path)?.[1];
+    if (init.method === "GET" && moving) return Response.json({ key: moving, fields: { status: JIRA_STATUS[moving] }, transitions: [{ id: "31", to: { name: "In Review" } }] });
+    if ((init.method === "PUT" && /^issue\/[A-Z0-9-]+$/.test(path)) || (init.method === "POST" && path.endsWith("/transitions"))) return new Response(null, { status: 204 });
     const key = /^issue\/([A-Z0-9-]+)\?fields=status$/.exec(path)?.[1];
     if (init.method === "GET" && key) return Response.json({ key, fields: { status: JIRA_STATUS[key] } });
     return Response.json({ errorMessages: [`unexpected ${init.method} ${path}`] }, { status: 400 });
   }) as any;
   const c = jiraConfig();
-  return { tr: jira(c.sources[0] as JiraSource, "box", io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "jira", cfg: c };
+  return { tr: jira(c.sources[0] as JiraSource, "box", io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "jira", cfg: c, writes: () => writes };
 });
 
 test("refRouter maps allowlisted GitHub refs, configured Linear teams and configured Jira projects only", () => {
@@ -186,4 +239,70 @@ test("refRouter maps allowlisted GitHub refs, configured Linear teams and config
   expect(jiraAt("jira", "ENG-3")?.ticket).toEqual({ id: "ENG-3", ref: "ENG-3", repo: undefined, externalId: "ENG-3", title: "", body: "", url: "" });
   for (const id of ["OPS-3", "eng-3", "ENG_X-3", "ENG"]) expect(jiraAt("jira", id)).toBeUndefined();
   for (const [system, id] of [["github", "evil/repo#1"], ["github", "acme/web#x"], ["github", "acme/web"], ["linear", "OPS-1"], ["linear", "eng-1"], ["jira", "ENG-1"], ["github", "ENG-1"]]) expect(route(system!, id!)).toBeUndefined();
+});
+
+type Half = { system: string; s: Source; externalId: string; id: string; url: string; repo: string; label: string; foreign: string };
+
+function adapterContract(name: string, make: () => Half) {
+  test(`${name} adapter: ticket, ownsId and fromUrl agree on one ticket, and label shows it`, async () => {
+    const h = make();
+    const a = adapter(h.system)!;
+    const t = a.ticket(h.s, h.externalId)!;
+    expect(t.id).toBe(h.id);
+    expect(a.ownsId(t.id, h.s)).toBe(true);
+    expect(a.ownsId(t.id)).toBe(true);
+    expect(a.ticket(h.s, h.foreign)).toBeUndefined();
+    const back = a.fromUrl!(h.s, h.url, h.repo)!;
+    expect([back.id, back.ref, back.repo]).toEqual([t.id, t.ref, h.repo]);
+    expect(a.fromUrl!(h.s, `${h.url}x/1`, h.repo)).toBeUndefined();
+    expect(a.label(t)).toBe(h.label);
+  });
+
+  test(`${name} adapter: its secretEnv is in the union every launcher strips`, () => {
+    const a = adapter(make().system)!;
+    expect(a.secretEnv.length).toBeGreaterThan(0);
+    expect(secretEnv()).toEqual(expect.arrayContaining(a.secretEnv));
+    expect(Object.keys(withoutTrackerSecrets(Object.fromEntries(a.secretEnv.map((k) => [k, "x"])))).length).toBe(0);
+  });
+}
+
+adapterContract("github", () => ({ system: "github", s: gh(), externalId: "acme/web#12", id: "gh-12", url: "https://github.com/acme/web/issues/12", repo: "acme/web", label: "#12", foreign: "ENG-12" }));
+adapterContract("linear", () => ({ system: "linear", s: lin(two(), 1), externalId: "ENG-12", id: "ENG-12", url: "https://linear.app/acme/issue/ENG-12/fix-login", repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
+adapterContract("jira", () => ({ system: "jira", s: jiraConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: "https://acme.atlassian.net/browse/ENG-12", repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
+describe("odd", () => {
+  let off = () => {};
+  beforeEach(() => void (off = register(oddAdapter())));
+  afterEach(() => off());
+  adapterContract("odd", () => ({ system: "odd", s: { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" }, externalId: "ODD-7", id: "odd-7", url: "https://odd.example/t?key=ODD-7", repo: "acme/web", label: "ODD-7", foreign: "acme/web#7" }));
+});
+
+test("restJson waits out a read's 429 as told, at most a minute, and retries it once; a write's 429 is never resent; a dry mutation is logged and not sent", async () => {
+  const waits: number[] = [];
+  const wait = async (ms: number) => void waits.push(ms);
+  const call = async (...answers: Response[]) => {
+    const { io, logs } = fakeIo();
+    const sent: string[] = [];
+    io.fetch = (async (url: string, init: any) => (sent.push(`${init.method} ${url}`), answers.shift()!)) as any;
+    const r = await restJson(io, "odd", "https://odd.example/api/", "x", { method: "GET", headers: {} }, false, wait).catch((e: Error) => e.message);
+    return { r, sent, logs };
+  };
+  const limited = (h: Record<string, string>) => new Response("slow down", { status: 429, headers: h });
+  expect(await call(limited({ "retry-after": "3" }), Response.json({ ok: 1 }))).toEqual({ r: { ok: 1 }, sent: ["GET https://odd.example/api/x", "GET https://odd.example/api/x"], logs: [] });
+  expect(waits).toEqual([3000]);
+  const reset = new Date(Date.now() + 10_000).toUTCString();
+  expect((await call(limited({ "x-ratelimit-reset": reset }), Response.json({ ok: 2 }))).r).toEqual({ ok: 2 });
+  expect(waits[1]).toBeGreaterThan(5000);
+  expect((await call(limited({ "retry-after": "61" }))).r).toBe("odd 429: rate limited, retry in 61s");
+  expect((await call(limited({}))).r).toBe("odd 429: rate limited");
+  expect((await call(limited({ "retry-after": "1" }), limited({ "retry-after": "1" }))).r).toBe("odd 429: slow down");
+  expect(waits).toHaveLength(3);
+  const sent: string[] = [];
+  const live = fakeIo().io;
+  live.fetch = (async (_u: string, init: any) => (sent.push(init.method), limited({ "retry-after": "0" }))) as any;
+  expect(await restJson(live, "odd", "https://odd.example/api/", "x", { method: "PUT", headers: {}, body: {} }, true, wait).catch((e: Error) => e.message)).toBe("odd 429: rate limited, retry in 0s");
+  expect(sent).toEqual(["PUT"]);
+  expect(waits).toHaveLength(3);
+  const { io, logs } = fakeIo(undefined, true);
+  expect(await restJson(io, "odd", "https://odd.example/api/", "x", { method: "PUT", headers: {}, body: { a: 1 } })).toEqual({});
+  expect(logs).toEqual(['dry: odd PUT x {"a":1}']);
 });

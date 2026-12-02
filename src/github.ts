@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { unmention } from "./review/findings";
+import { adapterOf } from "./trackers";
 import { agentLabel, recordedAgentConfig } from "./session/agents";
-import type { Io, Repo, Ticket } from "./types";
+import type { Io, Repo, Source, Ticket } from "./types";
 import { clean, GIT, Kept, mtime, put, read, readRun, strip, validBranch, write } from "./util";
 
 export const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
@@ -80,7 +81,7 @@ function appEnv(dir: string, id: string) {
 }
 
 /** Opens the PR from the session's `.tender/run/pr.md` once per version of that file, labeled `tender` when `labeled`; the URL, or undefined if there is nothing to open (or a dry run). */
-export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, labeled = true): Promise<string | undefined> {
+export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, labeled = true, s?: Source): Promise<string | undefined> {
   const bad = (m: string) => new BadPr(`pr.md: ${m}`, `${t.repo}/${t.id}:pr:${m}`);
   let raw: string | undefined;
   try {
@@ -99,8 +100,8 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     if (!sameRepo((await canonical(io, t.repo, true)) ?? "", t.repo)) throw new Error(`${t.repo} does not resolve to itself on GitHub`);
     if (!(await read(io, [...GIT, "-C", r.path, "ls-remote", "origin", `refs/heads/${branch}`])).trim()) throw bad(`${branch} is not pushed`);
     const a = recordedAgentConfig(dir, t.id);
-    const closes = /^gh-(\d+)$/.exec(t.id)?.[1];
-    const footer = ["---", `Ticket: ${t.url}`, ...(closes ? [`Closes #${closes}`] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");
+    const closes = adapterOf(t.id, s)?.closes?.(t);
+    const footer = ["---", `Ticket: ${t.url}`, ...(closes ? [closes] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");
     const argv = ["gh", "api", "-X", "POST", `repos/${t.repo}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${await baseBranch(io, r)}`, "-f", `body=${body ? `${body}\n\n` : ""}${footer}`];
     io.log(`${io.dry ? "dry: " : ""}${[...argv.slice(0, -1), `body=(${argv.at(-1)!.length - 5} chars)`].join(" ")}`);
     if (io.dry) return;
