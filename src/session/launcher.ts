@@ -9,7 +9,7 @@ import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import type { AgentConfig, Config, Io, Repo, Session, Source, TaskType, Ticket, Tracker } from "../types";
 import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
-import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, TRACKER_SECRETS, write, writeRun } from "../util";
 import { clearParked } from "./parked";
 import { byOperator, historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
@@ -86,7 +86,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const author = `export GIT_AUTHOR_NAME=${quote(`Tender ${agentLabel(l.agent, l.model)}`)} GIT_AUTHOR_EMAIL=tender@tender.invalid\n`;
   // From `/`, so bun reads no bunfig.toml or .env the agent wrote in the clone.
   const up = services ? `(cd / && exec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/session/needs.ts"))} ${quote(services)}) || exit 1\n` : "";
-  return `#!/usr/bin/env bash\ncd ${quote(wt)} || exit 1\nunset LINEAR_API_KEY\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${env}\n${author}${expand}exec ${[...scope, ...wrap, ...cmd].join(" ")}\n`;
+  return `#!/usr/bin/env bash\ncd ${quote(wt)} || exit 1\nunset ${TRACKER_SECRETS.join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${env}\n${author}${expand}exec ${[...scope, ...wrap, ...cmd].join(" ")}\n`;
 }
 
 /** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */

@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { tx } from "../db";
 import type { FeedEvent } from "../hub/feed";
 import type { Config, Io } from "../types";
+import { withoutTrackerSecrets } from "../util";
 import { call } from "./cli";
 import { DEAD_MS, fatal } from "./client";
 import { type Cli, enqueue, type Session, sessions } from "./registry";
@@ -134,7 +135,7 @@ export const claudeSocket: Deliverer = { inject: socketLine, wake: socketLine };
 /** Codex's `codex queue`; `--resume` loads an idle thread. */
 export const codexQueue = (io: Pick<Io, "run">): Deliverer => {
   const queue = async (s: Session, text: string, extra: string[]) => {
-    const r = await io.run(["codex", "queue", "--thread", s.id, "--message", text, ...extra], undefined, QUEUE_SECS);
+    const r = await io.run(["codex", "queue", "--thread", s.id, "--message", text, ...extra], undefined, QUEUE_SECS, { env: withoutTrackerSecrets() });
     if (r.code) throw new Error(r.err.trim() || `codex queue exited ${r.code}`);
   };
   return { inject: (s, text) => queue(s, text, []), wake: (s, text) => queue(s, text, ["--resume"]) };

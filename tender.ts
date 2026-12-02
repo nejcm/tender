@@ -41,7 +41,7 @@ import { refRouter, TRACKERS, watches } from "./src/trackers";
 import { githubUserId } from "./src/trackers/github";
 import { linearUserId } from "./src/trackers/linear";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
+import { COMPILED, passLocked, quote, TENDER_DIR, withoutTrackerSecrets } from "./src/util";
 
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
@@ -98,6 +98,10 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity 
   if (over) return { code: code || 1, out: "", err: `${cmd} printed over ${max} bytes` };
   return { code, out, err: timedOut ? `${cmd} timed out after ${secs}s ${err.trim()}`.trim() : err };
 };
+
+/** Runs a handed-off session's command in its clone, without tracker secrets; resolves to its exit code. */
+export const execHandoff = (wt: string, argv: string[], env: Record<string, string | undefined> = process.env) =>
+  Bun.spawn(argv, { cwd: wt, env: withoutTrackerSecrets(env), stdio: ["inherit", "inherit", "inherit"] }).exited;
 
 /** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
 export function holdLock(file: string, shared = false) {
@@ -559,8 +563,7 @@ async function main(argv: string[]) {
     console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back${cfg.node ? "; remove the needs-human label once its PR may merge" : ""}`);
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
-    const { LINEAR_API_KEY: _, ...rest } = env;
-    process.exit(await Bun.spawn(h.argv, { cwd: h.wt, env: rest, stdio: ["inherit", "inherit", "inherit"] }).exited);
+    process.exit(await execHandoff(h.wt, h.argv, env));
   }
   if (cmd === "resume")
     return (async () => {

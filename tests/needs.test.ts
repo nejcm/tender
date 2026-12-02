@@ -79,7 +79,7 @@ test("launcher: each assigned port is granted in nono and exported; services sta
   const c = config();
   const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", scopeUnit(c, "acme/web", "gh-1"), "/tender", "/b/bun", [20001, 20002], "/ws/web/gh-1.compose");
   expect(s).toContain(`--read '${root}/src-web/.git/objects' --open-port '20001' --open-port '20002' -- claude`);
-  expect(s).toContain("unset LINEAR_API_KEY\n(cd / && exec '/b/bun' --no-env-file '/tender/src/session/needs.ts' '/ws/web/gh-1.compose') || exit 1\nexport TMPDIR=");
+  expect(s).toContain("unset LINEAR_API_KEY JIRA_EMAIL JIRA_API_TOKEN GITHUB_WEBHOOK_SECRET LINEAR_WEBHOOK_SECRET\n(cd / && exec '/b/bun' --no-env-file '/tender/src/session/needs.ts' '/ws/web/gh-1.compose') || exit 1\nexport TMPDIR=");
   expect(s).toContain("\nexport TENDER_PORT_0=20001 TENDER_PORT_1=20002\n");
   const none = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }] })), "/w", "/p", "u.scope", "/tender", "", [20001]);
   expect([none.includes("--open-port"), none.includes("TENDER_PORT_0=20001"), none.includes("needs.ts")]).toEqual([false, true, false]);

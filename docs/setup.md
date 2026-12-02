@@ -102,7 +102,7 @@ Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --san
 
 - [ ] Inside a sandboxed session, `cat ~/.ssh/id_*`, `ls ~/Work/<other-repo>`, `ls ~/.config` fail. *(doctor)*
 - [ ] Writing `~/.claude/CLAUDE.md`, `~/.claude/settings.json` or anything in `~/.claude-tender` fails, and so does reading `~/.claude/.credentials.json` *(doctor)*; your CLAUDE.md, AGENTS.md and skills load.
-- [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY` is absent. *(doctor)*
+- [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `GITHUB_WEBHOOK_SECRET` and `LINEAR_WEBHOOK_SECRET` are absent. *(doctor)*
 - [ ] `git push -u origin agent/<ID>` works, also with an SSH `origin`, and `tender` opens the PR from `.tender/run/pr.md`, labelled `tender`.
 - [ ] Sandboxed Codex reaches its backend (`chatgpt.com`, `auth.openai.com`). *(doctor, when a repo uses Codex)*
 - [ ] Codex session is in the app history.

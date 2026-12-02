@@ -234,7 +234,7 @@ Each entry of `intake` is one rule. A rule runs only when `tender.json` lists it
 | `args` | list of strings, ≤ 20, each ≤ 200 chars, no control characters | `[]` | passed to `run` as argv on collect and `--recheck`, never through a shell |
 | `every` | duration | `1h` | minimum time between collects, rounded to the 15-minute timer |
 | `maxPerRun` | integer 1–20 | `3` | new tickets filed per collect |
-| `secrets` | list of env var names `[A-Z][A-Z0-9_]*` | `[]` | read from the host's environment (`.env`) and passed to the script; tender's own (`GH_*`, `GITHUB_*`, `LINEAR_*`, `TENDER_*`, `NONO_*`, `CLAUDE_*`, `ANTHROPIC_*`, `OPENAI_*`, `CODEX_*`, `PATH`, `HOME`, `LANG`, `TZ`, `TMPDIR`, `TMP`, `TEMP`) are refused |
+| `secrets` | list of env var names `[A-Z][A-Z0-9_]*` | `[]` | read from the host's environment (`.env`) and passed to the script; tender's own (`GH_*`, `GITHUB_*`, `LINEAR_*`, `JIRA_*`, `TENDER_*`, `NONO_*`, `CLAUDE_*`, `ANTHROPIC_*`, `OPENAI_*`, `CODEX_*`, `PATH`, `HOME`, `LANG`, `TZ`, `TMPDIR`, `TMP`, `TEMP`) are refused |
 | `network` | list of lowercase host names | `[]` | the only hosts the script may reach; empty means no network |
 | `loopback` | boolean | `false` | run the script in its own network namespace whose loopback it may use, for tunneling non-HTTP clients like Postgres through the `network` proxy, see [Sandbox](intake.md#sandbox) |
 | `private` | boolean | `false` | file only for a private GitHub repo, whatever the tracker (the fix PR lands there): a public repo fails the run, see [Filing](intake.md#filing) |
@@ -296,6 +296,8 @@ A session's prompt is tender's `prompts/header.md` (the ticket and the rules tha
 | `JIRA_EMAIL`, `JIRA_API_TOKEN` | `.env` in tender's working directory | required with a Jira source: the bot user's email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) |
 | `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET` | `.env` on the hub host | the webhook signing secrets the trackers check; without one, every webhook from that tracker is refused, so [webhooks](hub-api.md#webhooks) are off until it is set |
 | intake `secrets` (e.g. `SENTRY_TOKEN`, `PG_INTAKE_URL`) | `.env` | passed only to the rules that declare them |
+
+The tracker keys and webhook secrets above never reach a session, sandboxed or not: the launcher unsets them, tender starts its tmux server and `codex queue` without them, `open --exec` drops them, intake refuses them as `secrets`, and `tender doctor` fails when a sandboxed session can see one.
 
 GitHub uses `gh`'s own login; see [Auth](auth.md).
 
