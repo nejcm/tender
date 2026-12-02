@@ -151,6 +151,8 @@ A node-only config, a developer's machine that joins the hub without running wor
 { "host": "laptop", "node": { "hub": "http://hub.tailnet:7420", "token": "file:node.token" } }
 ```
 
+Upgrade in this order: `tender hub backup`, the hub, then its nodes, and only then set `share`, `node.share`, `node.trackerWrites` or `hub.githubApp`. To roll back, remove those keys first (an older tender rejects them) and let the hub outbox drain.
+
 ### `judge`
 
 | key | type | default | |
