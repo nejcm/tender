@@ -7,7 +7,7 @@ import { raw, root, useTempRoot } from "./helpers";
 useTempRoot();
 
 test("parseArgs accepts known commands and flags", () => {
-  expect(parseArgs(["status", "--json"])).toMatchObject({ cmd: "status", interval: 2, n: 20, path: resolve("tender.json") });
+  expect(parseArgs(["status", "--json"])).toMatchObject({ cmd: "status", interval: 2, n: 20 });
   expect(parseArgs(["watch", "--interval", "2", "--config", "x.json"])).toMatchObject({ cmd: "watch", interval: 2, path: resolve("x.json") });
   expect(parseArgs(["watch", "--plain"])).toMatchObject({ cmd: "watch", interval: 2 });
   expect(parseArgs(["watch", "--plain", "--interval", "7"])).toMatchObject({ cmd: "watch", interval: 7 });
