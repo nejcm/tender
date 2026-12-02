@@ -34,4 +34,4 @@ Text in a `<hub-message from="…" trust="…" task="…" kind="…">` envelope,
 
 ## 5. Leave the end to the gate
 
-Never mark a task done yourself; the gate does that once the PR merges.
+Open the PR from the session's branch with `gh pr create`; the hub links it to the bound task and moves the task to review once it is not a draft. The hub never swaps that PR: if it is closed, made a draft or retargeted away from the base branch, the task goes `blocked` (`pr_unmergeable`) until you fix that PR; to use a new PR instead, ask the user to `tender task reopen <task>`, then run `tender task claim <task>` in this session; if the work is abandoned, ask the user to `tender task cancel <task>`. Never mark a task done yourself; the gate does that once the PR merges.

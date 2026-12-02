@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { GLOB_RULES, validGlob } from "../config/config";
+import { GLOB_RULES, validGlob, validRepo } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { ticketRefs } from "../trackers";
@@ -9,14 +9,14 @@ import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
-import type { Watch } from "./intake";
+import { adapterIdentity, linkPr, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { type Op, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { presence, type Reported, report as reportPresence } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
-import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
+import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, prOwners, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -152,14 +152,18 @@ const area = (c: Ctx): Area | undefined => {
   return all.length ? { paths: all, mode } : undefined;
 };
 const SESSION_REF = /^[\w.:-]{1,160}$/;
-const reported = (v: unknown): Reported & { task?: string } => {
+const BRANCH = /^[^\s\0-\x1f\x7f]{1,255}$/;
+const reported = (v: unknown): Omit<Reported, "taskId"> & { task?: string } => {
   const s = obj(v, "a session");
   const ref = str(s, "session_ref");
   const state = str(s, "state");
   if (!SESSION_REF.test(ref)) throw bad("session_ref must be 1-160 letters, digits, '_', '.', ':' or '-'");
   if (state !== "working" && state !== "idle") throw bad("state must be working or idle");
   if (s.task !== undefined && s.task !== null && typeof s.task !== "string") throw bad("task must be a task id");
-  return { ref, state, task: (s.task ?? undefined) as string | undefined };
+  if (s.branch !== undefined && s.branch !== null && !(typeof s.branch === "string" && BRANCH.test(s.branch))) throw bad("branch must be 1-255 characters with no space or control character");
+  if (s.attempt_id !== undefined && s.attempt_id !== null && !Number.isSafeInteger(s.attempt_id)) throw bad("attempt_id must be an integer");
+  if (s.repo !== undefined && s.repo !== null && !validRepo(s.repo)) throw bad("repo must be owner/name");
+  return { ref, state, task: (s.task ?? undefined) as string | undefined, attemptId: (s.attempt_id ?? undefined) as number | undefined, branch: (s.branch ?? undefined) as string | undefined, repo: (s.repo ?? undefined) as string | undefined };
 };
 const changedPaths = (v: unknown) => {
   const s = obj(v, "a session");
@@ -214,6 +218,7 @@ const decode = (s: string) => {
 };
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
+const HOUR = 3_600_000;
 
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit` and claims paced per repo by `pace`; `notify` wakes feed waiters after a write made outside it. */
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined) {
@@ -288,6 +293,37 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const t = findTask(db, ref);
     if (!t) throw new HubError("not_found", 404, `no task ${ref}`);
     return t;
+  };
+
+  // A cached PR is read fresh before a first link, after the presence write commits; its result is applied as a delivery would be.
+  // A failed read waits 1 minute, doubling to 1 hour, per URL.
+  const failed = new Map<string, { until: number; fails: number }>();
+  // Per task and URL, until when a read is skipped: once that task's read found the PR another task's, or (`sweep`) once reconciliation applied it.
+  const held = new Map<string, number>();
+  const recheck = (repoId?: number, taskId?: number) => (url: string) => {
+    const key = `${taskId ?? "sweep"} ${url}`;
+    const skip = () => (failed.get(url)?.until ?? 0) > now() || (held.get(key) ?? 0) > now();
+    if (skip()) return;
+    for (const w of watches)
+      if (w.tracker.pr)
+        void serial(w, async () => {
+          if (skip()) return;
+          const pr = await w.tracker.pr!(url).catch((e) => void log(`${url}: unread: ${(e as Error).message}`));
+          if (!pr) {
+            const fails = (failed.get(url)?.fails ?? 0) + 1;
+            return void failed.set(url, { until: now() + Math.min(60_000 * 2 ** (fails - 1), HOUR), fails });
+          }
+          failed.delete(url);
+          try {
+            if (tx(db, () => linkPr(db, now(), adapterIdentity(db, now(), w.adapter), pr, log, repoId))) notify();
+            if (taskId === undefined) held.set(key, now() + HOUR);
+          } catch (e) {
+            log(`${url}: not linked: ${(e as Error).message}`);
+          }
+          const owners = taskId === undefined ? [] : prOwners(db, url);
+          if (owners.length && !owners.includes(taskId!)) held.set(key, now() + HOUR);
+          else if (taskId !== undefined) held.delete(key);
+        });
   };
 
   const routes: Route[] = [
@@ -433,13 +469,19 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           return t && grants(c.caller.scopes.repos, slug(t.repo_id)) ? { ...r, taskId: t.id } : r;
         });
         reportPresence(db, c.at, c.caller.identityId, sessions);
+        // Only the authorized task's own repo, so a checkout elsewhere links nothing outside the token's scope.
+        for (const s of sessions) {
+          const taskId = "taskId" in s ? s.taskId : undefined;
+          const repoId = taskId === undefined ? undefined : findTask(db, `T-${taskId}`)!.repo_id;
+          if (repoId !== undefined && s.attemptId !== undefined && s.branch && s.repo?.toLowerCase() === slug(repoId).toLowerCase()) settle(db, c.at, c.caller.identityId, s.repo, s.branch, log, repoId, undefined, recheck(repoId, taskId));
+        }
       },
     },
     {
       method: "GET",
       path: "/v1/presence",
       action: "presence:read",
-      run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId).map((p) => (p.task && !grants(c.caller.scopes.repos, slug(findTask(db, p.task)!.repo_id)) ? { ...p, task: null } : p)) }),
+      run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId).map((p) => (p.task && !grants(c.caller.scopes.repos, slug(findTask(db, p.task)!.repo_id)) ? { ...p, task: null, branch: null } : p)) }),
     },
     { method: "GET", path: "/v1/status", action: "status:read", run: (c) => status(db, c.at, c.caller, new Set([...waiters].map((w) => w.caller.identityId))) },
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
@@ -586,5 +628,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
   };
 
-  return { fetch, notify, routes: routes.map(({ method, path, action }) => ({ method, path, action: action! })) };
+  // Reads each cached PR a ticket's task now matches, so one seen before that task gets its ref; `hub serve` runs it after each poll round.
+  const reconcile = () => {
+    const at = now();
+    for (const [k, until] of held) if (until <= at) held.delete(k);
+    for (const [url, f] of failed) if (f.until <= at - HOUR) failed.delete(url);
+    unlinked(db).forEach(recheck());
+  };
+  return { fetch, notify, reconcile, routes: routes.map(({ method, path, action }) => ({ method, path, action: action! })) };
 }

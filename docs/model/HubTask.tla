@@ -20,14 +20,14 @@ VARIABLES
   needsHuman, q, qfence,
   row, nfence, key, sess, handoff, hfence,
   doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs, cleared,
-  reserved, reservedHeld, devFence
+  reserved, reservedHeld, devFence, pinFence
 
 hub == <<st, fence, holder, lease, requeueOk, orphans, lastBy, prMerged>>
 trk == <<needsHuman, q, qfence>>
 node == <<row, nfence, key, sess, handoff, hfence>>
 ghosts == <<doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs, cleared>>
 rsv == <<reserved, reservedHeld, devFence>>
-vars == <<hub, trk, node, ghosts, rsv>>
+vars == <<hub, trk, node, ghosts, rsv, pinFence>>
 \* What Requeue sets.
 rq == <<st, requeueOk, orphans, lease, lastBy, twiceBlocked, intent, reqs>>
 
@@ -38,7 +38,7 @@ Init ==
   /\ handoff = "none" /\ hfence = 0
   /\ doneBy = "nobody" /\ staleHit = FALSE /\ mergedOver = FALSE /\ humanCanceled = FALSE /\ startedAfterCancel = FALSE
   /\ twiceBlocked = FALSE /\ intent = FALSE /\ reqs = 0 /\ cleared = FALSE
-  /\ reserved = FALSE /\ reservedHeld = FALSE /\ devFence = 0
+  /\ reserved = FALSE /\ reservedHeld = FALSE /\ devFence = 0 /\ pinFence = 0
 
 HoldsF(n, f) == holder = n /\ f = fence /\ st \in Holding /\ lease = "live"
 Holds(n) == HoldsF(n, nfence[n])
@@ -50,6 +50,8 @@ Claimable == st = "open" \/ (st = "orphaned" /\ requeueOk)
 \* parkQueued(): an undelivered park of the current attempt holds the gate as the label does.
 Parked == needsHuman \/ (q = "park" /\ qfence = fence)
 Ours == st \in {"canceled", "blocked"} /\ lastBy = "tracker"
+\* tasks.ts pinBlocked: blocked by PinUnmergeable on the current attempt.
+PinBlocked == st = "blocked" /\ lastBy = "hub" /\ pinFence = fence
 
 \* requeue(): orphans counts requeues since the owner's last reopen only.
 Requeue ==
@@ -115,6 +117,7 @@ SessionEnds(n) ==
   /\ sess' = [sess EXCEPT ![n] = "none"] /\ row' = [row EXCEPT ![n] = "none"] /\ ExitProof(n, nfence[n])
   /\ UNCHANGED <<fence, holder, prMerged, trk, nfence, key, handoff, hfence, doneBy, mergedOver, humanCanceled, startedAfterCancel, cleared>>
 
+\* A worker node's report; a session claim's attempt goes to review by DevLinksPR instead.
 ReportsPR(n) ==
   /\ row[n] = "held" /\ Holds(n) /\ (sess[n] = "running" \/ handoff = n)
   /\ st' = "in_review" /\ lease' = "none" /\ row' = [row EXCEPT ![n] = "reviewing"]
@@ -168,11 +171,11 @@ HolderParks(n) ==
   /\ q' = "park" /\ qfence' = fence
   /\ UNCHANGED <<hub, needsHuman, node, ghosts>>
 
-\* drain(): a park goes out while its attempt still holds the task or is in review; otherwise it is superseded.
+\* drain(): a park goes out while its attempt still holds the task, is in review or is blocked on its PR; otherwise it is superseded.
 Deliver ==
   /\ q = "park"
   /\ q' = "none" /\ qfence' = 0
-  /\ needsHuman' = (needsHuman \/ (qfence = fence /\ st \in Holding \cup Reviewing))
+  /\ needsHuman' = (needsHuman \/ (qfence = fence /\ (st \in Holding \cup Reviewing \/ PinBlocked)))
   /\ UNCHANGED <<hub, node, ghosts>>
 
 \* Only a human ends a hand-off's hold, by removing the label.
@@ -197,7 +200,7 @@ GateSendsBack ==
   /\ UNCHANGED <<fence, holder, lease, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts>>
 
 HumanMergesPR ==
-  /\ st \in Reviewing /\ ~prMerged /\ prMerged' = TRUE
+  /\ (st \in Reviewing \/ PinBlocked) /\ ~prMerged /\ prMerged' = TRUE
   /\ UNCHANGED <<st, fence, holder, lease, requeueOk, orphans, lastBy, trk, node, ghosts>>
 
 GateCloses ==
@@ -215,9 +218,9 @@ Reopen ==
   /\ st' = "open" /\ holder' = "none" /\ requeueOk' = FALSE /\ lease' = "none" /\ orphans' = 0 /\ reqs' = 0 /\ twiceBlocked' = FALSE /\ intent' = FALSE
   /\ UNCHANGED <<fence, lastBy, prMerged, trk, node, doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, cleared>>
 
-\* follow(): the gate resolves a closed ticket in review, so closed acts on the rest only.
+\* follow(): the gate resolves a closed ticket in review or blocked on its PR, so closed acts on the rest only.
 TrackerClosed ==
-  /\ st \notin Closed \cup Reviewing
+  /\ st \notin Closed \cup Reviewing /\ ~PinBlocked
   /\ st' = "canceled" /\ lease' = "none" /\ lastBy' = "tracker"
   /\ UNCHANGED <<fence, holder, requeueOk, orphans, prMerged, trk, node, ghosts>>
 
@@ -262,13 +265,31 @@ SweepReopens ==
   /\ st' = "open" /\ holder' = "none" /\ lease' = "none" /\ reserved' = TRUE
   /\ UNCHANGED <<fence, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, reservedHeld, devFence>>
 
+\* intake.ts settle: the hub links the developer's eligible PR on the session's branch, moving its claim to review.
+DevLinksPR ==
+  /\ DevHolds /\ st' = "in_review" /\ lease' = "none"
+  /\ UNCHANGED <<fence, holder, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence>>
+
+\* tasks.ts pinned: the reviewed PR closes unmerged, goes draft or leaves the merge base; the review is never moved to another PR.
+PinUnmergeable ==
+  /\ st \in Reviewing /\ holder = "dev" /\ ~prMerged
+  /\ st' = "blocked" /\ lastBy' = "hub" /\ pinFence' = fence
+  /\ UNCHANGED <<fence, holder, lease, requeueOk, orphans, prMerged, trk, node, ghosts, rsv>>
+
+\* The same PR can merge again (or merged): only the attempt it blocked goes back to review.
+PinFixed ==
+  /\ PinBlocked
+  /\ st' = "in_review"
+  /\ UNCHANGED <<fence, holder, lease, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence>>
+
 Finished ==
   /\ st \in Closed /\ q = "none" /\ \A n \in Nodes : row[n] \notin {"held", "reviewing"} /\ key[n] = 0 /\ sess[n] = "none"
   /\ UNCHANGED vars
 
 Next ==
-  \/ Reserve \/ DevClaim \/ DevReleases \/ DevUnbinds \/ SweepReopens
-  \/ /\ UNCHANGED rsv
+  \/ DevLinksPR \/ PinUnmergeable \/ PinFixed
+  \/ /\ (Reserve \/ DevClaim \/ DevReleases \/ DevUnbinds \/ SweepReopens) /\ UNCHANGED pinFence
+  \/ /\ UNCHANGED <<rsv, pinFence>>
      /\ \/ \E n \in Nodes :
              \/ Claim(n) \/ ClaimAnswerLost(n) \/ Replay(n) \/ Start(n) \/ Lose(n) \/ SessionEnds(n)
              \/ ReportsPR(n) \/ ReportsFailed(n) \/ LetsGo(n) \/ TakesOver(n) \/ Resumes(n) \/ HolderParks(n)

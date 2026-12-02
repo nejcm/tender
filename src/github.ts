@@ -37,6 +37,8 @@ export async function baseBranch(io: Io, r: Repo) {
 }
 
 export const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/** A GitHub PR URL in one spelling, `https://github.com/<owner>/<repo>/pull/<n>` (GitHub ignores owner and repo case, and a page suffix, query or fragment names the same PR); any other string as given. */
+export const prKey = (url: string) => url.replace(/^https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/s, (_, o: string, r: string, n: string) => `https://github.com/${o.toLowerCase()}/${r.toLowerCase()}/pull/${n}`);
 
 /** The ticket's open or merged PR, recorded in `<dir>/<ID>.pr` for status. */
 export async function findPr(repo: string, id: string, io: Io, dir: string): Promise<string | undefined> {

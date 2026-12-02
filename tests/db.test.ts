@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { MIGRATIONS, openDb, recorder, schemaVersion } from "../src/db";
+import { findTask } from "../src/hub/tasks";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -14,7 +15,7 @@ const count = (db: Database) => db.query<{ n: number }, []>("SELECT count(*) AS 
 test("a new db is migrated to the current version in WAL mode", () => {
   const db = openDb(file());
   expect(schemaVersion(db)).toBe(MIGRATIONS.length);
-  expect(tables(db)).toEqual(["areas", "artifacts", "asks", "attempts", "events", "external_identities", "external_refs", "idempotency", "identities", "intake_runs", "intake_seen", "join_codes", "mentions", "messages", "outbox", "presence", "read_positions", "repos", "schema_version", "task_needs", "tasks", "tokens", "tracker_cursors"]);
+  expect(tables(db)).toEqual(["areas", "artifacts", "asks", "attempts", "events", "external_identities", "external_refs", "idempotency", "identities", "intake_runs", "intake_seen", "join_codes", "mentions", "messages", "outbox", "presence", "prs", "read_positions", "repos", "schema_version", "task_needs", "tasks", "tokens", "tracker_cursors"]);
   expect(db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("wal");
   expect(db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('intake_runs')").all().map((r) => r.name)).toEqual(["rule", "ran_at", "error"]);
   db.close();
@@ -34,6 +35,32 @@ test("a db at version 1 is migrated to current and keeps its events", () => {
   expect(schemaVersion(db)).toBe(MIGRATIONS.length);
   expect(tables(db)).toContain("intake_seen");
   expect(count(db)).toBe(1);
+  db.close();
+});
+
+test("an upgrade stores each pr ref in one spelling, and keeps refs that would collide as written, each resolving as before", () => {
+  const old = new Database(file(), { create: true });
+  old.run("CREATE TABLE schema_version (version INTEGER NOT NULL)");
+  for (const sql of MIGRATIONS.slice(0, 20)) old.run(sql);
+  old.run("INSERT INTO schema_version VALUES (20)");
+  old.run("INSERT INTO repos (id, slug) VALUES (1, 'Acme/Web')");
+  for (const [id, state] of [[1, "open"], [2, "in_review"]] as const) old.run("INSERT INTO tasks (id, repo_id, title, body, kind, state, created_at, updated_at) VALUES (?, 1, 't', '', 'work', ?, 0, 0)", [id, state]);
+  const ref = (task: number, id: string, at: number) => old.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (?, 'pr', 'pr', ?, ?, 'link', ?)", [task, id, id, at]);
+  ref(1, "https://github.com/Acme/Web/pull/7", 1);
+  ref(1, "https://github.com/acme/web/pull/8/", 2);
+  ref(1, "https://github.com/acme/web/pull/9", 3);
+  ref(2, "https://github.com/Acme/Web/pull/9", 4);
+  ref(1, "opaque-7", 5);
+  old.close();
+  const db = openDb(file());
+  expect(db.query("SELECT task_id, external_id FROM external_refs ORDER BY external_id").all()).toEqual([
+    { task_id: 2, external_id: "https://github.com/Acme/Web/pull/9" },
+    { task_id: 1, external_id: "https://github.com/acme/web/pull/7" },
+    { task_id: 1, external_id: "https://github.com/acme/web/pull/8" },
+    { task_id: 1, external_id: "https://github.com/acme/web/pull/9" },
+    { task_id: 1, external_id: "opaque-7" },
+  ]);
+  expect([findTask(db, "pr:https://github.com/Acme/Web/pull/9")?.id, findTask(db, "pr:https://github.com/acme/web/pull/9")?.id, findTask(db, "pr:https://github.com/ACME/web/pull/8/files")?.id]).toEqual([2, 1, 1]);
   db.close();
 });
 

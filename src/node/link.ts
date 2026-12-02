@@ -57,6 +57,7 @@ export async function tend(io: Io, node: Node, db: Database) {
         continue;
       }
       const where = s.cwd ? await head(io, s.cwd).catch((e) => void io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`)) : undefined;
+      db.run("UPDATE sessions SET head = ? WHERE cli = ? AND id = ?", [where?.branch ?? null, s.cli, s.id]);
       // A detached HEAD (a rebase, a bisect) names no branch, so it neither releases nor links.
       const ticket = where?.branch ? branchTicket(where.branch) : undefined;
       if (s.ticket !== null && where?.branch && ticket !== s.ticket) {

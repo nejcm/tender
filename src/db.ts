@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { prKey } from "./github";
 import type { Config, EventKind, Io } from "./types";
 
 export const DB_FILE = "tender.db";
@@ -26,7 +27,8 @@ export const MIGRATIONS = [
   "CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL",
   "CREATE INDEX events_kind ON events (kind, repo, ticket)",
   "CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL; CREATE INDEX task_needs_needed ON task_needs (needs_task_id, task_id)",
-  "ALTER TABLE presence ADD COLUMN task_id INTEGER; ALTER TABLE attempts ADD COLUMN session INTEGER"
+  "ALTER TABLE presence ADD COLUMN task_id INTEGER; ALTER TABLE attempts ADD COLUMN session INTEGER",
+  "ALTER TABLE presence ADD COLUMN branch TEXT; ALTER TABLE presence ADD COLUMN repo TEXT; ALTER TABLE presence ADD COLUMN attempt_id INTEGER; CREATE TABLE prs (url TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT, state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')), draft INTEGER NOT NULL DEFAULT 0, on_base INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL); CREATE INDEX prs_branch ON prs (branch)",
 ];
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
@@ -74,11 +76,25 @@ export function openDb(file: string, busyMs = BUSY_MS, migrations = MIGRATIONS) 
   }
 }
 
+// The version from which `pr` refs are stored as `prKey`s.
+const PR_KEYS = 21;
+
+// Refs that share a `prKey` are kept as written and logged, so each alias still resolves to its task.
+function prKeys(db: Database) {
+  const refs = db.query<{ id: number; task_id: number; external_id: string }, []>("SELECT rowid AS id, task_id, external_id FROM external_refs WHERE system = 'pr' ORDER BY rowid").all();
+  const byKey = Map.groupBy(refs, (r) => prKey(r.external_id));
+  for (const [key, group] of byKey) {
+    if (group.length > 1) console.error(`migration: ${key} is a pr ref of ${group.map((r) => `T-${r.task_id} as ${r.external_id}`).join(", ")}; kept as written`);
+    else if (group[0]!.external_id !== key) db.run("UPDATE external_refs SET external_id = ? WHERE rowid = ?", [key, group[0]!.id]);
+  }
+}
+
 /** Runs the migrations `db` lacks, inside the caller's transaction. */
 export function migrate(db: Database, migrations = MIGRATIONS) {
   db.run("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
   const v = schemaVersion(db);
   for (const sql of migrations.slice(v)) db.run(sql);
+  if (migrations === MIGRATIONS && v < PR_KEYS && v > 0) prKeys(db);
   if (v < migrations.length) db.run("INSERT INTO schema_version VALUES (?)", [migrations.length]);
 }
 

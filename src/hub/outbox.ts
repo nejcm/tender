@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { alert, held, type Hold, type Standing, standing } from "./tasks";
+import { alert, held, type Hold, pinBlocked, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -64,7 +64,7 @@ const DELIVERS: Partial<Record<Op["op"], (s: Standing) => boolean>> = {
 };
 const superseded = (db: Database, at: number, r: Row) => {
   const delivers = DELIVERS[r.op];
-  return r.attempt_id !== null && delivers !== undefined && !delivers(standing(db, at, r.requested_by, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! }));
+  return r.attempt_id !== null && delivers !== undefined && !delivers(standing(db, at, r.requested_by, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! })) && !pinBlocked(db, r.task_id, r.attempt_id);
 };
 
 /** Whether the task's current attempt has a park still undelivered, which holds its PR as the label would. */
@@ -112,6 +112,7 @@ const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
   orphaned_twice: (p) => `its session was lost a second time (${p.orphaned_by}), so it stays blocked until \`tender task reopen ${p.task}\``,
+  pr_unmergeable: (p) => `its PR ${p.pr} was ${p.why}, so it is blocked; fix that PR and it goes back to review, or, for a new PR, \`tender task reopen ${p.task}\` then \`tender task claim ${p.task}\` in the session on its branch; if the work is abandoned, \`tender task cancel ${p.task}\``,
   session_dead: () => "its session ended without a PR or a report; it was requeued for one more try",
   need_closed: (p) => `it was claimed though ${(p.needs as { task: string; state: string }[]).map((n) => `${n.task} (${n.state})`).join(", ")}, which it needs, will not be done`,
   merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,

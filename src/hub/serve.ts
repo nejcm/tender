@@ -35,6 +35,11 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
     if (polling) return;
     polling = true;
     for (const w of watches) await poll(db, Date.now, w, log).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
+    try {
+      api.reconcile();
+    } catch (e) {
+      log(`reconcile failed: ${(e as Error).message}`);
+    }
     polling = false;
   };
   let gating = false;

@@ -202,7 +202,9 @@ export interface TicketComment {
 
 /** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
 export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "closed" };
-export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[] };
+/** A PR seen open with its head branch in its own (base) repo, never a fork's, or seen closed or merged (then with no branch). */
+export type SeenPr = { repo: string; url: string; state: "open" | "closed" | "merged"; branch?: string; draft?: boolean; onBase?: boolean };
+export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[]; prs?: SeenPr[] };
 
 export interface Tracker {
   /** Ticket ids are unique across the whole tracker, not per repo, so one ticket may name any repo. */
@@ -254,9 +256,11 @@ export interface Tracker {
   verifyWebhook?(req: Request): Promise<boolean>;
   /** Links a PR in the tracker's own field, where it has one; linking the same URL again changes nothing. */
   linkPr?(t: Ticket, url: string): Promise<void>;
-  /** Tickets and comments changed since `cursor` (opaque; unset on the first poll), and the cursor for the next call; a source that failed keeps its old place. */
-  changes?(cursor?: string): Promise<Changes & { cursor: string }>;
-  /** A verified webhook request's delivery id, and a read of the changes it names: tickets read fresh, new comments from the body. */
+  /** Tickets, comments and same-repo PRs (open, merged or closed unmerged) changed since `cursor` (opaque; unset on the first poll; `at` is the caller's clock), and the cursor for the next call; a source that failed keeps its old place. */
+  changes?(cursor?: string, at?: number): Promise<Changes & { cursor: string }>;
+  /** The PR at `url` read fresh, when it is one of this source's repos and counts (see `changes`). */
+  pr?(url: string): Promise<SeenPr | undefined>;
+  /** A verified webhook request's delivery id, and a read of the changes it names: tickets and PRs read fresh, new comments from the body. */
   webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }
 

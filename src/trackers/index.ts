@@ -1,5 +1,5 @@
 import type { Watch } from "../hub/intake";
-import type { Check, Config, Io, Source, Ticket, Tracker } from "../types";
+import type { Check, Config, GitHubSource, Io, Source, Ticket, Tracker } from "../types";
 import { github, parseGitHub } from "./github";
 import { jira, parseJira } from "./jira";
 import { linear, parseLinear, type ProjectClaim } from "./linear";
@@ -11,19 +11,24 @@ export type Adapter<S extends Source> = {
 };
 
 export const TRACKERS: { [K in Source["tracker"]]: Adapter<Extract<Source, { tracker: K }>> } = {
-  github: { make: github, parse: parseGitHub },
+  github: { make: (s, host, io, defaultHost, repos) => github(s, host, io, defaultHost, repos), parse: parseGitHub },
   linear: { make: linear, parse: parseLinear },
   jira: { make: jira, parse: parseJira },
 };
 
 const make = (cfg: Config, io: Io, s: Source) => (TRACKERS[s.tracker] as Adapter<Source>).make(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos), async () => []);
 
-/** The sources `hub serve` polls: those whose tracker lists its changes. */
-export const watches = (cfg: Config, io: Io): Watch[] =>
-  cfg.sources.flatMap((s) => {
-    const tracker = make(cfg, io, s);
+/** The sources `hub serve` polls: those whose tracker lists its changes, and, with no GitHub source, `github.prs`, which reads the repos' PRs alone. */
+export function watches(cfg: Config, io: Io): Watch[] {
+  const bases = Object.fromEntries(Object.entries(cfg.repos).flatMap(([k, r]) => (r.baseBranch ? [[k, r.baseBranch]] : [])));
+  const ws = cfg.sources.flatMap((s) => {
+    const tracker = s.tracker === "github" ? github(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos), false, bases) : make(cfg, io, s);
     return tracker.changes ? [{ adapter: s.name, system: s.tracker, tracker: tracker as Watch["tracker"] }] : [];
   });
+  if (cfg.sources.some((s) => s.tracker === "github") || !Object.keys(cfg.repos).length) return ws;
+  const prs: GitHubSource = { name: "github.prs", tracker: "github", readyLabel: "-", needsHumanLabel: "-", ...parseGitHub({}, "github.prs", () => {}) };
+  return [...ws, { adapter: prs.name, system: "github", tracker: github(prs, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos), true, bases) as Watch["tracker"] }];
+}
 
 /** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: `github` in an allowlisted repo, `linear` in a configured team, `jira` in a configured project. */
 export function refRouter(cfg: Config, io: Io) {
