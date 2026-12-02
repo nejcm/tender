@@ -32,6 +32,11 @@ export const validBranch = (b: string) => /^[\w.][\w./-]*$/.test(b) && !b.includ
 /** One single-quoted shell word. */
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
+/** Tracker credentials and webhook secrets: kept from session launchers, the tmux server, `codex queue` and `open --exec`; probed by doctor. */
+export const TRACKER_SECRETS = ["LINEAR_API_KEY", "JIRA_EMAIL", "JIRA_API_TOKEN", "GITHUB_WEBHOOK_SECRET", "LINEAR_WEBHOOK_SECRET"];
+export const withoutTrackerSecrets = (env: Record<string, string | undefined> = process.env) =>
+  Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined && !TRACKER_SECRETS.includes(e[0])));
+
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 
 export const subdirs = (d: string) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []);
@@ -65,15 +70,15 @@ export const clean = (s: string, max = 200) => strip(s).replace(/\s+/g, " ").tri
 // Clone, the fetch before a start and checkout scale with repo size; everything else gets the runner's 60s default.
 export const SLOW_SECS = 900;
 
-export async function read(io: Io, argv: string[], cwd?: string, secs?: number) {
-  const r = await io.run(argv, cwd, secs);
+export async function read(io: Io, argv: string[], cwd?: string, secs?: number, opts?: Parameters<Io["run"]>[3]) {
+  const r = await io.run(argv, cwd, secs, opts);
   if (r.code !== 0) throw new Error(`${argv.slice(0, 3).join(" ")}: ${r.err.trim() || `exit ${r.code}`}`);
   return r.out;
 }
 
-export async function write(io: Io, argv: string[], cwd?: string, secs?: number) {
+export async function write(io: Io, argv: string[], cwd?: string, secs?: number, opts?: Parameters<Io["run"]>[3]) {
   io.log(`${io.dry ? "dry: " : ""}${argv.join(" ")}`);
-  return io.dry ? "" : read(io, argv, cwd, secs);
+  return io.dry ? "" : read(io, argv, cwd, secs, opts);
 }
 
 export function put(io: Io, path: string, data: string, mode = 0o644) {

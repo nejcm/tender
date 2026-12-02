@@ -205,3 +205,21 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   window: "@1",
   ...over,
 });
+
+/** The five tracker secret names, spelled out so tests do not mirror `TRACKER_SECRETS`. */
+export const SECRETS = ["LINEAR_API_KEY", "JIRA_EMAIL", "JIRA_API_TOKEN", "GITHUB_WEBHOOK_SECRET", "LINEAR_WEBHOOK_SECRET"];
+
+/** Runs `fn` with every tracker secret set in tender's own env; returns the env each matching command was given. */
+export async function envOf(match: (argv: string[]) => boolean, fn: (io: Io) => Promise<unknown>, io: Io) {
+  const prev = SECRETS.map((k) => [k, process.env[k]] as const);
+  for (const k of SECRETS) process.env[k] = "s3cret";
+  const seen: Record<string, string>[] = [];
+  const run = io.run;
+  io.run = (argv, cwd, secs, opts) => (match(argv) && seen.push({ ...(opts?.env ?? (process.env as Record<string, string>)) }), run(argv, cwd, secs, opts));
+  try {
+    await fn(io);
+  } finally {
+    for (const [k, v] of prev) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+  return seen;
+}

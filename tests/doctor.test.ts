@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Check, checks, doctor, script, verdicts } from "../src/doctor";
-import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
+import { config, fakeIo, repoFiles, root, SECRETS, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
 useTempRoot();
@@ -159,4 +159,17 @@ test("doctor: a ~/.ssh that is a file or unreadable still gets its ls probe, no 
   } finally {
     chmodSync(ssh, 0o755);
   }
+});
+
+test("doctor: each tracker secret visible in the sandbox fails the env probe by name, and the probe run is seeded with all of them", async () => {
+  const cs = checks(join(root, "nobody"), tmp, [], false, SET_VARS).filter((c) => c.probe.startsWith("env") && c.what !== "non-phantom token or key vars");
+  const probe = (env: Record<string, string>) => verdicts(cs, Bun.spawnSync(["bash", "-c", script(cs)], { env: { PATH: process.env.PATH!, ...env } }).stdout.toString())[0]!;
+  expect(probe({}).status).toBe("PASS");
+  for (const k of SECRETS) expect(probe({ [k]: "s3cret" }).failed).toEqual([`${k}: exit 1`]);
+  const seeded: Record<string, string>[] = [];
+  const { io } = fakeIo();
+  const run = io.run;
+  io.run = (argv, cwd, secs, opts) => (argv[0] === "nono" && seeded.push(opts!.env!), run(argv, cwd, secs, opts));
+  await doctor(config(), io, TENDER_DIR, () => {}, "linux");
+  expect(SECRETS.filter((k) => seeded[0]![k] !== "tender-doctor")).toEqual([]);
 });

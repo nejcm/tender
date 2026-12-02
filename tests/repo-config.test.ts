@@ -450,3 +450,7 @@ test("tender check validates a working tree's .tender/ against a profile and pri
   symlinkSync("/etc/passwd", join(root, ".tender/config.yaml"));
   expect(dirEntries(root).map((e) => [e.name, e.regular])).toEqual([["config.yaml", false]]);
 });
+
+test("repo config: an intake rule naming any JIRA_ secret fails to parse", () => {
+  for (const s of ["JIRA_API_TOKEN", "JIRA_EMAIL", "JIRA_X"]) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${s}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
+});

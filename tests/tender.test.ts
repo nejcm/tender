@@ -1,8 +1,8 @@
-import { readdirSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
-import { holdLock, parseArgs, spawnRun } from "../tender";
-import { raw, root, useTempRoot } from "./helpers";
+import { execHandoff, holdLock, parseArgs, spawnRun } from "../tender";
+import { raw, root, SECRETS, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -210,4 +210,14 @@ test("parseArgs takes hub serve, join, task and feed and rejects malformed ones"
   expect(parseArgs(["join"])).toEqual({ error: "join needs a <code>" });
   expect(parseArgs(["task", "renew", "T-1"])).toEqual({ error: "task renew needs --attempt and --fence" });
   expect(parseArgs(["task", "show", "12"])).toEqual({ error: "12: a task is T-<n> or <system>:<external id>" });
+});
+
+test("open --exec runs the command in the clone without any tracker secret", async () => {
+  const out = join(root, "env");
+  const env = { PATH: process.env.PATH, KEEP: "1", ...Object.fromEntries(SECRETS.map((k) => [k, "s3cret"])) };
+  expect(await execHandoff(root, ["sh", "-c", '{ pwd; env; } > "$1"', "sh", out], env)).toBe(0);
+  const seen = readFileSync(out, "utf8");
+  expect(seen).toStartWith(`${root}\n`);
+  expect(seen).toContain("KEEP=1");
+  expect(SECRETS.filter((k) => seen.includes(`${k}=`))).toEqual([]);
 });

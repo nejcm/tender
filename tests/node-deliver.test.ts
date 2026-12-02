@@ -10,7 +10,7 @@ import { propose } from "../src/hub/tasks";
 import { follow, NODE_DB, openNodeDb } from "../src/node/client";
 import { claudeSocket, codexQueue, deliver, type Deliverer, deliverEvent, envelope, type Message, policy } from "../src/node/deliver";
 import { hook, register, type Session, sessions } from "../src/node/registry";
-import { fakeIo, root, useTempRoot } from "./helpers";
+import { envOf, fakeIo, root, SECRETS, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -168,4 +168,13 @@ test("a turn message to a session whose Stop landed after the snapshot wakes it 
   await deliver(d, native, session({ busy: 1 }), msg(), () => {});
   expect(calls).toEqual([`wake s1 ${envelope(msg())}`]);
   expect(inbox(d)).toEqual([]);
+});
+
+test("codex queue runs without any tracker secret in its env", async () => {
+  const { io } = fakeIo();
+  const s = session({ cli: "codex", id: "th-1", address: "th-1" });
+  const seen = await envOf((a) => a[0] === "codex", (io) => codexQueue(io).wake(s, "b"), io);
+  expect(seen).toHaveLength(1);
+  expect(SECRETS.filter((k) => k in seen[0]!)).toEqual([]);
+  expect(seen[0]!.PATH).toBe(process.env.PATH!);
 });
