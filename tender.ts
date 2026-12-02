@@ -8,6 +8,7 @@ import { checkProfile, feedbackWarnings, loadConfig, parseConfig, validRepo } fr
 import { dashboard, watch } from "./src/ui/dash";
 import { doctor } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
+import { localHub, runsLocal } from "./src/local";
 import { notifying } from "./src/notify";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { backup, restore } from "./src/hub/backup";
@@ -50,6 +51,25 @@ export const sourceLines = (cfg: Config, io: Io) => [
   ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)).describe()}`),
 ];
 
+const localLine = (cfg: Config) => `hub local  in-process with tender run, store ${hubFile(cfg)}`;
+
+// `hub serve`'s and a local hub's named areas, claim pacing and GitHub App; the App's key is parsed now, so a bad one stops the start instead of failing every mint.
+const hubPolicy = (cfg: Config, io: Io) => {
+  const gh = cfg.hub?.githubApp;
+  const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
+  if (app) createPrivateKey(app.key);
+  return {
+    app,
+    areasOf: async (slug: string) => {
+      const r = cfg.repos[slug];
+      if (!r || !(await cloned(cfg, io, r))) return;
+      const ses = await loadSession(io, r);
+      return ses && (ses.areas ?? {});
+    },
+    pace: (slug: string) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub?.staggerMs }),
+  };
+};
+
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
   const [hub, rows] = await Promise.all([cfg.node && hubStatus(io, cfg.node), snapshot(cfg, io)]);
@@ -59,6 +79,7 @@ async function status(cfg: Config, io: Io) {
     ...sourceLines(cfg, io),
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
     ...(hub ? hubLines(cfg.node!.hub, hub) : []),
+    ...(runsLocal(cfg) ? [localLine(cfg)] : []),
     "",
     table(rows),
   ].join("\n");
@@ -341,7 +362,7 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   if (cmd === "check") {
-    for (const w of [...pluginLines(), ...feedbackWarnings(cfg)]) console.error(w);
+    for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
   }
   if (cmd === "hook") {
@@ -386,7 +407,7 @@ async function main(argv: string[]) {
     }
     mkdirSync(dirname(hubDb), { recursive: true });
     if (!holdLock(`${hubDb}.lock`)) {
-      console.error(`another hub serve or restore holds ${hubDb}.lock; stop it first`);
+      console.error(`another hub serve, restore or local tender run holds ${hubDb}.lock; stop it first`);
       process.exit(1);
     }
     const db = openHubDb(hubDb);
@@ -399,23 +420,14 @@ async function main(argv: string[]) {
       process.exit(1);
     }
     const route = refRouter(cfg, io);
-    const areasOf = async (slug: string) => {
-      const r = cfg.repos[slug];
-      if (!r || !(await cloned(cfg, io, r))) return;
-      const ses = await loadSession(io, r);
-      return ses && (ses.areas ?? {});
-    };
-    const gh = cfg.hub.githubApp;
-    const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
-    // Parsed now, so a bad key stops `hub serve` instead of failing every mint.
-    if (app) createPrivateKey(app.key);
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs }), app).url}, store ${hubDb}`);
+    const { areasOf, pace, app } = hubPolicy(cfg, io);
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, pace, app).url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
-      if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve holds ${hubDb}.lock; stop it first`);
+      if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender run holds ${hubDb}.lock; stop it first`);
       if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new or hub link holds ${hubDb}.admin.lock; let it finish first`);
       for (const [what, lock] of [["run or once", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["open or resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
@@ -448,9 +460,17 @@ async function main(argv: string[]) {
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
   if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "msg" || cmd === "private" || cmd === "share") {
-    const node = cfg.node;
+    const local = runsLocal(cfg) && (cmd === "task" || cmd === "asks" || cmd === "msg");
+    if (local && !holdLock(`${hubDb}.admin.lock`, true)) {
+      console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+      process.exit(1);
+    }
+    // No node: the local hub with its owner token only, so this never revokes a running run's node token.
+    const hub = local ? localHub(cfg, console.error, hubPolicy(cfg, { run: spawnRun, fetch: globalThis.fetch, dry: false, log: console.error, home: homedir() })) : undefined;
+    const fetch = hub ? hub.route(globalThis.fetch) : globalThis.fetch;
+    const node = cfg.node ?? hub?.owner;
     if (!node) {
-      console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file`);
+      console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file, or no sources to use the local hub`);
       process.exit(1);
     }
     try {
@@ -528,8 +548,33 @@ async function main(argv: string[]) {
   }
   const dry = argv.includes("--dry-run");
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
-  const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
-  const io: Io = { run: spawnRun, fetch, dry, log, home: homedir(), event: record(log) };
+  // Refused before the lock, so a refused once writes nothing.
+  if (cmd === "once" && !dry && (cfg.node || runsLocal(cfg))) {
+    console.error(`once on a ${cfg.node ? "node host" : "host with no sources (a local hub)"} would start sessions that nothing renews once it exits; use run`);
+    process.exit(1);
+  }
+  // Dry runs change nothing, so the preflight in scripts/run.sh still works while the service runs.
+  const lock = join(cfg.workspaceRoot, ".lock");
+  if ((cmd === "run" || cmd === "once") && !dry && !holdLock(lock)) {
+    console.error(`another tender run or once holds ${lock}; stop it first`);
+    process.exit(1);
+  }
+  // open and resume work the local hub as a node host's do; their node token is minted only when dead, which a live run never lets it be.
+  const local = !dry && runsLocal(cfg) && (cmd === "run" || cmd === "open" || cmd === "resume");
+  if (local && cmd === "run" && !holdLock(`${hubDb}.lock`)) {
+    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first`);
+    process.exit(1);
+  }
+  if (local && cmd !== "run" && !holdLock(`${hubDb}.admin.lock`, true)) {
+    console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+    process.exit(1);
+  }
+  const hub = local ? localHub(cfg, log, { node: true, ...hubPolicy(cfg, { run: spawnRun, fetch, dry, log, home: homedir() }) }) : undefined;
+  if (hub) cfg = { ...cfg, node: hub.node };
+  const routed = hub ? hub.route(fetch) : fetch;
+  const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
+  const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
+  if (cmd === "run") hub?.start(io);
   if (cmd === "doctor")
     return doctor(cfg, io, TENDER_DIR).then(
       (ok) => process.exit(ok ? 0 : 1),
@@ -609,17 +654,7 @@ async function main(argv: string[]) {
     }
     return console.log(await prs(cfg, io));
   }
-  if (cmd === "once" && cfg.node && !io.dry) {
-    console.error("once on a node host would start sessions that nothing renews once it exits; use run");
-    process.exit(1);
-  }
   if (io.dry) for (const w of feedbackWarnings(cfg)) io.log(w);
-  // Dry runs change nothing, so the preflight in scripts/run.sh still works while the service runs.
-  const lock = join(cfg.workspaceRoot, ".lock");
-  if (!io.dry && !holdLock(lock)) {
-    console.error(`another tender run or once holds ${lock}; stop it first`);
-    process.exit(1);
-  }
   const refresh = Object.values(cfg.repos).some((r) => r.sandbox === "nono")
     ? await hostLogin(io, [cfg.workspaceRoot]).catch((e) => {
         console.error(`claude login: ${e.message}`);

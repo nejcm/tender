@@ -7,9 +7,9 @@ import type { Adapter } from "./adapter";
 
 const NATIVE_ID = /^T-\d+$/;
 
-/** The built-in source of hub tasks with no ticket, which every hub-connected worker with repos runs first. */
+/** The built-in source of hub tasks with no ticket, which every hub-connected worker with repos, and a host with repos and no sources on its local hub, runs first. */
 export const NATIVE: Source = { name: "tender", tracker: "tender", readyLabel: "", needsHumanLabel: "needs-human" };
-export const runsNative = (cfg: Config) => !!cfg.node && Object.keys(cfg.repos).length > 0;
+export const runsNative = (cfg: Config) => (!!cfg.node || !cfg.sources.length) && Object.keys(cfg.repos).length > 0;
 export const NATIVE_DESCRIBE = "hub tasks with no ticket, in the repos this host serves";
 
 /** Reserves `tender` and the `T-<n>` shape; the core builds its tracker with `tenderTracker`, so no source names it. */

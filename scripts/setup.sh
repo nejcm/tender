@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/setup.sh [--linear] [--sandbox=none] [owner/repo ...]   Idempotent; never overwrites real files. Writes tender.json for the repos given (GitHub source; --linear adds the example Linear one) and creates their labels.
+# Usage: scripts/setup.sh [--github] [--linear] [--sandbox=none] [owner/repo ...]   Idempotent; never overwrites real files. Writes tender.json for the repos given: no tracker (hub tasks on a local hub) unless --github adds the GitHub source (and creates its labels) or --linear the example Linear one.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
@@ -35,12 +35,13 @@ scripts/codex-hooks.sh ~/.codex-tender/config.toml
 host=$(hostname -s)
 export PATH="$HOME/.local/bin:$PATH"
 # ${repos[@]+...}: before Bash 4.4 (macOS ships 3.2), set -u fails on an empty array.
-linear=0 sandbox=nono repos=()
+github=0 linear=0 sandbox=nono repos=()
 for a in "$@"; do
   case $a in
+    --github) github=1 ;;
     --linear) linear=1 ;;
     --sandbox=none) sandbox=none ;;
-    -*) echo "usage: $0 [--linear] [--sandbox=none] [owner/repo ...]"; exit 1 ;;
+    -*) echo "usage: $0 [--github] [--linear] [--sandbox=none] [owner/repo ...]"; exit 1 ;;
     *) repos+=("$a") ;;
   esac
 done
@@ -54,13 +55,13 @@ for c in claude codex; do command -v "$c" >/dev/null && echo "ok   $c" || echo "
 if [ ! -e tender.json ]; then
   login=$(gh api user --jq .login 2>/dev/null) || login=
   bun -e '
-    const [host, sandbox, linear, login, ...repos] = process.argv.slice(1);
+    const [host, sandbox, github, linear, login, ...repos] = process.argv.slice(1);
     const c = await Bun.file("tender.example.json").json();
     Object.assign(c, { host, defaults: { ...c.defaults, sandbox } }, repos.length && { repos });
     c.repos = c.repos.map((r) => ({ ...(typeof r === "string" ? { name: r } : r), feedbackAuthors: login ? [login] : [] }));
-    if (linear !== "1") c.sources = c.sources.filter((s) => s.tracker !== "linear");
+    c.sources = c.sources.filter((s) => (s.tracker === "github" && github === "1") || (s.tracker === "linear" && linear === "1"));
     await Bun.write("tender.json", JSON.stringify(c, null, 2) + "\n");
-  ' "$host" "$sandbox" "$linear" "$login" ${repos[@]+"${repos[@]}"}
+  ' "$host" "$sandbox" "$github" "$linear" "$login" ${repos[@]+"${repos[@]}"}
   echo "write tender.json (check repos and sources)"
   [ -n "$login" ] || echo "WARN: gh api user failed; feedbackAuthors left empty in tender.json: add your GitHub login, or answers and PR comments never reach sessions"
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
@@ -76,7 +77,7 @@ case $sandboxes in
     for f in nono/tender-*.json; do nono profile validate "$f" >/dev/null && echo "ok   $f"; done ;;
 esac
 
-for repo in ${repos[@]+"${repos[@]}"}; do
+[ "$github" = 1 ] && for repo in ${repos[@]+"${repos[@]}"}; do
   for l in agent in-progress in-review ready-to-merge needs-human tender "host:$host"; do
     gh label create "$l" --repo "$repo" --force >/dev/null && echo "label $repo $l"
   done
@@ -90,4 +91,5 @@ CODEX_HOME=~/.codex-tender codex login status >/dev/null 2>&1 || { todo=1; echo 
 grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent, needs-human and host:$host in the team, and set LINEAR_API_KEY in .env."
 case $sandboxes in *" nono "*) bun tender.ts doctor || { echo "WARN: tender doctor reported failures (exit $?)"; todo=1; } ;; esac
 [ "$todo" = 0 ] && echo "Setup done. Next: scripts/run.sh"
+grep -Eq '"sources": *\[\]' tender.json && echo "No tracker: add work with \`bun tender.ts task new <owner/repo> <title>\`; scripts/run.sh runs it on a local hub."
 exit 0

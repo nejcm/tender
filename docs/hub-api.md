@@ -2,6 +2,8 @@
 
 The schema of the coordination hub's HTTP API (`src/hub/api.ts`). Bodies and answers are JSON. Times are epoch milliseconds, except an event's `at`, which is an ISO 8601 string. A task id is `T-<n>`, also spelled `tender:T-<n>`. In a path, a task can also be named by a foreign id `<system>:<external id>` (URL-encoded, e.g. `github%3Aacme%2Fweb%2312`).
 
+A single host with no sources runs the same API in-process, on no port, as its [local hub](config.md#local-hub).
+
 ## Requests
 
 - **Auth:** `Authorization: Bearer <token>` on every route except `GET /v1/health`, `POST /v1/join` and the [webhooks](#webhooks), which carry the tracker's signature instead. A missing, unknown or expired token is `401 token_invalid`, a revoked one (or one whose identity is disabled) `401 token_revoked`, and a session token replaced by a forced join `401 token_replaced`. Each use restarts the token's idle window.

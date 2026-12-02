@@ -16,7 +16,7 @@ tender runs no tests itself: CI gates every merge, and a medium or large change 
 ## 2. Ask the user
 
 - **Agent:** `claude` (the default) or `codex`, optionally with a model and effort: `agent: { name: claude, model: sonnet, effort: high }`. Quote a model with brackets: `model: "opus[1m]"`. Effort is `low`, `medium`, `high`, `xhigh` or `max` for Claude, `minimal`, `low`, `medium`, `high` or `xhigh` for Codex.
-- **Linear project:** the name of the project whose tickets should come to this repo, if any, and optionally its team key (for example `ENG`). Skip this for GitHub issues, which go to their own repo.
+- **Tracker:** offer **no tracker: hub tasks only** as the default, where work is added with `tender task new <owner/repo> <title>` and `tender run` works it on a local hub; or GitHub issues, which go to their own repo; or a Linear project: its name and optionally its team key (for example `ENG`).
 - **Auto-merge:** suggest `shadow`, which posts what it would merge and never merges, or `off`. Use `intelligent` or `all` only if the user asks for it. The host's `autoMerge` for this repo in `tender.json` (default `off`) is a ceiling, and the lower of the two applies (`off < shadow < intelligent < all`).
 
 ## 3. Find type overrides
@@ -31,7 +31,7 @@ Show each to the user and write only those they keep.
 
 ## 4. Write `.tender/config.yaml`
 
-Write only the keys that differ from the defaults. An unknown key fails the check.
+Write only the keys that differ from the defaults. An unknown key fails the check. Write the `tracker:` block only for a Linear project; with no tracker or GitHub issues leave it out.
 
 ```yaml
 agent: claude
@@ -80,5 +80,11 @@ Get `owner/name` from `git remote get-url origin`, and print the entry for the u
 
 - `"owner/name"`, which takes the host's `defaults`; or
 - `{ "name": "owner/name", "autoMerge": "<mode>" }`, with the mode chosen in step 2, to set this repo's ceiling to that mode.
+
+With no tracker, also print the `sources` it needs, and say that a `tender.json` with tracker sources would need them removed (with no `node` either) for the local hub:
+
+```json
+"sources": []
+```
 
 Then tell the user to commit `.tender/` (and `.agents/skills/verify-*/`, if written) and push it to the base branch, through a PR if the branch is protected. tender never auto-merges changes to `.tender/**`.

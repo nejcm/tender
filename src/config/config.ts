@@ -9,6 +9,7 @@ import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins
 import { NATIVE } from "../trackers/tender";
 import { validBranch } from "../util";
 import { DB_FILE } from "../db";
+import { NAME as AGENT_NAME } from "../hub/auth";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const INTAKE_NAME = NAME;
@@ -30,7 +31,7 @@ export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.r
 export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
-    .map((r) => `${r.key}: feedbackAuthors is empty: questions are posted but ${cfg.node ? "" : "answers, "}operator messages and PR comments are never delivered`);
+    .map((r) => `${r.key}: feedbackAuthors is empty: questions are posted but ${cfg.node || !cfg.sources.length ? "" : "answers, "}operator messages and PR comments are never delivered`);
 const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify"];
 const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile"];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
@@ -162,8 +163,10 @@ export function parseConfig(raw: any, base: string): Config {
     }
   }
 
-  // A node host runs hub tasks with no ticket, so it needs no tracker source.
-  check((obj(raw.node) && raw.sources === undefined) || (Array.isArray(raw.sources) && (obj(raw.node) || raw.sources.length > 0)), "sources: non-empty array required");
+  // A node host runs hub tasks with no ticket from its hub, and a host with repos and no node from a local hub, so neither needs a tracker source.
+  check(raw.sources === undefined || Array.isArray(raw.sources), "sources: array");
+  check(obj(raw.node) || keys.length > 0 || (Array.isArray(raw.sources) && raw.sources.length > 0), "sources: non-empty array required, or repos to run hub tasks on a local hub");
+  check(obj(raw.node) || (Array.isArray(raw.sources) && raw.sources.length > 0) || AGENT_NAME.test(raw.host), "host: on a local hub it names the run's agent: 1-64 letters, digits, '_', '.' or '-', starting with a letter or digit");
   const sources: Source[] = (Array.isArray(raw.sources) ? raw.sources : []).map((r: any, i: number) => {
     const at = `sources[${i}]${str(r?.name) ? ` (${r.name})` : ""}`;
     r = obj(r) ? r : {};
