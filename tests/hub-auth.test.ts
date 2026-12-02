@@ -174,7 +174,7 @@ test("hub link on the CLI: an unknown tracker or a bad user is refused after the
   writeFileSync(path(root, "tender.json"), JSON.stringify(raw()));
   expect(await cli("gitlab", "nejcm")).toBe("1 tracker must be one of github, linear, jira");
   expect(await cli("jira", "nejc@example.com")).toBe("1 a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
-  expect(existsSync(hubFile(loadConfig(path(root, "tender.json"))))).toBe(false);
+  expect(existsSync(hubFile(await loadConfig(path(root, "tender.json"))))).toBe(false);
 });
 
 test("agent new --repos scopes the joined token to those repos at issuance; the action set stays whole", () => {

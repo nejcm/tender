@@ -1,10 +1,11 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { Config, Profile, Repo, Share, Source } from "../types";
+import type { Config, Io, Profile, Repo, Share, Source } from "../types";
 import { defaultProfile, loadProfile } from "./profile";
 import { MODEL } from "../session/agents";
-import { adapter, sourceSystems } from "../trackers";
+import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
+import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
 import { NATIVE } from "../trackers/tender";
 import { validBranch } from "../util";
 import { DB_FILE } from "../db";
@@ -42,8 +43,27 @@ const expand = (p: string, base: string) => resolve(base, p.replace(/^~(?=$|\/)/
 const real = (p: string): string => (lstatSync(p, { throwIfNoEntry: false }) || dirname(p) === p ? realpathSync(p) : join(real(dirname(p)), basename(p)));
 const within = (p: string, dir: string) => [p, real(p)].some((a) => [dir, real(dir)].some((d) => !/^\.\.(\/|$)/.test(relative(d, a))));
 
-/** Reads and validates the tender.json at `path`; the one place a config file becomes a `Config`. */
-export const loadConfig = (path: string): Config => parseConfig(JSON.parse(readFileSync(path, "utf8")), dirname(path));
+// Inert, so a plugin's make runs at load without commands or network.
+const PROBE_IO: Io = { run: () => Promise.reject(new Error("no commands at config load")), fetch: (() => Promise.reject(new Error("no network at config load"))) as unknown as typeof fetch, dry: true, log: () => {}, home: homedir() };
+
+/** Reads and validates the tender.json at `path`; `plugins` only for a config the user named, never one found in the cwd. */
+export async function loadConfig(path: string, plugins = false): Promise<Config> {
+  const raw = JSON.parse(readFileSync(path, "utf8"));
+  await loadPlugins(plugins ? join(dirname(path), "trackers") : undefined, Array.isArray(raw?.sources) ? raw.sources.map((s: any) => s?.tracker) : []);
+  const cfg = parseConfig(raw, dirname(path));
+  for (const s of cfg.sources) {
+    const p = loadedPlugins().find((x) => x.system === s.tracker);
+    if (!p) continue;
+    let why: string | undefined;
+    try {
+      why = invalidTracker(makeTracker(s, cfg.host, PROBE_IO, cfg.defaultHost, Object.keys(cfg.repos)));
+    } catch (e) {
+      why = said(e);
+    }
+    if (why) throw new Error(`${p.file}: source ${s.name}: ${why}`);
+  }
+  return cfg;
+}
 
 export function parseConfig(raw: any, base: string): Config {
   const errs: string[] = [];
@@ -153,7 +173,14 @@ export function parseConfig(raw: any, base: string): Config {
     for (const k of ["readyLabel", "needsHumanLabel"] as const) check(str(common[k]), `${at}.${k}: non-empty string`);
     const a = typeof common.tracker === "string" && sourceSystems().includes(common.tracker) ? adapter(common.tracker) : undefined;
     check(a, `${at}.tracker: ${sourceSystems().map((k) => `"${k}"`).join(" | ")}`);
-    const s = { ...common, ...a?.parse!(r, at, check) } as Source;
+    let parsed: object | undefined;
+    try {
+      parsed = a?.parse!(r, at, check);
+    } catch (e) {
+      const p = loadedPlugins().find((x) => x.system === common.tracker);
+      throw p ? new Error(`${p.file}: ${said(e)}`) : e;
+    }
+    const s = { ...common, ...parsed } as Source;
     if (a) for (const k of Object.keys(r)) check(Object.hasOwn(s, k), `${at}.${k}: not a ${s.tracker} source key`);
     return s;
   });

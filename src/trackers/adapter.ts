@@ -1,3 +1,4 @@
+// The published contract tracker plugins implement, importing these types by path; see docs/tracker-plugins.md.
 import type { Check, Io, Ticket, Tracker } from "../types";
 
 export type { Check, Io, Ticket, Tracker };

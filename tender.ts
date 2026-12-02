@@ -38,7 +38,9 @@ import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-conf
 import { hubLines, hubStatus, inbox } from "./src/ui/hub";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
-import { linkUser, refRouter, ticketArg, ticketRefs, watches, withoutTrackerSecrets } from "./src/trackers";
+import { linkUser, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
+import { pluginLines } from "./src/trackers/plugins";
+import type { Watch } from "./src/hub/intake";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
@@ -115,7 +117,7 @@ export function holdLock(file: string, shared = false) {
   return Bun.spawnSync(["flock", "-n", ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", openSync(file, "a")] }).exitCode === 0;
 }
 
-const USAGE = `usage: bun tender.ts <command> [--config tender.json]
+const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
   run | once [--dry-run]
   status [--json]
   watch [--interval 2] [--plain]
@@ -192,7 +194,7 @@ const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
   service: { run: [], intake: [], prs: [], hub: [], node: [], backup: [] },
 };
-const FLAGS = ["--config", ...Object.values(CMD_FLAGS).flat()];
+const FLAGS = ["--config", "--no-plugins", ...Object.values(CMD_FLAGS).flat()];
 const TARGETED: Record<string, string> = { tail: "an <ID>", open: "an <ID>", resume: "an <ID>", join: "a <code>" };
 const TRUSTS = ["owner", "allowlisted", "other"];
 const USER_CONFIG = ".config/tender/tender.json";
@@ -231,6 +233,12 @@ export function check(dir: string, print = console.log, fail = console.error, pr
   return !problems.length;
 }
 
+// Plugins load for a config named with --config or the user config, never for one found in the cwd; --no-plugins carries that into generated commands.
+const configPath = (vals: Map<string, string>) => {
+  const found = !vals.has("--config") && existsSync("tender.json");
+  return { path: resolve(vals.get("--config") ?? (found ? "tender.json" : join(homedir(), USER_CONFIG))), configured: vals.has("--config"), plugins: !found && !vals.has("--no-plugins") };
+};
+
 /** Command, ticket target and option values, or the reason the arguments are invalid. */
 export function parseArgs(argv: string[]) {
   const fail = (error: string) => ({ error });
@@ -251,7 +259,7 @@ export function parseArgs(argv: string[]) {
   const subs = cmd === "asks" && id === undefined ? undefined : SUBCOMMANDS[cmd];
   const want = subs && id !== undefined && Object.hasOwn(subs, id) ? subs[id]! : undefined;
   const allowed = CMD_FLAGS[`${cmd} ${id}`] ?? CMD_FLAGS[cmd];
-  const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config");
+  const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config" && f !== "--no-plugins");
   if (wrong) return fail(`${want || CMD_FLAGS[`${cmd} ${id}`] ? `${cmd} ${id}` : cmd} does not take ${wrong}`);
   if (TARGETED[cmd] && id === undefined) return fail(`${cmd} needs ${TARGETED[cmd]}`);
   if (subs && (!want || extra.length < want.length)) return fail(`usage: ${want ? [cmd, id, ...want].join(" ") : Object.entries(subs).map(([s, a]) => [cmd, s, ...a].join(" ")).join(" | ")}`);
@@ -264,8 +272,6 @@ export function parseArgs(argv: string[]) {
     if (id === "report" && !Object.hasOwn(OUTCOMES, outcome!)) return fail(`outcome must be one of ${Object.keys(OUTCOMES).join(", ")}`);
     if (id === "status" && extra.length === 2 && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
     if (id === "status" && !extra.at(-1)!.trim()) return fail("usage: task status [<task>] <text>");
-    const ticket = vals.get("--ticket");
-    if (ticket !== undefined && !ticketRefs(target!, ticketArg(ticket)).length) return fail("--ticket must be an issue number of the repo (12) or a ticket key a tracker takes (ENG-12)");
     const ref = vals.get("--ref");
     if (ref !== undefined && !/^[a-z][a-z0-9_-]{0,31}:./.test(ref)) return fail("--ref must be <system>:<external id>, e.g. github:acme/web#12");
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
@@ -298,7 +304,7 @@ export function parseArgs(argv: string[]) {
   const days = Number(vals.get("--days") ?? DEFAULT_DAYS);
   if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("--days must be an integer from 1 to 3650");
   if (vals.has("--by") && vals.get("--by") !== "type") return fail("--by takes type");
-  return { cmd, id, interval, n, days, tool: tool as Tool | undefined, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), path: resolve(vals.get("--config") ?? (existsSync("tender.json") ? "tender.json" : join(homedir(), USER_CONFIG))), configured: vals.has("--config") };
+  return { cmd, id, interval, n, days, tool: tool as Tool | undefined, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), ...configPath(vals) };
 }
 
 async function main(argv: string[]) {
@@ -308,7 +314,7 @@ async function main(argv: string[]) {
     console.error(`${args.error}\n${USAGE}`);
     process.exit(2);
   }
-  const { cmd, id, interval, n, days, tool, name, owner, args: rest, opts, path, configured } = args;
+  const { cmd, id, interval, n, days, tool, name, owner, args: rest, opts, path, configured, plugins } = args;
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
   if (cmd === "join" && opts["--hub"] !== undefined && !existsSync(path)) {
     const raw = { host: hostname().split(".")[0]!.replace(/[^A-Za-z0-9_-]/g, "-") || "node", node: { hub: opts["--hub"], token: "file:node.token" } };
@@ -323,7 +329,7 @@ async function main(argv: string[]) {
   }
   let cfg: Config;
   try {
-    cfg = loadConfig(path);
+    cfg = await loadConfig(path, plugins);
   } catch (e) {
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
     console.error(missing ? `${path}: not found; run from the directory with tender.json, keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a node-only one" : ""}` : `${path}: ${(e as Error).message}`);
@@ -335,13 +341,13 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   if (cmd === "check") {
-    for (const w of feedbackWarnings(cfg)) console.error(w);
+    for (const w of [...pluginLines(), ...feedbackWarnings(cfg)]) console.error(w);
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
   }
   if (cmd === "hook") {
     const cli = (id === "install" ? rest[0] : id) as Cli;
     // From `/`, so bun reads no bunfig.toml or .env from the session's project.
-    const command = `cd / && exec ${quote(process.execPath)}${COMPILED ? "" : ` --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))}`} hook ${cli} --config ${quote(path)}`;
+    const command = `cd / && exec ${quote(process.execPath)}${COMPILED ? "" : ` --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))}`} hook ${cli} --config ${quote(path)}${plugins ? "" : " --no-plugins"}`;
     if (argv.includes("--print")) return console.log(cli === "claude" ? JSON.stringify({ hooks: nodeHooks(command) }, null, 2) : command);
     if (id === "install") {
       const env = process.env;
@@ -369,7 +375,7 @@ async function main(argv: string[]) {
   if (cmd === "service") {
     // The compiled binary runs itself; a checkout runs bun from the checkout, where bun reads its bunfig.toml.
     const tender: [string, ...string[]] = COMPILED ? [process.execPath] : [process.execPath, "--no-env-file", join(TENDER_DIR, "tender.ts")];
-    for (const line of installService(serviceJob(id!, tender, path, COMPILED ? dirname(path) : TENDER_DIR), argv.includes("--print"))) console.log(line);
+    for (const line of installService(serviceJob(id!, tender, path, COMPILED ? dirname(path) : TENDER_DIR, plugins), argv.includes("--print"))) console.log(line);
     return;
   }
   const hubDb = hubFile(cfg);
@@ -385,6 +391,13 @@ async function main(argv: string[]) {
     }
     const db = openHubDb(hubDb);
     const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir(), event: hubEvents(db, cfg.host, console.error) };
+    let ws: Watch[];
+    try {
+      ws = watches(cfg, io);
+    } catch (e) {
+      console.error(`${path}: ${(e as Error).message}`);
+      process.exit(1);
+    }
     const route = refRouter(cfg, io);
     const areasOf = async (slug: string) => {
       const r = cfg.repos[slug];
@@ -396,7 +409,7 @@ async function main(argv: string[]) {
     const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
     // Parsed now, so a bad key stops `hub serve` instead of failing every mint.
     if (app) createPrivateKey(app.key);
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs }), app).url}, store ${hubDb}`);
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs }), app).url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {

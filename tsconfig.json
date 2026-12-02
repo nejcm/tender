@@ -9,5 +9,5 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true
   },
-  "include": ["tender.ts", "src", "tests", "scripts"]
+  "include": ["tender.ts", "src", "tests", "scripts", "docs/examples"]
 }

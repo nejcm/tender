@@ -12,7 +12,7 @@ import { CLOSED, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, pro
 export const POLL_MS = 20_000;
 
 /** A tracker source the hub polls: `adapter` names its cursor and its identity, `system` its refs. */
-export type Watch = { adapter: string; system: string; tracker: Tracker & Required<Pick<Tracker, "changes">> };
+export type Watch = { adapter: string; system: string; tracker: Tracker };
 
 /** The `adapter` identity a source writes as, created on first use. */
 export const adapterIdentity = (db: Database, at: number, name: string) =>
@@ -141,7 +141,7 @@ export function serial<T>(w: Watch, fn: () => Promise<T>): Promise<T> {
 export const poll = (db: Database, now: () => number, w: Watch, log: (m: string) => void) =>
   serial(w, async () => {
     const cursor = db.query<{ cursor: string }, [string]>("SELECT cursor FROM tracker_cursors WHERE adapter_id = ?").get(w.adapter)?.cursor;
-    const seen = await w.tracker.changes(cursor, now());
+    const seen = await w.tracker.changes!(cursor, now());
     // The cursor moves in the same transaction as the changes, so a hub that dies first polls the same window again.
     return tx(db, () => {
       const at = now();
