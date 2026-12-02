@@ -1,5 +1,18 @@
-import type { Changes, Check, Io, LinearSource, Seen, Ticket, TicketComment, Tracker } from "../types";
+import type { Changes, Check, Io, Seen, Ticket, TicketComment, Tracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, ours, signed } from "../util";
+import type { Adapter, SourceBase } from "./adapter";
+import { ticketRepo } from "./shared";
+
+export type LinearSource = SourceBase & {
+  tracker: "linear";
+  team: string;
+  todo: string;
+  inProgress: string;
+  inReview: string;
+  /** Unset: tickets stay In Review. */
+  readyToMerge?: string;
+  done: string[];
+};
 
 export function parseLinear(r: Record<string, any>, at: string, check: Check) {
   const s = { team: r.team, todo: r.todo ?? "Todo", inProgress: r.inProgress ?? "In Progress", inReview: r.inReview ?? "In Review", readyToMerge: r.readyToMerge, done: r.done ?? ["Done"] };
@@ -10,20 +23,17 @@ export function parseLinear(r: Record<string, any>, at: string, check: Check) {
   return s;
 }
 
-const REPO_LINE = /^repo:[ \t]*([^\r\n]*?)[ \t\r]*$/im;
+/** A repo's `tracker.linear` from its `.tender/config.yaml`: the Linear project whose tickets go to it; `team` is only checked against the ticket's source. */
+export type LinearRepo = { project: string; team?: string };
+export type ProjectClaim = LinearRepo & { repo: string };
 
-const repoLabel = (labels: string[]) => labels.find((x) => /^repo:/i.test(x))?.slice(5).trim();
-// Linear stores Markdown, so `my_repo` may arrive as `my\_repo`; with a code fence anywhere, escapes may be literal, so keep them.
-function repoLine(t?: string | null) {
-  const repo = REPO_LINE.exec(t ?? "")?.[1];
-  return repo === undefined || /```|~~~/.test(t!) ? repo : repo.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+function parseLinearRepo(raw: unknown, at: string, check: Check) {
+  const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+  check(obj(raw) && Object.keys(raw).every((k) => ["project", "team"].includes(k)), `${at}: mapping with project and team`);
+  if (obj(raw)) check(nonEmpty(raw.project), `${at}.project: non-empty string, the Linear project's name`);
+  if (obj(raw)) check(raw.team === undefined || (nonEmpty(raw.team) && /^[A-Z0-9]+$/.test(raw.team)), `${at}.team: Linear team key, e.g. ENG`);
+  return raw as LinearRepo;
 }
-
-/** Untrusted repo string named by the ticket itself: its `repo:` label, else the first `repo:` line of its description. */
-export const linearRepo = (labels: string[], description?: string | null) => repoLabel(labels) ?? repoLine(description);
-
-/** A repo's `tracker.linear` from its `.tender/config.yaml`. */
-export type ProjectClaim = { repo: string; project: string; team?: string };
 
 // Project id to the claim it last resolved to alone, so a project renamed in Linear keeps its repo.
 // shortcut: in memory, so a rename is forgotten on restart; persist it if that bites.
@@ -64,7 +74,7 @@ const isOpen = (i: any) => !i.trashed && !["completed", "canceled", "duplicate"]
 export function linearTicket(i: any): Ticket {
   const labels = labelNames(i.labels);
   const priority = [1, 2, 3, 4].includes(i.priority) ? i.priority : undefined;
-  return { id: i.identifier, ref: i.id, externalId: i.identifier, title: i.title ?? "", body: i.description ?? "", url: i.url ?? "", labels, repo: linearRepo(labels, i.description), priority };
+  return { id: i.identifier, ref: i.id, externalId: i.identifier, title: i.title ?? "", body: i.description ?? "", url: i.url ?? "", labels, repo: ticketRepo(labels, i.description), priority };
 }
 
 async function graphql(io: Io, query: string, variables: object, mutate = false): Promise<any> {
@@ -272,7 +282,8 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     createPhase: async (parent, title, description) => (await create({ parentId: parent.ref, title, description })).id,
     createTicket: async (_from, title, description) => (await create({ title, description })).url,
     async fileTicket(target, title, description, labels) {
-      const projectId = target.project === undefined ? undefined : await projectOf(target.project);
+      const project = (target.config as LinearRepo | undefined)?.project;
+      const projectId = project === undefined ? undefined : await projectOf(project);
       const labelIds = await Promise.all(labels.map(labelId));
       return (await create({ title, description, ...(projectId && { projectId }), ...(labelIds.length && { labelIds }) })).url;
     },
@@ -347,3 +358,40 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     },
   };
 }
+
+const issueUrl = /^https:\/\/linear\.app\/[\w-]+\/issue\/([A-Z0-9]+-\d+)(?:\/[\w-]*)?$/;
+const keyTicket = (key: string, url = "", repo?: string): Ticket => ({ id: key, ref: key, externalId: key, title: "", body: "", url, repo });
+const teamOf = (key: string) => (IDENTIFIER.test(key) ? key.slice(0, key.lastIndexOf("-")) : undefined);
+
+// Percent-escape runs decoded as UTF-8 until stable, NFKC, default-ignorables dropped, ideographic dots as `.`.
+const normalized = (w: string) => {
+  for (let p = ""; p !== w; ) [p, w] = [w, w.replace(/(?:%[0-9a-f]{2})+/gi, (m) => { try { return decodeURIComponent(m); } catch { return m; } })];
+  return w.normalize("NFKC").replace(/\p{DI}/gu, "").replace(/[\u3002\uff0e\uff61]/g, ".");
+};
+const host = (u: string) => { try { return new URL(u).hostname; } catch { return ""; } };
+const linearLink = (w: string) =>
+  /linear\.app/i.test(normalized(w)) ||
+  [w, ...[...w.matchAll(/http/gi)].map((m) => w.slice(m.index))].some((c) => [host(c), host(`https://${c}`)].some((h) => h.endsWith("linear.app")));
+
+export const linearAdapter: Adapter<LinearSource> = {
+  apiVersion: 1,
+  system: "linear",
+  parse: parseLinear,
+  parseRepo: parseLinearRepo,
+  make: (s, c) => linear(s, c.host, c.io, c.defaultHost, c.repos, async () => (await c.repoTargets()).map(({ repo, target }) => ({ repo, ...(target as LinearRepo) }))),
+  // Linear takes an identifier wherever it takes an issue id.
+  ticket: (s, externalId) => (linearAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
+  ownsId: (id, s) => teamOf(id) !== undefined && (!s || teamOf(id) === s.team),
+  issuePath: /^\/[\w.-]+\/issue\/[A-Za-z0-9]+-\d+(?:\/[\w-]*)?$/,
+  fromUrl(_s, url, repo) {
+    const key = issueUrl.exec(url)?.[1];
+    return key ? keyTicket(key, url, repo) : undefined;
+  },
+  label: (t) => t.id,
+  // Linear turns its profile URLs into mentions, so a word that resolves to linear.app is replaced whole (never decoded, which could reintroduce controls).
+  escape: (text) => text.replace(/\S+/g, (w) => (linearLink(w) ? "[linear[.]app link removed]" : w)),
+  repoHint: "have exactly one repo claim it under `tracker.linear` in .tender/config.yaml",
+  files: (s, target) => (target as LinearRepo).team === undefined || (target as LinearRepo).team === s.team,
+  user: { normalize: (id) => id.toLowerCase(), lookup: linearUserId },
+  secretEnv: ["LINEAR_API_KEY", "LINEAR_WEBHOOK_SECRET"],
+};

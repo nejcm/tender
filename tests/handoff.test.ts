@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { claudeDir, codexHome } from "../src/session/agents";
-import { handoff, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
+import { handoff, labelHandoff, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
 import { relaunch, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
 import { pass } from "../src/pass";
-import { claudeFile, config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { claudeFile, config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, web, windowsOut, withOdd, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -253,4 +253,15 @@ test("resume tells an old-protocol prompt to open its PR through the PR file and
   expect(prompt).toContain("`gh api 'repos/acme/web/pulls?head=acme:agent/gh-1&state=all'`");
   expect(prompt).toContain("Open the PR by writing `.tender/run/pr.md`");
   expect(prompt).not.toContain("{{");
+});
+
+test("open labels a registered tracker's ticket the hub names by its ref, through that tracker's source", async () => {
+  const { tr, calls } = fakeTracker({});
+  await withOdd(async () => {
+    const c = config({ sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] });
+    const { io } = fakeIo();
+    await labelHandoff(c, io, async () => ({ system: "odd", external_id: "ODD-7", label: "hold" }))("acme/web", "odd-7");
+    expect(calls).toEqual(["park odd-7"]);
+    await expect(labelHandoff(c, io, async () => ({ system: "odd", external_id: "acme/web#7", label: "hold" }))("acme/web", "odd-7")).rejects.toThrow("no configured source here for odd:acme/web#7");
+  }, tr);
 });

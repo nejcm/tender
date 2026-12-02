@@ -32,11 +32,6 @@ export const validBranch = (b: string) => /^[\w.][\w./-]*$/.test(b) && !b.includ
 /** One single-quoted shell word. */
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-/** Tracker credentials and webhook secrets: kept from session launchers, the tmux server, `codex queue` and `open --exec`; probed by doctor. */
-export const TRACKER_SECRETS = ["LINEAR_API_KEY", "JIRA_EMAIL", "JIRA_API_TOKEN", "GITHUB_WEBHOOK_SECRET", "LINEAR_WEBHOOK_SECRET"];
-export const withoutTrackerSecrets = (env: Record<string, string | undefined> = process.env) =>
-  Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined && !TRACKER_SECRETS.includes(e[0])));
-
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 
 export const subdirs = (d: string) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []);
@@ -202,7 +197,7 @@ export function removeRun(wt: string, file: string) {
 }
 
 const PRIORITIES = ["urgent", "high", "medium", "low"];
-/** Most urgent `priority:<urgent|high|medium|low>` label as a Linear-style rank, or undefined. */
+/** Most urgent `priority:<urgent|high|medium|low>` label as a rank from 1 (urgent) to 4 (low), or undefined. */
 export const labelPriority = (labels: string[]) => {
   const ranks = labels.map((x) => PRIORITIES.indexOf(/^priority:(\w+)$/i.exec(x)?.[1]?.toLowerCase() ?? "") + 1).filter((r) => r > 0);
   return ranks.length ? Math.min(...ranks) : undefined;

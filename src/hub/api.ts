@@ -293,8 +293,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
 
   // A branch's ticket (`branchTicket`) as the ref of a task the hub has, else of a ticket one of its tracker sources routes.
   const ticketRef = (repo: string, ticket: string): Ref => {
-    if (!/^(#\d+|[A-Z][A-Z0-9]*-\d+)$/.test(ticket)) throw bad("ticket must be #<n> or <KEY>-<n>");
-    const refs = ticketRefs(repo, ticket);
+    const refs = ticketRefs(repo, ticket, route.sources);
+    if (!refs.length) throw bad("ticket must be #<n> or <KEY>-<n>");
     const [system, externalId] = refs.find(([s, x]) => findTask(db, `${s}:${x}`)) ?? refs.find(([s, x]) => route(s, x)) ?? [];
     if (!system) throw new HubError("ticket_unknown", 404, `no task or tracker source of this hub has ticket ${ticket} for ${repo}`);
     return { system, externalId: externalId!, kind: "ticket" };

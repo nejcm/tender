@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
+import { userKey } from "../trackers";
 import { pickAnswer } from "../session/question";
 import type { TicketComment } from "../types";
 import { HubError } from "./auth";
@@ -67,7 +68,7 @@ export function trackerAnswer(db: Database, at: number, system: string, taskId: 
     .query<{ id: number; owner: number; created_at: number }, [number, string, string]>(
       "SELECT a.id, a.to_owner_id AS owner, a.created_at FROM asks a JOIN external_identities x ON x.identity_id = a.to_owner_id WHERE a.task_id = ? AND a.kind = 'question' AND a.state = 'open' AND x.tracker = ? AND x.external_user_id = ? AND x.trust IN ('owner', 'allowlisted')",
     )
-    .get(taskId, system, c.authorId.toLowerCase());
+    .get(taskId, system, userKey(system, c.authorId));
   if (a && pickAnswer([{ ...c, author: c.author ?? c.authorId }], a.created_at, [c.author ?? c.authorId])) answer(db, at, a.owner, a.id, c.body.trim().slice(0, MAX_ANSWER), "tracker");
 }
 

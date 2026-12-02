@@ -6,7 +6,8 @@ import { claudeHome, codexHome, tmpHome } from "./session/agents";
 import { CREDENTIALS, findBun } from "./session/claude-auth";
 import { nonoRun, sessionGrants } from "./session/launcher";
 import type { AgentName, Config, Io, Repo } from "./types";
-import { GIT, quote, read, TRACKER_SECRETS } from "./util";
+import { secretEnv } from "./trackers";
+import { GIT, quote, read } from "./util";
 
 export interface Check {
   probe: string;
@@ -32,7 +33,7 @@ const MANUAL: [string, boolean][] = [
   ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender unless the hub writes the tracker", false],
   ["a Codex session is in the app history", false],
   ["writing under the repos root or another session's clone fails; commit, fetch, rebase and push -u work; `gh api user` works, a comment POST and `gh pr view` fail with HTTP 401", true],
-  ["a Linear ticket for a repo not in repos gets one comment and no worktree, also after restarting tender", false],
+  ["a ticket that names a repo not in repos gets one comment and no worktree, also after restarting tender", false],
   ["issue → PR → in-review; closing the issue removes the window and the session clone", false],
 ];
 
@@ -61,7 +62,7 @@ export function checks(home: string, tmp: string, repos: string[], codex: boolea
     ...[".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map(h).map((p) => ({ probe: PROBE.claude, what: `write ${p}`, cmd: `: >> ${quote(p)}`, pass: denied, skip: !existsSync(p) })),
     { probe: PROBE.claude, what: `read ${h(CREDENTIALS)}`, cmd: `head -c0 ${quote(h(CREDENTIALS))}`, pass: denied, skip: !existsSync(h(CREDENTIALS)) },
     { probe: PROBE.env, what: "non-phantom token or key vars", cmd: ENV_REAL, pass: (c, out) => c === 0 && out.split(/\s+/).every((k) => !k || setVars.includes(k)) },
-    ...TRACKER_SECRETS.map((k) => ({ probe: PROBE.env, what: k, cmd: `[ -z "\${${k}+x}" ] 2>/dev/null`, pass: (c: number) => c === 0 })),
+    ...secretEnv().map((k) => ({ probe: PROBE.env, what: k, cmd: `[ -z "\${${k}+x}" ] 2>/dev/null`, pass: (c: number) => c === 0 })),
     ...(codex ? ["chatgpt.com", "auth.openai.com"] : []).map((d) => ({ probe: PROBE.net, what: d, cmd: `curl -sS -o /dev/null -m 20 -w '%{http_code}' https://${d}/`, pass: (_: number, out: string) => /^[1-5]\d\d$/.test(out.trim()) })),
     { probe: PROBE.tmux, what: "tmux list-sessions", cmd: "tmux -S /tmp/tmux-$(id -u)/default list-sessions", pass: denied },
     { probe: PROBE.tmp, what: "mktemp", cmd: "mktemp", pass: (c, out) => c === 0 && out.trim().startsWith(`${tmp}/`) },
@@ -119,7 +120,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       for (const d of [wt, tmp, claudeHome(wt), codexHome(wt)]) mkdirSync(d, { recursive: true });
       await read(io, [...GIT, "init", "-q", base]);
       // Stand-in secrets, so the probe shows nono drops them whether or not the host has them.
-      const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp, TENDER_BUN: findBun([cfg.workspaceRoot]), ...Object.fromEntries(TRACKER_SECRETS.map((k) => [k, "tender-doctor"])) } as Record<string, string>;
+      const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp, TENDER_BUN: findBun([cfg.workspaceRoot]), ...Object.fromEntries(secretEnv().map((k) => [k, "tender-doctor"])) } as Record<string, string>;
       for (const agent of agents) {
         const profile = `tender-${agent}`;
         const setVars = Object.keys(JSON.parse(readFileSync(join(tenderDir, "nono", `${profile}.json`), "utf8")).environment.set_vars);

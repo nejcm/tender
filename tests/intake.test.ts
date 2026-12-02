@@ -3,12 +3,14 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { autoLabels, changed, intake, marker, parseCollect, parseRecheck, ticketAt } from "../src/intake";
+import { autoLabels, changed, intake, intakeSource, marker, parseCollect, parseRecheck, ticketAt } from "../src/intake";
 import { openDb } from "../src/db";
+import { adapter } from "../src/trackers";
 import { parseRepoConfig } from "../src/config/repo-config";
+import type { Session } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, fakeTracker, repoFiles, root, setBaseSha, src, useTempRoot, withLinearKey } from "./helpers";
+import { config, fakeIo, fakeTracker, repoFiles, root, setBaseSha, src, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -561,4 +563,68 @@ test("judge: runs after filing on every intake run, not only when the rule is du
   await s.go(T0 + 15 * 60_000);
   expect(s.logs.filter((l) => l.startsWith("judge acme/web:errs gh-101: failed, retried next run"))).toHaveLength(2);
   expect(s.calls.filter((c) => c.startsWith("intake "))).toHaveLength(1);
+});
+
+test("a registered tracker named by the repo's tracker block gets the intake ticket, and its URL is read back through its adapter", async () => {
+  await withOdd(async () => {
+    const s = setup(() => ({ out: [line("a"), line("b")].join("\n") }), { markers: {} }, { sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] }, RULE + "tracker:\n  odd:\n    space: web\n");
+    const targets: unknown[] = [];
+    const { tr } = fakeTracker({});
+    const filed = ["https://odd.example/t?key=ODD-7", "https://github.com/acme/web/issues/8"];
+    await intake(s.cfg, s.io, TENDER_DIR, { now: T0, tracker: (x) => ({ ...tr, fileTicket: async (target) => (targets.push([x.name, target]), filed.shift()!), findMarker: async () => undefined }) });
+    expect(targets).toEqual([["odd", { repo: "acme/web", config: { spaceKey: "WEB" } }], ["odd", { repo: "acme/web", config: { spaceKey: "WEB" } }]]);
+    expect(s.events.map((e) => [e[0], e[2]])).toEqual([["intake-filed", "odd-7"]]);
+    expect(seen()).toEqual([{ key: "a", state: "open", ticket_url: "https://odd.example/t?key=ODD-7" }, { key: "b", state: "filing", ticket_url: null }]);
+    expect(s.logs).toContain("intake acme/web:errs: unexpected ticket URL https://github.com/acme/web/issues/8 for b; the marker search finds it next run");
+  });
+});
+
+test("ticketAt with no sources: only an issue URL a built-in tracker takes yields a ticket, never one with an empty id", () => {
+  for (const url of ["x", "", "https://github.com/acme/web/pull/3", "https://github.com/acme/api/issues/3", "https://acme.atlassian.net/browse/ENG-7"]) expect(ticketAt(url, "acme/web")).toBeUndefined();
+  expect(ticketAt("https://github.com/acme/web/issues/3", "acme/web")?.id).toBe("gh-3");
+  expect(ticketAt("https://linear.app/acme/issue/ENG-7/x", "acme/web")?.id).toBe("ENG-7");
+  for (const system of ["jira", "linear"]) expect(adapter(system)!.ticket({ name: system, tracker: system, readyLabel: "", needsHumanLabel: "" }, "")).toBeUndefined();
+});
+
+for (const [to, yaml, want] of [["odd", RULE + "tracker:\n  odd:\n    space: web\n", "[odd escaped]"], ["github", RULE, "NEEDLE"]] as const)
+  test(`filing: script text is escaped by the tracker the ticket is filed to, and only by that one (${to})`, async () => {
+    await withOdd(async () => {
+      const out = JSON.stringify({ key: "a", title: "Err NEEDLE", body: "boom NEEDLE", facts: {} });
+      const s = setup(() => ({ out }), { markers: {} }, { sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] }, yaml);
+      const filed: string[] = [];
+      const { tr } = fakeTracker({});
+      await intake(s.cfg, s.io, TENDER_DIR, { now: T0, tracker: (x) => ({ ...tr, fileTicket: async (_t, title, body) => (filed.push(x.tracker, title, body), "https://odd.example/t?key=ODD-7"), findMarker: async () => undefined }) });
+      expect(filed.slice(0, 2)).toEqual([to, `Err ${want}`]);
+      expect(filed[2]).toContain(`boom ${want}`);
+    });
+  });
+
+test("open tickets: the facts comment on a registered tracker's ticket is escaped by that tracker", async () => {
+  await withOdd(async () => {
+    let events = "10";
+    const s = setup(() => ({ out: line("a", { events }) }), {}, { sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] }, RULE + "tracker:\n  odd:\n    space: web\n");
+    const { tr, calls } = fakeTracker({});
+    const go = (now: number, only?: string) => intake(s.cfg, s.io, TENDER_DIR, { now, only, tracker: () => ({ ...tr, fileTicket: async () => "https://odd.example/t?key=ODD-7", findMarker: async () => undefined }) });
+    await go(T0);
+    events = "NEEDLE";
+    await go(T0 + 25 * HOUR, "errs");
+    expect(calls.filter((c) => c.startsWith("comment "))).toEqual(["comment odd-7 intake acme/web:errs still sees this: events=[odd escaped]"]);
+  });
+});
+
+test("recheck: the reopen comment on a registered tracker's ticket is escaped by that tracker", async () => {
+  await withOdd(async () => {
+    const script = (a: string[]) => (a.includes("--recheck") ? { out: '{"state":"still","detail":"NEEDLE"}' } : { out: line("a") });
+    const s = setup(script, {}, { sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] }, RULE + "tracker:\n  odd:\n    space: web\n");
+    const { tr, calls } = fakeTracker({ done: ["odd-7"] });
+    const go = (now: number) => intake(s.cfg, s.io, TENDER_DIR, { now, tracker: () => ({ ...tr, fileTicket: async () => "https://odd.example/t?key=ODD-7", findMarker: async () => undefined }) });
+    await go(T0);
+    await go(T0 + 2 * HOUR);
+    await go(T0 + 27 * HOUR);
+    expect(calls.filter((c) => c.startsWith("comment "))[0]).toStartWith("comment odd-7 intake acme/web:errs still sees this after it was done, so it is reopened without the ready label. [odd escaped]");
+  });
+});
+
+test("intakeSource: a repo with no tracker block and no repo-native source names the trackers it needs", () => {
+  expect(() => intakeSource(config({ sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] }), {} as Session)).toThrow("0 github sources to file into, need exactly one");
 });

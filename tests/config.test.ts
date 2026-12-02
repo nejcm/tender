@@ -5,7 +5,7 @@ import { feedbackWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, raw, root, src, useTempRoot, web } from "./helpers";
+import { config, raw, root, src, useTempRoot, web, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -158,4 +158,22 @@ test("config: one warning per repo with empty feedbackAuthors, never matching ru
   expect(w[0]).not.toMatch(/ failed[:,]| unavailable/);
   expect(feedbackWarnings({ ...c, node: {} } as Config)).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered"]);
   expect(feedbackWarnings(config({ defaults: { sandbox: "nono", feedbackAuthors: ["lead"] } }))).toEqual([]);
+});
+
+test("config: two jira sources on different sites are refused; one site is fine", () => {
+  const jira = (name: string, site: string, project = "ENG") => src({ name, tracker: "jira", site, project });
+  expect(() => config({ sources: [jira("a", "https://a.atlassian.net"), jira("b", "https://b.atlassian.net", "OPS")] })).toThrow("sources: a, b are on different jira sites (https://a.atlassian.net, https://b.atlassian.net); hub refs carry no site yet, so use one");
+  expect(config({ sources: [jira("a", "https://a.atlassian.net"), jira("b", "https://a.atlassian.net", "OPS")] }).sources).toHaveLength(2);
+  expect(config({ sources: [jira("a", "https://acme.atlassian.net"), jira("b", "https://ACME.atlassian.net", "OPS")] }).sources).toHaveLength(2);
+});
+
+test("config: a source's tracker is checked against the registry, so a registered adapter's system parses through its own parse", async () => {
+  expect(() => config({ sources: [src({ tracker: "odd", space: "S" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
+  expect(() => config({ hub: { mention: { odd: "@me" } } })).toThrow("hub.mention");
+  await withOdd(() => {
+    expect(() => config({ sources: [src({ tracker: "gitlab" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira" | "odd"`);
+    expect(config({ sources: [src({ tracker: "odd", space: "S" })] }).sources[0]).toEqual({ name: "web", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" });
+    expect(() => config({ sources: [src({ tracker: "odd" })] })).toThrow("sources[0] (web).space: non-empty string");
+    expect(config({ hub: { mention: { odd: "@me" } } }).hub?.mention).toEqual({ odd: "@me" });
+  });
 });

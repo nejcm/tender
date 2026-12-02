@@ -5,7 +5,7 @@ import { DB_FILE, openDb, recorder } from "../src/db";
 import { intake } from "../src/intake";
 import { candidates, guardrailMarker, guardrailPrompt, guardrails, parseProposal, rejected } from "../src/guardrail";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, root, src, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -250,3 +250,16 @@ test("a line comment edited after the merge still counts as feedback", async () 
   expect(s.prompts).toHaveLength(1);
   expect(s.prompts[0]).toContain("use the typed client");
 });
+
+for (const [to, want] of [["odd", "[odd escaped]"], ["github", "NEEDLE"]] as const)
+  test(`the filed guardrail is escaped by the tracker it is filed to, and only by that one (${to})`, async () => {
+    await withOdd(async () => {
+      if (to === "odd") repoFiles["config.yaml"] = "tracker:\n  odd:\n    space: web\n";
+      const s = setup({ source: to === "odd" ? { tracker: "odd", space: "S" } : {}, reply: () => proposal({ title: "Lint NEEDLE", body: "see NEEDLE", reason: "why NEEDLE" }) });
+      await s.go();
+      expect(s.filed()).toHaveLength(1);
+      expect(s.filed()[0]).toStartWith(`intake acme/web Lint ${want} [guardrail]`);
+      expect(s.filed()[0]).toContain(`see ${want}`);
+      expect(s.filed()[0]).toContain(`Why: why ${want}`);
+    });
+  });

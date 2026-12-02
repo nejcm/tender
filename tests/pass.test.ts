@@ -12,7 +12,7 @@ import { liveStates, pickAnswer } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { AgentName, Config, Io, Ticket, TicketComment, Tracker } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { claudeFile, config, envOf, fakeIo, repoFiles, fakeTracker, noPr, root, SECRETS, setBaseSha, src, ticket, two, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { claudeFile, config, envOf, fakeIo, repoFiles, fakeTracker, noPr, oddTicket, root, SECRETS, setBaseSha, src, ticket, two, useTempRoot, web, windowsOut, withOdd, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -27,8 +27,8 @@ test("launcher: claude under nono drops any inherited token and gets only TENDER
   const c = config();
   const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun");
   expect(s).not.toContain("oauth-token");
-  expect(s).toContain(`unset LINEAR_API_KEY JIRA_EMAIL JIRA_API_TOKEN GITHUB_WEBHOOK_SECRET LINEAR_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\nunset CLAUDE_CODE_OAUTH_TOKEN\nexport GH_CONFIG_DIR='/ws/web/gh-1'.gh XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' TENDER_BUN='/b/bun'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
-  expect(s).toContain(`unset LINEAR_API_KEY JIRA_EMAIL JIRA_API_TOKEN GITHUB_WEBHOOK_SECRET LINEAR_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
+  expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\nunset CLAUDE_CODE_OAUTH_TOKEN\nexport GH_CONFIG_DIR='/ws/web/gh-1'.gh XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' TENDER_BUN='/b/bun'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
+  expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(s).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
   expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"Stop":[{"hooks":[{"type":"command","command":`);
@@ -46,7 +46,7 @@ test("launcher: codex without sandbox keeps the daemon", () => {
 test("launcher scripts are byte-for-byte stable for each agent, with and without nono", () => {
   const head = String.raw`#!/usr/bin/env bash
 cd '/ws/it'\''s' || exit 1
-unset LINEAR_API_KEY JIRA_EMAIL JIRA_API_TOKEN GITHUB_WEBHOOK_SECRET LINEAR_WEBHOOK_SECRET
+unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN
 export TMPDIR='/ws/it'\''s.tmpdir' TMP='/ws/it'\''s.tmpdir' TEMP='/ws/it'\''s.tmpdir'
 `;
   const claudeEnv = String.raw`CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/.claude-tender/oauth-token")" || exit 1
@@ -2045,4 +2045,30 @@ test("the tmux server tender starts gets no tracker secret in its global env", a
   expect(seen).toHaveLength(1);
   expect(SECRETS.filter((k) => k in seen[0]!)).toEqual([]);
   expect(seen[0]!.PATH).toBe(process.env.PATH!);
+});
+
+test("a registered tracker shaped like none of the built-ins goes ready → in progress → in review through the registry", async () => {
+  const s = { ready: [oddTicket(7)], inProgress: [] as Ticket[] };
+  const { tr, calls } = fakeTracker(s);
+  await withOdd(async () => {
+    const c = config({ sources: [src({ name: "odd", tracker: "odd", space: "S" })] });
+    const { io, cmds } = fakeIo((a) => {
+      if (a[1] === "list-windows") return windowsOut([]);
+      if (a[1] === "pr") return { out: a.includes("agent/odd-7") && !s.ready.length ? '[{"url":"https://pr/7","state":"OPEN"}]' : "[]" };
+    });
+    await pass(c, io, undefined, "/tender");
+    expect(calls).toEqual(["claim odd-7"]);
+    expect(cmds).toContain(`git -C ${root}/acme/web/odd-7.tmp switch -q -c agent/odd-7`);
+    s.inProgress = s.ready.splice(0);
+    await pass(c, io, undefined, "/tender");
+    expect(calls).toEqual(["claim odd-7", "review odd-7 PR: https://pr/7"]);
+  }, tr);
+});
+
+test("no repo: the comment adds only the hint the ticket's own tracker gives, not a claim hint for any tracker that parses repo blocks", async () => {
+  const f = fakeTracker({ ready: [{ ...oddTicket(8), repo: undefined }], globalIds: true });
+  await withOdd(async () => {
+    await pass(config({ sources: [src({ name: "odd", tracker: "odd", space: "S" })] }), fakeIo(noPr).io, undefined, "/tender");
+  }, f.tr);
+  expect(f.calls).toEqual(["comment odd-8 no repo set on this ticket: add a `repo:owner/name` label or a `repo: owner/name` line to its description"]);
 });

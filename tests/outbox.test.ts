@@ -2,14 +2,15 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join as path } from "node:path";
-import { memoryDb, openHubDb } from "../src/db";
+import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
-import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, type Route, trackerWrite } from "../src/hub/outbox";
+import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, type Route, trackerWrite } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
-import { claim, propose } from "../src/hub/tasks";
+import { alert, claim, propose } from "../src/hub/tasks";
 import type { Ticket, TicketComment } from "../src/types";
-import { fakeTracker, root, useTempRoot } from "./helpers";
+import { refRouter } from "../src/trackers";
+import { config, fakeIo, fakeTracker, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -161,4 +162,38 @@ test("a ref no configured tracker covers, or a ticket in another repo, is a fail
   await drain(s.db, () => T0 + BACKOFF, () => ({ tracker: s.f.tr, ticket: { ...TICKET, repo: "acme/api" } }), () => {});
   expect(s.rows()[0]!.error).toBe("github:acme/web#12 is not in T-1's repo acme/web");
   expect(s.f.calls).toEqual([]);
+});
+
+test("drain routes a registered tracker's ref through its adapter to the source of that system", async () => {
+  const { tr, calls } = fakeTracker({ comments: { "odd-7": [] } });
+  await withOdd(async () => {
+    const db = memoryDb();
+    ownerToken(db, T0, "nejc");
+    const { agentId } = join(db, T0, newAgent(db, T0, "claude"));
+    const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Odd", refs: [{ system: "odd", externalId: "ODD-7", kind: "ticket" }] });
+    const c = claim(db, T0, agentId, task.id);
+    const hold = { taskId: task.id, attemptId: c.attemptId, fence: c.fence };
+    trackerWrite(db, T0, agentId, { ...hold, op: "park" });
+    trackerWrite(db, T0, agentId, { ...hold, op: "comment", body: "hi" });
+    const cfg = config({ sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] });
+    expect(await drain(db, () => T0, refRouter(cfg, fakeIo().io), () => {})).toBe(2);
+    expect(calls[0]).toBe("park odd-7");
+    expect(calls[1]).toStartWith("comment odd-7 hi\n\ntender-hub");
+  }, tr);
+});
+
+test("an owner alert is escaped by the tracker of the ticket it is posted to, and only by that one", async () => {
+  const { tr, calls } = fakeTracker({ comments: { "odd-7": [], "gh-12": [] } });
+  await withOdd(async () => {
+    const db = memoryDb();
+    ownerToken(db, T0, "nejc");
+    const { agentId } = join(db, T0, newAgent(db, T0, "claude"));
+    for (const [system, externalId] of [["odd", "ODD-7"], ["github", "acme/web#12"]]) {
+      const { task } = propose(db, T0, agentId, { repo: "acme/web", title: system!, refs: [{ system: system!, externalId: externalId!, kind: "ticket" }] });
+      tx(db, () => alert(db, T0, agentId, task.id, "gate_failed", { pr: "p", reason: "NEEDLE" }, `x${task.id}`));
+    }
+    expect(notifyOwners(db, T0)).toBe(2);
+    await drain(db, () => T0, (system) => ({ tracker: tr, ticket: system === "odd" ? { ...TICKET, id: "odd-7", repo: "acme/web" } : TICKET }), () => {});
+    expect(calls.map((c) => c.split("\n")[0])).toEqual(["comment odd-7 T-1: the gate refused p: [odd escaped]", "comment gh-12 T-2: the gate refused p: NEEDLE"]);
+  }, tr);
 });

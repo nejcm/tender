@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
-import { memoryDb, openHubDb } from "../src/db";
+import { loadConfig } from "../src/config/config";
+import { hubFile, memoryDb, openHubDb } from "../src/db";
 import { authenticate, createIdentity, HubError, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
+import { linkUser } from "../src/trackers";
 import { parseArgs } from "../tender";
-import { root, useTempRoot } from "./helpers";
+import { fakeIo, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -150,11 +152,29 @@ test("hub link maps a tracker user to a human, created if missing, case-insensit
   expect(db.query("SELECT kind, name FROM identities ORDER BY id").all()).toEqual([{ kind: "human", name: "nejc" }, { kind: "human", name: "ana" }]);
   expect([trustOf(db, "github", "nejcm"), trustOf(db, "github", "NEJCM"), trustOf(db, "linear", "nejc@example.com"), trustOf(db, "github", "Ana"), trustOf(db, "github", "bob")]).toEqual(["owner", "owner", "owner", "allowlisted", "other"]);
   expect(parseArgs(["hub", "link", "nejc", "github", "nejcm", "owner"])).toMatchObject({ cmd: "hub", id: "link", name: "nejc", args: ["nejc", "github", "nejcm", "owner"] });
-  expect(parseArgs(["hub", "link", "nejc", "gitlab", "nejcm", "owner"])).toEqual({ error: "tracker must be one of github, linear, jira" });
   expect(parseArgs(["hub", "link", "nejc", "jira", "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077", "owner"])).toMatchObject({ args: ["nejc", "jira", "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077", "owner"] });
-  expect(parseArgs(["hub", "link", "nejc", "jira", "nejc@example.com", "owner"])).toEqual({ error: "a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5" });
   expect(parseArgs(["hub", "link", "nejc", "github", "nejcm", "admin"])).toEqual({ error: "trust must be one of owner, allowlisted, other" });
   expect(parseArgs(["hub", "link", "nejc", "github", "nejcm"])).toHaveProperty("error");
+});
+
+test("hub link checks the tracker and user against the loaded registry once config is read", async () => {
+  const { io } = fakeIo();
+  await expect(linkUser(io, "gitlab", "nejcm")).rejects.toThrow("tracker must be one of github, linear, jira");
+  await expect(linkUser(io, "jira", "nejc@example.com")).rejects.toThrow("a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
+  expect(await linkUser(io, "jira", "557058:F58131cb")).toBe("557058:f58131cb");
+});
+
+test("hub link on the CLI: an unknown tracker or a bad user is refused after the config loads, before the hub db is touched", async () => {
+  const cli = async (...args: string[]) => {
+    const p = Bun.spawn(["bun", path(import.meta.dir, "../tender.ts"), "hub", "link", "nejc", ...args, "owner", "--config", path(root, "tender.json")], { stdout: "ignore", stderr: "pipe" });
+    const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+    return `${code} ${err.trim()}`;
+  };
+  expect(await cli("gitlab", "nejcm")).toBe(`1 ${path(root, "tender.json")}: not found; run from the directory with tender.json, keep it at ~/.config/tender/tender.json or pass --config <path>`);
+  writeFileSync(path(root, "tender.json"), JSON.stringify(raw()));
+  expect(await cli("gitlab", "nejcm")).toBe("1 tracker must be one of github, linear, jira");
+  expect(await cli("jira", "nejc@example.com")).toBe("1 a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
+  expect(existsSync(hubFile(loadConfig(path(root, "tender.json"))))).toBe(false);
 });
 
 test("agent new --repos scopes the joined token to those repos at issuance; the action set stays whole", () => {

@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { openDb, recorder } from "../src/db";
 import { agentReply, judgeArgv, judgePrompt, judgeRule, parseVerdict, safeReason } from "../src/judge";
 import { parseRepoConfig } from "../src/config/repo-config";
-import type { IntakeRule, Session } from "../src/types";
+import type { IntakeRule, Session, Source } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, root, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, root, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -16,10 +16,10 @@ const verdict = (o: object = {}) => JSON.stringify({ worth: 0.8, fixable: 0.7, s
 const RULE = (judge?: IntakeRule["judge"]): IntakeRule => ({ name: "errs", run: "x", args: [], every: "1h", maxPerRun: 3, secrets: [], network: [], autoLabel: [], labels: [], recheck: true, recheckAfter: "24h", private: false, loopback: false, ...(judge && { judge }) });
 
 let dbs = 0;
-function setup({ rows = [1, 2, 3], judge = { minWorth: 0.5, minFixable: 0.5 } as IntakeRule["judge"] | null, reply = (_p: string): string => verdict(), views = {} as Parameters<typeof fakeTracker>[0]["views"], facts = {} as Record<number, object>, maxPerRun = 10, dry = false } = {}) {
+function setup({ rows = [1, 2, 3], judge = { minWorth: 0.5, minFixable: 0.5 } as IntakeRule["judge"] | null, reply = (_p: string): string => verdict(), views = {} as Parameters<typeof fakeTracker>[0]["views"], facts = {} as Record<number, object>, maxPerRun = 10, dry = false, link = url, source = gh as (c: ReturnType<typeof config>) => Source } = {}) {
   const file = join(root, `tender-${++dbs}.db`);
   const db = openDb(file);
-  for (const n of rows) db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, state, facts) VALUES (?, ?, ?, ?, 'open', ?)", [ID, `k${n}`, url(n), `2026-01-0${n}T00:00:00Z`, JSON.stringify(facts[n] ?? {})]);
+  for (const n of rows) db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, state, facts) VALUES (?, ?, ?, ?, 'open', ?)", [ID, `k${n}`, link(n), `2026-01-0${n}T00:00:00Z`, JSON.stringify(facts[n] ?? {})]);
   const { io, logs } = fakeIo(undefined, dry);
   io.event = recorder(file, "box", io.log);
   const { tr, calls } = fakeTracker({ views });
@@ -28,7 +28,7 @@ function setup({ rows = [1, 2, 3], judge = { minWorth: 0.5, minFixable: 0.5 } as
   const cfg = config({ intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun } });
   const rule = RULE(judge ?? undefined);
   const go = (budget = { left: cfg.judge!.maxPerRun }) =>
-    judgeRule(cfg, io, db, join(root, ".intake"), TENDER_DIR, ID, { key: "acme/web" } as Session, rule, gh(cfg), tr, budget, async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: JSON.parse(reply(p)) })));
+    judgeRule(cfg, io, db, join(root, ".intake"), TENDER_DIR, ID, { key: "acme/web" } as Session, rule, source(cfg), tr, budget, async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: JSON.parse(reply(p)) })));
   const verdicts = () => db.query<{ ticket: string; data: string }, []>("SELECT ticket, data FROM events WHERE kind = 'judge' ORDER BY id").all();
   return { db, io, logs, calls, prompts, go, verdicts, tr };
 }
@@ -164,4 +164,14 @@ test("config: host judge needs agent, model and intake; rule judge needs both fl
   const rule = (j: string) => parseRepoConfig([{ name: "config.yaml", regular: true, size: 1, text: `intake:\n  - name: errs\n    run: x.sh\n    judge: ${j}\n` }]);
   expect(rule("{ minWorth: 0.6, minFixable: 0 }").intake[0]!.judge).toEqual({ minWorth: 0.6, minFixable: 0 });
   for (const bad of ["{ minWorth: 0.6 }", "{ minWorth: 2, minFixable: 0 }", "{ minWorth: 0.5, minFixable: 0.5, x: 1 }", "true"]) expect(() => rule(bad)).toThrow("judge: { minWorth, minFixable }");
+});
+
+test("the reason is escaped by the tracker the judge comments on, and only by that one", async () => {
+  const reply = () => verdict({ reason: "see https://linear.app/a/profiles/b" });
+  const linear = setup({ rows: [1], reply, link: (n) => `https://linear.app/acme/issue/ENG-${n}`, source: () => lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })) });
+  await linear.go();
+  expect(linear.calls[0]).toContain("see [linear[.]app link removed]");
+  const github = setup({ rows: [1], reply });
+  await github.go();
+  expect(github.calls[0]).toContain("see https://linear.app/a/profiles/b");
 });

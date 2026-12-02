@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { clearParked, parkPoll, readParked } from "../src/session/parked";
+import { register } from "../src/trackers";
 import { fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -154,4 +155,24 @@ test("a failed fresh read keeps the marker", async () => {
   await parks.reread();
   expect(readParked(dir(), "gh-1")).not.toBeNull();
   expect(logs).toEqual(["parked acme/web/gh-1 failed: timeout"]);
+});
+
+test("an unlisted parked ticket's ref comes from its own source's tracker, not another registered one whose id shape overlaps", async () => {
+  const off = register({ apiVersion: 1, system: "rogue", ticket: () => undefined, ownsId: (id) => /^[A-Z]+-\d+$/.test(id), label: (t) => t.id, refOf: () => "99", secretEnv: [] });
+  try {
+    clone("ENG-7");
+    const { io } = fakeIo();
+    writeFileSync(join(dir(), "ENG-7.parked"), JSON.stringify({ reason: "label", since: 1 }));
+    const { tr } = fakeTracker({});
+    const asked: string[] = [];
+    tr.parked = async (t) => (asked.push(t.ref), true);
+    for (const tracker of ["linear", "rogue"]) {
+      const parks = parkPoll();
+      parks.unlisted(io, tr, "acme/web", dir(), "ENG-7", { name: tracker, tracker, readyLabel: "agent", needsHumanLabel: "needs-human" });
+      await parks.reread();
+    }
+    expect(asked).toEqual(["ENG-7", "99"]);
+  } finally {
+    off();
+  }
 });

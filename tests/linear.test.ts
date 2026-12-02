@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { allowedRepo } from "../src/config/config";
-import { LINEAR_ISSUES, linear, linearRepo, linearTicket, linearUserId, type ProjectClaim, projectRepo } from "../src/trackers/linear";
+import { LINEAR_ISSUES, linear, linearTicket, linearUserId, type ProjectClaim, projectRepo } from "../src/trackers/linear";
+import { ticketRepo } from "../src/trackers/shared";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { makeTracker, pass } from "../src/pass";
@@ -86,38 +87,38 @@ test("linear adapter: phases become child issues that are never picked up as wor
 });
 
 test("linear repo resolution: label, then the first repo: line of the description", () => {
-  expect(linearRepo(["agent", "Repo:acme/web"], "repo: acme/api")).toBe("acme/web");
-  expect(linearRepo(["agent"], "intro\r\nrepo:  acme/api \r\nmore")).toBe("acme/api");
-  expect(linearRepo([], "see the repo: acme/api")).toBeUndefined();
-  expect(linearRepo([], null)).toBeUndefined();
-  expect(linearRepo([])).toBeUndefined();
+  expect(ticketRepo(["agent", "Repo:acme/web"], "repo: acme/api")).toBe("acme/web");
+  expect(ticketRepo(["agent"], "intro\r\nrepo:  acme/api \r\nmore")).toBe("acme/api");
+  expect(ticketRepo([], "see the repo: acme/api")).toBeUndefined();
+  expect(ticketRepo([], null)).toBeUndefined();
+  expect(ticketRepo([])).toBeUndefined();
   const c = two();
   for (const bad of ["../x", "acme/..", "a/b;rm -rf", "a/b/c", "a//b", "/a/b", "-x/y", "a/b\nc", "a b/c", ""])
-    expect(allowedRepo(c, linearRepo([], `repo: ${bad}`))).toBeUndefined();
-  expect(linearRepo([], "repo: a/b;rm -rf\nrepo: acme/web")).toBe("a/b;rm -rf");
+    expect(allowedRepo(c, ticketRepo([], `repo: ${bad}`))).toBeUndefined();
+  expect(ticketRepo([], "repo: a/b;rm -rf\nrepo: acme/web")).toBe("a/b;rm -rf");
   expect(allowedRepo(c, "ACME/Web")).toBe("acme/web");
 });
 
 test("linear repo line: Markdown escapes before punctuation are undone, nothing else", () => {
-  expect(linearRepo([], "repo: acme/my\\_repo")).toBe("acme/my_repo");
-  expect(linearRepo([], "repo: my\\-org/a\\.b")).toBe("my-org/a.b");
-  expect(linearRepo([], "repo: acme/a\\b")).toBe("acme/a\\b");
-  expect(linearRepo(["repo:acme/my\\_repo"])).toBe("acme/my\\_repo");
+  expect(ticketRepo([], "repo: acme/my\\_repo")).toBe("acme/my_repo");
+  expect(ticketRepo([], "repo: my\\-org/a\\.b")).toBe("my-org/a.b");
+  expect(ticketRepo([], "repo: acme/a\\b")).toBe("acme/a\\b");
+  expect(ticketRepo(["repo:acme/my\\_repo"])).toBe("acme/my\\_repo");
   const c = two();
   for (const bad of ["acme/a\\/b", "acme/\\.\\.", "\\.\\./x", "acme/\\.", "acme/\\w\\e\\b", "acme/web\\.git", "acme\\\\/web"])
-    expect(allowedRepo(c, linearRepo([], `repo: ${bad}`))).toBeUndefined();
-  expect(allowedRepo(c, linearRepo([], "repo: acme/w\\eb"))).toBeUndefined();
-  expect(allowedRepo(c, linearRepo([], "repo: acme\\/web"))).toBe("acme/web");
+    expect(allowedRepo(c, ticketRepo([], `repo: ${bad}`))).toBeUndefined();
+  expect(allowedRepo(c, ticketRepo([], "repo: acme/w\\eb"))).toBeUndefined();
+  expect(allowedRepo(c, ticketRepo([], "repo: acme\\/web"))).toBe("acme/web");
 });
 
 test("linear repo line: escapes stay literal when the description has a code fence anywhere", () => {
   const c = two();
-  expect(linearRepo([], "```\nrepo: acme/my\\_repo\n```\nrepo: acme/api")).toBe("acme/my\\_repo");
-  expect(linearRepo([], "```\ncode\n```\nrepo: acme/my\\_repo")).toBe("acme/my\\_repo");
-  expect(linearRepo([], "repo: acme/my\\_repo\n\n~~~\nx\n~~~")).toBe("acme/my\\_repo");
-  expect(allowedRepo(c, linearRepo([], "~~~\n~~~\u00a0\nrepo: acme\\/web"))).toBeUndefined();
-  expect(allowedRepo(c, linearRepo([], "```js`x\nrepo: acme\\/web"))).toBeUndefined();
-  expect(linearRepo([], "use `x` here\r\nrepo: acme/my\\_repo \r\n")).toBe("acme/my_repo");
+  expect(ticketRepo([], "```\nrepo: acme/my\\_repo\n```\nrepo: acme/api")).toBe("acme/my\\_repo");
+  expect(ticketRepo([], "```\ncode\n```\nrepo: acme/my\\_repo")).toBe("acme/my\\_repo");
+  expect(ticketRepo([], "repo: acme/my\\_repo\n\n~~~\nx\n~~~")).toBe("acme/my\\_repo");
+  expect(allowedRepo(c, ticketRepo([], "~~~\n~~~\u00a0\nrepo: acme\\/web"))).toBeUndefined();
+  expect(allowedRepo(c, ticketRepo([], "```js`x\nrepo: acme\\/web"))).toBeUndefined();
+  expect(ticketRepo([], "use `x` here\r\nrepo: acme/my\\_repo \r\n")).toBe("acme/my_repo");
 });
 
 const issue = (identifier: string, labels: object[], description: string | null, project: object | null) => ({ id: identifier, identifier, title: "t", description, url: "u", labels: { nodes: labels }, project });
@@ -215,7 +216,7 @@ test("pass: the project map comes from every allowlisted repo's .tender/ on its 
   expect(comments).toEqual([
     "ENG-1 tender: picked up on box",
     "ENG-2 tender: repo acme/api now resolves to evil/api on GitHub, which is not in the tender allowlist",
-    "ENG-3 tender: no repo set on this ticket: add a `repo:owner/name` label or a `repo: owner/name` line to its description, or have exactly one repo claim its Linear project in .tender/config.yaml",
+    "ENG-3 tender: no repo set on this ticket: add a `repo:owner/name` label or a `repo: owner/name` line to its description, or have exactly one repo claim it under `tracker.linear` in .tender/config.yaml",
   ]);
   expect(cmds.filter((x) => / fetch origin main$/.test(x)).map((x) => x.split(" ")[2]).sort()).toEqual([join(root, "src-api"), join(root, "src-web"), join(root, "src-web")]);
 });

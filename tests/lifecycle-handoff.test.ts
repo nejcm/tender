@@ -234,7 +234,9 @@ test("open labels a jira ticket through the source on the hub's site, whichever 
   const { io } = fakeIo();
   io.fetch = (async (url: string, init: any) => (sent.push(`${init?.method ?? "GET"} ${new URL(url).host}`), new Response(null, { status: 204 }))) as any;
   const site = (name: string, host: string) => src({ name, tracker: "jira", site: `https://${host}`, project: "ENG" });
-  const cfg = config({ sources: [site("a", "a.atlassian.net"), site("b", "b.atlassian.net")] });
+  // Config refuses two sites; the router's site filter is built for when refs carry one.
+  const cfg = config({ sources: [site("a", "a.atlassian.net")] });
+  cfg.sources.push(config({ sources: [site("b", "b.atlassian.net")] }).sources[0]!);
   const env = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
   Object.assign(process.env, { JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt" });
   try {

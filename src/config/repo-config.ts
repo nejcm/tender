@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { AUTO_MERGE, GLOB_RULES, INTAKE_NAME, SHARES, validGlob } from "./config";
 import { agentConfig, defaultProfile, mergeTypes, parseTypes, repoPath } from "./profile";
 import { baseBranch } from "../github";
+import { adapter, adapters, secretEnv } from "../trackers";
 import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Session, TaskType } from "../types";
 import { GIT, read, TENDER_DIR, write } from "../util";
 
@@ -80,11 +81,9 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
   };
   // Run on agent-written lines in a worker with a time limit, so a backtracking pattern stalls only its own check.
   check(Array.isArray(c.escapeHatches) && c.escapeHatches.length <= MAX_HATCHES && c.escapeHatches.every(regex), `escapeHatches: at most ${MAX_HATCHES} valid regexes of at most ${MAX_HATCH_CHARS} chars`);
-  const lt = obj(c.tracker) ? c.tracker.linear : undefined;
-  check(c.tracker === undefined || (obj(c.tracker) && Object.keys(c.tracker).every((k) => k === "linear")), "tracker: mapping with linear");
-  check(lt === undefined || (obj(lt) && Object.keys(lt).every((k) => ["project", "team"].includes(k))), "tracker.linear: mapping with project and team");
-  if (obj(lt)) check(str(lt.project), "tracker.linear.project: non-empty string, the Linear project's name");
-  if (obj(lt)) check(lt.team === undefined || (str(lt.team) && /^[A-Z0-9]+$/.test(lt.team)), "tracker.linear.team: Linear team key, e.g. ENG");
+  const routed = adapters().filter((a) => a.parseRepo);
+  check(c.tracker === undefined || (obj(c.tracker) && Object.keys(c.tracker).every((k) => routed.some((a) => a.system === k))), `tracker: mapping with ${routed.map((a) => a.system).join(", ")}`);
+  if (obj(c.tracker)) c.tracker = Object.fromEntries(Object.entries(c.tracker).flatMap(([k, v]) => (adapter(k)?.parseRepo ? [[k, adapter(k)!.parseRepo!(v, `tracker.${k}`, check)]] : [])));
   if (errs.length) throw new Error(errs.join("\n  "));
   // tender runs it through the Docker daemon, which is host root, so a change to it never auto-merges.
   const compose = c.types.flatMap((x) => x.needs?.compose ?? []);
@@ -97,8 +96,10 @@ export const DURATION = /^([1-9]\d{0,3})([mhd])$/;
 /** A `categories` fact listing SECURITY, as splinter's lints do: such a finding never gets the ready label. */
 export const securityFact = (v: unknown) => typeof v === "string" && v.toUpperCase().split(",").some((c) => c.trim() === "SECURITY");
 const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
-// No gh token and no tracker key ever reach a script; the rest is the environment tender sets itself.
-const RESERVED = /^(GH|GITHUB|LINEAR|JIRA|TENDER|NONO|CLAUDE|ANTHROPIC|OPENAI|CODEX)_|^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP)$/;
+// No gh token and no tracker key ever reach a script: every tracker's `<SYSTEM>_` prefix and secret names; the rest is the environment tender sets itself.
+const trackerPrefixes = () => ["GH", ...adapters().map((a) => a.system.toUpperCase().replace(/-/g, "_"))];
+const reserved = (k: string) =>
+  [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", "CLAUDE", "ANTHROPIC", "OPENAI", "CODEX"].some((p) => k.startsWith(`${p}_`)) || secretEnv().includes(k) || /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP)$/.test(k);
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 // No comma (gh --label splits on it) and no colon, so never host:<host>.
@@ -121,7 +122,7 @@ function parseIntake(raw: unknown, check: Check): IntakeRule[] {
     check(list(rule.args, (x) => typeof x === "string" && x.length <= 200 && !/\p{Cc}/u.test(x)), `${at}.args: at most 20 strings of at most 200 chars, no control characters`);
     for (const k of ["every", "recheckAfter"] as const) check(typeof rule[k] === "string" && DURATION.test(rule[k]), `${at}.${k}: duration like 15m, 1h or 1d`);
     check(Number.isInteger(rule.maxPerRun) && rule.maxPerRun > 0 && rule.maxPerRun <= 20, `${at}.maxPerRun: integer 1-20`);
-    check(list(rule.secrets, (x) => typeof x === "string" && SECRET.test(x) && !RESERVED.test(x)), `${at}.secrets: env var names (no GH_, GITHUB_, LINEAR_, JIRA_ or other reserved names)`);
+    check(list(rule.secrets, (x) => typeof x === "string" && SECRET.test(x) && !reserved(x)), `${at}.secrets: env var names (no ${trackerPrefixes().map((p) => `${p}_`).join(", ")} or other reserved names)`);
     check(list(rule.network, (x) => typeof x === "string" && DOMAIN.test(x)), `${at}.network: list of lowercase host names the script may reach`);
     check(list(rule.autoLabel, (x) => obj(x) && Object.keys(x).length > 0 && Object.entries(x).every(([k, v]) => FACT.test(k) && (typeof v === "string" || Number.isFinite(v)))), `${at}.autoLabel: list of { fact: value, minFact: number } rules`);
     check(list(rule.labels, (x) => typeof x === "string" && LABEL.test(x), 5), `${at}.labels: at most 5 label names, no commas or colons`);

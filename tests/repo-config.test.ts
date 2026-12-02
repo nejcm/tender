@@ -9,7 +9,7 @@ import { defaultProfile, loadProfile, typeFor } from "../src/config/profile";
 import { combine, configCache, dirEntries, type Entry, gitEntries, loadSession, parseRepoConfig, promptFor, repoConfig } from "../src/config/repo-config";
 import { GIT, TENDER_DIR } from "../src/util";
 import { check, parseArgs } from "../tender";
-import { config, fakeIo, fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -453,4 +453,19 @@ test("tender check validates a working tree's .tender/ against a profile and pri
 
 test("repo config: an intake rule naming any JIRA_ secret fails to parse", () => {
   for (const s of ["JIRA_API_TOKEN", "JIRA_EMAIL", "JIRA_X"]) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${s}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
+});
+
+test("repo config: a registered adapter's tracker block parses through its parseRepo, and its secrets are reserved", async () => {
+  const odd = "tracker:\n  odd:\n    space: web\n";
+  const secret = (s: string) => errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${s}]\n`)]);
+  expect(errors([file("config.yaml", odd)])).toBe("tracker: mapping with linear");
+  expect(secret("ODD_TOKEN")).toBe("");
+  expect(secret("ODDHOOK_KEY")).toBe("");
+  await withOdd(() => {
+    expect(parseRepoConfig([file("config.yaml", odd)]).tracker).toEqual({ odd: { spaceKey: "WEB" } });
+    expect(errors([file("config.yaml", "tracker:\n  odd: {}\n")])).toBe("tracker.odd.space: string");
+    expect(errors([file("config.yaml", "tracker:\n  gitlab: {}\n")])).toBe("tracker: mapping with linear, odd");
+    expect(secret("ODD_TOKEN")).toContain("intake[0] (errs).secrets: env var names (no GH_, GITHUB_, LINEAR_, JIRA_, ODD_ or other reserved names)");
+    expect(secret("ODDHOOK_KEY")).toContain("intake[0] (errs).secrets: env var names");
+  });
 });

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { unmention } from "../review/findings";
-import type { Ticket, Tracker } from "../types";
+import type { Source, Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, pinBlocked, type Standing, standing } from "./tasks";
@@ -9,14 +9,14 @@ import { accepted, alert, type Hold, pinBlocked, type Standing, standing } from 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
 const MAX_BACKOFF = 3_600_000;
-// Linear filters comments by creation time; this covers clock skew between the hub and the tracker.
+// Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
 export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string } | { op: "link_pr"; url: string };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` is the needs-human label of the source the ref routes to. */
-export type Route = (system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined;
+export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined) & { sources?: Source[] };
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null };
 
 /** The line that marks a tracker comment as the hub's own write for `key`. */
@@ -146,7 +146,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
       const ref = ticketRef(db, taskId);
       if (!ref) continue;
       const say = clean(ALERTS[e.kind.slice("alert.".length)]?.(p) ?? e.kind, 600);
-      enqueue(db, at, null, taskId, { op: "comment", body: `${mention[ref.system] ? `${mention[ref.system]} ` : ""}${p.task}: ${unmention(say)}` }, `alert:${e.id}`);
+      enqueue(db, at, null, taskId, { op: "comment", body: `${mention[ref.system] ? `${mention[ref.system]} ` : ""}${p.task}: ${unmention(say, ref.system)}` }, `alert:${e.id}`);
       queued++;
     }
     const head = db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;

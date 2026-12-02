@@ -1,6 +1,7 @@
 import { repoDir } from "./config/config";
 import { canonical, sameRepo } from "./github";
 import { unmention } from "./review/findings";
+import { adapter } from "./trackers";
 import { checkState } from "./review/merge";
 import { handedOff, windows, winName } from "./session/launcher";
 import { makeTracker, sourceOf } from "./pass";
@@ -53,9 +54,7 @@ export const agentTicket = (pr: Pick<Pr, "headRefName" | "isCrossRepository">) =
 function owners(cfg: Config, key: string, id: string) {
   const named = sourceOf(repoDir(cfg, key), id);
   if (named !== undefined) return cfg.sources.filter((s) => s.name === named);
-  if (/^gh-\d+$/.test(id)) return cfg.sources.filter((s) => s.tracker === "github");
-  const prefix = id.slice(0, id.lastIndexOf("-"));
-  return cfg.sources.filter((s) => (s.tracker === "linear" && s.team === prefix) || (s.tracker === "jira" && s.project === prefix));
+  return cfg.sources.filter((s) => adapter(s.tracker)?.ownsId(id, s));
 }
 
 // Done, canceled or deleted only when every owning tracker says so; none, an open state or an error is unknown.

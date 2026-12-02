@@ -14,11 +14,10 @@ import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
 import { sessionOf } from "./config/repo-config";
 import { lastSay, transcript } from "./ui/tail";
-import { type Adapter, TRACKERS } from "./trackers";
-import type { ProjectClaim } from "./trackers/linear";
+import { adapter, makeTracker, withoutTrackerSecrets } from "./trackers";
 import type { Worker } from "./node/worker";
 import type { Config, Io, Session, Source, Ticket, TicketComment, Tracker } from "./types";
-import { TENDER_DIR, byPriority, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, step, strip, subdirs, SYSTEMD, warned, withoutTrackerSecrets, write } from "./util";
+import { TENDER_DIR, byPriority, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
@@ -33,7 +32,7 @@ const mergeFile = (io: Io, dir: string, id: string) => {
   }
 };
 const hasTrace = (cfg: Config, key: string, id: string) => existsSync(join(repoDir(cfg, key), id)) || existsSync(join(repoDir(cfg, key), `${id}.source`));
-// Linear only: ids are unique per workspace (one LINEAR_API_KEY), so the marker is shared by all Linear sources.
+// Global-id trackers only: an id is unique across the tracker's workspace, so the marker is shared by all its sources.
 const rejectFile = (cfg: Config, id: string) => join(cfg.workspaceRoot, ".rejected", id);
 
 const SCAN_CAP = 100_000;
@@ -57,9 +56,10 @@ function nestedGit(wt: string) {
   }
 }
 
-const NO_REPO = "no repo set on this ticket: add a `repo:owner/name` label or a `repo: owner/name` line to its description, or have exactly one repo claim its Linear project in .tender/config.yaml";
+const noRepo = (s: Source) =>
+  ["no repo set on this ticket: add a `repo:owner/name` label or a `repo: owner/name` line to its description", adapter(s.tracker)?.repoHint].filter(Boolean).join(", or ");
 
-const notAllowed = (t: Ticket) => (!t.repo ? NO_REPO : validRepo(t.repo) ? `repo ${t.repo} is not in the tender allowlist` : `repo ${JSON.stringify(t.repo.slice(0, 100))} is not a valid owner/name`);
+const notAllowed = (s: Source, t: Ticket) => (!t.repo ? noRepo(s) : validRepo(t.repo) ? `repo ${t.repo} is not in the tender allowlist` : `repo ${JSON.stringify(t.repo.slice(0, 100))} is not a valid owner/name`);
 
 // One comment per ticket whatever the reason, ever. Marked before posting: a crash loses the comment rather than repeating it.
 async function reject(cfg: Config, t: Ticket, tr: Tracker, io: Io, reason: string) {
@@ -76,7 +76,7 @@ async function reject(cfg: Config, t: Ticket, tr: Tracker, io: Io, reason: strin
   }
 }
 
-// GitHub ids are only unique per repo, so the listing repo decides; a Linear ticket keeps the repo it was started in,
+// Repo-scoped ids are only unique per repo, so the listing repo decides; a global-id ticket keeps the repo it was started in,
 // even one since removed from tender.json (then left alone). Only the source recorded in <ID>.source may act on a worktree.
 function workRepo(cfg: Config, s: Source, tr: Tracker, t: Ticket) {
   const started = tr.globalIds ? diskRepos(cfg).find((k) => hasTrace(cfg, k, t.id)) : undefined;
@@ -87,17 +87,17 @@ function workRepo(cfg: Config, s: Source, tr: Tracker, t: Ticket) {
   return (owner === undefined ? !existsSync(join(repoDir(cfg, key), t.id)) : owner === s.name) ? key : undefined;
 }
 
-// Linear ids are global: a ticket requeued with another repo must not start a second session.
+// Ids outside the repo-native tracker are global: a ticket requeued with another repo must not start a second session.
 const startedElsewhere = (cfg: Config, key: string, id: string, wins: Map<string, string>) =>
   [...wins.keys()].find((n) => n.endsWith(`/${id}`) && n !== winName(key, id))?.slice(0, -id.length - 1) ??
   diskRepos(cfg).find((k) => k !== key && hasTrace(cfg, k, id));
 
 async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket, wins: Map<string, string>, running: (key: string) => number, reviewing: Map<string, number>, tenderDir: string, worker?: Worker) {
   if (!SAFE_ID.test(t.id)) return;
-  // GitHub tickets always carry an allowlisted repo, so only Linear tickets are ever rejected.
+  // Repo-native tickets always carry an allowlisted repo, so only other trackers' tickets are ever rejected.
   const key = allowedRepo(cfg, t.repo);
   if (!key) {
-    if (tr.globalIds) await step(io, `reject ${t.id}`, () => reject(cfg, t, tr, io, notAllowed(t)));
+    if (tr.globalIds) await step(io, `reject ${t.id}`, () => reject(cfg, t, tr, io, notAllowed(s, t)));
     return;
   }
   const r = cfg.repos[key]!;
@@ -238,7 +238,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           await step(io, `open pr ${t.id}`, async () => {
             try {
               await worker?.fresh(key, t.id);
-              pr = await openPr(cfg.repos[key]!, w, io, dir, cfg.node?.trackerWrites !== "hub");
+              pr = await openPr(cfg.repos[key]!, w, io, dir, cfg.node?.trackerWrites !== "hub", s);
             } catch (e) {
               pending = !(e instanceof BadPr);
               throw e;
@@ -247,7 +247,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, !!pr));
         if (pr) {
           if (worker && !(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id)))) return;
-          if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir));
+          if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir, s));
           await tr.toReview(w, `PR: ${pr}`);
           return io.event?.("review", key, t.id, { pr });
         }
@@ -307,7 +307,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       parks.listed(io, dir, t.id, hasLabel(w.labels, s.needsHumanLabel));
       const parked = handoff || hasLabel(w.labels, s.needsHumanLabel);
       await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, true));
-      if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir));
+      if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir, s));
       await reviewRound(poll, w, parked);
     }
   });
@@ -316,9 +316,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
 
 export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.test(d));
 
-export function makeTracker(s: Source, host: string, io: Io, defaultHost: boolean, repos: string[], claims: () => Promise<ProjectClaim[]> = async () => []) {
-  return (TRACKERS[s.tracker] as Adapter<Source>).make(s, host, io, defaultHost, repos, claims);
-}
+export { makeTracker };
 
 let codexFailed = { stamp: "", until: 0 };
 const once = (io: Io, msg: string) => void (warned.has(msg) || io.log(msg), warned.add(msg));
@@ -400,19 +398,20 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutTrackerSecrets() }).catch((e) => io.log(`tmux: ${e.message}`));
   const sessions = new Map<string, Promise<Session | undefined>>();
-  let claimed: Promise<ProjectClaim[]> | undefined;
-  // Only when a ticket needs it, once per pass: every repo's `.tender/` at its freshly fetched base commit; any repo unread fails it all.
+  const targets = new Map<string, Promise<{ repo: string; target: unknown }[]>>();
+  // Only when a ticket needs it, once per pass and tracker: every repo's `.tender/` at its freshly fetched base commit; any repo unread fails it all.
   // Settled before failing, so no clone outlives the map and races a start.
-  const claims = () =>
-    (claimed ??= Promise.allSettled(
-      Object.values(cfg.repos).map(async (r): Promise<ProjectClaim[]> => {
+  const repoTargets = (system: string) => () =>
+    targets.get(system) ??
+    targets.set(system, Promise.allSettled(
+      Object.values(cfg.repos).map(async (r) => {
         try {
           if (!(await cloned(cfg, io, r))) return [];
           const s = await sessionOf(io, sessions, r);
           if (!s) throw new Error("invalid .tender/");
-          return s.tracker?.linear ? [{ repo: r.key, ...s.tracker.linear }] : [];
+          return s.tracker?.[system] === undefined ? [] : [{ repo: r.key, target: s.tracker[system] }];
         } catch (e) {
-          io.log(`${r.key}: linear project map unavailable, project-routed tickets wait: ${(e as Error).message}`);
+          io.log(`${r.key}: ${system} project map unavailable, project-routed tickets wait: ${(e as Error).message}`);
           throw e;
         }
       }),
@@ -420,11 +419,11 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
       const failed = x.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
       return x.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
-    }));
+    })).get(system)!;
   const srcs = new Map(
     cfg.sources.map((s) => {
       const sio = { ...io, log: (m: string) => io.log(`[${s.name}] ${m}`) };
-      const tr = tracker(s, cfg.host, sio, cfg.defaultHost, Object.keys(cfg.repos), claims);
+      const tr = tracker(s, cfg.host, sio, cfg.defaultHost, Object.keys(cfg.repos), repoTargets(s.tracker));
       return [s.name, { s, io: sio, tr: worker && cfg.node?.trackerWrites === "hub" ? worker.tracker(tr) : tr }];
     }),
   );
@@ -455,7 +454,7 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
           if (t) await claim(x.io, x.tr, pending, { ...t, repo: r.key }).catch((e) => Promise.reject(new Kept(e.message, `${r.key}/${id}: claim: ${e.message}`)));
         }
         if (!end) {
-          parks.unlisted(x.io, x.tr, r.key, dir, id);
+          parks.unlisted(x.io, x.tr, r.key, dir, id, x.s);
           return;
         }
         parks.ended(x.io, dir, id);
