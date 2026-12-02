@@ -57,6 +57,20 @@ test("each task subcommand round-trips against an in-process hub", async () => {
   expect(await run("ls", [], { "--state": "canceled" })).toBe("T-2\tcanceled\tacme/api\tOther");
 });
 
+test("task park and unpark pause a task with no ticket for an owner's token, ls marks it, and an agent's token is told how to run them", async () => {
+  const { db, io, run } = setup();
+  await run("new", ["acme/web", "Native"]);
+  expect(parseArgs(["task", "park", "T-1"])).toMatchObject({ cmd: "task", id: "park", args: ["T-1"] });
+  expect(parseArgs(["task", "unpark"])).toEqual({ error: "usage: task unpark <task>" });
+  expect(await run("park", ["T-1"])).toEqual({ ok: true });
+  expect(await run("ls", [])).toBe("T-1\topen paused\tacme/web\tNative");
+  const agent = { hub: "http://hub.test", tokenFile: join(root, "agent.token") };
+  writeFileSync(agent.tokenFile, `${redeem(db, Date.now(), newAgent(db, Date.now(), "vps", "nejc")).token}\n`);
+  for (const sub of ["park", "unpark"]) await expect(task(io, agent, sub, ["T-1"], {})).rejects.toThrow(`hub: forbidden: only a human can ${sub} a task; on the hub host, run \`tender hub owner-token <you>\``);
+  expect(await run("unpark", ["T-1"])).toEqual({ ok: true });
+  expect(await run("ls", [])).toBe("T-1\topen\tacme/web\tNative");
+});
+
 test("task new and task claim declare an area with --paths; a claim that overlaps another's is refused", async () => {
   const { run } = setup();
   expect(parseArgs(["task", "claim", "T-1", "--paths", "src/api/**,docs/*.md", "--areas", "api"])).toMatchObject({ id: "claim", args: ["T-1"], opts: { "--paths": "src/api/**,docs/*.md", "--areas": "api" } });

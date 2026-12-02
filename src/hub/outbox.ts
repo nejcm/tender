@@ -4,7 +4,7 @@ import { unmention } from "../review/findings";
 import type { Source, Ticket, Tracker } from "../types";
 import { clean, hasMarker } from "../util";
 import { HubError } from "./auth";
-import { accepted, alert, type Hold, pinBlocked, type Standing, standing } from "./tasks";
+import { accepted, alert, type Hold, notMerging, pause, pinBlocked, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -54,12 +54,17 @@ export function enqueue(db: Database, at: number, actor: number | null, taskId: 
   return row.id;
 }
 
-/** `POST /v1/tasks/:id/tracker`: the attempt that holds the task, or has its PR in review, queues a write to its task's tracker ticket. */
+/** `POST /v1/tasks/:id/tracker`: the attempt that holds the task, or has its PR in review, queues a write to its task's tracker ticket; a `park` of a task with no ticket pauses it instead and returns null. */
 export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & Op) =>
   tx(db, () => {
     const { taskId, attemptId, fence, ...op } = h;
     const s = standing(db, at, actor, { taskId, attemptId, fence });
     accepted(s, actor, h, (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
+    if (op.op === "park" && !ticketRef(db, taskId)) {
+      notMerging(db, taskId);
+      pause(db, at, actor, taskId, true, { by: "holder", attempt_id: attemptId, fence });
+      return null;
+    }
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 

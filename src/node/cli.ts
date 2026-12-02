@@ -92,7 +92,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "ls") {
     const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"] }).filter((e): e is [string, string] => e[1] !== undefined));
     const r = await call(io, node, "GET", `/v1/tasks?${q}`);
-    return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}\t${t.repo}\t${t.title}`).join("\n");
+    return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}${t.paused ? " paused" : ""}\t${t.repo}\t${t.title}`).join("\n");
   }
   if (sub === "show") return show(await call(io, node, "GET", at(id)));
   if (sub === "claim") {
@@ -100,7 +100,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
     await claimed?.(r.task.id, { attempt_id: r.attempt_id, fence: r.fence });
     return show(r);
   }
-  if (sub === "cancel" || sub === "reopen")
+  if (sub === "cancel" || sub === "reopen" || sub === "park" || sub === "unpark")
     return show(
       await call(io, node, "POST", `${at(id)}/${sub}`).catch((e: Error & { code?: string }) => {
         if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"node": {"token": "file:<it>"}\` in a second tender.json and run \`tender task ${sub} ${quote(id)} --config <that file>\``;

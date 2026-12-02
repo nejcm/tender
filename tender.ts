@@ -123,9 +123,9 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>]
   join <code> [--hub <url>]
-  task new <owner/repo> <title> [--body <text>] [--ticket <n|KEY-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
+  task new <owner/repo> <title> [--body <text>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me]
-  task show | cancel | reopen <T-12 | system:id>
+  task show | cancel | reopen | park | unpark <T-12 | system:id>
   task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
@@ -180,7 +180,7 @@ const TASK = ["<task>"];
 const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
-  task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
+  task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, park: TASK, unpark: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
   hook: { claude: [], codex: [], install: ["<cli>"] },
   asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
   service: { run: [], intake: [], prs: [], hub: [], node: [], backup: [] },

@@ -131,16 +131,21 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
     return;
   }
   if (CLOSED.includes(t.state)) return void record(null);
+  // Left unlinked with a fresh key, so a later pass proposes and claims anew once a human unparks it.
+  const paused = () => {
+    db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify({ mine: p.mine }), s.cli, s.id]);
+    io.log(`${who}: ${t.id} is paused; claimed once a human unparks it`);
+  };
   if (t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1)) {
+    if (t.paused) return paused();
     try {
       if (!free()) return;
-      if (r.result === "existing" && t.state === "open") await send(at(t.id, "reserve"), {}, `reserve:${t.id}`);
-      if (!free()) return;
-      const hold = (await send(at(t.id, "claim"), { session: true }, `claim:${t.id}`)) as Hold;
+      const hold = (await send(at(t.id, "claim"), { session: true, ...(r.result === "existing" && t.state === "open" && { reserve: true }) }, `claim:${t.id}`)) as Hold;
       if (record(t.id, hold)) return;
       return void (await post(io, node, at(t.id, "release"), { attempt_id: hold.attempt_id, fence: hold.fence, reason: "session went private or took another task" }).catch((e) => lost(e) || io.log(`${who}: ${t.id} not released: ${(e as Error).message}`)));
     } catch (e) {
       if (!fatal(e)) throw e;
+      if ((e as { code?: string }).code === "paused") return paused();
       io.log(`${who}: ${t.id} linked, not claimed: ${(e as Error).message}`);
     }
   }

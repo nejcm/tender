@@ -7,7 +7,7 @@ import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
 import { fromHub } from "./outbox";
 import { STALE_MS } from "./presence";
-import { CLOSED, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, REVIEWING, unmergeable } from "./tasks";
+import { CLOSED, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, unmergeable } from "./tasks";
 
 export const POLL_MS = 20_000;
 
@@ -23,6 +23,10 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
   for (const t of seen.tickets) {
+    if (reservedId(w.system, t.externalId)) {
+      log(`${w.adapter}: ${t.externalId} skipped: T-<n> names a hub task`);
+      continue;
+    }
     try {
       const task = findTask(db, `${w.system}:${t.externalId}`);
       const to = t.state === "closed" ? "closed" : t.otherAssignee ? "taken" : t.state === "ready" ? "ready" : undefined;
@@ -34,6 +38,10 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     }
   }
   for (const c of seen.comments) {
+    if (reservedId(w.system, c.externalId)) {
+      log(`${w.adapter}: comment on ${c.externalId} skipped: T-<n> names a hub task`);
+      continue;
+    }
     const task = findTask(db, `${w.system}:${c.externalId}`);
     const once = `${w.system}:${c.id}`;
     if (!task || fromHub(c.body) || db.query("SELECT 1 FROM events WHERE kind = 'task.tracker_comment' AND repo = '' AND ticket = '' AND once = ?").get(once)) continue;

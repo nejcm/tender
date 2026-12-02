@@ -9,7 +9,7 @@ import { gate } from "../src/hub/gate";
 import { adapterIdentity } from "../src/hub/intake";
 import { fromHub } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
-import { cancel, claim, findTask, follow, linkRef, propose, report } from "../src/hub/tasks";
+import { cancel, claim, findTask, follow, linkRef, park, propose, report, unpark } from "../src/hub/tasks";
 import { task } from "../src/node/cli";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
@@ -73,6 +73,18 @@ test("a task with no ticket is judged on its own agent/T-<n> branch and reaches 
   h.gh.pr = facts({ headRefName: "agent/T-1" });
   expect(await h.round()).toBe(2);
   expect([h.state(), h.steps(), h.f.calls]).toEqual(["done", [["task.verifying", "autoMerge all"], ["task.done", "merged"]], []]);
+});
+
+test("a paused task with no ticket is held for a human, not merged, until a human unparks it", async () => {
+  const h = setup();
+  h.db.run("DELETE FROM external_refs");
+  h.gh.pr = facts({ headRefName: "agent/T-1" });
+  park(h.db, T0, 1, 1);
+  await h.round();
+  expect([h.state(), h.merges()]).toEqual(["in_review", []]);
+  unpark(h.db, T0, 1, 1);
+  await h.round();
+  expect([h.state(), h.merges().length]).toEqual(["done", 1]);
 });
 
 test("task new --ticket ties the task to its issue, which the gate comments on and closes once its PR merges; --ref only links it", async () => {

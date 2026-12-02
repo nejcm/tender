@@ -35,6 +35,13 @@ test("a new db is created at the current schema in WAL mode, and one at another 
   left.close();
 });
 
+test("a store at schema 1, from before the pause flag, is refused", () => {
+  const db = openDb(file());
+  db.run("PRAGMA user_version = 1");
+  db.close();
+  expect(() => openDb(file())).toThrow(`(application_id ${SCHEMA.id}, schema 1); delete it`);
+});
+
 test("a hub store and a node store refuse to open as each other", () => {
   const node = join(root, NODE_DB);
   openNodeDb(node).close();

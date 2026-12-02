@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub as api } from "../src/hub/api";
 import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
-import { cancel, claim, DUPLICATE_TITLE, exited, findTask, heartbeat, LEASE, linkRef, MAX_ORPHANED, propose, release, renew, reopen, report, sweep } from "../src/hub/tasks";
+import { trackerWrite } from "../src/hub/outbox";
+import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, heartbeat, LEASE, linkRef, MAX_ORPHANED, park, propose, release, renew, reopen, report, sweep, unpark } from "../src/hub/tasks";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -297,4 +298,72 @@ test("at its repo's cap of agent PRs in review, claim-next answers 204 for that 
   expect(three.body.task.id).toBe("T-3");
   await call("/v1/tasks/T-3/report", { attempt_id: three.body.attempt_id, fence: three.body.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/3" });
   expect(await call("/v1/claim-next", { repo: "acme/web" })).toEqual({ status: 204, body: null });
+});
+
+test("only a human parks a task with no ticket that is not closed, and unparks any; a repeat changes nothing", () => {
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const ticketed = propose(db, T0, owner, { repo: "acme/web", title: "Ticketed", refs: [{ system: "github", externalId: "acme/web#3", kind: "ticket" }] }).task.id;
+  const done = task(db, owner, "Gone");
+  cancel(db, T0, owner, done);
+  const parked = () => db.query<{ kind: string; data: string | null }, []>("SELECT kind, data FROM events WHERE kind IN ('task.parked', 'task.unparked') ORDER BY id").all().map((e) => [e.kind, e.data && JSON.parse(e.data)]);
+  expect([refusal(() => park(db, T0, agent, id)), refusal(() => unpark(db, T0, agent, id))]).toEqual(["403 forbidden", "403 forbidden"]);
+  expect([refusal(() => park(db, T0, owner, ticketed)), refusal(() => park(db, T0, owner, done))]).toEqual(["409 has_tracker", "409 task_closed"]);
+  park(db, T0, owner, id);
+  park(db, T0, owner, id);
+  expect(findTask(db, `T-${id}`)!.paused).toBe(1);
+  unpark(db, T0, owner, id);
+  unpark(db, T0, owner, id);
+  db.run("UPDATE tasks SET paused = 1 WHERE id = ?", [ticketed]);
+  unpark(db, T0, owner, ticketed);
+  expect([findTask(db, `T-${id}`)!.paused, findTask(db, `T-${ticketed}`)!.paused]).toEqual([0, 0]);
+  expect(parked()).toEqual([["task.parked", { by: "owner" }], ["task.unparked", null], ["task.unparked", null]]);
+});
+
+test("a paused task is refused by claim and skipped by claimNext, and stays paused after a requeue until a human unparks it", () => {
+  const { db, owner, agent, other } = hub();
+  const first = task(db, owner, "First");
+  const second = task(db, owner, "Second");
+  park(db, T0, owner, first);
+  expect(refusal(() => claim(db, T0, agent, first))).toBe("409 paused");
+  expect(claimNext(db, T0, agent, { repos: ["*"] })!.task.id).toBe(second);
+  unpark(db, T0, owner, first);
+  const c = claim(db, T0, agent, first);
+  trackerWrite(db, T0, agent, { taskId: first, attemptId: c.attemptId, fence: c.fence, op: "park" });
+  exited(db, T0, agent, { taskId: first, attemptId: c.attemptId, fence: c.fence });
+  expect(findTask(db, `T-${first}`)).toMatchObject({ state: "orphaned", requeue_ok: 1, paused: 1 });
+  expect(refusal(() => claim(db, T0, other, first))).toBe("409 paused");
+  expect(claimNext(db, T0, other, { repos: ["*"] })).toBeUndefined();
+  unpark(db, T0, owner, first);
+  expect(claimNext(db, T0, other, { repos: ["*"] })!.task.id).toBe(first);
+});
+
+test("propose refuses a reserved ref before a dedupe key or another ref answers an existing task", () => {
+  const { db, owner } = hub();
+  propose(db, T0, owner, { repo: "acme/web", title: "Keyed", dedupeKey: "k", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
+  const reserved = { system: "linear", externalId: "T-12", kind: "ticket" as const };
+  expect(refusal(() => propose(db, T0, owner, { repo: "acme/web", title: "x", dedupeKey: "k", refs: [reserved] }))).toBe("400 bad_request");
+  expect(refusal(() => propose(db, T0, owner, { repo: "acme/web", title: "x", refs: [{ system: "github", externalId: "acme/web#1" }, reserved] }))).toBe("400 bad_request");
+});
+
+// Runs `then` right after the first read by a statement whose SQL `match`es, inside the call under test.
+const afterRead = (db: Database, match: (sql: string) => boolean, then: () => void) => {
+  const query = db.query.bind(db);
+  let armed = true;
+  const fire = <R>(r: R) => (armed && ((armed = false), then()), r);
+  db.query = ((sql: string) => {
+    const st = query(sql);
+    return armed && match(sql) ? { get: (...a: never[]) => fire(st.get(...a)), all: (...a: never[]) => fire(st.all(...a)) } : st;
+  }) as typeof db.query;
+};
+
+test("a park landing between claimNext's scan and its claim, or between claim's read and its CAS, wins", () => {
+  for (const between of ["scan", "cas"]) {
+    const { db, owner, agent } = hub();
+    const id = task(db, owner, "Only");
+    afterRead(db, (sql) => (between === "scan" ? sql.includes("NOT t.paused") : sql === "SELECT * FROM tasks WHERE id = ?"), () => park(db, T0, owner, id));
+    if (between === "scan") expect(claimNext(db, T0, agent, { repos: ["*"] })).toBeUndefined();
+    else expect(refusal(() => claim(db, T0, agent, id))).toBe("409 paused");
+    expect(findTask(db, `T-${id}`)).toMatchObject({ state: "open", paused: 1, attempt_id: null });
+  }
 });

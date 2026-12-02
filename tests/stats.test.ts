@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { openDb } from "../src/db";
+import { openDb, SCHEMA } from "../src/db";
 import { LIMIT, MIN_MERGED, MIN_SHADOW, recommend, stats, statsTable } from "../src/stats";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
 
@@ -255,7 +255,7 @@ test("stats never creates or writes tender.db's content, live or not, and refuse
   const live = [content(), readFileSync(join(root, "tender.db-wal")).toString("hex")];
   expect((await none.go()).repos[0]!.recheck).toEqual({ rechecked: 1, reopened: 0 });
   expect([content(), readFileSync(join(root, "tender.db-wal")).toString("hex")]).toEqual(live);
-  writer.run("PRAGMA user_version = 2");
+  writer.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
   writer.close();
   expect(none.go()).rejects.toThrow("tender.db is not a tender store of this tender version (application_id");
 });

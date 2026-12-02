@@ -6,7 +6,7 @@ import { configCache } from "../src/config/repo-config";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
-import { claim, LEASE, propose, sweep } from "../src/hub/tasks";
+import { claim, LEASE, propose, sweep, unpark } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { RENEW_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
@@ -449,6 +449,16 @@ test("a claim whose answer was lost is sent again with its key, so the hub repla
   expect([h.state(), a.starts()]).toEqual(["claimed", 0]);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect([a.starts(), h.count("task.claimed"), a.hold().state]).toEqual([1, 1, "held"]);
+});
+
+test("a claim refused because its task is paused is tried again with a fresh key once a human unparks it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  h.db.run("UPDATE tasks SET paused = 1 WHERE id = 1");
+  expect(await a.w.lease("github", { ...t1(), repo: "acme/web" })).toBe(false);
+  unpark(h.db, T0, 1, 1);
+  expect(await a.w.lease("github", { ...t1(), repo: "acme/web" })).toEqual({ taken: [] });
+  expect(h.state()).toBe("claimed");
 });
 
 test("a claim is renewed while its session still starts, with no window yet", async () => {

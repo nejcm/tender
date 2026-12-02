@@ -10,6 +10,8 @@
 - **Hub-linked PRs:** `DevLinksPR` is the hub reporting `in_review` on a session claim's own attempt when it links the developer's PR (`settle` in `src/hub/intake.ts`). `PinUnmergeable` blocks that review when its PR can no longer merge, never moving it to another PR, and `PinFixed` (`pinned` in `src/hub/tasks.ts`) puts back only the attempt it blocked (`pinFence`), so a task blocked any other way stays blocked. While so blocked, a human may merge its PR, a queued park of that attempt is still delivered, and a closed ticket does not cancel it.
 - **Gate:** approve, merge, send back, a human merge, cancel, reopen, and the tracker closing, taking or readying the ticket.
 
+The hub's pause flag (`paused`, [hub API](../hub-api.md#pause)) is the label of a task with no ticket; the model is not extended for it.
+
 Invariants, in [HubTask.cfg](HubTask.cfg): only the gate sets done, at most one live claim, an old fence changes nothing, an attempt once taken over is never merged by the gate before a human removes the label nor ahead of its own queued park, a task a human canceled never starts again, a twice-orphaned task stays blocked (or canceled) until a human reopens it, it is requeued at most once until its owner reopens it, a held task is never reserved, at most one live claim counting the developer's, and a session claim is never orphaned.
 
 ## Running

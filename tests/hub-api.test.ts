@@ -46,6 +46,8 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/:id/github-token": { attempt_id: 1, fence: 1 },
   "POST /v1/tasks/:id/cancel": {},
   "POST /v1/tasks/:id/reopen": {},
+  "POST /v1/tasks/:id/park": {},
+  "POST /v1/tasks/:id/unpark": {},
   "POST /v1/events": { kind: "start", repo: "acme/web", ticket: "gh-1" },
   "GET /v1/runs": undefined,
   "POST /v1/scopes/observed": { sessions: [] },
@@ -210,4 +212,45 @@ test("any authenticated request is its identity's heartbeat, so an orphaned task
   expect((await h.call(h.agent, "GET", "/v1/feed")).status).toBe(200);
   expect(sweep(h.db, T0 + 3 * LEASE).requeued).toEqual([]);
   expect(sweep(h.db, T0 + 5 * LEASE).requeued).toEqual([1]);
+});
+
+test("park and unpark take a human's token; GET /v1/tasks lists tasks with no ticket past 500 with after, and takes a list of states", async () => {
+  const h = setup();
+  for (let i = 1; i <= 502; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `t${i}`, refs: i === 2 ? [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] : i === 3 ? [{ system: "sentry", externalId: "E-3", kind: "error" }] : [] });
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/park")).body.error).toBe("forbidden");
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/unpark")).body.error).toBe("forbidden");
+  expect(await h.call(h.owner, "POST", "/v1/tasks/T-2/park")).toMatchObject({ status: 409, body: { error: "has_tracker" } });
+  expect(await h.call(h.owner, "POST", "/v1/tasks/T-1/park")).toMatchObject({ status: 200, body: { ok: true } });
+  const ids = async (q: string) => ((await h.call(h.owner, "GET", `/v1/tasks?${q}`)).body.tasks as { id: string }[]).map((t) => t.id);
+  const first = await ids("ticket=none");
+  expect([first.length, first.slice(0, 3), first.at(-1)]).toEqual([500, ["T-1", "T-3", "T-4"], "T-501"]);
+  expect(await ids("ticket=none&after=T-501")).toEqual(["T-502"]);
+  expect((await h.call(h.owner, "GET", "/v1/tasks?ticket=none")).body.tasks[0]).toMatchObject({ id: "T-1", paused: 1 });
+  await h.call(h.owner, "POST", "/v1/tasks/T-4/cancel");
+  expect(await ids("state=canceled,blocked")).toEqual(["T-4"]);
+  expect((await ids("state=open,canceled&after=T-2")).slice(0, 3)).toEqual(["T-3", "T-4", "T-5"]);
+  expect((await h.call(h.owner, "GET", "/v1/tasks?ticket=some")).status).toBe(400);
+  expect((await h.call(h.owner, "GET", "/v1/tasks?after=12")).status).toBe(400);
+  for (const q of ["state=open,bogus", "state=,", "state=", `after=T-${"9".repeat(400)}`, "after=T-0"]) expect([q, (await h.call(h.owner, "GET", `/v1/tasks?${q}`)).status]).toEqual([q, 400]);
+  h.db.run("DELETE FROM tasks WHERE id = 3");
+  const past = await ids("ticket=none&after=T-3");
+  expect([past[0], past.length]).toEqual(["T-4", 499]);
+});
+
+test("T-<n>, tender:T-<n> and a propose with ticket T-<n> name the same task; a ref shaped T-<n> or of system tender is refused, before any existing task answers", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Native" });
+  expect((await h.call(h.owner, "GET", "/v1/tasks/tender%3AT-1")).body.task.id).toBe("T-1");
+  const named = await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "agent/T-1", ticket: "T-1" });
+  expect([named.status, named.body.task.id, named.body.result, h.count("tasks"), h.count("external_refs")]).toEqual([200, "T-1", "existing", 1, 0]);
+  for (const bad of [{}, { title: 42 }, { title: "  " }, { title: "x", needs: ["T-0"] }, { title: "x", for: "anyone" }]) expect([bad, (await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", ticket: "T-1", ...bad })).status]).toEqual([bad, 400]);
+  for (const [repo, ticket] of [["acme/api", "T-1"], ["acme/web", "T-9"]]) expect(await h.call(h.owner, "POST", "/v1/tasks/propose", { repo, title: "x", ticket })).toMatchObject({ status: 404, body: { error: "ticket_unknown" } });
+  for (const r of [{ system: "linear", external_id: "T-12", kind: "ticket" }, { system: "tender", external_id: "T-1", kind: "ticket" }]) {
+    expect(await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", refs: [r] })).toMatchObject({ status: 400, body: { error: "bad_request" } });
+    expect(await h.call(h.owner, "POST", "/v1/tasks/T-1/refs", r)).toMatchObject({ status: 400, body: { error: "bad_request" } });
+  }
+  expect((await h.call(h.owner, "POST", "/v1/tasks/T-1/refs", { system: "linear", external_id: "T-12", kind: "other" })).status).toBe(400);
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Keyed", dedupe_key: "k" });
+  for (const short of [{ dedupe_key: "k" }, { ticket: "T-1" }]) expect(await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", refs: [{ system: "linear", external_id: "T-12", kind: "ticket" }], ...short })).toMatchObject({ status: 400, body: { error: "bad_request" } });
+  expect(h.count("tasks")).toBe(2);
 });
