@@ -7,9 +7,9 @@ import { repoDir } from "../config/config";
 import { canonical, sameRepo } from "../github";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
-import type { AgentConfig, Config, Io, Repo, Session, Source, TaskType, Ticket, Tracker } from "../types";
+import { PHASES, type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type Ticket, type Tracker } from "../types";
 import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
-import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { GIT, has, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers";
 import { clearParked } from "./parked";
 import { byOperator, historyFrame } from "./question";
@@ -412,7 +412,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const history = rerun ? historyFrame(cs, t.id, host.feedbackAuthors) : undefined;
   // Past every included operator comment, so none is re-sent as a message even when the tracker's clock is ahead.
   const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);
-  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
+  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type, { mirror: has(tr, ...PHASES) ? MIRROR : NO_MIRROR, filing: has(tr, "createTicket") ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   // Not a state change, so with hub writes it is only logged.
@@ -420,6 +420,11 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   return true;
 }
+
+const MIRROR = "A tool outside this session mirrors each phase as a sub-ticket of {{id}}, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. ";
+const NO_MIRROR = "Nothing mirrors them to the tracker; do not touch the tracker yourself. ";
+const FILING = "A tool outside this session files each one once as a new,\nunlabelled ticket and links them from {{id}}; nobody works on them automatically. ";
+const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
 
 const RESTART = "You are restarting ticket {{id}}: an earlier session worked on it. Before changing anything, read `.tender/run/history.md` and the rest of `.tender/run/`, `git status`, `git log origin/{{base}}..HEAD`, `origin/{{branch}}` after `git fetch origin` (continue from it if it holds earlier work) and the PR for branch {{branch}} (`gh api 'repos/{{repo}}/pulls?head={{owner}}:{{branch}}&state=all'`) if there is one, then do the task below from where it stands.\n\n";
 

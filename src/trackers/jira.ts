@@ -1,4 +1,4 @@
-import type { Check, Io, Seen, Ticket, TicketComment, Tracker } from "../types";
+import type { Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, ours } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { restJson, ticketRepo } from "./shared";
@@ -51,7 +51,7 @@ function rest(io: Io, site: string, method: string, path: string, body?: object,
   return restJson(io, "jira", `${site}/rest/api/2/`, path, { method, headers, body }, mutate);
 }
 
-export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, repos: string[] = []): Tracker {
+export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, repos: string[] = []): FullTracker {
   const api = (method: string, path: string, body?: object, mutate?: boolean) => rest(io, l.site, method, path, body, mutate);
   const issue = (key: string) => `issue/${encodeURIComponent(key)}`;
   const url = (key: string) => key && `${l.site}/browse/${key}`;

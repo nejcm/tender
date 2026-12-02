@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { autoLabels, changed, intake, intakeSource, marker, parseCollect, parseRecheck, ticketAt } from "../src/intake";
 import { openDb } from "../src/db";
-import { adapter } from "../src/trackers";
+import { adapter, register } from "../src/trackers";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { Session } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, fakeTracker, repoFiles, root, setBaseSha, src, useTempRoot, withLinearKey, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, repoFiles, requiredOnly, root, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -627,4 +627,42 @@ test("recheck: the reopen comment on a registered tracker's ticket is escaped by
 
 test("intakeSource: a repo with no tracker block and no repo-native source names the trackers it needs", () => {
   expect(() => intakeSource(config({ sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] }), {} as Session)).toThrow("0 github sources to file into, need exactly one");
+});
+
+test("filing: a source whose tracker has no intake group is no filing target: no script run, nothing filed, one log line", async () => {
+  const s = setup(() => ({ out: line("a") }), {}, { sources: [src({ name: "no-intake" })] });
+  const tr = requiredOnly(fakeTracker({}).tr);
+  await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+  await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+  expect(s.runs).toEqual([]);
+  expect(seen()).toEqual([]);
+  expect(s.logs.filter((l) => l.includes("no-intake"))).toEqual(["source no-intake: no intake, its tracker has no fileTicket, findMarker, reopen, addLabels"]);
+});
+
+test("an adapter without fromUrl gets no intake even with the tracker group: nothing filed it could not recover", async () => {
+  const tr = fakeTracker({}).tr;
+  const off = register({ ...oddAdapter(tr), fromUrl: undefined });
+  try {
+    const s = setup(() => ({ out: line("a") }), {}, { sources: [src({ name: "odd", tracker: "odd", space: "S" })] }, RULE + "tracker:\n  odd:\n    space: web\n");
+    await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+    await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+    expect(s.runs).toEqual([]);
+    expect(seen()).toEqual([]);
+    expect(s.logs.filter((l) => l.includes("source odd"))).toEqual(["source odd: no intake, its adapter has no fromUrl"]);
+  } finally {
+    off();
+  }
+});
+
+test("private: a source that cannot file skips before the visibility lookup, logging the skip instead of a failure", async () => {
+  const s = setup(() => ({ out: line("a") }), {}, { sources: [src({ name: "no-intake-private" })] }, RULE + "    private: true\n");
+  const tr = requiredOnly(fakeTracker({}).tr);
+  const run = s.io.run;
+  const asked: string[][] = [];
+  s.io.run = (argv, ...rest) => (argv.includes("visibility") ? (asked.push(argv), Promise.resolve({ code: 1, out: "", err: "boom" })) : run(argv, ...rest));
+  await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+  await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+  expect(asked).toEqual([]);
+  expect(s.logs.filter((l) => l.includes("failed"))).toEqual([]);
+  expect(s.logs.filter((l) => l.includes("no-intake-private"))).toEqual(["source no-intake-private: no intake, its tracker has no fileTicket, findMarker, reopen, addLabels"]);
 });

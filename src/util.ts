@@ -1,7 +1,7 @@
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { Config, Io, Ticket } from "./types";
+import type { Config, Io, Ticket, Tracker, With } from "./types";
 
 export const COMPILED = import.meta.dir.startsWith("/$bunfs/");
 // A compiled binary lives in <checkout>/dist and reads profile/, prompts/ and nono/ from that checkout.
@@ -15,6 +15,18 @@ export class Kept extends Error {
 }
 
 export const warned = new Set<string>();
+export const once = (io: Io, msg: string, key = msg) => void (warned.has(key) || io.log(msg), warned.add(key));
+
+export const has = <K extends keyof Tracker>(tr: Tracker, ...k: K[]): tr is With<K> => k.every((x) => tr[x] !== undefined);
+
+/** `has`, logging once per source and feature when `tr` lacks a member, so the caller skips the feature. */
+export function can<K extends keyof Tracker>(io: Io, tr: Tracker, source: string, feature: string, ...k: K[]): tr is With<K> {
+  if (has(tr, ...k)) return true;
+  lacks(io, source, feature, `its tracker has no ${k.filter((x) => tr[x] === undefined).join(", ")}`);
+  return false;
+}
+
+export const lacks = (io: Io, source: string, feature: string, why: string) => once(io, `source ${source}: no ${feature}, ${why}`, `lacks\0${source}\0${feature}`);
 
 export async function step(io: Io, what: string, fn: () => Promise<unknown>) {
   try {

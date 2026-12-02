@@ -1,5 +1,5 @@
 import { canonical, sameRepo } from "../github";
-import type { Changes, Check, Io, Seen, SeenPr, Ticket, Tracker } from "../types";
+import type { Changes, Check, Io, Seen, SeenPr, Ticket, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, signed, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 
@@ -37,7 +37,7 @@ function openBlockers(b: any): string[] | undefined {
 }
 
 /** With `prsOnly`, `changes` and `webhook` see PRs alone: the hub's PR intake when no GitHub source reads issues. */
-export function github(l: GitHubSource, host: string, io: Io, defaultHost: boolean, repos: string[], prsOnly = false, bases: Record<string, string> = {}): Tracker {
+export function github(l: GitHubSource, host: string, io: Io, defaultHost: boolean, repos: string[], prsOnly = false, bases: Record<string, string> = {}): FullTracker {
   const hostLabel = `host:${host}`;
   let login: Promise<string> | undefined;
   const viewer = () =>

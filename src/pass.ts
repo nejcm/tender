@@ -17,7 +17,7 @@ import { lastSay, transcript } from "./ui/tail";
 import { adapter, makeTracker, withoutTrackerSecrets } from "./trackers";
 import type { Worker } from "./node/worker";
 import type { Config, Io, Session, Source, Ticket, TicketComment, Tracker } from "./types";
-import { TENDER_DIR, byPriority, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
+import { TENDER_DIR, byPriority, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, can, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
@@ -106,7 +106,7 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
   if (owner !== undefined && owner !== s.name) return io.log(`skip ${t.id}: ${key}/${t.id} belongs to source ${JSON.stringify(owner)}`);
   const other = tr.globalIds && startedElsewhere(cfg, key, t.id, wins);
   if (other) return io.log(`skip ${t.id}: already started in ${other}`);
-  const open = await tr.blockers(t).then((b) => [...b].sort(), (e: Error) => void once(io, `skip ${key}/${t.id}: blockers unknown: ${e.message}`));
+  const open = can(io, tr, s.name, "blocker check", "blockers") ? await tr.blockers(t).then((b) => [...b].sort(), (e: Error) => void once(io, `skip ${key}/${t.id}: blockers unknown: ${e.message}`)) : [];
   if (!open) return;
   if (open.length) return once(io, `skip ${key}/${t.id}: blocked by ${open.join(", ")}`);
   // Uncached: a transfer must stop new clones and starts at once, not after the listing cache expires.
@@ -244,7 +244,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
               throw e;
             }
           });
-        await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, !!pr));
+        await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, !!pr, s.name));
         if (pr) {
           if (worker && !(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id)))) return;
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir, s));
@@ -306,7 +306,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
       if (win && !handoff && !hasLabel(w.labels, s.needsHumanLabel)) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
       parks.listed(io, dir, t.id, hasLabel(w.labels, s.needsHumanLabel));
       const parked = handoff || hasLabel(w.labels, s.needsHumanLabel);
-      await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, true));
+      await step(io, `phases ${t.id}`, () => syncPhases(w, tr, io, dir, true, s.name));
       if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, tr, io, dir, s));
       await reviewRound(poll, w, parked);
     }
@@ -319,7 +319,6 @@ export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.t
 export { makeTracker };
 
 let codexFailed = { stamp: "", until: 0 };
-const once = (io: Io, msg: string) => void (warned.has(msg) || io.log(msg), warned.add(msg));
 // Bun's parse errors can quote the token they choked on, so only the error's code or name is logged.
 const errTag = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).name;
 

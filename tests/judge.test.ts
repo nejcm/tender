@@ -175,3 +175,14 @@ test("the reason is escaped by the tracker the judge comments on, and only by th
   await github.go();
   expect(github.calls[0]).toContain("see https://linear.app/a/profiles/b");
 });
+
+test("a tracker without ownComments is never judged: no model call, comment or verdict, one log line per source", async () => {
+  const s = setup({ rows: [1], source: (c) => ({ ...gh(c), name: "no-own" }) });
+  Reflect.deleteProperty(s.tr, "ownComments");
+  await s.go();
+  await s.go();
+  expect(s.prompts).toEqual([]);
+  expect(s.calls).toEqual([]);
+  expect(s.verdicts()).toEqual([]);
+  expect(s.logs).toEqual(["source no-own: no judge, its tracker has no ownComments"]);
+});

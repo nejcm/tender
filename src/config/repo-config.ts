@@ -138,11 +138,12 @@ function parseIntake(raw: unknown, check: Check): IntakeRule[] {
   return rules;
 }
 
-/** The prompt template for a ticket of type `t`: tender's header, the type's instruction file, then tender's protocol. */
-export function promptFor(t: TaskType) {
+/** The prompt template for a ticket of type `t`: tender's header, the type's instruction file, then tender's protocol with `protocol`'s placeholders filled. */
+export function promptFor(t: TaskType, protocol: Record<string, string> = {}) {
   // Stored as a realpath inside the profile, so an unchanged realpath means no symlink was swapped in since.
   if (realpathSync(t.instructions) !== t.instructions || !statSync(t.instructions).isFile()) throw new Error(`${t.instructions}: changed since the profile was read; restore it or restart tender`);
-  return [join(TENDER_DIR, "prompts/header.md"), t.instructions, join(TENDER_DIR, "prompts/protocol.md")].map((f) => readFileSync(f, "utf8").trim()).join("\n\n") + "\n";
+  const [header, own, proto] = [join(TENDER_DIR, "prompts/header.md"), t.instructions, join(TENDER_DIR, "prompts/protocol.md")].map((f) => readFileSync(f, "utf8").trim());
+  return [header, own, proto!.replace(/\{\{(\w+)\}\}/g, (m, k) => protocol[k] ?? m)].join("\n\n") + "\n";
 }
 
 /** `.tender/` entries at commit `sha` of the clone at `path`. */

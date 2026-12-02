@@ -12,8 +12,8 @@ import { guardrails } from "./guardrail";
 import { makeTracker } from "./pass";
 import { adapter, adapters } from "./trackers";
 import { DURATION, loadSession, securityFact } from "./config/repo-config";
-import type { Config, IntakeRule, Io, Session, Source, Target, Ticket, Tracker } from "./types";
-import { clean, GIT, hasLabel, hasMarker, read, SLOW_SECS } from "./util";
+import { INTAKE, type Config, type IntakeRule, type Io, type Session, type Source, type Target, type Ticket, type Tracker, type With } from "./types";
+import { can, clean, lacks, GIT, hasLabel, hasMarker, read, SLOW_SECS } from "./util";
 
 export const LIMITS = { secs: 300, bytes: 1024 * 1024, lines: 100 };
 const MAX_BODY = 4000;
@@ -147,6 +147,13 @@ export function intakeSource(cfg: Config, r: Session): Source {
   return fits[0]!;
 }
 
+/** Whether `s` can file intake tickets and recover them from their URLs; logs once per source and `feature` when not. */
+export function canFile(io: Io, tr: Tracker, s: Source, feature: string): tr is With<(typeof INTAKE)[number]> {
+  if (adapter(s.tracker)?.fromUrl) return can(io, tr, s.name, feature, ...INTAKE);
+  lacks(io, s.name, feature, "its adapter has no fromUrl");
+  return false;
+}
+
 /** What `s` files a repo's intake tickets against: the repo and its `tracker` block for `s`'s tracker. */
 export const intakeTarget = (r: Session, s: Source): Target => ({ repo: r.key, config: r.tracker?.[s.tracker] });
 
@@ -241,13 +248,14 @@ async function fileRule(cfg: Config, io: Io, db: Database, hub: Database, work: 
   const s = intakeSource(cfg, r);
   const taken = rule.labels.filter((x) => hasLabel(ownLabels(s), x));
   if (taken.length) throw new Error(`labels: ${taken.join(", ")} ${taken.length > 1 ? "are" : "is"} tender's own; use autoLabel for the ready label`);
+  const tr = tracker(s);
+  if (!canFile(io, tr, s, "intake")) return;
   // The fix PR lands on the GitHub repo whatever the tracker, so `private` checks it for every tracker.
   if (rule.private) {
     if (!vis.has(r.key)) vis.set(r.key, (await read(io, ["gh", "repo", "view", r.key, "--json", "visibility", "--jq", ".visibility"])).trim());
     const v = vis.get(r.key)!;
     if (!["PRIVATE", "INTERNAL"].includes(v)) throw new Error(`private: ${r.key} is ${/^[A-Z]{1,20}$/.test(v) ? v : "of unknown visibility"}, so this rule files nothing there`);
   }
-  const tr = tracker(s);
   const box = await sandbox(cfg, io, work, r, id, rule, tenderDir, Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!])));
   try {
     await sweep(io, db, save, tr, s, r.key, id, rule, box.script, now);
@@ -261,7 +269,7 @@ type Save = (sql: string, ...params: (string | null)[]) => void;
 const rows = (db: Database, id: string) => db.query<Seen, [string]>("SELECT * FROM intake_seen WHERE rule = ? AND ticket_url IS NOT NULL").all(id);
 
 // Done tickets wait `recheckAfter` from their merge; a `still` reopens one once, ever: the recheck comment's marker is the tracker-side record.
-async function sweep(io: Io, db: Database, save: Save, tr: Tracker, s: Source, repo: string, id: string, rule: IntakeRule, script: Script, now: number) {
+async function sweep(io: Io, db: Database, save: Save, tr: With<"reopen">, s: Source, repo: string, id: string, rule: IntakeRule, script: Script, now: number) {
   const iso = new Date(now).toISOString();
   const set = (key: string, state: string, doneAt?: string) => save(`UPDATE intake_seen SET state = ?${doneAt ? ", done_at = ?" : ""} WHERE rule = ? AND key = ?`, state, ...(doneAt ? [doneAt] : []), id, key);
   for (const row of rows(db, id).filter((x) => ["open", "reopened", "done", "reopening"].includes(x.state))) {
@@ -323,7 +331,7 @@ export const defang = (s: string) => s.replace(/tender-(intake|guardrail)/gi, "t
 
 // The marked comment is the tracker's once-ever record, so it must land before the reopen; with the db lost, its presence stops any retry.
 // shortcut: a reopen that lands but reports failure, then a human close before the next run, gets reopened again; read the issue timeline if that bites.
-async function reopenOnce(tr: Tracker, t: Ticket, m: string, id: string, detail: string, to: string) {
+async function reopenOnce(tr: With<"reopen">, t: Ticket, m: string, id: string, detail: string, to: string) {
   if (!(await rechecked(tr, t, m))) await tr.comment(t, `intake ${id} still sees this after it was done, so it is reopened without the ready label.${detail ? ` ${defang(unmention(detail, to))}` : ""}\n\n${m}`);
   await tr.reopen(t);
 }
@@ -339,7 +347,7 @@ async function mergedAt(io: Io, repo: string, id: string) {
   }
 }
 
-async function collect(cfg: Config, io: Io, db: Database, hub: Database, save: Save, tr: Tracker, s: Source, target: Target, id: string, rule: IntakeRule, script: Script, now: number) {
+async function collect(cfg: Config, io: Io, db: Database, hub: Database, save: Save, tr: With<"findMarker" | "fileTicket">, s: Source, target: Target, id: string, rule: IntakeRule, script: Script, now: number) {
   const iso = new Date(now).toISOString();
   const found = parseCollect(await script([]));
   let filed = 0;

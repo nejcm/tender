@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { type Adapter, adapter, adapterOf, adapters, type SourceBase } from "../trackers";
 import type { Io, Ticket, Tracker } from "../types";
-import { clean, put, readRun, readIn, strip } from "../util";
+import { can, clean, put, readRun, readIn, strip } from "../util";
 
 export interface Finding {
   title: string;
@@ -70,7 +70,7 @@ const hashOf = (f: Finding) => createHash("sha256").update(`${f.title}\n${f.body
 // Each entry is recorded before its create and never removed: a crash or lost response loses a finding rather than filing it twice.
 export async function fileFindings(t: Ticket, tr: Tracker, io: Io, dir: string, s?: SourceBase) {
   // The hub files no tickets for a host whose writes it sends.
-  if (tr.outbox) return;
+  if (!can(io, tr, s?.name ?? tr.describe(), "findings filing", "createTicket") || tr.outbox) return;
   const file = join(dir, `${t.id}.findings`);
   const filed = readFiled(dir, t, s);
   const to = adapterOf(t.id, s)?.system;

@@ -7,7 +7,7 @@
 
 The poll, intake and the helpers every folder shares.
 
-- `src/types.ts`: shared types (`Config`, `Repo`, `Source`, `Ticket`, `Tracker`, `Io`).
+- `src/types.ts`: shared types (`Config`, `Repo`, `Source`, `Ticket`, `Tracker`, `Io`); `Tracker` is a required core plus optional capability groups (`PHASES`, `INTAKE`, `ownComments`, `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`, the hub feed), which callers check before use: mostly with `can` in `src/util.ts` (logs the skip once per source and feature), elsewhere with `has` or a direct member test.
 - `src/github.ts`: canonical-repo and PR lookup.
 - `src/intake.ts`: `intake`: the script protocol, the sandboxed run in a fresh clone, dedupe, filing, a hub task per filed ticket through `propose`, open-ticket updates and recheck.
 - `src/judge.ts`: the intake judge: ticket selection, the prompt, the sandboxed headless Claude or Codex call, verdict validation, the comment and the labelling decision.

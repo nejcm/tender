@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTracker, pass } from "../src/pass";
-import { parsePhases, phaseProgress } from "../src/review/phases";
-import { config, fakeIo, fakeTracker, noPr, phase, root, ticket, useTempRoot, windowsOut, worktree, writePhases } from "./helpers";
+import { parsePhases, phaseProgress, syncPhases } from "../src/review/phases";
+import { config, fakeIo, fakeTracker, noPr, phase, requiredOnly, root, ticket, useTempRoot, windowsOut, worktree, writePhases } from "./helpers";
 
 useTempRoot();
 
@@ -179,4 +179,25 @@ test("phaseProgress: agent file, sidecar fallback titled by key, invalid either 
   writePhases("gh-3", "[not json");
   side("gh-3", { a: { ref: "1", status: "done" } });
   expect(phaseProgress(dir, "gh-3")).toBeNull();
+});
+
+test("phases: a tracker without the phases group mirrors nothing and says so once per source", async () => {
+  const { tr, calls } = fakeTracker({});
+  const { io, logs } = fakeIo();
+  writePhases("gh-1", [phase("a", "done")]);
+  await syncPhases(ticket(1), requiredOnly(tr), io, join(root, "acme/web"), true, "no-phases");
+  await syncPhases(ticket(1), requiredOnly(tr), io, join(root, "acme/web"), true, "no-phases");
+  expect(calls).toEqual([]);
+  expect(logs).toEqual(["source no-phases: no phase mirroring, its tracker has no createPhase, listPhases, setPhase"]);
+  expect(existsSync(join(root, "acme/web/gh-1.phases.json"))).toBe(false);
+});
+
+test("with hub writes a tracker without the phases group still logs the skip, once per source whatever it lacks", async () => {
+  const { tr, calls } = fakeTracker({});
+  const { io, logs } = fakeIo();
+  writePhases("gh-1", [phase("a", "done")]);
+  await syncPhases(ticket(1), { ...requiredOnly(tr), outbox: true }, io, join(root, "acme/web"), true, "hub-phases");
+  await syncPhases(ticket(1), { ...requiredOnly(tr), createPhase: tr.createPhase, outbox: true }, io, join(root, "acme/web"), true, "hub-phases");
+  expect(calls).toEqual([]);
+  expect(logs).toEqual(["source hub-phases: no phase mirroring, its tracker has no createPhase, listPhases, setPhase"]);
 });

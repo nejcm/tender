@@ -242,12 +242,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       parked: async (t) => (await tr.parked(t)) || parkQueued(t.repo!, t.id),
       ...(tr.linkPr && { linkPr: readOnly }),
       done: readOnly,
-      createPhase: readOnly,
-      createTicket: readOnly,
-      fileTicket: readOnly,
-      reopen: readOnly,
-      addLabels: readOnly,
-      setPhase: readOnly,
+      ...Object.fromEntries((["createPhase", "createTicket", "fileTicket", "reopen", "addLabels", "setPhase"] as const).filter((k) => tr[k]).map((k) => [k, readOnly])),
     }),
     /** Queues `op` on the hub for the ticket's claim here, as the `tracker` writes do. */
     track,

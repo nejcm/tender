@@ -10,7 +10,7 @@ import { canonCache, labelCache } from "../src/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
-import type { Config, GitHubSource, Io, LinearSource, Ticket, TicketComment, Tracker } from "../src/types";
+import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type Io, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
 
 export let root: string;
@@ -63,7 +63,7 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
   const calls: string[] = [];
   const subs: { ref: string; title: string; body?: string }[] = [];
   const asked: string[] = [];
-  const tr: Tracker = {
+  const tr: FullTracker = {
     globalIds: s.globalIds ?? false,
     restartHint: () => "remove the in-progress label",
     describe: () => "fake",
@@ -118,11 +118,15 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
   return { tr, calls, subs, asked };
 }
 
+const OPTIONAL: string[] = [...PHASES, ...INTAKE, "ownComments", "createTicket", "blockers", "toReadyToMerge", "linkPr"];
+/** `tr` with every optional capability removed: a tracker that implements only the required core. */
+export const requiredOnly = (tr: Tracker): Tracker => Object.fromEntries(Object.entries(tr).filter(([k]) => !OPTIONAL.includes(k))) as unknown as Tracker;
+
 export type OddSource = SourceBase & { space: string };
 const oddRef = (n: string, repo?: string): Ticket => ({ id: `odd-${n}`, ref: `r${n}`, externalId: `ODD-${n}`, title: "", body: "", url: `https://odd.example/t?key=ODD-${n}`, repo });
 export const oddTicket = (n: number, repo = "acme/web"): Ticket => ({ ...oddRef(String(n), repo), title: `Odd ${n}`, body: "odd body" });
 /** A tracker shaped like none of the built-ins: local id `odd-7`, external id `ODD-7`, ref `r7`, URL `https://odd.example/t?key=ODD-7`, escaping `NEEDLE`, and no optional capabilities beyond parsing, making and URL recovery. */
-export function oddAdapter(tr: Tracker = fakeTracker({}).tr): Adapter<OddSource> {
+export function oddAdapter(tr: Tracker = requiredOnly(fakeTracker({}).tr)): Adapter<OddSource> {
   return {
     apiVersion: 1,
     system: "odd",

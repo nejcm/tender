@@ -8,8 +8,8 @@ import type { Worker } from "../node/worker";
 import { deliverFeedback, feedbackFields } from "../session/feedback";
 import { relaunch, scopeUnit, windows, winName } from "../session/launcher";
 import { deliverMessages, type liveStates } from "../session/question";
-import type { Config, Io, Session, Ticket, Tracker } from "../types";
-import { put, remove, step, warned } from "../util";
+import type { Config, Io, Session, Ticket, Tracker, With } from "../types";
+import { has, put, remove, step, warned } from "../util";
 import { checkState, policyBlocked, policyHoldMayBeOff, PR_FIELDS, prFiles, prMode, prReady, type PrView, viewPr } from "./merge";
 
 /** What one poll shares across its In Review tickets. */
@@ -67,7 +67,7 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
   if (worker && ses && merging && pr && policyHoldMayBeOff(pr, ses)) await step(io, `files ${w.id}`, async () => void (merging = prMode(ses, await prFiles(io, key, String(pr!.number))) !== "off"));
   // Auto-merge reports these as a hold; promoting too would post a second, contradicting verdict.
   const promote = !(merging && pr && policyBlocked(pr));
-  if (pr && tr.toReadyToMerge) await step(io, `ready ${w.id}`, () => syncReady(w, tr, io, dir, pr!, clear, delivered, done, promote));
+  if (pr && has(tr, "toReadyToMerge")) await step(io, `ready ${w.id}`, () => syncReady(w, tr, io, dir, pr!, clear, delivered, done, promote));
 }
 
 /** `<ID>.ready`: the head tender moved the ticket to Ready to merge at, or a move in flight, a human's move back held at that head, or a move back for feedback owed past a park. */
@@ -84,7 +84,7 @@ export function readReady(f: string): ReadyMark | undefined {
 const writeReady = (io: Io, f: string, m: ReadyMark) => put(io, f, m.step === "moved" ? m.head : m.step === "demote" ? `${m.head} demote ${m.why}` : `${m.head} ${m.step}`);
 
 // Promoted from GitHub's view and tender's own state only.
-async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: PrView, clear: boolean | undefined, delivered: boolean, done: () => Promise<boolean>, promote: boolean) {
+async function syncReady(t: Ticket, tr: With<"toReadyToMerge">, io: Io, dir: string, pr: PrView, clear: boolean | undefined, delivered: boolean, done: () => Promise<boolean>, promote: boolean) {
   const f = join(dir, `${t.id}.ready`);
   if (pr.state === "MERGED") return;
   const m = readReady(f);
@@ -120,7 +120,7 @@ async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: PrView
   if (!promote || clear !== true || !prReady(pr) || !(await done()) || (await tr.parked(t))) return remove(io, f);
   // Before the move, so a move that lands without its comment still has a head to demote from.
   writeReady(io, f, { head: pr.headRefOid, step: "pending" });
-  await tr.toReadyToMerge!(t, `ready to merge: ${pr.url}`);
+  await tr.toReadyToMerge(t, `ready to merge: ${pr.url}`);
   io.event?.("ready-to-merge", t.repo!, t.id, { pr: pr.url, head: pr.headRefOid }, tr.outbox && pr.headRefOid);
   // A queued move stays pending until the listing shows it.
   if (!tr.outbox) writeReady(io, f, { head: pr.headRefOid, step: "moved" });

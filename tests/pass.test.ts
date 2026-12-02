@@ -12,7 +12,7 @@ import { liveStates, pickAnswer } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { AgentName, Config, Io, Ticket, TicketComment, Tracker } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { claudeFile, config, envOf, fakeIo, repoFiles, fakeTracker, noPr, oddTicket, root, SECRETS, setBaseSha, src, ticket, two, useTempRoot, web, windowsOut, withOdd, worktree } from "./helpers";
+import { claudeFile, config, envOf, fakeIo, repoFiles, fakeTracker, noPr, oddTicket, phase, requiredOnly, root, SECRETS, setBaseSha, src, ticket, two, useTempRoot, web, windowsOut, withOdd, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -2071,4 +2071,64 @@ test("no repo: the comment adds only the hint the ticket's own tracker gives, no
     await pass(config({ sources: [src({ name: "odd", tracker: "odd", space: "S" })] }), fakeIo(noPr).io, undefined, "/tender");
   }, f.tr);
   expect(f.calls).toEqual(["comment odd-8 no repo set on this ticket: add a `repo:owner/name` label or a `repo: owner/name` line to its description"]);
+});
+
+test("a required-only tracker goes ready → in progress → in review: no blocker check, phase or findings write, each skip logged once per source", async () => {
+  const s = { ready: [ticket(1)], inProgress: [] as Ticket[], inReview: [] as Ticket[] };
+  const { tr: full, calls, asked } = fakeTracker(s);
+  const tr = requiredOnly(full);
+  const c = config({ sources: [src({ name: "bare" })] });
+  const PR = "https://github.com/acme/web/pull/1";
+  const view = { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefName: "agent/gh-1", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", statusCheckRollup: [], labels: [], reviews: [], comments: [] };
+  const { io, logs, cmds } = fakeIo((a) => {
+    if (a[1] === "list-windows") return windowsOut([]);
+    if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify(view) };
+    if (a[1] === "pr") return { out: a.includes("agent/gh-1") && !s.ready.length ? JSON.stringify([{ url: PR, state: "OPEN" }]) : "[]" };
+    if (a[5] === "--quiet") return { code: 1 };
+  });
+  await pass(c, io, () => tr, "/tender");
+  expect(calls).toEqual(["claim gh-1"]);
+  expect(asked).toEqual([]);
+  const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
+  expect(prompt).toContain("Nothing mirrors them to the tracker; do not touch the tracker yourself. Format:");
+  expect(prompt).not.toContain("sub-ticket");
+  expect(prompt).toContain("did not touch. Nothing files them as tickets; the file is the record a human reads. At most 5 entries,");
+  writeFileSync(join(root, "acme/web/gh-1/.tender/run/phases.json"), JSON.stringify([phase("a", "done")]));
+  writeFileSync(join(root, "acme/web/gh-1/.tender/run/findings.json"), JSON.stringify([{ title: "Other bug", body: "b" }]));
+  s.inProgress = s.ready.splice(0);
+  await pass(c, io, () => tr, "/tender");
+  expect(calls).toEqual(["claim gh-1", `review gh-1 PR: ${PR}`]);
+  s.inReview = s.inProgress.splice(0);
+  const before = cmds.length;
+  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, "/tender");
+  expect(cmds.slice(before).filter((x) => x.startsWith("gh pr view 1 --repo acme/web"))).toHaveLength(2);
+  expect(logs.filter((l) => l.includes("failed"))).toEqual([]);
+  expect(calls.filter((x) => !x.startsWith("comment"))).toEqual(["claim gh-1", `review gh-1 PR: ${PR}`]);
+  expect(logs.filter((l) => l.includes("its tracker has no"))).toEqual([
+    "[bare] source bare: no blocker check, its tracker has no blockers",
+    "[bare] source bare: no phase mirroring, its tracker has no createPhase, listPhases, setPhase",
+    "[bare] source bare: no findings filing, its tracker has no createTicket",
+  ]);
+});
+
+test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruction file keeps them literal", async () => {
+  const profile = join(root, "profile");
+  mkdirSync(join(profile, "instructions"), { recursive: true });
+  writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} for {{id}}.");
+  writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(config({ profile }), io, () => tr, "/tender");
+  const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
+  expect(prompt).toContain("Literal {{mirror}} {{filing}} for gh-1.");
+  expect(prompt).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.");
+});
+
+test("a full tracker's prompt still promises phase mirroring and findings filing", async () => {
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(config(), io, () => tr, "/tender");
+  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("did not touch. A tool outside this session files each one once as a new,\nunlabelled ticket and links them from gh-1; nobody works on them automatically. At most 5 entries,");
+  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
 });
