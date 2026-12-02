@@ -177,3 +177,9 @@ test("config: a source's tracker is checked against the registry, so a registere
     expect(config({ hub: { mention: { odd: "@me" } } }).hub?.mention).toEqual({ odd: "@me" });
   });
 });
+
+test("config: tender is the built-in source of hub tasks with no ticket, so no source may take it as name, tracker or mention", () => {
+  expect(() => config({ sources: [src({ name: "tender" })] })).toThrow(`sources[0] (tender).name: "tender" is the built-in source of hub tasks with no ticket`);
+  expect(() => config({ sources: [src({ tracker: "tender" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
+  expect(() => config({ hub: { mention: { tender: "@me" } } })).toThrow("hub.mention: object of github, linear, jira to");
+});

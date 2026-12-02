@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { NATIVE } from "../trackers/tender";
 import { PHASES, type Io, type Ticket, type Tracker } from "../types";
 import { can, put, readRun } from "../util";
 
@@ -69,7 +70,7 @@ export function phaseProgress(dir: string, id: string) {
 // `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.
 export async function syncPhases(t: Ticket, tr: Tracker, io: Io, dir: string, final: boolean, source = tr.describe()) {
   // Sub-tickets are progress, not state changes, so the hub does not write them.
-  if (!can(io, tr, source, "phase mirroring", ...PHASES) || tr.outbox) return;
+  if (source === NATIVE.name || !can(io, tr, source, "phase mirroring", ...PHASES) || tr.outbox) return;
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
   const sidecar = join(dir, `${t.id}.phases.json`);

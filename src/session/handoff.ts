@@ -3,7 +3,10 @@ import { dirname, join } from "node:path";
 import { AGENTS, recordedAgent } from "./agents";
 import { repoDir, validRepo } from "../config/config";
 import { stopSession, windows } from "./launcher";
+import type { Worker } from "../node/worker";
+import { sourceOf } from "../pass";
 import { refRouter } from "../trackers";
+import { NATIVE } from "../trackers/tender";
 import { transcript, withFile } from "../ui/tail";
 import type { AgentName, Config, Io } from "../types";
 import { diskRepos, passLocked, put, SAFE_ID } from "../util";
@@ -79,6 +82,13 @@ export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: stri
   };
   await hit.tracker.park(hit.ticket, go, p.label).catch((e) => Promise.reject(fail(e.message)));
 };
+
+/** Whether `<ID>` in `key` is a hub task with no ticket, by its recorded source. */
+export const isNative = (cfg: Config, key: string, id: string) => sourceOf(repoDir(cfg, key), id) === NATIVE.name;
+
+/** How a node host's hand-off parks: through the hub for a hub task with no ticket or with hub writes, else on the ticket with this host's adapter. */
+export const nodePark = (cfg: Config, io: Io, w: Pick<Worker, "track" | "parkTarget">) => (key: string, id: string) =>
+  cfg.node?.trackerWrites === "hub" || isNative(cfg, key, id) ? w.track(key, id, { op: "park" }) : labelHandoff(cfg, io, w.parkTarget)(key, id);
 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */
 export const shellLine = (cwd: string, argv: string[]) => `cd ${word(cwd)} && ${argv.map(word).join(" ")}`;

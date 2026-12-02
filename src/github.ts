@@ -101,7 +101,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     if (!(await read(io, [...GIT, "-C", r.path, "ls-remote", "origin", `refs/heads/${branch}`])).trim()) throw bad(`${branch} is not pushed`);
     const a = recordedAgentConfig(dir, t.id);
     const closes = adapterOf(t.id, s)?.closes?.(t);
-    const footer = ["---", `Ticket: ${t.url}`, ...(closes ? [closes] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");
+    const footer = ["---", ...(t.url ? [`Ticket: ${t.url}`] : []), ...(closes ? [closes] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");
     const argv = ["gh", "api", "-X", "POST", `repos/${t.repo}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${await baseBranch(io, r)}`, "-f", `body=${body ? `${body}\n\n` : ""}${footer}`];
     io.log(`${io.dry ? "dry: " : ""}${[...argv.slice(0, -1), `body=(${argv.at(-1)!.length - 5} chars)`].join(" ")}`);
     if (io.dry) return;

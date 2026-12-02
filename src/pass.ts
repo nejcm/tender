@@ -15,6 +15,7 @@ import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nu
 import { sessionOf } from "./config/repo-config";
 import { lastSay, transcript } from "./ui/tail";
 import { adapter, makeTracker, withoutTrackerSecrets } from "./trackers";
+import { NATIVE, runsNative, tenderTracker } from "./trackers/tender";
 import type { Worker } from "./node/worker";
 import type { Config, Io, Session, Source, Ticket, TicketComment, Tracker } from "./types";
 import { TENDER_DIR, byPriority, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, can, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
@@ -36,6 +37,8 @@ const hasTrace = (cfg: Config, key: string, id: string) => existsSync(join(repoD
 const rejectFile = (cfg: Config, id: string) => join(cfg.workspaceRoot, ".rejected", id);
 
 const SCAN_CAP = 100_000;
+// Per repo and pass; the rest of a repo's hub tasks wait for the next pass.
+const NATIVE_REFUSALS = 3;
 
 // Old-form submodules, --separate-git-dir pointers, bare repos and other nested repos hold commits no check here sees.
 function nestedGit(wt: string) {
@@ -106,7 +109,7 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
   if (owner !== undefined && owner !== s.name) return io.log(`skip ${t.id}: ${key}/${t.id} belongs to source ${JSON.stringify(owner)}`);
   const other = tr.globalIds && startedElsewhere(cfg, key, t.id, wins);
   if (other) return io.log(`skip ${t.id}: already started in ${other}`);
-  const open = can(io, tr, s.name, "blocker check", "blockers") ? await tr.blockers(t).then((b) => [...b].sort(), (e: Error) => void once(io, `skip ${key}/${t.id}: blockers unknown: ${e.message}`)) : [];
+  const open = s !== NATIVE && can(io, tr, s.name, "blocker check", "blockers") ? await tr.blockers(t).then((b) => [...b].sort(), (e: Error) => void once(io, `skip ${key}/${t.id}: blockers unknown: ${e.message}`)) : [];
   if (!open) return;
   if (open.length) return once(io, `skip ${key}/${t.id}: blocked by ${open.join(", ")}`);
   // Uncached: a transfer must stop new clones and starts at once, not after the listing cache expires.
@@ -116,9 +119,10 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
     if (tr.globalIds) await step(io, `reject ${t.id}`, () => reject(cfg, t, tr, io, `repo ${key} now resolves to ${name} on GitHub, which is not in the tender allowlist`));
     return;
   }
+  let refused = false as boolean;
   await step(io, `start ${t.id}`, async () => {
     const bounds = worker && (await worker.lease(s.tracker, { ...t, repo: key }));
-    if (bounds === false) return;
+    if (bounds === false) return void (refused = true);
     let started = false;
     try {
       const coAuthor = worker && (await worker.github(key, t.id));
@@ -129,6 +133,7 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
     }
     if (started) wins.set(winName(key, t.id), "new");
   });
+  return refused;
 }
 
 function lastMessage(dir: string, id: string) {
@@ -369,7 +374,7 @@ function assignedElsewhere(io: Io, t: Ticket) {
 export const IN_REVIEW_FILE = ".in-review";
 
 // This host's In Review plus Ready to merge tickets per repo, only when a limit is set (else an empty map); undefined if a listing failed.
-async function countInReview(cfg: Config, io: Io, srcs: Map<string, { s: Source; io: Io; tr: Tracker }>) {
+async function countInReview(cfg: Config, io: Io, srcs: Map<string, { s: Source; io: Io; tr: Tracker }>, worker?: Worker) {
   const counts = new Map<string, number>();
   if (cfg.maxInReview === undefined && Object.values(cfg.repos).every((r) => r.maxInReview === undefined)) return counts;
   for (const x of srcs.values()) {
@@ -377,7 +382,7 @@ async function countInReview(cfg: Config, io: Io, srcs: Map<string, { s: Source;
       for (const t of await x.tr.listInReview(true)) {
         // A ticket no repo claims is still this host's: it counts toward the host-wide limit only.
         const key = SAFE_ID.test(t.id) && (workRepo(cfg, x.s, x.tr, t) ?? (t.repo === undefined ? "(no repo)" : undefined));
-        if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+        if (key && !(x.s === NATIVE && worker && !worker.mine(key, t.id))) counts.set(key, (counts.get(key) ?? 0) + 1);
       }
     } catch (e) {
       x.io.log(`list in-review failed, so no new starts: ${(e as Error).message}`);
@@ -419,12 +424,18 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
       if (failed) throw failed.reason;
       return x.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
     })).get(system)!;
+  const sourceIo = (s: Source) => ({ ...io, log: (m: string) => io.log(`[${s.name}] ${m}`) });
+  // First, so a native task starts after prioritized tickets and before unprioritized ones; never wrapped: its writes are not tracker writes.
+  const native = worker && runsNative(cfg) ? [{ s: NATIVE, io: sourceIo(NATIVE), tr: tenderTracker(worker, Object.keys(cfg.repos), sourceIo(NATIVE)) }] : [];
   const srcs = new Map(
-    cfg.sources.map((s) => {
-      const sio = { ...io, log: (m: string) => io.log(`[${s.name}] ${m}`) };
-      const tr = tracker(s, cfg.host, sio, cfg.defaultHost, Object.keys(cfg.repos), repoTargets(s.tracker));
-      return [s.name, { s, io: sio, tr: worker && cfg.node?.trackerWrites === "hub" ? worker.tracker(tr) : tr }];
-    }),
+    [
+      ...native,
+      ...cfg.sources.map((s) => {
+        const sio = sourceIo(s);
+        const tr = tracker(s, cfg.host, sio, cfg.defaultHost, Object.keys(cfg.repos), repoTargets(s.tracker));
+        return { s, io: sio, tr: worker && cfg.node?.trackerWrites === "hub" ? worker.tracker(tr) : tr };
+      }),
+    ].map((x) => [x.s.name, x]),
   );
   const wins = await windows(cfg, io);
   // Every start, count and ended notice reads `wins`; an empty map from a failed listing would read as no live sessions.
@@ -527,14 +538,29 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
     }
   }
   await parks.reread();
-  const reviewing = await countInReview(cfg, io, srcs);
+  const reviewing = await countInReview(cfg, io, srcs, worker);
   if (reviewing && running() < cfg.maxConcurrent && [...reviewing.values()].reduce((a, b) => a + b, 0) < (cfg.maxInReview ?? Infinity)) {
     for (const x of srcs.values()) await step(x.io, "list ready", async () => void ready.push(...(await listReady(x)).map((t) => ({ ...x, t }))));
     // Stable sort: equal priorities keep source order, then tracker order.
     ready.sort((a, b) => byPriority(a.t, b.t));
+    // Worktrees and windows are named by bare id, so the same id from two trackers could start either as the other.
+    const listers = new Map<string, Map<string, string>>();
+    for (const { s, t } of ready) listers.set(t.id, (listers.get(t.id) ?? new Map()).set(s.tracker, s.name));
+    // A refused claim still spends the hub's write budget, which renews share; the listing filters what it can see.
+    const refusedIn = new Map<string, number>();
+    const limits = worker?.rateLimits?.();
     for (const { s, io: sio, tr, t } of ready) {
-      if (running() >= cfg.maxConcurrent) break;
-      await step(sio, `ready ${t.id}`, () => startReady(cfg, s, tr, sio, t, wins, running, reviewing, tenderDir, worker));
+      if (running() >= cfg.maxConcurrent || worker?.rateLimits?.() !== limits) break;
+      const by = listers.get(t.id)!;
+      if (by.size > 1) {
+        once(io, `skip ${t.id}: sources ${[...by.values()].join(", ")} of different trackers both list it`);
+        continue;
+      }
+      const repo = t.repo?.toLowerCase() ?? "";
+      if (s === NATIVE && (refusedIn.get(repo) ?? 0) >= NATIVE_REFUSALS) continue;
+      let refused = false as boolean;
+      await step(sio, `ready ${t.id}`, async () => void (refused = (await startReady(cfg, s, tr, sio, t, wins, running, reviewing, tenderDir, worker)) === true));
+      if (refused && s === NATIVE) refusedIn.set(repo, (refusedIn.get(repo) ?? 0) + 1);
     }
   }
 }

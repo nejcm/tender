@@ -25,7 +25,7 @@ const setup = () => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const api = hub(db, () => clock, [], () => {});
-  propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1" }] });
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const send = async (token: string, path: string, body: object = {}) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
     return { status: res.status, body: await res.json() };
@@ -341,7 +341,7 @@ test("a claimed session's clone gets a pre-push hook naming the areas other task
 test("an interactive node starts only tasks reserved for its owner, and a worker node leaves those alone", async () => {
   const h = setup();
   const t2 = { ...ticket(2), externalId: "acme/web#2" };
-  propose(h.db, T0, 1, { repo: "acme/web", title: "Mine", refs: [{ system: "github", externalId: "acme/web#2" }], reservedFor: 1 });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Mine", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }], reservedFor: 1 });
   const [laptop, vps] = [h.node("laptop", true), h.node("vps")];
   const tl = fakeTracker({ ready: [t1()] });
   await laptop.run(tl.tr);

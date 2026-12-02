@@ -40,7 +40,7 @@ const setup = (app?: Omit<GithubApp, "id" | "key">) => {
   linkHuman(db, T0, "nejc", "github", "42", "owner");
   const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, undefined, app && { id: 123, key: privateKey, ...app });
   const { agentId, token } = redeem(db, T0, newAgent(db, T0, "box"));
-  const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1" }] });
+  const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const mint = (h: { attempt_id: number; fence: number }) =>
     api.fetch(new Request(`http://hub/v1/tasks/T-${task.id}/github-token`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(h) })).then(async (r) => ({ status: r.status, body: (await r.json()) as any }));
   return { db, api, agentId, token, task, mint };

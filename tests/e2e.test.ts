@@ -7,9 +7,12 @@ import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/a
 import { feed } from "../src/hub/feed";
 import { gate } from "../src/hub/gate";
 import { poll, type Watch } from "../src/hub/intake";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { forward, NODE_DB, openNodeDb } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
+import { task } from "../src/node/cli";
 import { worker } from "../src/node/worker";
+import { runs } from "../src/hub/runs";
+import { park, propose, unpark } from "../src/hub/tasks";
 import { pass } from "../src/pass";
 import type { Ticket } from "../src/types";
 import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut } from "./helpers";
@@ -96,4 +99,131 @@ test("a gate bounce reaches the worker's session in review as a gate message", a
   await h.run();
   expect(readFileSync(join(h.ws, "acme/web/gh-1/.tender/run/message.md"), "utf8")).toBe(`<hub-message from="gate" trust="external" task="T-1" kind="gate">not merged: 1 check(s) failed (${PR})</hub-message>\n`);
   expect(h.state()).toEqual(["in_review"]);
+});
+
+// A hub task with no ticket, next to one GitHub source with a ready ticket or with no sources, on either tracker-write setting.
+const nativeWorld = (o: { sources: boolean; hubWrites: boolean }) => {
+  const repos = [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }];
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const api = hub(db, () => T0, [], () => {});
+  if (o.sources) propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
+  const f = fakeTracker({ ready: o.sources ? [{ ...ticket(1), externalId: "acme/web#1" }] : [] });
+  const ws = join(root, "node");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "box")).token);
+  const cfg = config({ workspaceRoot: ws, maxConcurrent: 4, node: { hub: "http://hub", token: `file:${join(ws, "token")}`, ...(o.hubWrites && { trackerWrites: "hub" }) }, repos, ...(!o.sources && { sources: [] }) });
+  const live = { wins: [] as string[], opened: new Map<string, string>() };
+  const node = fakeIo((a) => {
+    if (a[1] === "list-windows") return windowsOut(live.wins);
+    if (a[1] === "pr" && a[2] === "list") return { out: JSON.stringify(live.opened.has(a[6]!) ? [{ url: live.opened.get(a[6]!), state: "OPEN" }] : []) };
+    if (a[3] === "ls-remote" && a.at(-1)?.startsWith("refs/heads/agent/")) return { out: `${"a".repeat(40)}\t${a.at(-1)}\n` };
+    if (a[1] === "api" && a[4]?.endsWith("/pulls")) {
+      live.opened.set(a.find((x) => x.startsWith("head="))!.slice(5), PR);
+      return { out: JSON.stringify({ html_url: PR }) };
+    }
+    return a[5] === "--quiet" ? { code: 1 } : noPr(a);
+  });
+  node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
+  const wk = worker({ ...cfg, node: cfg.node! }, node.io, openNodeDb(join(ws, NODE_DB)));
+  const run = () => pass(cfg, node.io, () => f.tr, "/tender", async () => "idle", wk);
+  const hubIo = fakeIo((a) =>
+    a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
+    : a[1] === "pr" && a[2] === "merge" ? void (gh.merged = true)
+    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
+    : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
+    : undefined);
+  const id = o.sources ? "T-2" : "T-1";
+  const gh = { pr: { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: `agent/${id}`, mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] }, merged: false };
+  const round = () => gate(db, () => T0, config({ repos }), hubIo.io, () => undefined);
+  const task = () => db.query<{ state: string; paused: number }, [number]>("SELECT state, paused FROM tasks WHERE id = ?").get(Number(id.slice(2)))!;
+  const writePr = () => {
+    mkdirSync(join(ws, "acme/web", id, ".tender/run"), { recursive: true });
+    writeFileSync(join(ws, "acme/web", id, ".tender/run/pr.md"), "Native work\n\nDone.");
+  };
+  return { db, f, cfg, live, node, run, round, id, task, writePr, gh, pulls: () => node.cmds.filter((c) => c.includes("/pulls")) };
+};
+
+for (const sources of [true, false])
+  for (const hubWrites of [false, true])
+    test(`a hub task with no ticket is listed, leased, run, reported and merged with zero tracker calls (${sources ? "next to a GitHub source" : "no sources"}, ${hubWrites ? "hub" : "direct"} writes); a ready tracker ticket in the same pass still runs`, async () => {
+      const h = nativeWorld({ sources, hubWrites });
+      expect(await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {})).toContain(`"id": "${h.id}"`);
+      await h.run();
+      expect(h.task().state).toBe("claimed");
+      expect(h.node.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" -n ")[1]!.split(" ")[0])).toEqual(sources ? [`acme/web/${h.id}`, "acme/web/gh-1"] : [`acme/web/${h.id}`]);
+      if (sources) expect(h.db.query("SELECT state FROM tasks WHERE id = 1").get()).toEqual({ state: "claimed" });
+      h.live.wins = [`acme/web/${h.id}`];
+      h.writePr();
+      await h.run();
+      expect(h.task().state).toBe("in_review");
+      expect(h.pulls()).toHaveLength(1);
+      expect(h.pulls()[0]).not.toContain("Ticket:");
+      expect(await h.round()).toBeGreaterThan(0);
+      expect(h.task().state).toBe("done");
+      expect(h.f.calls.filter((c) => c.includes("T-"))).toEqual([]);
+      expect(h.db.query("SELECT count(*) AS n FROM outbox WHERE task_id = ?").get(Number(h.id.slice(2)))).toEqual({ n: 0 });
+      expect(h.node.logs.filter((l) => l.includes("source tender: no"))).toEqual([]);
+    });
+
+test("a paused hub task is not started; paused while running it opens no PR and once in review is not merged, each until a human unparks it", async () => {
+  const h = nativeWorld({ sources: false, hubWrites: false });
+  await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {});
+  park(h.db, T0, 1, 1);
+  await h.run();
+  expect(h.task()).toEqual({ state: "open", paused: 1 });
+  unpark(h.db, T0, 1, 1);
+  await h.run();
+  expect(h.task()).toEqual({ state: "claimed", paused: 0 });
+  park(h.db, T0, 1, 1);
+  h.live.wins = ["acme/web/T-1"];
+  h.writePr();
+  await h.run();
+  expect([h.task().state, h.pulls()]).toEqual(["claimed", []]);
+  unpark(h.db, T0, 1, 1);
+  await h.run();
+  expect([h.task().state, h.pulls().length]).toEqual(["in_review", 1]);
+  park(h.db, T0, 1, 1);
+  await h.round();
+  expect(h.task()).toEqual({ state: "in_review", paused: 1 });
+  unpark(h.db, T0, 1, 1);
+  await h.round();
+  expect(h.task().state).toBe("done");
+});
+
+test("a requeued hub task is restarted; reserved, plan and other-repo tasks are never started", async () => {
+  const h = nativeWorld({ sources: false, hubWrites: false });
+  await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {});
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Reserved for a human", reservedFor: 1 });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "A plan", kind: "plan" });
+  propose(h.db, T0, 1, { repo: "acme/api", title: "Another repo" });
+  const starts = () => h.node.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" -n ")[1]!.split(" ")[0]);
+  await h.run();
+  expect(starts()).toEqual(["acme/web/T-1"]);
+  // The window is gone: the session died, so the worker reports its exit and the hub requeues the task.
+  await h.run();
+  expect(h.task().state).toBe("orphaned");
+  await h.run();
+  expect([h.task().state, starts()]).toEqual(["claimed", ["acme/web/T-1", "acme/web/T-1"]]);
+  expect(h.db.query("SELECT state FROM tasks WHERE id > 1 ORDER BY id").all()).toEqual([{ state: "open" }, { state: "open" }, { state: "open" }]);
+});
+
+test("a hub task the pass parks is paused through its holder and counts as parked in its run log", async () => {
+  const h = nativeWorld({ sources: false, hubWrites: false });
+  const sent: Promise<unknown>[] = [];
+  const send = forward(h.node.io, h.cfg.node!, join(h.cfg.workspaceRoot, NODE_DB), () => {});
+  h.node.io.event = (...a) => void sent.push(send(...a));
+  await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {});
+  await h.run();
+  h.live.wins = ["acme/web/T-1"];
+  mkdirSync(join(h.cfg.workspaceRoot, "acme/web/T-1/.tender/run"), { recursive: true });
+  writeFileSync(join(h.cfg.workspaceRoot, "acme/web/T-1/.tender/run/question.md"), "why\x07?");
+  await h.run();
+  await Promise.all(sent);
+  expect(h.task()).toEqual({ state: "claimed", paused: 1 });
+  unpark(h.db, T0, 1, 1);
+  h.writePr();
+  await h.run();
+  await h.round();
+  expect(runs(h.db, 0, ["*"])).toMatchObject([{ task: "T-1", parked: true, merged: true }]);
 });

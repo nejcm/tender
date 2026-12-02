@@ -43,6 +43,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const since = new Map<string, number>();
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
   const starting = new Set<string>();
+  let rateLimits = 0;
   const merges = new Map<string, string | undefined>();
   // One hub call at a time per node, so the renew timer never races a pass's report, release or exit.
   let queue: Promise<unknown> = Promise.resolve();
@@ -225,6 +226,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           const status = (e as { status?: number }).status;
           if (CLAIM_REFUSED.includes((e as { code?: string }).code ?? "")) forget();
           if (status !== 404 && status !== 409 && status !== 429) throw e;
+          if (status === 429) rateLimits++;
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }
       }),
@@ -246,6 +248,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     }),
     /** Queues `op` on the hub for the ticket's claim here, as the `tracker` writes do. */
     track,
+    /** A hub read with this node's token. */
+    get: (path: string) => send("GET", path),
     /** Opens a resumed hand-off's window by the hub's task: past a start's check while this attempt holds it, at once while the gate reviews its PR. */
     resumed: (repo: string, ticket: string, open: () => Promise<unknown>) =>
       serial(async () => {
@@ -307,6 +311,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (live && (live.state === "held" || !free)) await lose(live, `no longer held: ${task.state}, fence ${task.fence}`);
         return free ? "free" : undefined;
       }),
+    /** Claims the hub refused for its write rate so far; a pass stops claiming on a new one, so renews keep their budget. */
+    rateLimits: () => rateLimits,
     /** Whether a session is this node's and not lost; false for one started without a claim. */
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
     /** Forgets the claim of a closed ticket; the hub follows the tracker's close itself. */

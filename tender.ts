@@ -23,7 +23,7 @@ import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { nodeHooks } from "./src/session/agents";
-import { handoff, labelHandoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
+import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
 import { installService, serviceJob } from "./src/service";
 import { prs } from "./src/prs";
@@ -32,6 +32,7 @@ import { cloned, cloneAll, resume } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { makeTracker, pass } from "./src/pass";
+import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/trackers/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { hubLines, hubStatus, inbox } from "./src/ui/hub";
@@ -41,13 +42,19 @@ import { linkUser, refRouter, ticketArg, ticketRefs, watches, withoutTrackerSecr
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
+/** `tender status`'s sources: the built-in one of hub tasks with no ticket first, as the pass lists them. */
+export const sourceLines = (cfg: Config, io: Io) => [
+  ...(runsNative(cfg) ? [`source ${NATIVE.name}  ${NATIVE_DESCRIBE}`] : []),
+  ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)).describe()}`),
+];
+
 async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
   const [hub, rows] = await Promise.all([cfg.node && hubStatus(io, cfg.node), snapshot(cfg, io)]);
   return [
     `max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`,
     ...(full ? [full] : []),
-    ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)).describe()}`),
+    ...sourceLines(cfg, io),
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
     ...(hub ? hubLines(cfg.node!.hub, hub) : []),
     "",
@@ -551,11 +558,12 @@ async function main(argv: string[]) {
     const err = (m: string) => console.error(m);
     const hio = { ...io, log: err, event: record(err) };
     const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && (cfg.node!.trackerWrites === "hub" ? (key, id) => node.track(key, id, { op: "park" }) : labelHandoff(cfg, hio, node.parkTarget))).catch((e) => {
+    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && nodePark(cfg, hio, node)).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
-    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back${cfg.node ? "; remove the needs-human label once its PR may merge" : ""}`);
+    const unpark = !cfg.node ? "" : isNative(cfg, h.key, h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
+    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back${unpark}`);
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
     process.exit(await execHandoff(h.wt, h.argv, env));

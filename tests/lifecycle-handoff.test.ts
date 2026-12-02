@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
-import { cancel, LAUNCH_MARGIN, LEASE, release } from "../src/hub/tasks";
-import { handoff, labelHandoff } from "../src/session/handoff";
+import { cancel, LAUNCH_MARGIN, LEASE, propose, release } from "../src/hub/tasks";
+import { handoff, labelHandoff, nodePark } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
 import { config, fakeIo, fakeTracker, noPr, root, src, useTempRoot, windowsOut, withLinearKey, worktree } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
@@ -267,4 +267,19 @@ test("a park queued during gh pr merge stops the merge-queue retry", async () =>
   await g.round();
   expect(g.merges().length).toBe(1);
   expect(g.logs).toContain("merge gh-1: parked or closed during gh pr merge, so not enqueued");
+});
+
+test("open on a hub task with no ticket pauses it through the hub on both tracker-write settings; a merge in flight refuses it before anything is handed off", async () => {
+  for (const [name, hubWrites, merging] of [["direct", false, false], ["hub", true, false], ["merging", false, true]] as const) {
+    const h = nodeSetup();
+    propose(h.db, T0, 1, { repo: "acme/web", title: "Native work" });
+    const a = h.node(name);
+    if (hubWrites) a.cfg.node!.trackerWrites = "hub";
+    await a.run(fakeTracker({}).tr);
+    if (merging) h.db.run("UPDATE tasks SET merging = ? WHERE id = 2", [PR]);
+    const opening = handoff(a.cfg, a.io, "T-2", undefined, stores(), undefined, nodePark(a.cfg, a.io, a.w));
+    if (merging) await expect(opening).rejects.toThrow("hub: merging");
+    else await opening;
+    expect([name, h.db.query("SELECT paused FROM tasks WHERE id = 2").get(), existsSync(join(repoDir(a.cfg, "acme/web"), "T-2.handoff"))]).toEqual([name, { paused: merging ? 0 : 1 }, !merging]);
+  }
 });

@@ -1,10 +1,10 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
-import { execHandoff, holdLock, parseArgs, spawnRun } from "../tender";
+import { execHandoff, holdLock, parseArgs, sourceLines, spawnRun } from "../tender";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
-import { raw, root, SECRETS, useTempRoot } from "./helpers";
+import { config, fakeIo, raw, root, SECRETS, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -237,4 +237,12 @@ test("--ticket: a key a registered tracker takes passes as written, even with a 
   } finally {
     off();
   }
+});
+
+test("status lists the built-in tender source first on a node host with repos, and only there", () => {
+  const node = { hub: "http://h:1", token: "file:node.token" };
+  const { io } = fakeIo();
+  expect(sourceLines(config({ node }), io)).toEqual(["source tender  hub tasks with no ticket, in the repos this host serves", "source web  github (all repos)"]);
+  expect(sourceLines(config(), io)).toEqual(["source web  github (all repos)"]);
+  expect(sourceLines(config({ node, repos: [], sources: [] }), io)).toEqual([]);
 });
