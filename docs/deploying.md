@@ -64,6 +64,24 @@ The token sits in a file the agent could read, since an unsandboxed session runs
 
 Sign in once on the host, interactively over SSH: `claude auth login` (or `claude setup-token` for `sandbox: "none"`, see [Auth](auth.md)) and `CODEX_HOME=~/.codex-tender codex login`. `tender run` refreshes both before they expire; it warns 3 days before a Claude login's own limit. Every host signed in to the same subscription shares its rate limits, so set `maxConcurrent` per host with the total in mind.
 
+## GitHub App for cloud workers
+
+Optional. Without it, worker sessions push and open PRs with the worker host's `gh` login. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
+
+1. Create the App under your organization's (or account's) Settings → Developer settings → GitHub Apps → New GitHub App. Any name and homepage URL; turn the webhook off (tender does not use one). Repository permissions: **Contents** read and write, **Pull requests** read and write; Metadata read-only is added by GitHub. Nothing else: tender asks for exactly these two, and a token cannot get more than the App has. Install only on this account.
+2. Note the App ID on its settings page, then generate a private key there and copy the downloaded `.pem` to the hub host, readable only by the user running `hub serve` (`chmod 600`).
+3. Install the App (its Install App tab) on the repos tender works on; "Only select repositories" is enough. A repo without the installation fails its token request with `502 github_failed`.
+4. On the hub host, add to `tender.json` and restart `hub serve`:
+
+   ```json
+   { "hub": { "githubApp": { "id": 123456, "key": "file:/etc/tender/app.pem" } } }
+   ```
+
+   `hub serve` reads and parses the key at start and refuses to start with a bad one.
+5. For the `Co-authored-by` trailer, link each developer's GitHub login: `tender hub link <name> github <login> <trust>` (see [CLI](config.md#cli)). Unlinked developers get no trailer.
+
+Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). To stop using the App, remove `hub.githubApp` and restart `hub serve`; workers fall back to their `gh` login at the next start.
+
 ## Backups
 
 - `bun scripts/service.ts backup` installs an hourly `tender hub backup`, which writes `<store>.bak` with `VACUUM INTO` while the hub serves.
