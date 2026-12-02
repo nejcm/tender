@@ -74,10 +74,10 @@ test("phases: tickets in review keep syncing until the final sync succeeds", asy
   expect(calls).toEqual(["set sub-a done", "create gh-1 gh-1: Do b", "set sub-2 done"]);
 });
 
-test("phases: a sub-ticket created before a lost sidecar write is adopted, not duplicated", async () => {
+test("phases: a sub-ticket created before a lost sidecar write is adopted by its marker, not duplicated; an unmarked one never is", async () => {
   const c = config();
   const { tr, calls, subs } = fakeTracker({ inProgress: [ticket(1)] });
-  subs.push({ ref: "sub-other", title: "gh-1: Something else" }, { ref: "sub-old", title: "gh-1: Do a" });
+  subs.push({ ref: "sub-unmarked", title: "gh-1: Do b" }, { ref: "sub-old", title: "gh-1: Do a", body: "tender-phase: a" });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
   writePhases("gh-1", [phase("a", "in-progress"), phase("b", "todo")]);
   await pass(c, io, () => tr, "/tender");

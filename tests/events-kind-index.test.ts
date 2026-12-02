@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { MIGRATIONS, openHubDb, schemaVersion } from "../src/db";
+import { openHubDb } from "../src/db";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -25,21 +25,4 @@ test("intake's reads of one kind's events search the kind index instead of scann
     expect(plan(db, sql)).not.toMatch(/SCAN (events|f|m)\b/);
   }
   db.close();
-});
-
-test("a store at the version before the index gains it and keeps its events", () => {
-  const file = join(root, "hub.db");
-  const old = new Database(file);
-  old.run("CREATE TABLE schema_version (version INTEGER NOT NULL)");
-  for (const sql of MIGRATIONS.slice(0, 17)) old.run(sql);
-  old.run("INSERT INTO schema_version VALUES (17)");
-  old.run("INSERT INTO events (at, host, repo, ticket, kind) VALUES ('t', 'box', 'acme/web', 'gh-1', 'judge')");
-  old.close();
-  for (const _ of [1, 2]) {
-    const db = openHubDb(file);
-    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
-    expect(db.query("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'events_kind'").get()).toBeTruthy();
-    expect(db.query("SELECT kind FROM events").all()).toEqual([{ kind: "judge" }]);
-    db.close();
-  }
 });

@@ -66,6 +66,8 @@ export interface RepoConfig {
   feedbackRounds?: number;
   /** The `scopes:` key: named areas, each a list of globs, that a claim may declare by name. */
   areas?: Record<string, string[]>;
+  /** Unset: `ticket-branch`; a developer's `node.share` or `tender share`/`private` wins over it. */
+  share?: Share;
 }
 
 /** One `intake` entry of a repo's `.tender/config.yaml`; durations are `<n>m|h|d`. */
@@ -96,6 +98,8 @@ export interface IntakeRule {
 export type Session = Omit<Repo, "baseBranch"> & Omit<RepoConfig, "autoMerge"> & { baseBranch: string; ceiling: AutoMerge; baseSha?: string };
 
 export type AutoMerge = "off" | "shadow" | "intelligent" | "all";
+/** Whether a session on a ticket-named branch takes that ticket's task (`ticket-branch`) or only what it claims itself (`explicit`). */
+export type Share = "ticket-branch" | "explicit";
 
 interface SourceBase {
   name: string;
@@ -160,9 +164,11 @@ export interface Config {
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
   prs: { staleDays: number; digestIssue?: string };
   /** Set on the hub host: `tender hub serve` listens on `hostname:port`, keeps the hub in `db`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
-  hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string> };
+  hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
   /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
-  node?: { hub: string; tokenFile: string };
+  /** `share`: this machine's sharing rule per repo, over the repo's own. */
+  /** `trackerWrites: "hub"`: this worker host sends its tracker writes through the hub's outbox, so its tracker keys may be read-only. */
+  node?: { hub: string; tokenFile: string; share?: Record<string, Share>; trackerWrites?: "hub" };
   /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
   notify?: string[];
 }
@@ -197,7 +203,9 @@ export interface TicketComment {
 
 /** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
 export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "closed" };
-export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[] };
+/** A PR seen open with its head branch in its own (base) repo, never a fork's, or seen closed or merged (then with no branch). */
+export type SeenPr = { repo: string; url: string; state: "open" | "closed" | "merged"; branch?: string; draft?: boolean; onBase?: boolean };
+export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[]; prs?: SeenPr[] };
 
 export interface Tracker {
   /** Ticket ids are unique across the whole tracker, not per repo, so one ticket may name any repo. */
@@ -212,8 +220,8 @@ export interface Tracker {
   listInReview(complete?: boolean): Promise<Ticket[]>;
   /** Done or deleted (cleanup), canceled (stop, keep data) or still open. */
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
-  /** The "picked up" write-back after a session starts; on a node host the hub lease, not this, is the claim. */
-  claim(t: Ticket): Promise<void>;
+  /** The "picked up" write-back after a session starts, naming host `by` (default this one); on a node host the hub lease, not this, is the claim. */
+  claim(t: Ticket, by?: string): Promise<void>;
   /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort; `go`, when given, runs right before the move is sent and throws to stop it. */
   toReview(t: Ticket, note: string, go?: () => void): Promise<void>;
   /** Unset when the tracker has no Ready to merge status; `note` is best-effort, as for toReview. */
@@ -221,6 +229,8 @@ export interface Tracker {
   done(t: Ticket): Promise<void>;
   /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it; `go` as for toReview. */
   park(t: Ticket, go?: () => void | Promise<void>, label?: string): Promise<void>;
+  /** Set when writes are queued on the hub, which posts only state changes: a caller skips a comment that is not one. */
+  outbox?: true;
   /** Whether the ticket has the needs-human label now, read fresh rather than from a listing. */
   parked(t: Ticket): Promise<boolean>;
   comment(t: Ticket, body: string): Promise<void>;
@@ -249,9 +259,11 @@ export interface Tracker {
   verifyWebhook?(req: Request): Promise<boolean>;
   /** Links a PR in the tracker's own field, where it has one; linking the same URL again changes nothing. */
   linkPr?(t: Ticket, url: string): Promise<void>;
-  /** Tickets and comments changed since `cursor` (opaque; unset on the first poll), and the cursor for the next call; a source that failed keeps its old place. */
-  changes?(cursor?: string): Promise<Changes & { cursor: string }>;
-  /** A verified webhook request's delivery id, and a read of the changes it names: tickets read fresh, new comments from the body. */
+  /** Tickets, comments and same-repo PRs (open, merged or closed unmerged) changed since `cursor` (opaque; unset on the first poll; `at` is the caller's clock), and the cursor for the next call; a source that failed keeps its old place. */
+  changes?(cursor?: string, at?: number): Promise<Changes & { cursor: string }>;
+  /** The PR at `url` read fresh, when it is one of this source's repos and counts (see `changes`). */
+  pr?(url: string): Promise<SeenPr | undefined>;
+  /** A verified webhook request's delivery id, and a read of the changes it names: tickets and PRs read fresh, new comments from the body. */
   webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }
 

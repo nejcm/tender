@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { append, memoryDb, MIGRATIONS, openDb, openHubDb, recorder, schemaVersion, tx } from "../src/db";
+import { append, memoryDb, openHubDb, recorder, tx } from "../src/db";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -13,48 +13,6 @@ const hubEvents = (db: Database) => db.query("SELECT id, subject_id FROM events 
 const proj = (db: Database) => db.query("SELECT task, event_id FROM proj ORDER BY task").all();
 const withProj = (db: Database) => (db.run("CREATE TABLE proj (task INTEGER PRIMARY KEY, event_id INTEGER NOT NULL)"), db);
 const firstOutput = async (p: { stdout: ReadableStream<Uint8Array> }) => new TextDecoder().decode((await p.stdout.getReader().read()).value);
-
-// The SQL of src/stats.ts, src/guardrail.ts, src/judge.ts and src/ui/intake.ts, word for word.
-const READERS: [string, ...string[]][] = [
-  ["SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? ORDER BY id", "2026-01-02"],
-  [
-    `SELECT f.repo, f.ticket, max(f.at) AS deliveredAt, (SELECT json_extract(m.data, '$.pr') FROM events m WHERE m.kind IN ('merged', 'done') AND m.repo = f.repo AND m.ticket = f.ticket AND m.at >= ?1 AND json_extract(m.data, '$.pr') IS NOT NULL ORDER BY m.id DESC LIMIT 1) AS pr
-       FROM events f WHERE f.kind = 'feedback-round' GROUP BY f.repo, f.ticket HAVING pr IS NOT NULL ORDER BY max(f.id)`,
-    "2026-01-02",
-  ],
-  ["SELECT 1 AS one FROM events WHERE kind = 'guardrail' AND repo = ? AND once = ?", "acme/web", "https://x/pull/1"],
-  ["SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ?", "acme/web", "gh-3"],
-  ["SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1"],
-  ["SELECT max(at) AS at FROM events WHERE kind = ?", "judge"],
-  ["SELECT max(at) AS at FROM events WHERE kind = ?", "guardrail"],
-  ["SELECT id, at, host, repo, ticket, kind, data, once FROM events ORDER BY id"],
-];
-const read = (db: Database) => READERS.map(([sql, ...params]) => db.query(sql).all(...params));
-
-test("a db at version 4 keeps every event and answers the stats, guardrail, judge and intake queries as before", () => {
-  const old = new Database(file(), { create: true });
-  for (const sql of MIGRATIONS.slice(0, 4)) old.run(sql);
-  old.run("CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (4)");
-  const seed = old.prepare("INSERT INTO events (at, host, repo, ticket, kind, data, once) VALUES (?, 'box', 'acme/web', ?, ?, ?, ?)");
-  seed.run("2026-01-01T00:00:00.000Z", "gh-1", "start", null, null);
-  seed.run("2026-01-03T00:00:00.000Z", "gh-1", "feedback-round", '{"round":1}', null);
-  seed.run("2026-01-04T00:00:00.000Z", "gh-1", "merged", '{"pr":"https://x/pull/1","auto":true}', null);
-  seed.run("2026-01-05T00:00:00.000Z", "gh-1", "guardrail", '{"filed":false}', "https://x/pull/1");
-  seed.run("2026-01-06T00:00:00.000Z", "gh-2", "feedback-round", null, null);
-  seed.run("2026-01-07T00:00:00.000Z", "gh-2", "done", '{"pr":"https://x/pull/2"}', null);
-  seed.run("2026-01-08T00:00:00.000Z", "gh-3", "judge", '{"worth":0.9}', null);
-  seed.run("2026-01-09T00:00:00.000Z", "gh-3", "recheck", '{"rule":"acme/web:errs","state":"gone"}', null);
-  seed.run("2026-01-10T00:00:00.000Z", "gh-4", "recheck", '{"rule":"acme/web:errs","state":"still"}', null);
-  const before = read(old);
-  old.close();
-  expect(before.map((rows) => rows.length)).toEqual([8, 2, 1, 1, 1, 1, 1, 9]);
-
-  const db = openDb(file());
-  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
-  expect(read(db)).toEqual(before);
-  expect(db.query("SELECT DISTINCT actor_id, subject_type, subject_id FROM events").all()).toEqual([{ actor_id: null, subject_type: null, subject_id: null }]);
-  db.close();
-});
 
 test("append writes the hub columns beside the old ones and returns the event id", () => {
   const db = memoryDb();

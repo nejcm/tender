@@ -1,17 +1,33 @@
 import type { Database } from "bun:sqlite";
 import { asks } from "./asks";
 import type { Caller } from "./auth";
+import { overlapsOf } from "./overlap";
 import { STALE_MS } from "./presence";
 
-/** What `tender status` adds from the hub: the caller's and its owned agents' nodes (`following`: a feed long poll open now), active areas, open asks and the unsent outbox, in the caller's repos. */
+type Scope = readonly [number, string];
+const IN_SCOPE = "(?1 OR r.slug IN (SELECT value FROM json_each(?2)))";
+const scoped = (repos: string[]): Scope => [repos.includes("*") ? 1 : 0, JSON.stringify(repos)];
+
+function current(db: Database, at: number, scope: Scope, holders: number[]) {
+  const repoIds = db
+    .query<{ id: number }, [number, string, string, number]>(
+      `SELECT r.id FROM areas a JOIN repos r ON r.id = a.repo_id WHERE a.source = 'observed' AND a.session_ref IS NOT NULL AND a.released_at IS NULL AND a.holder_id IN (SELECT value FROM json_each(?3)) AND ${IN_SCOPE}
+       UNION SELECT r.id FROM areas a JOIN repos r ON r.id = a.repo_id JOIN attempts x ON x.id = a.holder_id JOIN presence p ON p.identity_id = x.agent_id AND p.attempt_id = x.id WHERE a.source = 'declared' AND a.holder_type = 'attempt' AND x.session AND a.released_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?4) AND p.last_seen_at > ?4 - ${STALE_MS} AND x.agent_id IN (SELECT value FROM json_each(?3)) AND ${IN_SCOPE} ORDER BY 1`,
+    )
+    .all(...scope, JSON.stringify(holders), at)
+    .map((r) => r.id);
+  return overlapsOf(db, at, holders, repoIds);
+}
+
+/** What `tender status` adds from the hub: the caller's and its owned agents' nodes (`following`: a feed long poll open now), active areas, open asks, the unsent outbox and, when any, their sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
 export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>) {
-  const scope = [c.scopes.repos.includes("*") ? 1 : 0, JSON.stringify(c.scopes.repos)] as const;
+  const scope = scoped(c.scopes.repos);
   const nodes = db
     .query<{ id: number; name: string; last_seen_at: number | null; sessions: number }, [number, number]>(
       "SELECT i.id, i.name, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id) AS last_seen_at, (SELECT count(*) FROM presence WHERE identity_id = i.id AND last_seen_at > ?2) AS sessions FROM identities i WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND ?1 IN (i.id, i.owner_id) ORDER BY i.name",
     )
     .all(c.identityId, at - STALE_MS)
-    .map(({ id, ...n }) => ({ ...n, following: following.has(id) }));
+    .map((n) => ({ ...n, following: following.has(n.id) }));
   const areas = db
     .query<{ repo: string; task: string | null; holder: string | null; paths: string; mode: string; source: string; expires_at: number | null }, [number, number, string]>(
       "SELECT r.slug AS repo, 'T-' || a.task_id AS task, i.name AS holder, a.paths, a.mode, a.source, a.expires_at FROM areas a JOIN repos r ON r.id = a.repo_id LEFT JOIN attempts t ON a.holder_type = 'attempt' AND t.id = a.holder_id LEFT JOIN identities i ON i.id = iif(a.holder_type = 'attempt', t.agent_id, a.holder_id) WHERE a.released_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) ORDER BY a.id LIMIT 500",
@@ -20,7 +36,40 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
     .map((a) => ({ ...a, paths: JSON.parse(a.paths) as string[] }));
   const open = (asks(db, c.identityId, c.scopes.repos, undefined, "open") as { id: number; task: string; kind: string; from: string; question: string; created_at: number }[]).map((a) => ({ id: a.id, task: a.task, kind: a.kind, from: a.from, question: a.question.slice(0, 200), created_at: a.created_at }));
   const outbox = db.query<{ n: number }, [number, string]>("SELECT count(*) AS n FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE o.done_at IS NULL AND (?1 OR r.slug IN (SELECT value FROM json_each(?2)))").get(...scope)!.n;
-  return { nodes, areas, asks: open, outbox };
+  const overlaps = current(db, at, scope, nodes.map((n) => n.id));
+  return { nodes: nodes.map(({ id, ...n }) => n), areas, asks: open, outbox, ...(overlaps.length && { overlaps }) };
 }
 
 export type HubStatus = ReturnType<typeof status>;
+
+export const INBOX_PAGE = 50;
+export const MENTION_DAYS = 7;
+
+/** One page, from offset `after`, of what waits on human `me` in `repos`: open asks and holds for them, blocked tasks reserved for them, `in_review` tasks with a PR they reserved or hold, their nodes' sessions' current overlaps, and the last `MENTION_DAYS` days' mentions of them or their agents, by task. */
+export function inbox(db: Database, at: number, me: number, repos: string[], after: number) {
+  const scope = scoped(repos);
+  const mine = JSON.stringify(db.query<{ id: number }, [number]>("SELECT id FROM identities WHERE ?1 IN (id, owner_id)").all(me).map((r) => r.id));
+  const asks = db
+    .query<object, [number, string, number]>(
+      `SELECT 'ask' AS kind, a.id, r.slug AS repo, 'T-' || a.task_id AS task, a.kind AS ask, f.name AS 'from', a.session, substr(a.question, 1, 200) AS text, a.created_at AS at FROM asks a JOIN identities f ON f.id = a.from_id JOIN tasks t ON t.id = a.task_id JOIN repos r ON r.id = t.repo_id WHERE a.to_owner_id = ?3 AND a.state = 'open' AND ${IN_SCOPE} ORDER BY a.id LIMIT 500`,
+    )
+    .all(...scope, me);
+  const tasks = db
+    .query<{ kind: string; repo: string; task: string; title: string; prs: string; at: number }, [number, string, number, string]>(
+      `SELECT iif(t.state = 'blocked', 'blocked', 'in_review') AS kind, r.slug AS repo, 'T-' || t.id AS task, t.title, (SELECT json_group_array(ifnull(x.url, x.external_id)) FROM external_refs x WHERE x.task_id = t.id AND x.system = 'pr') AS prs, t.updated_at AS at FROM tasks t JOIN repos r ON r.id = t.repo_id
+       WHERE ${IN_SCOPE} AND ((t.state = 'blocked' AND t.reserved_for = ?3) OR (t.state = 'in_review' AND (t.reserved_for = ?3 OR t.claimed_by IN (SELECT value FROM json_each(?4))) AND EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.system = 'pr'))) ORDER BY t.state = 'in_review', t.id LIMIT 500`,
+    )
+    .all(...scope, me, mine)
+    .map(({ prs, ...t }) => (t.kind === "blocked" ? t : { ...t, prs: JSON.parse(prs) as string[] }));
+  const overlaps = current(db, at, scope, JSON.parse(mine)).map((o) => ({ kind: "overlap", ...o }));
+  // The latest mention's columns come from the max(m.id) row (SQLite's bare columns with max()).
+  const mentions = db
+    .query<object, [number, string, string, number]>(
+      `SELECT 'mention' AS kind, r.slug AS repo, 'T-' || m.task_id AS task, count(DISTINCT m.id) AS count, max(m.id) AS message_id, iif(o.name IS NULL, f.name, f.name || ' via ' || o.name) AS 'from', substr(m.body, 1, 200) AS text, m.created_at AS at
+       FROM mentions n JOIN messages m ON m.id = n.message_id JOIN identities f ON f.id = m.author_id LEFT JOIN identities o ON o.id = f.owner_id JOIN tasks t ON t.id = m.task_id JOIN repos r ON r.id = t.repo_id
+       WHERE n.identity_id IN (SELECT value FROM json_each(?3)) AND m.created_at > ?4 AND ${IN_SCOPE} GROUP BY m.task_id ORDER BY message_id DESC LIMIT 500`,
+    )
+    .all(...scope, mine, at - MENTION_DAYS * 86_400_000);
+  const all = [...asks, ...tasks, ...overlaps, ...mentions];
+  return { items: all.slice(after, after + INBOX_PAGE), next: after + INBOX_PAGE < all.length ? after + INBOX_PAGE : null };
+}

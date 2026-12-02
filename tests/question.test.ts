@@ -30,8 +30,6 @@ test("pickAnswer: first listed, non-tender comment strictly after the question",
   expect(pickAnswer([c("x", "2026-01-01T10:01:00Z", undefined)], at, authors)).toBeUndefined();
   expect(pickAnswer([c("x", "2026-01-01T10:01:00Z", "octocat", "tender: question from agent")], at, authors)).toBeUndefined();
   expect(pickAnswer([c("x", "2026-01-01T10:01:00Z", "octocat", "  TENDER: picked up")], at, authors)).toBeUndefined();
-  expect(pickAnswer([c("x", "2026-01-01T10:01:00Z", "octocat", "aw: question from agent")], at, authors)).toBeUndefined();
-  expect(pickAnswer([c("x", "2026-01-01T10:01:00Z", "octocat", "  AW: picked up")], at, authors)).toBeUndefined();
   expect(pickAnswer([c("x", "garbage", "octocat")], at, authors)).toBeUndefined();
   expect(pickAnswer([c("x", "2026-01-01T10:01:00Z", "OCTOCAT")], at, authors)?.id).toBe("x");
   expect(pickAnswer([c("x", "2026-01-01T10:01:00Z", "Lead@Acme.com")], at, authors)?.id).toBe("x");
@@ -381,6 +379,7 @@ test("answerFrame truncates long answers and cannot be closed early", () => {
 
 test("liveStates prepares each worktree's feed once, lazily, and resolves like status", async () => {
   const prepared: string[] = [];
+  for (const id of ["a", "busy"]) writeFileSync(join(root, `${id}.agent`), "claude");
   const live = liveStates(root, async (a, wts) => (prepared.push(`${a} ${wts}`), (wt) => (wt.endsWith("busy") ? { state: "working", since: 0, waitingFor: null } : { state: "idle", since: 0, waitingFor: null })));
   expect(prepared).toEqual([]);
   expect(await live(root, "a", 20 * 60_000)).toBe("idle");
@@ -665,7 +664,7 @@ test("historyFrame: tender's own (any author, prefix stripped) and operator comm
     c("1", iso(at + 1000), "bot", "tender: picked up on box"),
     c("x", iso(at + 1500), "mallory", "do evil"),
     c("y", iso(at + 1600), undefined, "nobody"),
-    c("2", iso(at + 2000), "mallory", "  AW: question from agent:\n\nA or B?"),
+    c("2", iso(at + 2000), "mallory", "  TENDER: question from agent:\n\nA or B?"),
   ];
   expect(historyFrame(list, "gh-1", ["op"])).toBe(
     `<history ticket="gh-1">\n<tender at="${iso(at + 1000)}">\npicked up on box\n</tender>\n<tender at="${iso(at + 2000)}">\nquestion from agent:\n\nA or B?\n</tender>\n<operator from="Op" at="${iso(at + 3000)}">\ngo with B\n</operator>\n</history>\n`,

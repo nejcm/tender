@@ -68,6 +68,8 @@ export function phaseProgress(dir: string, id: string) {
 
 // `done` is held at in-progress until `final` (PR exists) so Linear's parent auto-close can't end the session mid-work.
 export async function syncPhases(t: Ticket, tr: Tracker, io: Io, dir: string, final: boolean) {
+  // Sub-tickets are progress, not state changes, so the hub does not write them.
+  if (tr.outbox) return;
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
   const sidecar = join(dir, `${t.id}.phases.json`);
@@ -79,11 +81,10 @@ export async function syncPhases(t: Ticket, tr: Tracker, io: Io, dir: string, fi
       if (Object.keys(synced).length >= MAX_PHASES) throw new Error(`phases: more than ${MAX_PHASES} created for ${t.id}`);
       const title = `${t.id}: ${p.title}`;
       const known = new Set(Object.values(synced).map((x) => x.ref));
-      // Adopt a sub-ticket left by a lost sidecar write: by its footer key, else (made before footers) by title.
-      const subs = (await tr.listPhases(t)).filter((x) => !known.has(x.ref));
-      const marked = subs.filter((x) => footer(x.body) === MARK + p.key);
+      // Adopt a sub-ticket left by a lost sidecar write, by its footer key.
+      const marked = (await tr.listPhases(t)).filter((x) => !known.has(x.ref) && footer(x.body) === MARK + p.key);
       if (marked.length > 1) io.log(`phase ${t.id}/${p.key}: ${marked.length} sub-tickets claim it, adopting none`);
-      const orphan = marked.length ? marked.length === 1 ? marked[0] : undefined : subs.find((x) => x.title === title && !footer(x.body).startsWith(MARK));
+      const orphan = marked.length === 1 ? marked[0] : undefined;
       const body = p.body ? `${p.body}\n\n${MARK}${p.key}` : MARK + p.key;
       s = synced[p.key] = { ref: orphan?.ref ?? (await tr.createPhase(t, title, body)), status: "todo" };
       save();

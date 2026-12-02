@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { Config, Profile, Repo, Source } from "../types";
+import type { Config, Profile, Repo, Share, Source } from "../types";
 import { defaultProfile, loadProfile } from "./profile";
 import { MODEL } from "../session/agents";
 import { TRACKERS } from "../trackers";
@@ -24,16 +24,15 @@ export const originRepo = (dir: string) => {
   } catch {}
 };
 /** The profile a check of the clone at `dir` validates against: its repo entry's, found by `origin`, else the top-level one. */
-export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.repos[key]!.profile : cfg.profile))(allowedRepo(cfg, originRepo(dir)));
+export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.repos[key]!.profile : cfg.profile.types.length ? cfg.profile : defaultProfile()))(allowedRepo(cfg, originRepo(dir)));
 export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: questions are posted but ${cfg.node ? "" : "answers, "}operator messages and PR comments are never delivered`);
-const LANE_KEYS = ["repo", "repoPath", "baseBranch", "agent", "sandbox", "maxConcurrent"];
-const MOVED_KEYS = ["agent", "testPaths"];
-const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "lanes", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify"];
-const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", ...MOVED_KEYS];
+const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify"];
+const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile"];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
+export const SHARES: readonly Share[] = ["ticket-branch", "explicit"];
 export const validGlob = (v: unknown): v is string => typeof v === "string" && v.trim() === v && /[^/]/.test(v) && !/^!|[{}\\]|\/\/|(^|\/)\.\.?(\/|$)/.test(v);
 export const GLOB_RULES = 'no surrounding spaces, "!", "{}", "\\", "." or ".." segments, or "//"';
 
@@ -79,16 +78,15 @@ export function parseConfig(raw: any, base: string): Config {
       check(false, `${at}: ${(e as Error).message}`);
     }
   };
-  const top = profile(raw.profile, "profile");
-  check(raw.lanes === undefined, "lanes: replaced by sources + repos + defaults");
+  const nodeOnly = obj(raw.node) && (raw.repos === undefined || (Array.isArray(raw.repos) && !raw.repos.length));
+  // A node-only machine may have only the binary, without the checkout's profile/.
+  const top = nodeOnly && raw.profile === undefined ? { dir: "", types: [] } : profile(raw.profile, "profile");
   const defaults = raw.defaults ?? {};
   check(obj(defaults) && defaults.path === undefined, "defaults: object without path");
-  if (obj(defaults)) for (const k of MOVED_KEYS) check(defaults[k] === undefined, `defaults.${k}: moved to .tender/config.yaml in the repo`);
   if (obj(defaults)) for (const k of Object.keys(defaults)) check(k === "path" || REPO_KEYS.includes(k), `defaults.${k}: unknown key`);
 
   const shape = `array of "owner/name" or { "name": "owner/name", …overrides }`;
-  check(!obj(raw.repos), `repos: now an ${shape}; move each "owner/name": {…} entry to { "name": "owner/name", … }`);
-  check(obj(raw.repos) || (Array.isArray(raw.repos) && raw.repos.length > 0), `repos: non-empty ${shape}`);
+  check(nodeOnly || (Array.isArray(raw.repos) && raw.repos.length > 0), `repos: non-empty ${shape}, or empty with a "node" section`);
   const repos: Record<string, Repo> = {};
   const keys: string[] = [];
   const ats: Record<string, string> = {};
@@ -99,7 +97,6 @@ export function parseConfig(raw: any, base: string): Config {
     if (!validRepo(key)) continue;
     const at = `repos[${i}] (${key})`;
     const v = { ...(obj(defaults) ? defaults : {}), ...o };
-    for (const k of MOVED_KEYS) check(o[k] === undefined, `${at}.${k}: moved to .tender/config.yaml in the repo`);
     for (const k of Object.keys(o)) check(REPO_KEYS.includes(k), `${at}.${k}: unknown key`);
     for (const k of ["path", "baseBranch"]) check(v[k] === undefined || str(v[k]), `${at}.${k}: non-empty string`);
     const own = v.profile === undefined ? top : profile(v.profile, `${at}.profile`);
@@ -141,19 +138,17 @@ export function parseConfig(raw: any, base: string): Config {
     }
   }
 
-  check(Array.isArray(raw.sources) && raw.sources.length > 0, "sources: non-empty array required");
+  check((nodeOnly && raw.sources === undefined) || (Array.isArray(raw.sources) && (nodeOnly || raw.sources.length > 0)), "sources: non-empty array required");
   const sources: Source[] = (Array.isArray(raw.sources) ? raw.sources : []).map((r: any, i: number) => {
     const at = `sources[${i}]${str(r?.name) ? ` (${r.name})` : ""}`;
     r = obj(r) ? r : {};
-    for (const k of LANE_KEYS) check(r[k] === undefined, `${at}.${k}: moved to repos / defaults`);
-    check(r.repos === undefined, `${at}.repos: removed; a GitHub source polls every repo in repos`);
     const common = { name: r.name, tracker: r.tracker, readyLabel: r.readyLabel ?? "agent", needsHumanLabel: r.needsHumanLabel ?? "needs-human" };
     check(typeof common.name === "string" && NAME.test(common.name), `${at}.name: required, [a-z0-9-]`);
     for (const k of ["readyLabel", "needsHumanLabel"] as const) check(str(common[k]), `${at}.${k}: non-empty string`);
     const adapter = typeof common.tracker === "string" && Object.hasOwn(TRACKERS, common.tracker) ? TRACKERS[common.tracker as Source["tracker"]] : undefined;
     check(adapter, `${at}.tracker: ${Object.keys(TRACKERS).map((k) => `"${k}"`).join(" | ")}`);
     const s = { ...common, ...adapter?.parse(r, at, check) } as Source;
-    if (adapter) for (const k of Object.keys(r)) check(Object.hasOwn(s, k) || LANE_KEYS.includes(k) || k === "repos", `${at}.${k}: not a ${s.tracker} source key`);
+    if (adapter) for (const k of Object.keys(r)) check(Object.hasOwn(s, k), `${at}.${k}: not a ${s.tracker} source key`);
     return s;
   });
   const names = sources.map((s) => s.name);
@@ -179,7 +174,7 @@ export function parseConfig(raw: any, base: string): Config {
   const digest = /^([^#]+)#([1-9]\d{0,9})$/.exec(typeof prs.digestIssue === "string" ? prs.digestIssue : "");
   check(prs.digestIssue === undefined || (digest && keys.includes(digest[1]!)), `prs.digestIssue: "owner/name#<issue number>" for a repo in repos`);
   const hub = raw.hub;
-  check(hub === undefined || (obj(hub) && Object.keys(hub).every((k) => ["listen", "db", "limits", "mention"].includes(k))), "hub: object with listen, db, limits and mention");
+  check(hub === undefined || (obj(hub) && Object.keys(hub).every((k) => ["listen", "db", "limits", "mention", "githubApp"].includes(k))), "hub: object with listen, db, limits and mention, and an optional githubApp");
   const listen = obj(hub) ? /^(?:\[([0-9A-Fa-f:]+)\]|([A-Za-z0-9.-]+)):([1-9]\d{0,4})$/.exec(hub.listen === undefined ? "127.0.0.1:7420" : typeof hub.listen === "string" ? hub.listen : "") : null;
   if (obj(hub)) {
     check(listen && Number(listen[3]) <= 65535, `hub.listen: "host:port"`);
@@ -188,17 +183,21 @@ export function parseConfig(raw: any, base: string): Config {
     check(hub.limits === undefined || (obj(hub.limits) && Object.keys(hub.limits).every((k) => ["hopLimit", "staggerSeconds"].includes(k)) && between(hub.limits.hopLimit, 100) && between(hub.limits.staggerSeconds, 3600)), "hub.limits: object with hopLimit, an integer 1-100, and staggerSeconds, an integer 1-3600");
     check(hub.mention === undefined || (obj(hub.mention) && Object.entries(hub.mention).every(([k, v]) => Object.hasOwn(TRACKERS, k) && typeof v === "string" && /^\S.{0,199}$/.test(v))), `hub.mention: object of ${Object.keys(TRACKERS).join(", ")} to the text that mentions you there, 1-200 characters on one line`);
   }
+  const app = obj(hub) ? hub.githubApp : undefined;
+  check(app === undefined || (obj(app) && Object.keys(app).every((k) => ["id", "key"].includes(k)) && Number.isSafeInteger(app.id) && app.id > 0 && typeof app.key === "string" && /^file:./.test(app.key)), `hub.githubApp: object with id, the App's id, and key, "file:<path>" of its PEM private key`);
   const node = raw.node;
-  check(node === undefined || (obj(node) && Object.keys(node).every((k) => ["hub", "token"].includes(k))), "node: object with hub and token");
+  check(node === undefined || (obj(node) && Object.keys(node).every((k) => ["hub", "token", "share", "trackerWrites"].includes(k))), "node: object with hub and token, and an optional share and trackerWrites");
   if (obj(node)) {
+    check(node.share === undefined || (obj(node.share) && Object.entries(node.share).every(([k, v]) => validRepo(k) && SHARES.includes(v as Share))), `node.share: object of "owner/repo" to ${SHARES.map((m) => `"${m}"`).join(" or ")}`);
     check(typeof node.hub === "string" && /^https?:\/\/[^/?#\s]+\/?$/.test(node.hub) && URL.canParse(node.hub), `node.hub: required, the hub's URL, "http(s)://host:port"`);
     check(typeof node.token === "string" && /^file:./.test(node.token), `node.token: required, "file:<path>" of the file that holds this machine's hub token`);
+    check(node.trackerWrites === undefined || node.trackerWrites === "hub" || node.trackerWrites === "direct", `node.trackerWrites: "hub" or "direct"`);
   }
   check(raw.notify === undefined || (Array.isArray(raw.notify) && raw.notify.length > 0 && raw.notify.every(str)), "notify: non-empty array of non-empty strings, the command's argv");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
   return { host: raw.host, defaultHost, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: raw.maxInReview, stallMinutes, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
-    ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }) } }),
-    ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base) } }),
+    ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
+    ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(node.share && { share: node.share }), ...(node.trackerWrites === "hub" && { trackerWrites: "hub" as const }) } }),
     ...(raw.notify && { notify: raw.notify }),
   };
 }

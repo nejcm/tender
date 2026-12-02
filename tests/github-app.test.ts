@@ -1,0 +1,203 @@
+import { expect, test } from "bun:test";
+import { createVerify, generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { memoryDb } from "../src/db";
+import { appTokenFile, openPr } from "../src/github";
+import { hub } from "../src/hub/api";
+import { join as redeem, linkHuman, newAgent, ownerToken } from "../src/hub/auth";
+import type { GithubApp } from "../src/hub/github-app";
+import { claim, propose, release } from "../src/hub/tasks";
+import { NODE_DB, openNodeDb } from "../src/node/client";
+import { APP_REFRESH_MS, worker } from "../src/node/worker";
+import { pass } from "../src/pass";
+import type { Ticket } from "../src/types";
+import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut } from "./helpers";
+
+useTempRoot();
+
+const T0 = Date.now();
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+
+// A fake GitHub: answers the installation lookup, mints numbered tokens living `life` ms, and knows user 42 as `alice`.
+const fakeGithub = (life = 60 * 60_000) => {
+  const calls: { method: string; path: string; auth: string; body?: any }[] = [];
+  let n = 0;
+  const fetch = async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    calls.push({ method: r.method, path, auth: r.headers.get("authorization") ?? "", body: r.method === "POST" ? await r.json() : undefined });
+    if (path === "/repos/acme/web/installation") return Response.json({ id: 77 });
+    if (path === "/app/installations/77/access_tokens") return Response.json({ token: `ghs_${++n}`, expires_at: new Date(Date.now() + life).toISOString() }, { status: 201 });
+    if (path === "/user/42") return Response.json({ login: "alice", id: 42 });
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  };
+  return { calls, fetch, mints: () => calls.filter((c) => c.path.endsWith("/access_tokens")).length };
+};
+
+const setup = (app?: Omit<GithubApp, "id" | "key">) => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  linkHuman(db, T0, "nejc", "github", "42", "owner");
+  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, undefined, app && { id: 123, key: privateKey, ...app });
+  const { agentId, token } = redeem(db, T0, newAgent(db, T0, "box"));
+  const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1" }] });
+  const mint = (h: { attempt_id: number; fence: number }) =>
+    api.fetch(new Request(`http://hub/v1/tasks/T-${task.id}/github-token`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(h) })).then(async (r) => ({ status: r.status, body: (await r.json()) as any }));
+  return { db, api, agentId, token, task, mint };
+};
+
+test("the hub mints a token per claim for the claim's repo alone, push and PR rights only, with the task's human as co-author", async () => {
+  const gh = fakeGithub();
+  const h = setup({ fetch: gh.fetch });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id);
+  const got = await h.mint({ attempt_id: c.attemptId, fence: c.fence });
+  expect(got).toEqual({ status: 200, body: { token: "ghs_1", expires_at: expect.any(String), co_author: "Co-authored-by: alice <42+alice@users.noreply.github.com>" } });
+  const [lookup, mint, user] = gh.calls;
+  expect([lookup!.path, mint!.path, user!.path]).toEqual(["/repos/acme/web/installation", "/app/installations/77/access_tokens", "/user/42"]);
+  expect(mint!.body).toEqual({ repositories: ["web"], permissions: { contents: "write", pull_requests: "write" } });
+  // The App JWT verifies with the App's public key and names it as issuer.
+  const jwt = mint!.auth.replace(/^Bearer /, "");
+  const [head, claims, sig] = jwt.split(".");
+  expect(createVerify("RSA-SHA256").update(`${head}.${claims}`).verify(publicKey, sig!, "base64url")).toBe(true);
+  const body = JSON.parse(Buffer.from(claims!, "base64url").toString());
+  expect(body.iss).toBe("123");
+  expect(body.exp - body.iat).toBeLessThanOrEqual(600);
+  expect(user!.auth).toBe("Bearer ghs_1");
+  // Never stored for replay, and the key never leaves the hub.
+  expect(h.db.query("SELECT body FROM idempotency WHERE body LIKE '%ghs_%'").all()).toEqual([]);
+  expect(JSON.stringify(got.body)).not.toContain("PRIVATE KEY");
+  expect((await h.mint({ attempt_id: c.attemptId, fence: c.fence })).body.token).toBe("ghs_2");
+});
+
+test("a stale fence is refused before GitHub is asked; a human with no linked GitHub user gets no trailer", async () => {
+  const gh = fakeGithub();
+  const h = setup({ fetch: gh.fetch });
+  h.db.run("DELETE FROM external_identities");
+  const old = claim(h.db, Date.now(), h.agentId, h.task.id);
+  release(h.db, Date.now(), h.agentId, { taskId: h.task.id, attemptId: old.attemptId, fence: old.fence, reason: "test" });
+  const now = claim(h.db, Date.now(), h.agentId, h.task.id);
+  expect(await h.mint({ attempt_id: old.attemptId, fence: old.fence })).toEqual({ status: 409, body: { error: "fence_stale", message: expect.any(String) } });
+  expect(gh.calls).toEqual([]);
+  expect((await h.mint({ attempt_id: now.attemptId, fence: now.fence })).body).toEqual({ token: "ghs_1", expires_at: expect.any(String) });
+});
+
+test("a hub with no App answers not_configured, even to a stale fence, so a node falls back instead of failing closed", async () => {
+  const h = setup();
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id);
+  expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence })).toEqual({ status: 404, body: { error: "not_configured", message: expect.any(String) } });
+  expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence + 1 })).toEqual({ status: 404, body: { error: "not_configured", message: expect.any(String) } });
+});
+
+test("a developer session's claim gets no App token, before GitHub is asked", async () => {
+  const gh = fakeGithub();
+  const h = setup({ fetch: gh.fetch });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id, false, undefined, {}, true);
+  expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence })).toEqual({ status: 403, body: { error: "forbidden", message: expect.any(String) } });
+  expect(gh.calls).toEqual([]);
+});
+
+const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
+
+const node = (app?: Omit<GithubApp, "id" | "key">, name = "a") => {
+  const h = setup(app);
+  const ws = join(root, name);
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "token"), h.token);
+  const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+  const live = { wins: [] as string[] };
+  const f = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  f.io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
+  const w = worker({ ...cfg, node: cfg.node! }, f.io, openNodeDb(join(ws, NODE_DB)));
+  const dir = join(ws, "acme", "web");
+  return { ...h, ...f, w, live, dir, file: appTokenFile(dir, "gh-1"), run: () => pass(cfg, f.io, () => fakeTracker({ ready: [t1()] }).tr, "/tender", undefined, w) };
+};
+
+test("on a fresh workspace a worker's first start writes its claim's App token beside the clone (mode 600) and a co-author hook into it", async () => {
+  const gh = fakeGithub();
+  const n = node({ fetch: gh.fetch });
+  expect(existsSync(n.dir)).toBe(false);
+  await n.run();
+  expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
+  expect(readFileSync(n.file, "utf8")).toBe("ghs_1");
+  expect(statSync(n.file).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(n.dir, "gh-1", ".git", "hooks", "prepare-commit-msg"), "utf8")).toContain("--trailer 'Co-authored-by: alice <42+alice@users.noreply.github.com>'");
+});
+
+test("a live session's App token is minted again before it expires, and not while it has long to live", async () => {
+  const gh = fakeGithub(APP_REFRESH_MS + 5 * 60_000);
+  const n = node({ fetch: gh.fetch });
+  await n.run();
+  n.live.wins = ["acme/web/gh-1"];
+  await n.w.tick();
+  expect(gh.mints()).toBe(1);
+  // A shorter-lived token instead of a moved clock, which the hub's lease also reads.
+  const short = fakeGithub(APP_REFRESH_MS - 60_000);
+  const late = node({ fetch: short.fetch }, "b");
+  await late.run();
+  late.live.wins = ["acme/web/gh-1"];
+  await late.w.tick();
+  expect(short.mints()).toBe(2);
+  expect(readFileSync(late.file, "utf8")).toBe("ghs_2");
+});
+
+test("with no App the session keeps the shared gh login: no token file and no co-author hook", async () => {
+  const n = node();
+  mkdirSync(n.dir, { recursive: true });
+  writeFileSync(n.file, "ghs_stale");
+  await n.run();
+  expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
+  expect(existsSync(n.file)).toBe(false);
+  expect(existsSync(join(n.dir, "gh-1", ".git", "hooks", "prepare-commit-msg"))).toBe(false);
+});
+
+const prIo = () => {
+  const envs: (string | undefined)[] = [];
+  const f = fakeIo((a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\trefs/heads/agent/gh-1\n` } : a[1] === "api" && a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 7, html_url: "https://github.com/acme/web/pull/7" }) } : a[1] === "pr" ? { out: "[]" } : undefined));
+  const run = f.io.run;
+  f.io.run = (argv, cwd, secs, opts) => (argv.includes("repos/acme/web/pulls") && envs.push(opts?.env?.GH_TOKEN), run(argv, cwd, secs, opts));
+  return { ...f, envs };
+};
+
+test("tender opens the PR with GH_TOKEN set to the claim's App token, the shared login without one, and refuses an emptied one", async () => {
+  const dir = join(root, "acme/web");
+  mkdirSync(join(dir, "gh-1", ".tender/run"), { recursive: true });
+  const t = { ...ticket(1), repo: "acme/web" };
+  const c = config();
+  writeFileSync(join(dir, "gh-1", ".tender/run/pr.md"), "feat: one\n");
+  writeFileSync(appTokenFile(dir, "gh-1"), "ghs_app");
+  const a = prIo();
+  await openPr(web(c), t, a.io, dir);
+  expect(a.envs).toEqual(["ghs_app"]);
+  writeFileSync(join(dir, "gh-1", ".tender/run/pr.md"), "feat: two\n");
+  writeFileSync(appTokenFile(dir, "gh-1"), "");
+  await expect(openPr(web(c), t, prIo().io, dir)).rejects.toThrow("refused this claim a GitHub token");
+  Bun.spawnSync(["rm", appTokenFile(dir, "gh-1")]);
+  const b = prIo();
+  await openPr(web(c), t, b.io, dir);
+  expect(b.envs).toEqual([undefined]);
+});
+
+test("both session profiles capture the App token file when present and fall back to gh otherwise", () => {
+  for (const a of ["claude", "codex"]) {
+    const p = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).credential_capture;
+    for (const k of ["github", "github_git"]) {
+      expect(p[k].cache_ttl_secs).toBeLessThan(APP_REFRESH_MS / 1000);
+      expect(p[k].command.join(" ")).toContain('"${GH_CONFIG_DIR}token"');
+      expect(p[k].command.join(" ")).toContain("gh auth token");
+    }
+  }
+});
+
+test("the capture reads the file the worker writes, under the GH_CONFIG_DIR the launcher exports, and fails closed on an emptied one", () => {
+  const dir = join(root, "couple");
+  const file = appTokenFile(dir, "gh-1");
+  mkdirSync(dir, { recursive: true });
+  // The launcher's export, pinned byte for byte in pass.test.ts.
+  const env = { GH_CONFIG_DIR: `${join(dir, "gh-1")}.gh`, PATH: "/usr/bin:/bin" };
+  const capture = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", "tender-claude.json"), "utf8")).credential_capture.github.command;
+  const run = () => Bun.spawnSync(capture, { env });
+  writeFileSync(file, "ghs_9");
+  expect(run().stdout.toString()).toBe("ghs_9");
+  writeFileSync(file, "");
+  expect(run().exitCode).not.toBe(0);
+});

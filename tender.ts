@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { createPrivateKey } from "node:crypto";
+import { existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { hostLogin } from "./src/session/claude-auth";
 import { checkProfile, feedbackWarnings, parseConfig, validRepo } from "./src/config/config";
@@ -14,15 +15,17 @@ import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
-import { asks, feed, joinHub, TOKEN_EXIT, task } from "./src/node/cli";
+import { asks, feed, joinHub, say, thread, TOKEN_EXIT, task } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { claudeSocket, codexQueue, deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
-import { bind, type Cli, hook, reap, reportPresence } from "./src/node/registry";
+import { bindClaim, tend } from "./src/node/link";
+import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { nodeHooks } from "./src/session/agents";
 import { handoff, labelHandoff, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
+import { installService, serviceJob } from "./src/service";
 import { prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
 import { cloned, cloneAll, resume } from "./src/session/launcher";
@@ -31,7 +34,7 @@ import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { makeTracker, pass } from "./src/pass";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
-import { hubLines, hubStatus } from "./src/ui/hub";
+import { hubLines, hubStatus, inbox } from "./src/ui/hub";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { refRouter, TRACKERS, watches } from "./src/trackers";
@@ -116,19 +119,26 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   check [path] [--config tender.json]
   doctor
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
-  agent new <name> [--owner <name>] [--force] [--interactive]
-  join <code>
-  task new <owner/repo> <title> [--body <text>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
+  agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>]
+  join <code> [--hub <url>]
+  task new <owner/repo> <title> [--body <text>] [--ticket <n|KEY-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me]
   task show | cancel | reopen <T-12 | system:id>
   task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
+  task status [<task>] <text>
+  msg [<task>] question|finding|handoff|status <body> [--reply-to <message id>] [--mention holder,owner]
+  msg ls [<task>]
   feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
   asks [answer <id> <answer> | release <id>]
+  inbox [--after <n>]
   node
-  hook claude | codex [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths"];
+  private | share
+  hook claude | codex [--print]
+  hook install claude | codex
+  service run | intake | prs | hub | node | backup [--print]`;
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
   once: ["--dry-run"],
@@ -143,30 +153,40 @@ const CMD_FLAGS: Record<string, string[]> = {
   check: [],
   doctor: [],
   hub: [],
-  agent: ["--owner", "--force", "--interactive"],
-  join: [],
+  agent: ["--owner", "--force", "--interactive", "--repos"],
+  join: ["--hub"],
   task: [],
-  "task new": ["--body", "--ref", "--for", "--areas", "--paths"],
+  "task new": ["--body", "--ticket", "--ref", "--for", "--areas", "--paths"],
   "task claim": ["--areas", "--paths"],
   "task ls": ["--state", "--repo", "--for"],
   "task renew": ["--attempt", "--fence"],
   "task report": ["--attempt", "--fence", "--pr"],
+  "task status": [],
   feed: ["--after", "--task", "--no-follow"],
   asks: [],
+  inbox: ["--after"],
+  msg: ["--reply-to", "--mention"],
+  "msg ls": [],
   node: [],
+  private: [],
+  share: [],
   hook: ["--print"],
+  "hook install": [],
+  service: ["--print"],
 };
 const TASK = ["<task>"];
 const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
-  task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, renew: TASK, report: [...TASK, "<outcome>"] },
-  hook: { claude: [], codex: [] },
+  task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
+  hook: { claude: [], codex: [], install: ["<cli>"] },
   asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
+  service: { run: [], intake: [], prs: [], hub: [], node: [], backup: [] },
 };
 const FLAGS = ["--config", ...Object.values(CMD_FLAGS).flat()];
 const TARGETED: Record<string, string> = { tail: "an <ID>", open: "an <ID>", resume: "an <ID>", join: "a <code>" };
 const TRUSTS = ["owner", "allowlisted", "other"];
+const USER_CONFIG = ".config/tender/tender.json";
 const REAP_MS = 60_000;
 const TASK_REF = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:.+)$/;
 const count = (v: string | undefined, min: number) => v === undefined || (/^\d+$/.test(v) && Number.isSafeInteger(Number(v)) && Number(v) >= min);
@@ -223,29 +243,43 @@ export function parseArgs(argv: string[]) {
   const want = subs && id !== undefined && Object.hasOwn(subs, id) ? subs[id]! : undefined;
   const allowed = CMD_FLAGS[`${cmd} ${id}`] ?? CMD_FLAGS[cmd];
   const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config");
-  if (wrong) return fail(`${want ? `${cmd} ${id}` : cmd} does not take ${wrong}`);
+  if (wrong) return fail(`${want || CMD_FLAGS[`${cmd} ${id}`] ? `${cmd} ${id}` : cmd} does not take ${wrong}`);
   if (TARGETED[cmd] && id === undefined) return fail(`${cmd} needs ${TARGETED[cmd]}`);
   if (subs && (!want || extra.length < want.length)) return fail(`usage: ${want ? [cmd, id, ...want].join(" ") : Object.entries(subs).map(([s, a]) => [cmd, s, ...a].join(" ")).join(" | ")}`);
-  const stray = want ? extra[want.length] : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
+  const stray = want ? extra[want.length + (cmd === "task" && id === "status" ? 1 : 0)] : cmd === "msg" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
   if (stray !== undefined) return fail(`unexpected argument ${stray}`);
   if (cmd === "task") {
     const [target, outcome] = extra;
     if (id === "new" && (!validRepo(target) || !outcome!.trim())) return fail("usage: task new <owner/repo> <title>");
     if (want![0] === "<task>" && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
     if (id === "report" && !Object.hasOwn(OUTCOMES, outcome!)) return fail(`outcome must be one of ${Object.keys(OUTCOMES).join(", ")}`);
+    if (id === "status" && extra.length === 2 && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
+    if (id === "status" && !extra.at(-1)!.trim()) return fail("usage: task status [<task>] <text>");
+    const ticket = vals.get("--ticket");
+    if (ticket !== undefined && !/^(#?\d+|[A-Z][A-Z0-9]*-\d+)$/.test(ticket)) return fail("--ticket must be a GitHub issue number of the repo (12) or a Linear or Jira key (ENG-12)");
     const ref = vals.get("--ref");
     if (ref !== undefined && !/^[a-z][a-z0-9_-]{0,31}:./.test(ref)) return fail("--ref must be <system>:<external id>, e.g. github:acme/web#12");
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
     if (!count(vals.get("--attempt"), 1) || !count(vals.get("--fence"), 1)) return fail("--attempt and --fence must be positive integers");
   }
   if (cmd === "asks" && id !== undefined && !/^\d+$/.test(extra[0]!)) return fail(`${extra[0]}: an ask id is a number`);
+  if (cmd === "msg") {
+    const all = pos.slice(id === "ls" ? 2 : 1);
+    const max = id === "ls" ? 1 : 3;
+    if (all.length < max - 1 || all.length > max) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
+    if (all.length === max && !TASK_REF.test(all[0]!)) return fail(`${all[0]}: a task is T-<n> or <system>:<external id>`);
+  }
+  if (!count(vals.get("--reply-to"), 1)) return fail("--reply-to must be a message id");
+  const repos = vals.get("--repos")?.split(",");
+  if (repos && !repos.every(validRepo)) return fail("--repos must be owner/repo,… with no spaces");
+  if (cmd === "hook" && id === "install" && !["claude", "codex"].includes(extra[0]!)) return fail("usage: hook install claude | codex");
   if (cmd === "hub" && id === "link") {
     const [, tracker, user, trust] = extra;
     if (!Object.hasOwn(TRACKERS, tracker!)) return fail(`tracker must be one of ${Object.keys(TRACKERS).join(", ")}`);
     if (!TRUSTS.includes(trust!)) return fail(`trust must be one of ${TRUSTS.join(", ")}`);
     if (tracker === "jira" && !/^[\w:-]{1,128}$/.test(user!)) return fail("a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
   }
-  if (!count(vals.get("--after"), 0)) return fail("--after must be an event id, 0 or more");
+  if (!count(vals.get("--after"), 0)) return fail(`--after must be ${cmd === "inbox" ? "a page offset" : "an event id"}, 0 or more`);
   if (vals.has("--for") && vals.get("--for") !== "me") return fail("--for takes me");
   if (vals.has("--task") && !TASK_REF.test(vals.get("--task")!)) return fail(`${vals.get("--task")}: a task is T-<n> or <system>:<external id>`);
   const tool = vals.get("--tool");
@@ -257,7 +291,7 @@ export function parseArgs(argv: string[]) {
   const days = Number(vals.get("--days") ?? DEFAULT_DAYS);
   if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("--days must be an integer from 1 to 3650");
   if (vals.has("--by") && vals.get("--by") !== "type") return fail("--by takes type");
-  return { cmd, id, interval, n, days, tool: tool as Tool | undefined, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), path: resolve(vals.get("--config") ?? "tender.json"), configured: vals.has("--config") };
+  return { cmd, id, interval, n, days, tool: tool as Tool | undefined, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), path: resolve(vals.get("--config") ?? (existsSync("tender.json") ? "tender.json" : join(homedir(), USER_CONFIG))), configured: vals.has("--config") };
 }
 
 async function main(argv: string[]) {
@@ -269,12 +303,28 @@ async function main(argv: string[]) {
   }
   const { cmd, id, interval, n, days, tool, name, owner, args: rest, opts, path, configured } = args;
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
+  if (cmd === "join" && opts["--hub"] !== undefined && !existsSync(path)) {
+    const raw = { host: hostname().split(".")[0]!.replace(/[^A-Za-z0-9_-]/g, "-") || "node", node: { hub: opts["--hub"], token: "file:node.token" } };
+    try {
+      const node = parseConfig(raw, dirname(path)).node!;
+      const agent = await joinHub({ fetch }, node, id!, { path, text: `${JSON.stringify(raw, null, 2)}\n` });
+      return console.error(`joined as agent ${agent}; token saved to ${node.tokenFile}; wrote ${path}`);
+    } catch (e) {
+      console.error(`${path}: ${(e as Error).message}`);
+      process.exit(TOKEN_EXIT[(e as { code?: string }).code ?? ""] ?? 1);
+    }
+  }
   let cfg: Config;
   try {
     cfg = parseConfig(JSON.parse(readFileSync(path, "utf8")), dirname(path));
   } catch (e) {
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
-    console.error(missing ? `${path}: not found; run from the directory with tender.json or pass --config <path>` : `${path}: ${(e as Error).message}`);
+    console.error(missing ? `${path}: not found; run from the directory with tender.json, keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a node-only one" : ""}` : `${path}: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  const job = cmd === "service" ? id! : cmd;
+  if (!Object.keys(cfg.repos).length && ["run", "once", "intake", "prs"].includes(job)) {
+    console.error(`${path}: ${job} needs repos; this config only joins a hub (a "node" section and no repos)`);
     process.exit(1);
   }
   if (cmd === "check") {
@@ -282,11 +332,19 @@ async function main(argv: string[]) {
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
   }
   if (cmd === "hook") {
-    const cli = id as Cli;
-    if (argv.includes("--print")) {
-      // From `/`, so bun reads no bunfig.toml or .env from the session's project.
-      const command = `cd / && exec ${quote(process.execPath)}${COMPILED ? "" : ` --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))}`} hook ${cli} --config ${quote(path)}`;
-      return console.log(cli === "claude" ? JSON.stringify({ hooks: nodeHooks(command) }, null, 2) : command);
+    const cli = (id === "install" ? rest[0] : id) as Cli;
+    // From `/`, so bun reads no bunfig.toml or .env from the session's project.
+    const command = `cd / && exec ${quote(process.execPath)}${COMPILED ? "" : ` --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))}`} hook ${cli} --config ${quote(path)}`;
+    if (argv.includes("--print")) return console.log(cli === "claude" ? JSON.stringify({ hooks: nodeHooks(command) }, null, 2) : command);
+    if (id === "install") {
+      const env = process.env;
+      const file = cli === "claude" ? join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json") : join(env.CODEX_HOME || join(homedir(), ".codex"), "hooks.json");
+      try {
+        return console.error(`${installHooks(file, command) ? "write" : "ok   "} ${file} (tender node hooks)`);
+      } catch (e) {
+        console.error(`skip ${(e as Error).message}`);
+        process.exit(1);
+      }
     }
     try {
       mkdirSync(cfg.workspaceRoot, { recursive: true });
@@ -300,6 +358,12 @@ async function main(argv: string[]) {
       console.error(`tender hook: ${(e as Error).message}`);
       process.exit(1);
     }
+  }
+  if (cmd === "service") {
+    // The compiled binary runs itself; a checkout runs bun from the checkout, where bun reads its bunfig.toml.
+    const tender: [string, ...string[]] = COMPILED ? [process.execPath] : [process.execPath, "--no-env-file", join(TENDER_DIR, "tender.ts")];
+    for (const line of installService(serviceJob(id!, tender, path, COMPILED ? dirname(path) : TENDER_DIR), argv.includes("--print"))) console.log(line);
+    return;
   }
   const hubDb = hubFile(cfg);
   if (cmd === "hub" && id === "serve") {
@@ -321,7 +385,11 @@ async function main(argv: string[]) {
       const ses = await loadSession(io, r);
       return ses && (ses.areas ?? {});
     };
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs })).url}, store ${hubDb}`);
+    const gh = cfg.hub.githubApp;
+    const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
+    // Parsed now, so a bad key stops `hub serve` instead of failing every mint.
+    if (app) createPrivateKey(app.key);
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, watches(cfg, io), () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, (slug) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub!.staggerMs }), app).url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {
@@ -350,7 +418,7 @@ async function main(argv: string[]) {
       const db = openHubDb(hubDb);
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
-        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force"), argv.includes("--interactive")));
+        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force"), argv.includes("--interactive"), opts["--repos"]?.split(",")));
       } finally {
         db.close();
       }
@@ -360,13 +428,14 @@ async function main(argv: string[]) {
     }
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
-  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks") {
+  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "msg" || cmd === "private" || cmd === "share") {
     const node = cfg.node;
     if (!node) {
       console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file`);
       process.exit(1);
     }
     try {
+      if (cmd === "join" && opts["--hub"] !== undefined && opts["--hub"].replace(/\/$/, "") !== node.hub) throw new Error(`${path} already names hub ${node.hub}; edit it or pass another --config`);
       if (cmd === "join") return console.error(`joined as agent ${await joinHub({ fetch }, node, id!)}; token saved to ${node.tokenFile}`);
       if (cmd === "node") {
         const held = join(cfg.workspaceRoot, ".node.lock");
@@ -383,7 +452,10 @@ async function main(argv: string[]) {
         const look = () =>
           Promise.all([
             reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, db).catch((e) => console.error(`observed areas not sent: ${(e as Error).message}`)),
-            reportPresence({ fetch }, node, db).catch((e) => console.error(`presence not sent: ${(e as Error).message}`)),
+            // Presence after tend, so it carries the branch and claim this tick read.
+            tend({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, node, db)
+              .catch((e) => console.error(`sessions not tended: ${(e as Error).message}`))
+              .then(() => reportPresence({ fetch }, node, db).catch((e) => console.error(`presence not sent: ${(e as Error).message}`))),
           ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
         const native = { claude: claudeSocket, codex: codexQueue({ run: spawnRun }) };
@@ -393,17 +465,37 @@ async function main(argv: string[]) {
         const out = await asks({ fetch }, node, id, rest);
         return out && console.log(out);
       }
+      if (cmd === "inbox") {
+        const out = await inbox({ fetch }, node, Number(opts["--after"] ?? 0));
+        return out && console.log(out);
+      }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
       const nodeDb = join(cfg.workspaceRoot, NODE_DB);
-      const claimed = (t: string) => {
+      const withNodeDb = <T>(fn: (db?: ReturnType<typeof openNodeDb>) => T) => {
+        if (!existsSync(nodeDb)) return fn();
+        const db = openNodeDb(nodeDb);
+        try {
+          return fn(db);
+        } finally {
+          db.close();
+        }
+      };
+      if (cmd === "msg" || (cmd === "task" && id === "status")) {
+        const all = cmd === "msg" && id !== "ls" ? [id!, ...rest] : rest;
+        const given = all.length === (cmd === "task" ? 2 : id === "ls" ? 1 : 3) ? all.shift() : undefined;
+        const t = withNodeDb((db) => taskOf(db, given));
+        if (id === "ls") return void (await thread({ fetch }, node, t));
+        return console.log(await say({ fetch }, node, t, cmd === "task" ? "status" : all[0]!, all.at(-1)!, opts));
+      }
+      if (cmd === "private" || cmd === "share") {
+        if (!withNodeDb((db) => !!db && setShare(db, cmd === "private" ? "private" : "ticket-branch"))) throw new Error(`no live registered session runs this command; run it from inside a Claude Code or Codex session that has tender's hooks (\`tender hook install claude|codex\`)`);
+        return console.error(cmd === "private" ? "this session is private: it reports nothing and holds no task from the next minute" : "this session shares: its ticket-named branch links that ticket's task");
+      }
+      const claimed = async (t: string, hold: { attempt_id: number; fence: number }) => {
         if (!existsSync(nodeDb)) return;
         try {
           const db = openNodeDb(nodeDb);
-          try {
-            bind(db, t);
-          } finally {
-            db.close();
-          }
+          await bindClaim({ fetch, log: console.error, run: spawnRun }, node, db, t, hold).finally(() => db.close());
         } catch (e) {
           console.error(`claimed, but not bound to this session: ${(e as Error).message}`);
         }
@@ -460,7 +552,7 @@ async function main(argv: string[]) {
     const err = (m: string) => console.error(m);
     const hio = { ...io, log: err, event: record(err) };
     const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && labelHandoff(cfg, hio, node.parkTarget)).catch((e) => {
+    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && (cfg.node!.trackerWrites === "hub" ? (key, id) => node.track(key, id, { op: "park" }) : labelHandoff(cfg, hio, node.parkTarget))).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });

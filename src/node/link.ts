@@ -1,0 +1,152 @@
+import type { Database } from "bun:sqlite";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { SHARES, validGlob } from "../config/config";
+import { CLOSED } from "../hub/tasks";
+import { branchTicket, ticketRefs } from "../trackers";
+import type { Config, Io, Share } from "../types";
+import { GIT, read } from "../util";
+import { call, type Wire } from "./cli";
+import { DEAD_MS, fatal } from "./client";
+import { changed } from "./observe";
+import { bind, enqueue, type Session, sessionProcess } from "./registry";
+
+type Node = NonNullable<Config["node"]>;
+type Row = Session & { cwd: string | null; attempt_id: number | null; fence: number | null; ticket: string | null; branch: string | null; share: "private" | Share | null; link: string | null };
+type Hold = { attempt_id: number; fence: number };
+// A link in flight: its requests reuse `key`, so a lost answer replays rather than repeats.
+// `mine`: the attempt this session last held, so a relink to it is no news to its holder.
+type Pending = { branch: string; key: string; paths: string[]; mine?: number };
+
+// The refusals that mean the claim is no longer this session's, as for a worker.
+const LOST = ["fence_stale", "forbidden", "not_found"];
+const lost = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
+
+/** The repo's `share` in `<top>/.tender/config.yaml`: `ticket-branch` when unset, `explicit` when unreadable or invalid. */
+export function repoShare(top: string): Share {
+  const file = join(top, ".tender", "config.yaml");
+  try {
+    if (statSync(file).size > 64 * 1024) return "explicit";
+    const v: unknown = Bun.YAML.parse(readFileSync(file, "utf8")) ?? {};
+    if (typeof v !== "object" || Array.isArray(v)) return "explicit";
+    const share = (v as { share?: unknown }).share;
+    return share === undefined ? "ticket-branch" : SHARES.includes(share as Share) ? (share as Share) : "explicit";
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? "ticket-branch" : "explicit";
+  }
+}
+
+const post = (io: Pick<Io, "fetch">, node: Node, path: string, body: object, key?: string) => call(io, node, "POST", path, body, undefined, AbortSignal.timeout(DEAD_MS), key);
+const at = (task: string, what: string) => `/v1/tasks/${encodeURIComponent(task)}/${what}`;
+
+/** Keeps each registered session's claim and its branch's ticket link; `tender node` runs it every minute. */
+export async function tend(io: Io, node: Node, db: Database) {
+  const unbind = (s: Row, link: Partial<Pending> | null = null) => db.run("UPDATE sessions SET task = NULL, attempt_id = NULL, fence = NULL, ticket = NULL, branch = NULL, link = ? WHERE cli = ? AND id = ? AND task IS ? AND attempt_id IS ?", [link && JSON.stringify(link), s.cli, s.id, s.task, s.attempt_id]);
+  const release = async (s: Row, reason: string) => {
+    if (s.attempt_id !== null)
+      await post(io, node, at(s.task!, "release"), { attempt_id: s.attempt_id, fence: s.fence, reason }).catch((e) => {
+        if (!lost(e)) throw e;
+      });
+  };
+  for (const s of db.query<Row, []>("SELECT * FROM sessions ORDER BY registered_at, cli, id").all()) {
+    try {
+      if (s.dead_at !== null || s.share === "private") {
+        if (s.task === null) continue;
+        await release(s, s.dead_at !== null ? "session ended" : "session went private");
+        unbind(s);
+        continue;
+      }
+      const where = s.cwd ? await head(io, s.cwd).catch((e) => void io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`)) : undefined;
+      db.run("UPDATE sessions SET head = ? WHERE cli = ? AND id = ?", [where?.branch ?? null, s.cli, s.id]);
+      // A detached HEAD (a rebase, a bisect) names no branch, so it neither releases nor links.
+      const ticket = where?.branch ? branchTicket(where.branch) : undefined;
+      if (s.ticket !== null && where?.branch && ticket !== s.ticket) {
+        await release(s, `branch ${where.branch} left ${s.ticket}`);
+        unbind(s);
+        Object.assign(s, { task: null, attempt_id: null, branch: null, link: null });
+      } else if (s.attempt_id !== null) {
+        try {
+          await post(io, node, at(s.task!, "renew"), { attempt_id: s.attempt_id, fence: s.fence });
+        } catch (e) {
+          if (!lost(e)) throw e;
+          io.log(`session ${s.cli}:${s.id}: ${s.task} no longer held (${(e as Error).message}); unbound`);
+          unbind(s, { mine: s.attempt_id });
+        }
+        continue;
+      }
+      if (s.task !== null || !where?.branch || where.branch === s.branch || !ticket || !s.repo) continue;
+      if ((s.share ?? node.share?.[s.repo] ?? repoShare(where.top)) !== "ticket-branch") continue;
+      await link(io, node, db, s, s.repo, where.branch, ticket);
+    } catch (e) {
+      io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`);
+    }
+  }
+}
+
+/** Binds a claim `tender task claim` made to the session this process runs under, releasing the claim that session held before; a task its branch's ticket names is released, as a linked one is, when the branch leaves it. False when there is no session. */
+export async function bindClaim(io: Pick<Io, "fetch" | "log" | "run">, node: Node, db: Database, task: string, hold: Hold, proc = sessionProcess()) {
+  const was = proc && db.query<Row, [number, string]>("SELECT * FROM sessions WHERE pid = ? AND proc_start = ? AND dead_at IS NULL").get(proc.pid, proc.start);
+  if (!was || !bind(db, task, proc, hold)) return false;
+  if (was.attempt_id != null && was.task !== task)
+    await post(io, node, at(was.task!, "release"), { attempt_id: was.attempt_id, fence: was.fence, reason: `session took ${task}` }).catch((e) => lost(e) || io.log(`${was.task} not released: ${(e as Error).message}`));
+  const where = was.cwd && was.repo ? await head(io as Io, was.cwd).catch(() => undefined) : undefined;
+  const ticket = where?.branch ? branchTicket(where.branch) : undefined;
+  if (!ticket || was.ticket === ticket) return true;
+  for (const [system, id] of ticketRefs(was.repo!, ticket)) {
+    const named = await call(io, node, "GET", `/v1/tasks/${encodeURIComponent(`${system}:${id}`)}`).catch(() => undefined);
+    if ((named?.task as Wire | undefined)?.id === task) db.run("UPDATE sessions SET ticket = ?, branch = ? WHERE cli = ? AND id = ? AND task = ?", [ticket, where!.branch, was.cli, was.id, task]);
+  }
+  return true;
+}
+
+async function head(io: Io, cwd: string) {
+  const [top = "", ref = ""] = (await read(io, [...GIT, "--no-optional-locks", "-C", cwd, "rev-parse", "--show-toplevel", "--symbolic-full-name", "HEAD"])).split("\n");
+  return { top, branch: ref.startsWith("refs/heads/") ? ref.slice(11) : null };
+}
+
+// Proposes the branch's ticket for the session's human, then claims the task when it is theirs to take, else links it for awareness only.
+async function link(io: Io, node: Node, db: Database, s: Row, repo: string, branch: string, ticket: string) {
+  const who = `session ${s.cli}:${s.id}`;
+  // Rechecked after each await: `tender private` or another claim may land meanwhile.
+  const free = () => db.query("SELECT 1 FROM sessions WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'").get(s.cli, s.id) !== null;
+  const record = (task: string | null, hold?: Hold) =>
+    db.run("UPDATE sessions SET task = ?, attempt_id = ?, fence = ?, ticket = ?, branch = ?, link = NULL WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'", [task, hold?.attempt_id ?? null, hold?.fence ?? null, task && ticket, branch, s.cli, s.id]).changes > 0;
+  const prior = s.link ? (JSON.parse(s.link) as Partial<Pending>) : undefined;
+  const p: Pending = prior?.branch === branch ? (prior as Pending) : { branch, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true).catch(() => [])).filter(validGlob) : [] };
+  if (!free()) return;
+  if (p !== prior) db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify(p), s.cli, s.id]);
+  const send = (path: string, body: object, what: string) => post(io, node, path, body, `${p.key}:${what}`);
+  let r: Wire;
+  try {
+    r = await send("/v1/tasks/propose", { repo, title: branch, ticket, for: "me", ...(p.paths.length && { paths: p.paths }) }, "propose");
+  } catch (e) {
+    if (!fatal(e)) throw e;
+    io.log(`${who}: branch ${branch} links no task: ${(e as Error).message}`);
+    return record(null);
+  }
+  const t = r.task as Wire;
+  if (r.result === "possible_duplicate") {
+    const like = (r.duplicate_of as string[]).map((d, i) => `${d} (${r.duplicate_owners?.[i] ?? "no owner"})`).join(", ");
+    if (record(null)) enqueue(db, s.cli, s.id, `tender: branch ${branch} made ${t.id} for ${ticket}, which may duplicate ${like}; it waits blocked and is not claimed. Ask on that task, or reopen ${t.id} if it is separate work.`);
+    return;
+  }
+  if (CLOSED.includes(t.state)) return void record(null);
+  if (t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1)) {
+    try {
+      if (!free()) return;
+      if (r.result === "existing" && t.state === "open") await send(at(t.id, "reserve"), {}, `reserve:${t.id}`);
+      if (!free()) return;
+      const hold = (await send(at(t.id, "claim"), { session: true }, `claim:${t.id}`)) as Hold;
+      if (record(t.id, hold)) return;
+      return void (await post(io, node, at(t.id, "release"), { attempt_id: hold.attempt_id, fence: hold.fence, reason: "session went private or took another task" }).catch((e) => lost(e) || io.log(`${who}: ${t.id} not released: ${(e as Error).message}`)));
+    } catch (e) {
+      if (!fatal(e)) throw e;
+      io.log(`${who}: ${t.id} linked, not claimed: ${(e as Error).message}`);
+    }
+  }
+  if (!record(t.id) || t.attempt_id === p.mine) return;
+  // Another session here holding it is this developer's own claim: no notice.
+  if (db.query("SELECT 1 FROM sessions WHERE task = ? AND attempt_id IS NOT NULL AND dead_at IS NULL").get(t.id)) return;
+  // The hub drops the same author's repeat of this body on the task, so a holder hears it once.
+  await send(at(t.id, "messages"), { kind: "status", body: `A session on branch ${branch} works on ${ticket} too; it is linked to ${t.id} for awareness and has not claimed it.`, ...(t.claimed_by !== null && { mentions: ["holder"] }) }, `notice:${t.id}`).catch((e) => io.log(`${who}: notice on ${t.id} not sent: ${(e as Error).message}`));
+}

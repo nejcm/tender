@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { autoLabels, changed, intake, marker, parseCollect, parseRecheck, ticketAt } from "../src/intake";
-import { MIGRATIONS, openDb, schemaVersion } from "../src/db";
+import { openDb } from "../src/db";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
@@ -466,7 +466,7 @@ test("filing: the whole body stays within 4000 characters, and a marker in scrip
 
 const dryDirs = () => readdirSync(tmpdir()).filter((n) => n.startsWith("tender-intake-dry-"));
 
-test("dry run: no db is created, an old db keeps its schema, and the clone sits outside the live intake dir", async () => {
+test("dry run: no db is created, and the clone sits outside the live intake dir", async () => {
   const before = dryDirs();
   const s = setup(() => ({ out: line("a") }));
   s.io.dry = true;
@@ -476,15 +476,6 @@ test("dry run: no db is created, an old db keeps its schema, and the clone sits 
   const { argv } = s.runs[0]!;
   expect(argv.filter((x) => x.startsWith(join(root, ".intake")))).toEqual([]);
   expect(argv.some((x) => x.endsWith("/clone/.tender/intake/errs.sh"))).toBe(true);
-  const old = new Database(join(root, "tender.db"));
-  old.run("CREATE TABLE schema_version (version INTEGER NOT NULL)");
-  for (const sql of MIGRATIONS.slice(0, 2)) old.run(sql);
-  old.run("INSERT INTO schema_version VALUES (2)");
-  old.close();
-  await s.go(T0 + 2 * HOUR);
-  const after = new Database(join(root, "tender.db"));
-  expect(schemaVersion(after)).toBe(2);
-  after.close();
 });
 
 test("dry run: a current WAL db whose writer has closed is left byte for byte, with no -wal or -shm created", async () => {

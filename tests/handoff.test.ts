@@ -112,6 +112,13 @@ test("open never copies a transcript reached through a link the session planted"
   expect(existsSync(stores().claude)).toBe(false);
 });
 
+test("open: a clone whose first launch stopped before recording its agent opens in Claude", async () => {
+  worktree("gh-1");
+  rmSync(join(root, "acme/web/gh-1.agent"));
+  const { argv } = await handoff(config(), tmux([]).io, "gh-1", undefined, stores());
+  expect(argv[0]).toBe("claude");
+});
+
 test("a handed-off ticket is parked: no ended-without-PR comment or stall check; the move to In Review and cleanup still run", async () => {
   clone();
   worktree("gh-2");

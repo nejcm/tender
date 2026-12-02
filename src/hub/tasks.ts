@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
+import { prKey } from "../github";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
 
@@ -55,7 +56,10 @@ export const CLAIMABLE = "(state = 'open' OR (state = 'orphaned' AND requeue_ok)
 export const NEEDS_MET = (id: string) => `NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ${id} AND d.state NOT IN ${inSet(CLOSED)})`;
 const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
-const refTask = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
+const exactRef = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
+/** The task with a `pr` ref to `url` in any spelling, since refs are stored as `prKey`s. */
+export const prOwner = (db: Database, url: string) => exactRef(db, "pr", prKey(url));
+const refTask = (db: Database, system: string, externalId: string) => (system === "pr" ? prOwner(db, externalId) : exactRef(db, system, externalId));
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
 export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
   db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
@@ -94,6 +98,7 @@ function must(db: Database, id: number) {
 }
 
 function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" | "link") {
+  if (r.system === "pr") r = { ...r, externalId: prKey(r.externalId), url: r.url && prKey(r.url) };
   const owner = refTask(db, r.system, r.externalId);
   if (owner === task) return false;
   if (owner !== undefined) throw new HubError("ref_taken", 409, `${r.system}:${r.externalId} already links T-${owner}`);
@@ -126,7 +131,8 @@ export function standing(db: Database, at: number, actor: number | null, h: Hold
 export const reportedPr = (db: Database, h: Hold) =>
   db.query<{ pr: string | null }, [number, number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(h.taskId, h.attemptId)?.pr ?? null;
 
-function accepted(s: Standing, actor: number, h: Hold, ok: boolean) {
+/** The task when `ok`; else the refusal for a stale attempt (409) or another holder (403). */
+export function accepted(s: Standing, actor: number, h: Hold, ok: boolean) {
   if (!ok) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);
   if (!s.mine) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
   return s.task;
@@ -215,8 +221,8 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}) {
+/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). */
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false) {
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
@@ -248,6 +254,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
     if (seenBy.length) throw new HubError("scope_conflict", 409, `T-${taskId}: its area overlaps changes in a session on ${seenBy.join(", ")}`);
     const attemptId = Number(db.run("INSERT INTO attempts (task_id, fence, agent_id, started_at) VALUES (?, ?, ?, ?)", [taskId, won.fence, actor, at]).lastInsertRowid);
     db.run("UPDATE tasks SET attempt_id = ? WHERE id = ?", [attemptId, taskId]);
+    if (session) db.run("UPDATE attempts SET session = 1 WHERE id = ?", [attemptId]);
     if (area) holdArea(db, seen.repo_id, taskId, attemptId, won.fence, area);
     event(db, at, actor, "task.claimed", taskId, { attempt_id: attemptId, fence: won.fence, lease_expires_at: at + LEASE, ...(area && { area }) });
     const unmet = db.query<{ task: string; state: string }, [number]>("SELECT 'T-' || d.id AS task, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state IN ('failed', 'canceled') ORDER BY d.id").all(taskId);
@@ -260,7 +267,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
 
 // Under the claim's write lock, so two racing siblings never both start inside the stagger.
 function paced(db: Database, at: number, t: Task, pace: Pace) {
-  const open = pace.maxInReview === undefined ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr')`).get(t.repo_id)!.n;
+  const open = pace.maxInReview === undefined ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr') AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = t.attempt_id AND a.session = 1)`).get(t.repo_id)!.n;
   if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review, its cap of ${pace.maxInReview}`);
   const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
@@ -285,6 +292,21 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
   }
 }
 
+/** Reserves an `open`, unclaimed task for the caller's human, so workers leave it alone (see `claim`); only that human or their `reservedOnly` (interactive) agent may, and a task already reserved for them is a no-op. */
+export function reserve(db: Database, at: number, actor: number, taskId: number, reservedOnly = false) {
+  return tx(db, () => {
+    const t = must(db, taskId);
+    const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
+    if (!who || (who.kind !== "human" && !reservedOnly)) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
+    if (t.state !== "open" || t.claimed_by !== null) throw new HubError("not_reservable", 409, `T-${taskId} is ${t.state}; only an open, unclaimed task can be reserved`);
+    if (t.reserved_for === who.owner) return t;
+    if (t.reserved_for !== null) throw new HubError("reserved", 409, `T-${taskId} is reserved for another owner`);
+    db.run("UPDATE tasks SET reserved_for = ?, updated_at = ? WHERE id = ?", [who.owner, at, taskId]);
+    event(db, at, actor, "task.reserved", taskId, { reserved_for: who.owner });
+    return get(db, taskId)!;
+  });
+}
+
 /** Extends the holder's lease to `at + LEASE`. */
 export function renew(db: Database, at: number, actor: number, h: Hold) {
   return tx(db, () => {
@@ -295,8 +317,9 @@ export function renew(db: Database, at: number, actor: number, h: Hold) {
   });
 }
 
-/** The holder's progress: `working` keeps the claim; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate; a planner reports `plan` instead) and `failed` end the attempt. While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. */
-export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string }) {
+/** The holder's progress: `working` keeps the claim; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate; a planner reports `plan` instead) and `failed` end the attempt. While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. `branch` is the PR's head the gate accepts besides `agent/<ticket>`; only the hub's own PR linking sets it. */
+export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string; branch?: string }) {
+  if (h.pr) h = { ...h, pr: prKey(h.pr) };
   if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
   const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
   tx(db, () => {
@@ -304,7 +327,9 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     if (h.outcome === "in_review" && s.as === "review" && s.of === "work" && s.mine) {
       const pr = s.pr();
       if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
-      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(h.merge !== undefined && { merge: h.merge }) });
+      // Keeps the branch the hub linked, which the gate reads from the latest report.
+      const branch = db.query<{ branch: string | null }, [number, number]>("SELECT json_extract(data, '$.branch') AS branch FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(h.taskId, h.attemptId)?.branch;
+      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(branch && { branch }), ...(h.merge !== undefined && { merge: h.merge }) });
     }
     const t = accepted(s, actor, h, s.as === "holder" && s.live);
     if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
@@ -313,8 +338,34 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
     db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
     if (ends) endAttempt(db, at, h.attemptId, ends);
-    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }) });
+    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }), ...(h.branch !== undefined && { branch: h.branch }) });
     if (h.outcome === "failed") freeAreas(db, at, h.taskId);
+  });
+}
+
+/** Whether `pinned` blocked the task on `attemptId`, still its attempt. */
+export const pinBlocked = (db: Database, taskId: number, attemptId: number) =>
+  db.query("SELECT 1 FROM tasks WHERE id = ?1 AND state = 'blocked' AND attempt_id = ?2 AND (SELECT json_extract(data, '$.cause') = 'pr_unmergeable' AND json_extract(data, '$.attempt_id') = ?2 FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.blocked' ORDER BY id DESC LIMIT 1)").get(taskId, attemptId) !== null;
+
+/** Why a session's reported PR cannot merge, if it cannot. */
+export const unmergeable = (state: string, draft: boolean, onBase: boolean) => (state === "closed" ? "closed unmerged" : !onBase ? "retargeted off the merge base" : state === "open" && draft ? "converted to draft" : undefined);
+
+/** Holds a session attempt's review to the PR it reported: `why` (closed, draft, off the merge base) blocks the task and alerts its holder's owner once per attempt; none puts a task it blocked back in review; with `attemptId`, only while that attempt is the task's. True when it moved. */
+export function pinned(db: Database, at: number, taskId: number, pr: string, why?: string, attemptId?: number) {
+  return tx(db, () => {
+    const t = must(db, taskId);
+    if (attemptId !== undefined && t.attempt_id !== attemptId) return false;
+    if (why && REVIEWING.includes(t.state)) {
+      const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause: "pr_unmergeable", pr, why };
+      db.run("UPDATE tasks SET state = 'blocked', updated_at = ? WHERE id = ?", [at, taskId]);
+      event(db, at, null, "task.blocked", taskId, { by: "hub", ...blocked });
+      alert(db, at, t.claimed_by, taskId, "pr_unmergeable", blocked, `T-${taskId}@${t.attempt_id}`);
+      return true;
+    }
+    if (why || t.attempt_id === null || !pinBlocked(db, taskId, t.attempt_id)) return false;
+    db.run("UPDATE tasks SET state = 'in_review', updated_at = ? WHERE id = ?", [at, taskId]);
+    event(db, at, null, "task.unblocked", taskId, { by: "hub", pr, state: "in_review" });
+    return true;
   });
 }
 
@@ -370,14 +421,15 @@ export function reopen(db: Database, at: number, actor: number, taskId: number) 
   });
 }
 
-/** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review) or a planner in review, `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
+/** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review or blocked on its PR) or a planner in review, `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
 export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "ready") {
   return tx(db, () => {
     const t = must(db, taskId);
     const last = db.query<{ actor_id: number | null; by: string | null }, [number]>("SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
     // The gate cancels for the tracker (actor null) a task in review whose ticket closed unmerged.
     const ours = (t.state === "canceled" || t.state === "blocked") && (last?.actor_id === actor || (last?.actor_id === null && last.by === "tracker"));
-    const gated = REVIEWING.includes(t.state) && !(t.kind === PLANNER && t.state === "in_review");
+    // A review blocked on its PR is the gate's once that PR merges or can again.
+    const gated = (REVIEWING.includes(t.state) && !(t.kind === PLANNER && t.state === "in_review")) || (t.attempt_id !== null && pinBlocked(db, taskId, t.attempt_id));
     const to = seen === "closed" ? (CLOSED.includes(t.state) || gated ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || awaiting(db, t) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
     if (!to) return false;
     db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, requeue_ok = 0, updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
@@ -391,9 +443,17 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
 /** A node heartbeat: while its identity keeps beating, an orphaned task it held waits for proof of exit. */
 export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ?1 WHERE id = ?2 AND ifnull(last_seen_at, 0) < ?1", [at, actor]);
 
-/** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. */
+/** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. An expired `session` claim (a developer's session's, not a worker run's) instead reopens, reserved for the holder's owner and listed as requeued, so their node claims it again. */
 export function sweep(db: Database, at: number) {
   return tx(db, () => {
+    const lapsed = db.query<Task & { owner: number }, [number]>(`SELECT tasks.*, (SELECT ifnull(owner_id, id) FROM identities WHERE id = claimed_by) AS owner FROM tasks WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at <= ?1 AND (SELECT session FROM attempts WHERE id = tasks.attempt_id) = 1`).all(at);
+    for (const t of lapsed) {
+      db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, reserved_for = ?, updated_at = ? WHERE id = ?", [t.reserved_for ?? t.owner, at, t.id]);
+      endAttempt(db, at, t.attempt_id, "lease_lost");
+      event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence, reopened: true });
+      if (t.reserved_for === null) event(db, at, null, "task.reserved", t.id, { reserved_for: t.owner });
+      freeAreas(db, at, t.id);
+    }
     const orphaned = db.query<Task, [number]>(`UPDATE tasks SET state = 'orphaned', updated_at = ?1 WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at <= ?1 RETURNING *`).all(at);
     for (const t of orphaned) event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence });
     const due = db
@@ -402,6 +462,6 @@ export function sweep(db: Database, at: number) {
     const requeued: number[] = [];
     const blocked: number[] = [];
     for (const t of due) (requeue(db, at, null, t, "no_heartbeat") ? requeued : blocked).push(t.id);
-    return { orphaned: orphaned.map((t) => t.id), requeued, blocked };
+    return { orphaned: orphaned.map((t) => t.id), requeued: [...lapsed.map((t) => t.id), ...requeued], blocked };
   });
 }

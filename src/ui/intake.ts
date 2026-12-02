@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { repoConfig } from "../config/repo-config";
-import { hubFile } from "../db";
+import { hubFile, isStore, SCHEMA } from "../db";
 import { HEARTBEAT, ms, SLACK_MS } from "../intake";
 import type { Config, IntakeRule, Io } from "../types";
 import { clean, GIT, mtime, read } from "../util";
@@ -76,7 +76,7 @@ async function definitions(cfg: Config, parent: Io) {
 type Runs = Map<string, { ranAt: number; error?: string }>;
 type Counts = Map<string, Pick<RuleInfo, "filed" | "open" | "reopened" | "gone" | "still">>;
 
-// Read-only, like stats: an older schema just lacks the newer columns.
+// Read-only, like stats: a missing or still-empty file is no history.
 function history(file: string) {
   const runs: Runs = new Map();
   const counts: Counts = new Map();
@@ -84,23 +84,17 @@ function history(file: string) {
   if (!existsSync(file)) return { runs, counts, last };
   const db = new Database(file, { readonly: true });
   try {
-    const has = (t: string) => !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+    if (!isStore(db, SCHEMA, file)) return { runs, counts, last };
     const count = (rule: string) => counts.get(rule) ?? counts.set(rule, {}).get(rule)!;
-    if (has("intake_runs")) {
-      const withError = db.query("SELECT 1 FROM pragma_table_info('intake_runs') WHERE name = 'error'").get();
-      for (const r of db.query<{ rule: string; ran_at: string; error: string | null }, []>(`SELECT rule, ran_at, ${withError ? "error" : "NULL AS error"} FROM intake_runs`).all())
-        runs.set(r.rule, { ranAt: Date.parse(r.ran_at), ...(r.error && { error: clean(r.error, 300) }) });
-    }
-    if (has("intake_seen"))
-      for (const r of db.query<{ rule: string; filed: number; open: number; reopened: number }, []>("SELECT rule, count(ticket_url) AS filed, sum(state = 'open') AS open, sum(state = 'reopened') AS reopened FROM intake_seen GROUP BY rule").all())
-        Object.assign(count(r.rule), { filed: r.filed, open: r.open ?? 0, reopened: r.reopened ?? 0 });
-    if (has("events")) {
-      for (const r of db.query<{ rule: string; gone: number; still: number }, []>("SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1").all())
-        if (r.rule) Object.assign(count(r.rule), { gone: r.gone, still: r.still });
-      for (const k of ["judge", "guardrail"]) {
-        const at = db.query<{ at: string | null }, [string]>("SELECT max(at) AS at FROM events WHERE kind = ?").get(k)?.at;
-        last[k] = at ? Date.parse(at) : undefined;
-      }
+    for (const r of db.query<{ rule: string; ran_at: string; error: string | null }, []>("SELECT rule, ran_at, error FROM intake_runs").all())
+      runs.set(r.rule, { ranAt: Date.parse(r.ran_at), ...(r.error && { error: clean(r.error, 300) }) });
+    for (const r of db.query<{ rule: string; filed: number; open: number; reopened: number }, []>("SELECT rule, count(ticket_url) AS filed, sum(state = 'open') AS open, sum(state = 'reopened') AS reopened FROM intake_seen GROUP BY rule").all())
+      Object.assign(count(r.rule), { filed: r.filed, open: r.open ?? 0, reopened: r.reopened ?? 0 });
+    for (const r of db.query<{ rule: string; gone: number; still: number }, []>("SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1").all())
+      if (r.rule) Object.assign(count(r.rule), { gone: r.gone, still: r.still });
+    for (const k of ["judge", "guardrail"]) {
+      const at = db.query<{ at: string | null }, [string]>("SELECT max(at) AS at FROM events WHERE kind = ?").get(k)?.at;
+      last[k] = at ? Date.parse(at) : undefined;
     }
     return { runs, counts, last };
   } finally {

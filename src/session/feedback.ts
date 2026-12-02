@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkState, PR_FIELDS, type PrView, viewPr } from "../review/merge";
-import { agentOf } from "./agents";
+import { recordedAgent } from "./agents";
 import { byOperator, deliveryPane, nudge } from "./question";
 import type { State } from "./state";
 import type { Io, Repo, Ticket, TicketComment, Tracker } from "../types";
@@ -110,7 +110,7 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
     return out(false);
   }
   if (win && (await state()) !== "idle") return out(false);
-  const pane = win ? await deliveryPane(io, agentOf(dir, t.id), win, `${join(dir, t.id)}.sh`, unit) : null;
+  const pane = win ? await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit) : null;
   if (pane === undefined) return out(false);
   const runs = [...new Set(failed.map((c) => /\/actions\/runs\/(\d+)/.exec(c.detailsUrl ?? c.targetUrl ?? "")?.[1]).filter((x): x is string => !!x))].slice(0, MAX_RUNS);
   const logs = await Promise.all(runs.map((id) => failedLog(io, r.key, id)));

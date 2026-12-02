@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { MIGRATIONS, openHubDb } from "../src/db";
-import { restore } from "../src/hub/backup";
+import { openHubDb } from "../src/db";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -33,17 +32,5 @@ test("queries for one subject's events search the subject index instead of scann
   }
   expect(plan(db, HOT[0]!)).not.toContain("TEMP B-TREE");
   expect(plan(db, FEED)).toContain("USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)");
-  db.close();
-});
-
-test("restoring a backup from before the index adds it", () => {
-  const old = new Database(join(root, "old.db"));
-  old.run("CREATE TABLE schema_version (version INTEGER NOT NULL)");
-  for (const sql of MIGRATIONS.slice(0, 16)) old.run(sql);
-  old.run("INSERT INTO schema_version VALUES (16)");
-  old.close();
-  restore(join(root, "old.db"), join(root, "hub.db"));
-  const db = openHubDb(join(root, "hub.db"));
-  expect(db.query("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'events_subject'").get()).toBeTruthy();
   db.close();
 });

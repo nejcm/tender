@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { memoryDb, MIGRATIONS, openDb } from "../src/db";
+import { memoryDb, openDb } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
 import { drain, trackerWrite } from "../src/hub/outbox";
 import { plan } from "../src/hub/planner";
@@ -115,23 +115,6 @@ test("a park whose attempt is replaced inside the adapter, before its mutation, 
   f.tr.park = async (t, go) => (follow(db, T0, 1, 1, "taken"), follow(db, T0, 1, 1, "ready"), claim(db, T0, 1, 1), go?.(), park(t));
   await flush();
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded"]]);
-});
-
-test("a holder's park queued before the upgrade is dropped by the migration, even when its requester claimed again in the same millisecond", async () => {
-  const file = join(root, "hub.db");
-  const old = openDb(file, undefined, MIGRATIONS.slice(0, 15));
-  ownerToken(old, T0, "nejc");
-  propose(old, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
-  claim(old, T0, 1, 1);
-  old.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, requested_by, next_try_at, created_at) VALUES ('github', 1, 'park', ?, 'legacy', 1, ?, ?)", [JSON.stringify({ external_id: "acme/web#1" }), T0, T0]);
-  expect([follow(old, T0, 1, 1, "taken"), follow(old, T0, 1, 1, "ready")]).toEqual([true, true]);
-  claim(old, T0, 1, 1);
-  old.close();
-  const db = openDb(file);
-  const f = fakeTracker({ inProgress: [t1()] });
-  await drain(db, () => T0, () => ({ tracker: f.tr, ticket: t1() }), () => {});
-  expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded"]]);
-  db.close();
 });
 
 test("a to_review is not sent once its lease ran out, before or after the sweep orphans the task", async () => {

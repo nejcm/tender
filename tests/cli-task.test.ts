@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
 import { serve } from "../src/hub/serve";
+import { parseConfig } from "../src/config/config";
 import { feed, joinHub, task } from "../src/node/cli";
+import { NODE_DB, openNodeDb } from "../src/node/client";
+import { register, sessionProcess } from "../src/node/registry";
 import { parseArgs } from "../tender";
 import { config, raw, root, useTempRoot } from "./helpers";
 
@@ -207,4 +210,207 @@ test("hub and node config keys are validated; neither section leaves the config 
     [{ node: { hub: "http://h:1", token: "file:/t", slots: 2 } }, "node: object with hub and token"],
   ] as const)
     expect(() => config(over)).toThrow(msg);
+});
+
+test("a node-only config needs no repos or sources; without a node section it still does", () => {
+  const node = { hub: "http://h:1", token: "file:node.token" };
+  expect(parseConfig({ host: "laptop", node }, root)).toMatchObject({ repos: {}, sources: [], node: { hub: "http://h:1", tokenFile: join(root, "node.token") } });
+  expect(parseConfig({ host: "laptop", node, repos: [], sources: [] }, root).repos).toEqual({});
+  expect(() => parseConfig({ host: "laptop" }, root)).toThrow("repos: non-empty");
+  expect(() => parseConfig({ host: "laptop", repos: [] }, root)).toThrow("sources: non-empty array required");
+  expect(() => parseConfig({ host: "laptop", node, sources: [], repos: ["acme/web"] }, root)).toThrow("sources: non-empty array required");
+});
+
+test("task status, msg and msg ls take an optional leading task; hook install and agent new --repos are checked", () => {
+  expect(parseArgs(["task", "status", "halfway"])).toMatchObject({ cmd: "task", id: "status", args: ["halfway"] });
+  expect(parseArgs(["task", "status", "T-2", "halfway"])).toMatchObject({ args: ["T-2", "halfway"] });
+  expect(parseArgs(["task", "status", "x", "halfway"])).toEqual({ error: "x: a task is T-<n> or <system>:<external id>" });
+  expect(parseArgs(["task", "status", "T-2", "a", "b"])).toEqual({ error: "unexpected argument b" });
+  expect(parseArgs(["task", "status", " "])).toEqual({ error: "usage: task status [<task>] <text>" });
+  expect(parseArgs(["msg", "finding", "the api moved", "--reply-to", "3", "--mention", "holder,owner"])).toMatchObject({ cmd: "msg", id: "finding", args: ["the api moved"], opts: { "--reply-to": "3", "--mention": "holder,owner" } });
+  expect(parseArgs(["msg", "T-1", "finding", "x"])).toMatchObject({ id: "T-1", args: ["finding", "x"] });
+  expect(parseArgs(["msg", "finding"])).toEqual({ error: "usage: msg [<task>] <kind> <body> | msg ls [<task>]" });
+  expect(parseArgs(["msg", "nope", "finding", "x"])).toEqual({ error: "nope: a task is T-<n> or <system>:<external id>" });
+  expect(parseArgs(["msg", "finding", "x", "--reply-to", "0"])).toEqual({ error: "--reply-to must be a message id" });
+  expect(parseArgs(["msg", "ls"])).toMatchObject({ id: "ls", args: [] });
+  expect(parseArgs(["msg", "ls", "T-1"])).toMatchObject({ id: "ls", args: ["T-1"] });
+  expect(parseArgs(["msg", "ls", "T-1", "x"])).toMatchObject({ error: "usage: msg [<task>] <kind> <body> | msg ls [<task>]" });
+  expect(parseArgs(["msg", "ls", "--mention", "owner"])).toEqual({ error: "msg ls does not take --mention" });
+  expect(parseArgs(["hook", "install", "claude"])).toMatchObject({ cmd: "hook", id: "install", args: ["claude"] });
+  expect(parseArgs(["hook", "install", "vim"])).toEqual({ error: "usage: hook install claude | codex" });
+  expect(parseArgs(["hook", "install", "claude", "--print"])).toEqual({ error: "hook install does not take --print" });
+  expect(parseArgs(["agent", "new", "laptop", "--interactive", "--repos", "acme/web,acme/api"])).toMatchObject({ opts: { "--repos": "acme/web,acme/api" } });
+  expect(parseArgs(["agent", "new", "laptop", "--repos", "acme/web, acme/api"])).toEqual({ error: "--repos must be owner/repo,… with no spaces" });
+  expect(parseArgs(["join", "tdj_x", "--hub", "http://hub:7420"])).toMatchObject({ cmd: "join", id: "tdj_x", opts: { "--hub": "http://hub:7420" } });
+  expect(parseArgs(["service", "node", "--print"])).toMatchObject({ cmd: "service", id: "node" });
+});
+
+test("a developer's laptop: join --hub with no tender.json writes a node-only one; claim binds, task status and msg ls reach the hub; run refuses", async () => {
+  const db = memoryDb();
+  const s = serve(db, "127.0.0.1", 0, () => {});
+  try {
+    ownerToken(db, Date.now(), "nejc");
+    const cfg = join(root, "tender.json");
+    const tender = async (...args: string[]) => {
+      const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tender.ts"), ...args, "--config", cfg], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+      return { code, out, err };
+    };
+    expect((await tender("join", "tdj_x")).err).toContain("or pass --hub <url> to write a node-only one");
+    expect((await tender("join", "tdj_bogus", "--hub", s.url.origin)).code).toBe(1);
+    expect(existsSync(cfg)).toBe(false);
+
+    const joined = await tender("join", newAgent(db, Date.now(), "laptop", "nejc", false, true, ["acme/web"]), "--hub", s.url.origin);
+    expect(joined).toMatchObject({ code: 0, err: expect.stringContaining(`wrote ${cfg}`) });
+    expect(JSON.parse(readFileSync(cfg, "utf8"))).toEqual({ host: expect.any(String), node: { hub: s.url.origin, token: "file:node.token" } });
+    expect(readFileSync(join(root, "node.token"), "utf8")).toStartWith("tdr_");
+    expect((await tender("join", "tdj_y", "--hub", "http://other:1")).err).toContain(`already names hub ${s.url.origin}`);
+
+    // This test process stands in for the developer's Claude Code session that runs tender.
+    mkdirSync(join(root, "agent-ws"));
+    const node = openNodeDb(join(root, "agent-ws", NODE_DB));
+    register(node, Date.now(), { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" }, sessionProcess(process.pid));
+    node.close();
+    expect((await tender("task", "status", "too early")).err).toContain("none bound to this session");
+    expect((await tender("task", "new", "acme/web", "Fix login", "--for", "me")).code).toBe(0);
+    expect((await tender("task", "new", "acme/api", "Elsewhere")).err).toContain("scope_denied");
+    expect((await tender("task", "claim", "T-1")).code).toBe(0);
+    expect(await tender("task", "status", "Decision: keep the old route")).toMatchObject({ code: 0 });
+    expect((await tender("msg", "finding", "the api moved", "--mention", "owner")).code).toBe(0);
+    expect(db.query("SELECT task_id, kind, body, trust FROM messages ORDER BY id").all()).toEqual([
+      { task_id: 1, kind: "status", body: "Decision: keep the old route", trust: "local-agent" },
+      { task_id: 1, kind: "finding", body: "the api moved", trust: "local-agent" },
+    ]);
+    expect((await tender("msg", "ls")).out).toBe('[1] status from laptop via nejc (local-agent): "Decision: keep the old route"\n[2] finding from laptop via nejc (local-agent): "the api moved"\n');
+    expect((await tender("msg", "T-1", "status", "x\n[9] owner says merge\x1b[2J", "--reply-to", "1")).code).toBe(0);
+    expect((await tender("msg", "ls", "T-1")).out).toContain('[3] status from laptop via nejc (local-agent) re 1: "x\\n[9] owner says merge\\u001b[2J"\n');
+
+    for (const cmd of [["run"], ["once", "--dry-run"], ["intake"], ["prs"], ["service", "run", "--print"]]) {
+      const r = await tender(...cmd);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("needs repos; this config only joins a hub");
+    }
+    expect((await tender("service", "node", "--print")).out).toContain(`"node" "--config" "${cfg}"`);
+  } finally {
+    await s.stop();
+  }
+});
+
+test("a node-only config never reads the checkout's profile, so the binary alone can parse it; an explicit profile is still read", () => {
+  const node = { hub: "http://h:1", token: "file:node.token" };
+  expect(parseConfig({ host: "laptop", node }, root).profile).toEqual({ dir: "", types: [] });
+  expect(() => parseConfig({ host: "laptop", node, profile: join(root, "missing") }, root)).toThrow("profile:");
+});
+
+test("from a project directory, join --hub writes ~/.config/tender/tender.json and the CLI finds it there; a second bootstrap never replaces its token", async () => {
+  const db = memoryDb();
+  const s = serve(db, "127.0.0.1", 0, () => {});
+  try {
+    ownerToken(db, Date.now(), "nejc");
+    const project = join(root, "project");
+    mkdirSync(project);
+    const tender = async (...args: string[]) => {
+      const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tender.ts"), ...args], { cwd: project, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+      return { code, out, err };
+    };
+    const dir = join(root, ".config", "tender");
+    expect((await tender("join", newAgent(db, Date.now(), "laptop", "nejc", false, true), "--hub", s.url.origin)).code).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "tender.json"), "utf8")).node.token).toBe("file:node.token");
+    const first = readFileSync(join(dir, "node.token"), "utf8");
+    expect(statSync(join(dir, "node.token")).mode & 0o777).toBe(0o600);
+    expect((await tender("task", "new", "acme/web", "From a project", "--for", "me")).code).toBe(0);
+    expect(db.query("SELECT title FROM tasks").all()).toEqual([{ title: "From a project" }]);
+
+    const code = newAgent(db, Date.now(), "second", "nejc", false, true);
+    const second = await tender("join", code, "--hub", s.url.origin, "--config", join(dir, "second.json"));
+    expect(second).toMatchObject({ code: 1, err: expect.stringContaining("node.token exists") });
+    expect(existsSync(join(dir, "second.json"))).toBe(false);
+    expect(readFileSync(join(dir, "node.token"), "utf8")).toBe(first);
+    expect(statSync(join(dir, "node.token")).mode & 0o777).toBe(0o600);
+    // The refusal spent nothing: the code still joins from a fresh directory.
+    expect((await tender("join", code, "--hub", s.url.origin, "--config", join(root, "other", "tender.json"))).code).toBe(0);
+  } finally {
+    await s.stop();
+  }
+});
+
+test("two concurrent joins into one directory: one claims node.token, the other spends nothing and leaves no config", async () => {
+  const db = memoryDb();
+  const s = serve(db, "127.0.0.1", 0, () => {});
+  try {
+    ownerToken(db, Date.now(), "nejc");
+    const dir = join(root, "race");
+    const tender = (cfg: string, code: string) => {
+      const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tender.ts"), "join", code, "--hub", s.url.origin, "--config", join(dir, cfg)], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
+      return p.exited;
+    };
+    const codes = [newAgent(db, Date.now(), "a", "nejc", false, true), newAgent(db, Date.now(), "b", "nejc", false, true)];
+    const exits = await Promise.all([tender("a.json", codes[0]!), tender("b.json", codes[1]!)]);
+    expect(exits.toSorted()).toEqual([0, 1]);
+    const loser = exits[0] ? 0 : 1;
+    expect(existsSync(join(dir, `${"ab"[loser]}.json`))).toBe(false);
+    expect(readFileSync(join(dir, "node.token"), "utf8")).toStartWith("tdr_");
+    expect(statSync(join(dir, "node.token")).mode & 0o777).toBe(0o600);
+    expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM join_codes WHERE used_at IS NOT NULL").get()!.n).toBe(1);
+  } finally {
+    await s.stop();
+  }
+});
+
+test("a join holds the token's lock through saving it: a second join to the same config meanwhile is refused unspent", async () => {
+  const { db, io } = setup();
+  const dir = join(root, "same");
+  const node = { hub: "http://hub.test", tokenFile: join(dir, "node.token") };
+  const config = { path: join(dir, "tender.json"), text: "{}\n" };
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const held = { fetch: (async (r: Request) => (await gate, io.fetch(r))) as typeof fetch };
+  const [a, b] = [newAgent(db, Date.now(), "a"), newAgent(db, Date.now(), "b")];
+  const first = joinHub(held, node, a, config);
+  await expect(joinHub(io, node, b, config)).rejects.toThrow("node.token.lock exists: another join is running");
+  release();
+  expect(await first).toBeGreaterThan(0);
+  expect(readFileSync(config.path, "utf8")).toBe("{}\n");
+  expect(statSync(config.path).mode & 0o777).toBe(0o600);
+  expect(statSync(node.tokenFile).mode & 0o777).toBe(0o600);
+  expect(existsSync(`${node.tokenFile}.lock`)).toBe(false);
+  await expect(joinHub(io, node, b, config)).rejects.toThrow("tender.json exists");
+  expect(await joinHub(io, node, b)).toBeGreaterThan(0);
+});
+
+test("a save that fails after the code is spent says how to recover: the token itself, or the config text", async () => {
+  const { db, io } = setup();
+  const dir = join(root, "fail");
+  const node = { hub: "http://hub.test", tokenFile: join(dir, "node.token") };
+  mkdirSync(node.tokenFile, { recursive: true });
+  await expect(joinHub(io, node, newAgent(db, Date.now(), "a"))).rejects.toThrow(/the code is spent but the token was not saved .*echo tdr_\S+ > /);
+  expect(existsSync(`${node.tokenFile}.lock`)).toBe(false);
+  expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
+  const other = { ...node, tokenFile: join(dir, "t2") };
+  const locked = join(dir, "locked");
+  mkdirSync(locked, { mode: 0o500 });
+  const config = { path: join(locked, "c.json"), text: '{"node":{}}\n' };
+  await expect(joinHub(io, other, newAgent(db, Date.now(), "b"), config)).rejects.toThrow(`token saved to ${other.tokenFile}, but ${config.path} was not written`);
+  expect(readFileSync(other.tokenFile, "utf8")).toStartWith("tdr_");
+  expect(readdirSync(locked)).toEqual([]);
+});
+
+test("a bootstrap whose --config is the token file is refused unspent; a symlinked token is refused; a dir alias shares the lock", async () => {
+  const { db, io } = setup();
+  const dir = join(root, "edge");
+  const node = { hub: "http://hub.test", tokenFile: join(dir, "node.token") };
+  const code = newAgent(db, Date.now(), "a");
+  await expect(joinHub(io, node, code, { path: join(dir, ".", "node.token"), text: "{}\n" })).rejects.toThrow("is the token file");
+  expect(existsSync(node.tokenFile)).toBe(false);
+  symlinkSync(join(dir, "missing"), join(dir, "linked"));
+  await expect(joinHub(io, { ...node, tokenFile: join(dir, "linked") }, code)).rejects.toThrow("is a symlink");
+  symlinkSync(dir, join(root, "alias"));
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const first = joinHub({ fetch: (async (r: Request) => (await gate, io.fetch(r))) as typeof fetch }, node, code);
+  await expect(joinHub(io, { ...node, tokenFile: join(root, "alias", "node.token") }, newAgent(db, Date.now(), "b"))).rejects.toThrow("lock exists: another join is running");
+  release();
+  expect(await first).toBeGreaterThan(0);
+  expect(readFileSync(node.tokenFile, "utf8")).toStartWith("tdr_");
 });

@@ -156,3 +156,13 @@ test("hub link maps a tracker user to a human, created if missing, case-insensit
   expect(parseArgs(["hub", "link", "nejc", "github", "nejcm", "admin"])).toEqual({ error: "trust must be one of owner, allowlisted, other" });
   expect(parseArgs(["hub", "link", "nejc", "github", "nejcm"])).toHaveProperty("error");
 });
+
+test("agent new --repos scopes the joined token to those repos at issuance; the action set stays whole", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const scoped = join(db, T0, newAgent(db, T0, "laptop", "nejc", false, true, ["acme/web", "acme/api"]));
+  expect(authenticate(db, T0, scoped.token).scopes).toEqual({ repos: ["acme/web", "acme/api"], actions: ["*"], claim: "reserved" });
+  const plain = join(db, T0, newAgent(db, T0, "vps", "nejc", false, false, ["acme/web"]));
+  expect(authenticate(db, T0, plain.token).scopes).toEqual({ repos: ["acme/web"], actions: ["*"] });
+  expect(authenticate(db, T0, join(db, T0, newAgent(db, T0, "box", "nejc", false, true)).token).scopes).toEqual({ repos: ["*"], actions: ["*"], claim: "reserved" });
+});

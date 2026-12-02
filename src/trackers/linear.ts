@@ -243,10 +243,10 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       const st = i.state;
       return st?.type === "canceled" || st?.type === "duplicate" ? "canceled" : l.done.includes(st?.name) ? "done" : undefined;
     },
-    async claim(t) {
+    async claim(t, by = host) {
       await move(t.ref, l.inProgress, { assigneeId: await viewer() });
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${host}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note, go) {
       await move(t.ref, l.inReview, {}, go);

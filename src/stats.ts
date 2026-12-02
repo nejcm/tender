@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { combine, parseRepoConfig, repoConfig } from "./config/repo-config";
-import { hubFile } from "./db";
+import { hubFile, isStore, SCHEMA } from "./db";
 import { baseBranch, canonical, sameRepo } from "./github";
 import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
@@ -209,14 +209,14 @@ export const SHADOW_ASSUMES = "shadow agreement assumes one host makes merge dec
 export const advice = (repo: string, p: PathStats) =>
   p.recommend && `${repo} ${p.path}: ${p.merged} merged, ${p.reverted} reverts${p.shadow.total ? `, shadow agreed ${p.shadow.agreed}/${p.shadow.total}` : ""} → consider \`${p.recommend}\` (now \`${p.mode}\`): thresholds met, but ${UNSEEN[p.recommend as keyof typeof UNSEEN]}`;
 
-// Read-only: never creates or migrates (SQLite may still create the WAL's -wal and -shm sidecars).
+// Read-only: never creates or writes (SQLite may still create the WAL's -wal and -shm sidecars); a missing or still-empty file is no history.
 function history(file: string, since: string): { evs: Ev[]; seen: Seen } {
   if (!existsSync(file)) return { evs: [], seen: new Map() };
   const db = new Database(file, { readonly: true });
   try {
-    const has = (t: string) => !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
-    const evs = has("events") ? db.query<Ev, [string]>("SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? ORDER BY id").all(since) : [];
-    const rows = has("intake_seen") ? db.query<{ rule: string; ticket_url: string; state: string }, []>("SELECT rule, ticket_url, state FROM intake_seen WHERE ticket_url IS NOT NULL").all() : [];
+    if (!isStore(db, SCHEMA, file)) return { evs: [], seen: new Map() };
+    const evs = db.query<Ev, [string]>("SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? ORDER BY id").all(since);
+    const rows = db.query<{ rule: string; ticket_url: string; state: string }, []>("SELECT rule, ticket_url, state FROM intake_seen WHERE ticket_url IS NOT NULL").all();
     const seen: Seen = new Map(
       rows.flatMap((r) => {
         const t = ticketAt(r.ticket_url, r.rule.slice(0, r.rule.lastIndexOf(":")));

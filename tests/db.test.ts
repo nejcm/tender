@@ -2,42 +2,66 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { MIGRATIONS, openDb, recorder, schemaVersion } from "../src/db";
+import { openDb, recorder, SCHEMA } from "../src/db";
+import { NODE_DB, openNodeDb } from "../src/node/client";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
 const file = () => join(root, "tender.db");
 const tables = (db: Database) => db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r) => r.name);
+const version = (db: Database) => db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
 const count = (db: Database) => db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n;
 
-test("a new db is migrated to the current version in WAL mode", () => {
+test("a new db is created at the current schema in WAL mode, and one at another version is refused", () => {
   const db = openDb(file());
-  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
-  expect(tables(db)).toEqual(["areas", "artifacts", "asks", "attempts", "events", "external_identities", "external_refs", "idempotency", "identities", "intake_runs", "intake_seen", "join_codes", "mentions", "messages", "outbox", "presence", "read_positions", "repos", "schema_version", "task_needs", "tasks", "tokens", "tracker_cursors"]);
+  expect(version(db)).toBe(SCHEMA.version);
+  expect(tables(db)).toEqual(["areas", "artifacts", "asks", "attempts", "events", "external_identities", "external_refs", "idempotency", "identities", "intake_runs", "intake_seen", "join_codes", "mentions", "messages", "outbox", "presence", "prs", "read_positions", "repos", "task_needs", "tasks", "tokens", "tracker_cursors"]);
   expect(db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("wal");
   expect(db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('intake_runs')").all().map((r) => r.name)).toEqual(["rule", "ran_at", "error"]);
   db.close();
   const again = openDb(file());
-  expect(again.query("SELECT * FROM schema_version").all()).toEqual([{ version: MIGRATIONS.length }]);
+  expect(version(again)).toBe(SCHEMA.version);
+  again.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
   again.close();
+  expect(() => openDb(file())).toThrow(`${file()} is not a tender store of this tender version (application_id ${SCHEMA.id}, schema ${SCHEMA.version + 1}); delete it`);
+  rmSync(file());
+  const foreign = new Database(file());
+  foreign.run("CREATE TABLE events (x)");
+  foreign.close();
+  expect(() => openDb(file())).toThrow("is not a tender store of this tender version (application_id 0, schema 0)");
+  const left = new Database(file());
+  expect(left.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("delete");
+  left.close();
 });
 
-test("a db at version 1 is migrated to current and keeps its events", () => {
-  const old = new Database(file(), { create: true });
-  old.run("CREATE TABLE schema_version (version INTEGER NOT NULL)");
-  old.run(MIGRATIONS[0]!);
-  old.run("INSERT INTO schema_version VALUES (1)");
-  old.run("INSERT INTO events (at, host, repo, ticket, kind) VALUES ('t', 'box', 'acme/web', 'gh-1', 'start')");
-  old.close();
-  const db = openDb(file());
-  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
-  expect(tables(db)).toContain("intake_seen");
-  expect(count(db)).toBe(1);
-  db.close();
+test("a hub store and a node store refuse to open as each other", () => {
+  const node = join(root, NODE_DB);
+  openNodeDb(node).close();
+  openDb(file()).close();
+  expect(() => openDb(node)).toThrow("is not a tender store");
+  expect(() => openNodeDb(file())).toThrow("is not a node store");
 });
 
-test("two processes migrate and write at once while a reader reads", async () => {
+test("processes opening and polling new files while they are created see each one empty or whole, never foreign", async () => {
+  const n = 60;
+  const at = (i: number) => join(root, `s${i}.db`);
+  const loop = (body: string) => `const { isStore, openDb } = await import(${JSON.stringify(join(import.meta.dir, "../src/db.ts"))}); const { Database } = await import("bun:sqlite"); const { existsSync } = await import("node:fs"); for (let i = 0; i < ${n}; i++) { const f = ${JSON.stringify(root)} + "/s" + i + ".db"; while (!existsSync(f)) Bun.sleepSync(1); ${body} }`;
+  const poll = loop(`const db = new Database(f, { readonly: true }); db.run("PRAGMA busy_timeout = 5000"); try { while (!isStore(db)); } finally { db.close(); }`);
+  const readers = [poll, poll, poll, loop("openDb(f).close();"), loop("openDb(f).close();")].map((script) => Bun.spawn(["bun", "-e", script], { stderr: "pipe" }));
+  const open: Database[] = [];
+  for (let i = 0; i < n; i++) {
+    new Database(at(i)).close();
+    await Bun.sleep(15);
+    open.push(openDb(at(i)));
+  }
+  const codes = await Promise.all(readers.map((p) => p.exited));
+  for (const db of open) db.close();
+  expect(await Promise.all(readers.map((p) => new Response(p.stderr).text()))).toEqual(["", "", "", "", ""]);
+  expect(codes).toEqual([0, 0, 0, 0, 0]);
+});
+
+test("two processes create and write at once while a reader reads", async () => {
   const script = (n: number) => `const { recorder } = await import(${JSON.stringify(join(import.meta.dir, "../src/db.ts"))}); const e = recorder(${JSON.stringify(file())}, "p${n}", (m) => { console.error(m); process.exit(1); }); for (let i = 0; i < 200; i++) e("start", "acme/web", "gh-" + i);`;
   const procs = [1, 2].map((n) => Bun.spawn(["bun", "-e", script(n)], { stderr: "pipe" }));
   const codes = await Promise.all(procs.map((p) => p.exited));
@@ -86,4 +110,17 @@ test("a failed write is logged, never thrown", () => {
   const logs: string[] = [];
   recorder(file(), "box", (m) => logs.push(m))("start", "acme/web", "gh-1");
   expect(logs).toEqual([expect.stringMatching(/^event start acme\/web\/gh-1 not recorded: /)]);
+});
+
+test("a file whose tables mimic the header pragmas is not taken for a store", () => {
+  const db = new Database(file());
+  db.run(`CREATE TABLE pragma_application_id (application_id INTEGER)`);
+  db.run(`INSERT INTO pragma_application_id VALUES (${SCHEMA.id})`);
+  db.run(`CREATE TABLE pragma_user_version (user_version INTEGER)`);
+  db.run(`INSERT INTO pragma_user_version VALUES (${SCHEMA.version})`);
+  db.close();
+  expect(() => openDb(file())).toThrow("is not a tender store of this tender version (application_id 0, schema 0)");
+  const left = new Database(file());
+  expect(left.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("delete");
+  left.close();
 });

@@ -51,7 +51,7 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
   const loaded = await sessionOf(io, sessions, r).catch((e) => void (fresh || io.log(`feedback ${w.id}: .tender/ unavailable, using the host's feedback rounds: ${e.message}`)));
   const rounds = loaded?.feedbackRounds ?? r.feedbackRounds;
   const relaunchable = !win && loaded && room(key) && lstatSync(join(dir, w.id), { throwIfNoEntry: false })?.isDirectory() && lstatSync(join(dir, `${w.id}.prompt.md`), { throwIfNoEntry: false })?.isFile() && !existsSync(join(dir, `${w.id}.ended`));
-  const again = relaunchable ? async (text: string) => void (await relaunch(cfg, io, loaded, w.id, tenderDir, text), wins.set(winName(key, w.id), "new")) : undefined;
+  const again = relaunchable ? async (text: string) => void (await worker?.github(key, w.id), await relaunch(cfg, io, loaded, w.id, tenderDir, text), wins.set(winName(key, w.id), "new")) : undefined;
   let delivered = false;
   await step(io, `feedback ${w.id}`, async () => void ({ clear, delivered } = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, w.id), () => state(dir, w.id), warned, share, again)));
   // The gate's bounces and task messages, a pass behind any feedback just delivered.
@@ -111,7 +111,8 @@ async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: PrView
     writeReady(io, f, { head: at, step: "demote", why });
     await tr.toReview(t, `back in review, ${why}: ${pr.url}`);
     io.event?.("review", t.repo!, t.id, { pr: pr.url, why });
-    return remove(io, f);
+    // A queued move waits for the listing, as a pending promotion does, so a lagging listing is not read as a human's move.
+    return tr.outbox ? undefined : remove(io, f);
   }
   // Tender's own move back is marked `demote` first, so `moved` here means a human moved it back.
   if (m?.step === "held" && m.head === pr.headRefOid) return;
@@ -120,8 +121,9 @@ async function syncReady(t: Ticket, tr: Tracker, io: Io, dir: string, pr: PrView
   // Before the move, so a move that lands without its comment still has a head to demote from.
   writeReady(io, f, { head: pr.headRefOid, step: "pending" });
   await tr.toReadyToMerge!(t, `ready to merge: ${pr.url}`);
-  io.event?.("ready-to-merge", t.repo!, t.id, { pr: pr.url, head: pr.headRefOid });
-  writeReady(io, f, { head: pr.headRefOid, step: "moved" });
+  io.event?.("ready-to-merge", t.repo!, t.id, { pr: pr.url, head: pr.headRefOid }, tr.outbox && pr.headRefOid);
+  // A queued move stays pending until the listing shows it.
+  if (!tr.outbox) writeReady(io, f, { head: pr.headRefOid, step: "moved" });
 }
 
 const IDLE_SECS = 5 * 60;

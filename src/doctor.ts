@@ -29,7 +29,7 @@ const PROBE = {
 // [check, applies only with the sandbox]
 const MANUAL: [string, boolean][] = [
   ["your CLAUDE.md, AGENTS.md and skills load in a sandboxed session", true],
-  ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender", false],
+  ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender unless the hub writes the tracker", false],
   ["a Codex session is in the app history", false],
   ["writing under the repos root or another session's clone fails; commit, fetch, rebase and push -u work; `gh api user` works, a comment POST and `gh pr view` fail with HTTP 401", true],
   ["a Linear ticket for a repo not in repos gets one comment and no worktree, also after restarting tender", false],

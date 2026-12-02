@@ -7,7 +7,7 @@ import { raw, root, useTempRoot } from "./helpers";
 useTempRoot();
 
 test("parseArgs accepts known commands and flags", () => {
-  expect(parseArgs(["status", "--json"])).toMatchObject({ cmd: "status", interval: 2, n: 20, path: resolve("tender.json") });
+  expect(parseArgs(["status", "--json"])).toMatchObject({ cmd: "status", interval: 2, n: 20 });
   expect(parseArgs(["watch", "--interval", "2", "--config", "x.json"])).toMatchObject({ cmd: "watch", interval: 2, path: resolve("x.json") });
   expect(parseArgs(["watch", "--plain"])).toMatchObject({ cmd: "watch", interval: 2 });
   expect(parseArgs(["watch", "--plain", "--interval", "7"])).toMatchObject({ cmd: "watch", interval: 7 });
@@ -174,6 +174,8 @@ test("parseArgs takes hub serve, join, task and feed and rejects malformed ones"
   expect(parseArgs(["hub", "serve"])).toMatchObject({ cmd: "hub", id: "serve" });
   expect(parseArgs(["join", "abc"])).toMatchObject({ cmd: "join", id: "abc" });
   expect(parseArgs(["task", "new", "acme/web", "Fix it", "--body", "b", "--ref", "github:acme/web#12"])).toMatchObject({ cmd: "task", id: "new", args: ["acme/web", "Fix it"], opts: { "--body": "b", "--ref": "github:acme/web#12" } });
+  for (const t of ["20", "#20", "ENG-4"]) expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", t])).toMatchObject({ opts: { "--ticket": t } });
+  expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", "github:acme/web#20"])).toEqual({ error: "--ticket must be a GitHub issue number of the repo (12) or a Linear or Jira key (ENG-12)" });
   expect(parseArgs(["task", "ls", "--state", "open", "--repo", "acme/web"])).toMatchObject({ id: "ls", args: [], opts: { "--state": "open", "--repo": "acme/web" } });
   for (const t of ["T-12", "github:acme/web#12", "linear:ENG-1"]) expect(parseArgs(["task", "show", t])).toMatchObject({ id: "show", args: [t] });
   expect(parseArgs(["task", "report", "T-1", "in_review", "--attempt", "3", "--fence", "2", "--pr", "https://x/1"])).toMatchObject({ args: ["T-1", "in_review"], opts: { "--attempt": "3", "--fence": "2" } });

@@ -1,0 +1,462 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseRepoConfig } from "../src/config/repo-config";
+import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import type { Route } from "../src/hub/outbox";
+import { cancel, claim, findTask, LEASE, propose, release, reserve, sweep } from "../src/hub/tasks";
+import { NODE_DB, openNodeDb } from "../src/node/client";
+import { bindClaim, repoShare, tend } from "../src/node/link";
+import { observe } from "../src/node/observe";
+import { hook, presence, pull, register, reportPresence, sessionProcess, setShare } from "../src/node/registry";
+import { branchTicket } from "../src/trackers";
+import { parseArgs, spawnRun } from "../tender";
+import { TENDER_DIR } from "../src/util";
+import { config, root, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const T0 = Date.UTC(2026, 10, 1);
+const MIN = 60_000;
+const self = sessionProcess(process.pid)!;
+const git = (dir: string, ...a: string[]) => expect(Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a]).exitCode).toBe(0);
+// Linear team ENG is the hub's only tracker source.
+const eng: Route = (system, id) => (system === "linear" && id.startsWith("ENG-") ? ({} as ReturnType<Route>) : undefined);
+
+function setup(branch = "eng-123-foo") {
+  let clock = T0;
+  const hubDb = memoryDb();
+  ownerToken(hubDb, T0, "nejc");
+  ownerToken(hubDb, T0, "eve");
+  const eve = hubDb.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'eve'").get()!.id;
+  const laptop = redeem(hubDb, T0, newAgent(hubDb, T0, "laptop", "nejc", false, true)).token;
+  const cloud = createIdentity(hubDb, T0, "agent", "cloud", 1);
+  const api = hub(hubDb, () => clock, [], () => {}, undefined, undefined, undefined, eng);
+  const dir = mkdtempSync(join(root, "s-"));
+  writeFileSync(join(dir, "token"), laptop);
+  const node = { hub: "http://hub", tokenFile: join(dir, "token") };
+  const project = join(dir, "web");
+  mkdirSync(join(project, "src"), { recursive: true });
+  writeFileSync(join(project, "src", "x.ts"), "a\n");
+  git(project, "init", "-q", "-b", "main");
+  git(project, "add", "-A");
+  git(project, "commit", "-qm", "init");
+  git(project, "switch", "-qc", branch);
+  const d = openNodeDb(join(dir, NODE_DB));
+  register(d, clock, { cli: "claude", id: "s", address: null, repo: "acme/web", mode: "default", cwd: project }, self);
+  const logs: string[] = [];
+  const io = { run: spawnRun, fetch: api.fetch as typeof fetch, dry: false, log: (m: string) => void logs.push(m), home: root };
+  const row = () => d.query<{ task: string | null; attempt_id: number | null; ticket: string | null }, []>("SELECT task, attempt_id, ticket FROM sessions").get()!;
+  const events = (kind: string) => hubDb.query<{ data: string }, [string]>("SELECT data FROM events WHERE kind = ? ORDER BY id").all(kind).map((e) => JSON.parse(e.data));
+  return { hubDb, d, node, io, logs, project, eve, cloud, row, events, run: () => tend(io, node, d), step: (ms: number) => (clock += ms), now: () => clock };
+}
+const ref = { system: "linear", externalId: "ENG-123", kind: "ticket" as const };
+
+test("a branch names its ticket: tender's gh-<n>, GitHub's <n>-<slug>, a Linear or Jira key; others name none", () => {
+  expect(["agent/gh-12", "12-fix-login", "eng-123-foo", "nejc/eng-123-foo", "PROJ-7", "main", "feature/login", "v2"].map(branchTicket)).toEqual(["#12", "#12", "ENG-123", "ENG-123", "PROJ-7", undefined, undefined, undefined]);
+});
+
+test("a shared session on a new ticket's branch creates its task, reserved for the owner, claims it and keeps the claim past the lease for an hour", async () => {
+  const h = setup();
+  await h.run();
+  const t = findTask(h.hubDb, "linear:ENG-123")!;
+  expect(t).toMatchObject({ state: "claimed", reserved_for: 1, claimed_by: 3, title: "eng-123-foo" });
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: t.attempt_id, ticket: "ENG-123" });
+  for (let i = 0; i < 60; i++) {
+    h.step(MIN);
+    await h.run();
+    sweep(h.hubDb, h.now());
+  }
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", attempt_id: t.attempt_id, lease_expires_at: h.now() + LEASE });
+  expect(h.logs).toEqual([]);
+});
+
+test("an open, unclaimed task intake made is reserved for the owner, then claimed; one already reserved for them is claimed with no reserve", async () => {
+  const h = setup();
+  propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref] });
+  await h.run();
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", reserved_for: 1, claimed_by: 3 });
+  expect(h.events("task.reserved")).toEqual([{ reserved_for: 1 }]);
+
+  const g = setup();
+  propose(g.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref], reservedFor: 1 });
+  await g.run();
+  expect(findTask(g.hubDb, "T-1")).toMatchObject({ state: "claimed", claimed_by: 3 });
+  expect(g.events("task.reserved")).toEqual([]);
+});
+
+test("a task held by another or reserved for another owner is only linked, and its holder hears once", async () => {
+  const h = setup();
+  const t = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref] }).task.id;
+  claim(h.hubDb, T0, h.cloud, t);
+  await h.run();
+  h.step(MIN);
+  await h.run();
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: null, ticket: "ENG-123" });
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", claimed_by: h.cloud });
+  expect(h.events("task.message").map((m) => m.kind)).toEqual(["status"]);
+  expect(h.events("message.mentioned")).toHaveLength(1);
+
+  const g = setup();
+  propose(g.hubDb, T0, 2, { repo: "acme/web", title: "Login loops", refs: [ref], reservedFor: g.eve });
+  await g.run();
+  expect(g.row()).toEqual({ task: "T-1", attempt_id: null, ticket: "ENG-123" });
+  expect(findTask(g.hubDb, "T-1")).toMatchObject({ state: "open", reserved_for: g.eve, claimed_by: null });
+  expect(g.events("task.message")).toHaveLength(1);
+});
+
+test("a possible duplicate is not claimed, and the session is told once which tasks and owners it may duplicate", async () => {
+  const h = setup();
+  propose(h.hubDb, T0, 2, { repo: "acme/web", title: "eng 123 foo", paths: ["src/**"], reservedFor: h.eve });
+  writeFileSync(join(h.project, "src", "x.ts"), "b\n");
+  await h.run();
+  expect(findTask(h.hubDb, "linear:ENG-123")).toMatchObject({ id: 2, state: "blocked", claimed_by: null });
+  expect(h.row().task).toBeNull();
+  h.step(MIN);
+  await h.run();
+  expect(pull(h.d, "claude", "s")).toEqual(["tender: branch eng-123-foo made T-2 for ENG-123, which may duplicate T-1 (eve); it waits blocked and is not claimed. Ask on that task, or reopen T-2 if it is separate work."]);
+});
+
+test("the claim is released when the session ends, goes private or its branch leaves the ticket; a fence_stale renew only unbinds", async () => {
+  for (const end of ["SessionEnd", "private", "branch"] as const) {
+    const h = setup();
+    await h.run();
+    if (end === "SessionEnd") hook(h.d, h.now(), "claude", { session_id: "s", hook_event_name: "SessionEnd" });
+    if (end === "private") expect(setShare(h.d, "private", self)).toBe(true);
+    if (end === "branch") git(h.project, "switch", "-q", "main");
+    await h.run();
+    expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null, reserved_for: 1 });
+    expect(h.events("task.released").map((e) => e.reason)).toEqual([{ SessionEnd: "session ended", private: "session went private", branch: "branch main left ENG-123" }[end]]);
+    expect(h.row()).toMatchObject({ task: null, attempt_id: null });
+  }
+  const h = setup();
+  await h.run();
+  cancel(h.hubDb, h.now(), 1, 1);
+  await h.run();
+  expect(h.row()).toMatchObject({ task: null, attempt_id: null });
+  await h.run();
+  expect(h.row().task).toBeNull();
+  expect(h.logs).toEqual([expect.stringContaining("T-1 no longer held (hub: fence_stale:")]);
+});
+
+test("a private session is left out of presence and observed paths; an explicit repo's session reports but takes no task", async () => {
+  const h = setup();
+  writeFileSync(join(h.project, "src", "x.ts"), "b\n");
+  const cfg = config({ node: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
+  expect(presence(h.d)).toHaveLength(1);
+  expect(await observe(cfg, h.io, h.d)).toEqual([{ repo: "acme/web", paths: ["src/x.ts"] }]);
+  setShare(h.d, "private", self);
+  expect(presence(h.d)).toEqual([]);
+  expect(await observe(cfg, h.io, h.d)).toEqual([]);
+  await h.run();
+  expect(findTask(h.hubDb, "linear:ENG-123")).toBeUndefined();
+
+  const g = setup();
+  mkdirSync(join(g.project, ".tender"));
+  writeFileSync(join(g.project, ".tender", "config.yaml"), "share: explicit\n");
+  await g.run();
+  expect(findTask(g.hubDb, "linear:ENG-123")).toBeUndefined();
+  expect(presence(g.d)).toHaveLength(1);
+  await tend(g.io, { ...g.node, share: { "acme/web": "ticket-branch" } }, g.d);
+  expect(findTask(g.hubDb, "linear:ENG-123")).toMatchObject({ state: "claimed" });
+});
+
+test("the repo's share: unset or missing is ticket-branch, an invalid one explicit", () => {
+  const dir = join(root, "r");
+  expect(repoShare(dir)).toBe("ticket-branch");
+  mkdirSync(join(dir, ".tender"), { recursive: true });
+  for (const [yaml, want] of [["agent: claude\n", "ticket-branch"], ["share: explicit\n", "explicit"], ["share: always\n", "explicit"], [": [\n", "explicit"]]) {
+    writeFileSync(join(dir, ".tender", "config.yaml"), yaml!);
+    expect(repoShare(dir)).toBe(want as "explicit");
+  }
+});
+
+test("a branch whose ticket no tracker source of the hub routes links nothing and is not proposed again", async () => {
+  const h = setup("feature-2");
+  await h.run();
+  await h.run();
+  expect(h.hubDb.query("SELECT count(*) AS n FROM tasks").get()).toEqual({ n: 0 });
+  expect(h.logs).toEqual([expect.stringContaining("ticket_unknown")]);
+});
+
+test("reserve: only an open, unclaimed task, by its human or their interactive agent; theirs again is a no-op", () => {
+  const db = memoryDb();
+  const nejc = createIdentity(db, T0, "human", "nejc");
+  const eve = createIdentity(db, T0, "human", "eve");
+  const agent = createIdentity(db, T0, "agent", "laptop", nejc);
+  const refusal = (f: () => unknown) => {
+    try {
+      f();
+      return "accepted";
+    } catch (e) {
+      return `${(e as HubError).status} ${(e as HubError).code}`;
+    }
+  };
+  const t = propose(db, T0, nejc, { repo: "acme/web", title: "a" }).task.id;
+  expect(refusal(() => reserve(db, T0, agent, t))).toBe("403 forbidden");
+  expect(reserve(db, T0, agent, t, true).reserved_for).toBe(nejc);
+  expect(refusal(() => reserve(db, T0, nejc, t))).toBe("accepted");
+  expect(refusal(() => reserve(db, T0, eve, t))).toBe("409 reserved");
+  const held = propose(db, T0, nejc, { repo: "acme/web", title: "b" }).task.id;
+  claim(db, T0, agent, held);
+  expect(refusal(() => reserve(db, T0, nejc, held))).toBe("409 not_reservable");
+  expect(findTask(db, `T-${held}`)!.reserved_for).toBeNull();
+  expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.reserved'").get()).toEqual({ n: 1 });
+});
+
+test("share is checked in .tender/config.yaml and in node.share", () => {
+  expect(parseRepoConfig([{ name: "config.yaml", regular: true, size: 20, text: "share: explicit\n" }]).share).toBe("explicit");
+  expect(() => parseRepoConfig([{ name: "config.yaml", regular: true, size: 20, text: "share: always\n" }])).toThrow("share: ticket-branch | explicit");
+  const node = (share: unknown) => () => config({ node: { hub: "http://hub", token: "file:t", share } });
+  expect(node({ "acme/web": "explicit" })().node!.share).toEqual({ "acme/web": "explicit" });
+  for (const bad of [{ "acme/web": "private" }, { web: "explicit" }, ["acme/web"]]) expect(node(bad)).toThrow("node.share:");
+});
+
+test("tender private and share take no arguments, and refuse outside a registered session", () => {
+  expect(parseArgs(["private"])).toMatchObject({ cmd: "private" });
+  expect(parseArgs(["share", "now"])).toEqual({ error: "unexpected argument now" });
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: root, node: { hub: "http://127.0.0.1:1", token: "file:t" } }));
+  openNodeDb(join(root, NODE_DB)).close();
+  const r = Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "private", "--config", cfg], { env: { ...process.env, HOME: root }, stderr: "pipe" });
+  expect([r.exitCode, r.stderr.toString()]).toEqual([1, expect.stringContaining("no live registered session runs this command")]);
+});
+
+test("tender private while a link is in flight claims nothing; while git reads, the session's paths are not sent", async () => {
+  const h = setup();
+  const fetch = h.io.fetch;
+  h.io.fetch = (async (req: Request) => {
+    if (req.url.endsWith("/propose")) setShare(h.d, "private", self);
+    return fetch(req);
+  }) as typeof fetch;
+  await h.run();
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null });
+  expect(h.row()).toMatchObject({ task: null, attempt_id: null });
+
+  const g = setup();
+  writeFileSync(join(g.project, "src", "x.ts"), "b\n");
+  const cfg = config({ node: { hub: "http://hub", token: `file:${g.node.tokenFile}` } });
+  const io = { ...g.io, run: (async (cmd: string[], o?: object) => (cmd.includes("status") && setShare(g.d, "private", self), spawnRun(cmd, o as never))) as typeof spawnRun };
+  expect(await observe(cfg, io, g.d)).toEqual([]);
+});
+
+test("a lost claim answer is replayed by its key, so the session keeps the live claim; a lost duplicate answer still tells the session", async () => {
+  const h = setup();
+  const fetch = h.io.fetch;
+  let drop = true;
+  h.io.fetch = (async (req: Request) => {
+    const res = await fetch(req);
+    if (req.url.endsWith("/claim") && drop) {
+      drop = false;
+      throw new Error("socket hang up");
+    }
+    return res;
+  }) as typeof fetch;
+  await h.run();
+  expect(h.row().task).toBeNull();
+  await h.run();
+  const t = findTask(h.hubDb, "T-1")!;
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: t.attempt_id, ticket: "ENG-123" });
+  expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
+
+  const g = setup();
+  propose(g.hubDb, T0, 2, { repo: "acme/web", title: "eng 123 foo", paths: ["src/**"], reservedFor: g.eve });
+  writeFileSync(join(g.project, "src", "x.ts"), "b\n");
+  const gf = g.io.fetch;
+  let lose = true;
+  g.io.fetch = (async (req: Request) => {
+    const res = await gf(req);
+    if (req.url.endsWith("/propose") && lose) {
+      lose = false;
+      throw new Error("socket hang up");
+    }
+    return res;
+  }) as typeof fetch;
+  await g.run();
+  writeFileSync(join(g.project, "src", "y.ts"), "c\n");
+  await g.run();
+  expect(pull(g.d, "claude", "s")).toEqual([expect.stringContaining("may duplicate T-1 (eve)")]);
+});
+
+test("a lease that lapsed while the laptop slept reopens the task for its owner, and the session claims it again; a worker's lapse still orphans", async () => {
+  const h = setup();
+  await h.run();
+  const first = findTask(h.hubDb, "T-1")!.attempt_id;
+  const worker = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "other" }).task.id;
+  claim(h.hubDb, h.now(), h.cloud, worker);
+  h.step(LEASE + MIN);
+  sweep(h.hubDb, h.now());
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null, reserved_for: 1 });
+  expect(findTask(h.hubDb, `T-${worker}`)).toMatchObject({ state: "orphaned" });
+  await h.run();
+  expect(h.row().task).toBeNull();
+  await h.run();
+  const t = findTask(h.hubDb, "T-1")!;
+  expect(t).toMatchObject({ state: "claimed", claimed_by: 3 });
+  expect(t.attempt_id).not.toBe(first);
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: t.attempt_id, ticket: "ENG-123" });
+});
+
+test("leaving the ticket's branch and coming back claims the task again", async () => {
+  const h = setup();
+  await h.run();
+  git(h.project, "switch", "-q", "main");
+  await h.run();
+  await h.run();
+  git(h.project, "switch", "-q", "eng-123-foo");
+  await h.run();
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", claimed_by: 3 });
+  expect(h.row()).toMatchObject({ task: "T-1", ticket: "ENG-123" });
+});
+
+test("a requeued task reserved for the owner is claimed with no reserve", async () => {
+  const h = setup();
+  propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref], reservedFor: 1 });
+  h.hubDb.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1");
+  await h.run();
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", claimed_by: 3 });
+  expect(h.row().attempt_id).not.toBeNull();
+});
+
+test("a claim made in a session releases the claim it held; claiming the task it was linked to keeps the ticket", async () => {
+  const h = setup();
+  await h.run();
+  const t2 = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "b", reservedFor: 1 }).task.id;
+  const hold = claim(h.hubDb, h.now(), 3, t2, true);
+  expect(await bindClaim(h.io, h.node, h.d, `T-${t2}`, { attempt_id: hold.attemptId, fence: hold.fence }, self)).toBe(true);
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null });
+  expect(h.events("task.released").map((e) => e.reason)).toEqual([`session took T-${t2}`]);
+  expect(h.row()).toMatchObject({ task: `T-${t2}`, ticket: null });
+
+  const g = setup();
+  const t = propose(g.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref] }).task.id;
+  const cloud = claim(g.hubDb, T0, g.cloud, t);
+  await g.run();
+  release(g.hubDb, g.now(), g.cloud, { taskId: t, attemptId: cloud.attemptId, fence: cloud.fence, reason: "done" });
+  reserve(g.hubDb, g.now(), 1, t);
+  const mine = claim(g.hubDb, g.now(), 3, t, true);
+  await bindClaim(g.io, g.node, g.d, "T-1", { attempt_id: mine.attemptId, fence: mine.fence }, self);
+  expect(g.row()).toEqual({ task: "T-1", attempt_id: mine.attemptId, ticket: "ENG-123" });
+});
+
+test("presence carries the task a session is bound or linked to; a second session here linked to it sends no notice", async () => {
+  const h = setup();
+  register(h.d, h.now(), { cli: "claude", id: "t", address: null, repo: "acme/web", mode: "default", cwd: h.project }, { pid: 1, start: "x" });
+  await h.run();
+  expect(presence(h.d)).toEqual([
+    { session_ref: "claude:s", state: "idle", task: "T-1" },
+    { session_ref: "claude:t", state: "idle", task: "T-1" },
+  ]);
+  expect(h.events("task.message")).toEqual([]);
+  await reportPresence(h.io, h.node, h.d);
+  const res = await h.io.fetch(new Request("http://hub/v1/presence", { headers: { authorization: `Bearer ${readFileSync(h.node.tokenFile, "utf8")}` } }));
+  expect(((await res.json()) as { sessions: { task: string }[] }).sessions.map((s) => s.task)).toEqual(["T-1", "T-1"]);
+});
+
+test("a session that goes private while another checkout is read sends no paths", async () => {
+  const h = setup();
+  const other = join(h.project, "..", "api");
+  mkdirSync(other);
+  git(other, "init", "-q", "-b", "main");
+  writeFileSync(join(h.project, "src", "x.ts"), "b\n");
+  writeFileSync(join(other, "later.ts"), "c\n");
+  register(h.d, h.now(), { cli: "codex", id: "o", address: null, repo: "acme/api", mode: "default", cwd: other }, { pid: 1, start: "x" });
+  const cfg = config({ node: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
+  const io = { ...h.io, run: (async (cmd: string[], o?: object) => (cmd.includes(other) && cmd.includes("status") && setShare(h.d, "private", self), spawnRun(cmd, o as never))) as typeof spawnRun };
+  expect(await observe(cfg, io, h.d)).toEqual([{ repo: "acme/api", paths: ["later.ts"] }]);
+});
+
+test("a worker's lapsed claim on a reserved task is orphaned as before; a session's lapsed claim, even on an unreserved task, reopens reserved for its owner", () => {
+  const db = memoryDb();
+  const nejc = createIdentity(db, T0, "human", "nejc");
+  const laptop = createIdentity(db, T0, "agent", "laptop", nejc);
+  const reserved = propose(db, T0, nejc, { repo: "acme/web", title: "a", reservedFor: nejc }).task.id;
+  const open = propose(db, T0, nejc, { repo: "acme/web", title: "b" }).task.id;
+  claim(db, T0, laptop, reserved, true);
+  claim(db, T0, nejc, open, false, undefined, {}, true);
+  expect(sweep(db, T0 + LEASE)).toEqual({ orphaned: [reserved], requeued: [open], blocked: [] });
+  expect(findTask(db, `T-${reserved}`)).toMatchObject({ state: "orphaned", reserved_for: nejc });
+  expect(findTask(db, `T-${open}`)).toMatchObject({ state: "open", claimed_by: null, reserved_for: nejc });
+});
+
+test("a claim made in a session on its ticket's branch is released when the branch leaves the ticket", async () => {
+  const h = setup();
+  const t = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref], reservedFor: 1 }).task.id;
+  const mine = claim(h.hubDb, h.now(), 3, t, true, undefined, {}, true);
+  expect(await bindClaim(h.io, h.node, h.d, "T-1", { attempt_id: mine.attemptId, fence: mine.fence }, self)).toBe(true);
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: mine.attemptId, ticket: "ENG-123" });
+  git(h.project, "switch", "-q", "main");
+  await h.run();
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null });
+  expect(h.events("task.released").map((e) => e.reason)).toEqual(["branch main left ENG-123"]);
+});
+
+test("a presence read shows a session's task only within the reader's repos", async () => {
+  const h = setup();
+  propose(h.hubDb, T0, 1, { repo: "acme/other", title: "elsewhere" });
+  const post = (token: string, method: string, body?: object) => h.io.fetch(new Request("http://hub/v1/presence", { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": "k" }, body: body && JSON.stringify(body) }));
+  await post(readFileSync(h.node.tokenFile, "utf8"), "POST", { sessions: [{ session_ref: "claude:s", state: "idle", task: "T-1" }] });
+  const scoped = redeem(h.hubDb, h.now(), newAgent(h.hubDb, h.now(), "laptop", "nejc", true, true, ["acme/web"])).token;
+  expect(((await (await post(scoped, "GET")).json()) as { sessions: { task: string | null }[] }).sessions).toEqual([expect.objectContaining({ session_ref: "claude:s", task: null })]);
+});
+
+test("a session whose own claim ended in review relinks to it with no notice", async () => {
+  const h = setup();
+  await h.run();
+  const t = findTask(h.hubDb, "T-1")!;
+  h.hubDb.run("UPDATE tasks SET state = 'in_review', lease_expires_at = NULL WHERE id = 1");
+  await h.run();
+  await h.run();
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: null, ticket: "ENG-123" });
+  expect(findTask(h.hubDb, "T-1")!.attempt_id).toBe(t.attempt_id);
+  expect(h.events("task.message")).toEqual([]);
+});
+
+test("tender task claim run inside a session on its ticket's branch records the ticket, so leaving the branch releases it", async () => {
+  const h = setup();
+  propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref], reservedFor: 1 });
+  const server = Bun.serve({ port: 0, fetch: (req) => h.io.fetch(new Request(`http://hub${new URL(req.url).pathname}${new URL(req.url).search}`, req)) });
+  try {
+    const dir = join(h.node.tokenFile, "..");
+    const cfg = join(dir, "tender.json");
+    writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: dir, node: { hub: `http://127.0.0.1:${server.port}`, token: `file:${h.node.tokenFile}` } }));
+    const p = Bun.spawn([process.execPath, join(TENDER_DIR, "tender.ts"), "task", "claim", "T-1", "--config", cfg], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
+    expect(await p.exited).toBe(0);
+  } finally {
+    server.stop(true);
+  }
+  expect(h.row()).toMatchObject({ task: "T-1", ticket: "ENG-123" });
+  git(h.project, "switch", "-q", "main");
+  await h.run();
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null });
+});
+
+test("tender private after the proposal and before the reserve reserves nothing", async () => {
+  const h = setup();
+  propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref] });
+  const fetch = h.io.fetch;
+  h.io.fetch = (async (req: Request) => {
+    const res = await fetch(req);
+    if (req.url.endsWith("/propose")) setShare(h.d, "private", self);
+    return res;
+  }) as typeof fetch;
+  await h.run();
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", reserved_for: null, claimed_by: null });
+  expect(h.events("task.reserved")).toEqual([]);
+});
+
+test("the hub takes session: true only from a human's or an interactive agent's token; a worker token's lapse still orphans", async () => {
+  const h = setup();
+  const worker = redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "box", "nejc")).token;
+  const laptop = readFileSync(h.node.tokenFile, "utf8");
+  const a = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "a" }).task.id;
+  const b = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "b", reservedFor: 1 }).task.id;
+  const claimAs = (token: string, id: number) => h.io.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": `c${id}` }, body: JSON.stringify({ session: true }) }));
+  expect((await claimAs(worker, a)).status).toBe(200);
+  expect((await claimAs(laptop, b)).status).toBe(200);
+  sweep(h.hubDb, h.now() + LEASE);
+  expect(findTask(h.hubDb, `T-${a}`)).toMatchObject({ state: "orphaned", reserved_for: null });
+  expect(findTask(h.hubDb, `T-${b}`)).toMatchObject({ state: "open", reserved_for: 1, claimed_by: null });
+});

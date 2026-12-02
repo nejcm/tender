@@ -8,7 +8,7 @@ import { canonical, sameRepo } from "../github";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import type { AgentConfig, Config, Io, Repo, Session, Source, TaskType, Ticket, Tracker } from "../types";
-import { type Bounds, prePush } from "../hub/areas";
+import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
 import { GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { clearParked } from "./parked";
 import { byOperator, historyFrame } from "./question";
@@ -76,6 +76,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, sessionGrants(wt, l.path, ports), quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // gh exits if it cannot read its config dir; <ID>.gh is never created, so gh runs on defaults plus nono's GH_TOKEN.
+  // nono's capture reads the App token at `${GH_CONFIG_DIR}token` (`appTokenFile`): keep the two in step.
   // A private XDG cache: the host's ~/.cache (Claude's claude-cli-nodejs included) stays out of the sandbox.
   const box = nono ? `unset CLAUDE_CODE_OAUTH_TOKEN\nexport GH_CONFIG_DIR=${quote(wt)}.gh XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : "";
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
@@ -357,7 +358,6 @@ const trusted = (toml: string, root: string) => {
 
 // Shares the base clone's objects (--shared): the session never writes the base, and tender never prunes it (maintenance.auto=false, gc.pruneExpire=never).
 async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
-  const old = await io.run([...GIT, "-C", r.path, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
   const url = (await read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"])).trim();
   const base = `refs/remotes/origin/${r.baseBranch}`;
   await write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]);
@@ -368,8 +368,7 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
     // file:// only for this copy of tender's own clone; the session clone then pushes to the real origin.
     await write(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", base, "--", r.path, tmp], undefined, SLOW_SECS);
     for (const a of [["remote", "set-url", "origin", url], ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], ["config", "remote.origin.tagOpt", "--no-tags"], ["update-ref", base, "HEAD"]]) await write(io, [...GIT, "-C", tmp, ...a]);
-    // A branch left in the base by a legacy worktree keeps its commits.
-    await write(io, [...GIT, "-C", tmp, "switch", "-q", "-c", branch, ...(old.code === 0 && old.out.trim() ? [old.out.trim()] : [])], undefined, SLOW_SECS);
+    await write(io, [...GIT, "-C", tmp, "switch", "-q", "-c", branch], undefined, SLOW_SECS);
   } catch (e) {
     if (!io.dry) rmSync(tmp, { recursive: true, force: true });
     throw e;
@@ -408,13 +407,15 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const ses = withAgent(r, picked.agent);
   const t0 = Date.now();
   const cs = await tr.comments(t, 0);
-  const rerun = existsSync(join(dir, t.id)) || cs.some((c) => /^\s*(aw|tender): picked up on /i.test(c.body));
+  const rerun = existsSync(join(dir, t.id)) || cs.some((c) => /^\s*tender: picked up on /i.test(c.body));
   const history = rerun ? historyFrame(cs, t.id, host.feedbackAuthors) : undefined;
   // Past every included operator comment, so none is re-sent as a message even when the tracker's clock is ahead.
   const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);
   await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
-  if (picked.error) await tr.comment(t, `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`));
+  const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
+  // Not a state change, so with hub writes it is only logged.
+  if (picked.error) await (tr.outbox ? io.log(`${t.id}: ${ignored}`) : tr.comment(t, ignored).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`)));
   await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   return true;
 }
@@ -541,7 +542,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".git", "hooks", "pre-push")}`);
     try {
       // A reused clone's .git is the last session's, so pinned like .tender/run.
-      if (!io.dry) inDir(join(wt, ".git"), (g) => (mkdirSync(`${g}/hooks`, { recursive: true }), inDir(`${g}/hooks`, (d) => (rmSync(`${d}/pre-push`, { recursive: true, force: true }), writeFileSync(`${d}/pre-push`, prePush(r.baseBranch, bounds), { flag: "wx", mode: 0o755 })))));
+      const hooks: [string, string | undefined][] = [["pre-push", prePush(r.baseBranch, bounds)], ["prepare-commit-msg", bounds.coAuthor && coAuthorHook(bounds.coAuthor)]];
+      if (!io.dry) inDir(join(wt, ".git"), (g) => (mkdirSync(`${g}/hooks`, { recursive: true }), inDir(`${g}/hooks`, (d) => hooks.forEach(([name, text]) => (rmSync(`${d}/${name}`, { recursive: true, force: true }), text && writeFileSync(`${d}/${name}`, text, { flag: "wx", mode: 0o755 }))))));
     } catch (e) {
       io.log(`${id}: pre-push hook not written, so only the gate checks its areas: ${(e as Error).message}`);
     }

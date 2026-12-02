@@ -12,10 +12,10 @@ import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { hubMarker, parkQueued, routed, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, CLOSED, inSet, PLANNER, REVIEWING } from "./tasks";
+import { alert, CLOSED, inSet, pinned, PLANNER, REVIEWING, unmergeable } from "./tasks";
 
-/** What the hub's gate hands `autoMerge`: the PR the attempt reported, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-export type HubGate = { url: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string; held?: () => boolean };
+/** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
+export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string; held?: () => boolean };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -31,9 +31,9 @@ const checkName = (c: any): string => c.name ?? c.context;
 const NO_TRACKER = { view: async () => ({ title: "", body: "", labels: [], open: true }), parked: async () => false, comment: async () => {}, done: async () => {} } as Partial<Tracker> as Tracker;
 const hubOnly = (id: number, repo: string) => ({ tracker: NO_TRACKER, ticket: { id: `T-${id}`, ref: `T-${id}`, title: "", body: "", url: "", repo } satisfies Ticket });
 
-// The URL is the agent's claim, like findPr's filter: only the ticket's own branch.
+// The URL is the agent's claim, like findPr's filter: only the ticket's own branch, or the branch the hub linked the PR by.
 type Owner = Pick<PrView, "url" | "state" | "isCrossRepository" | "headRefName">;
-const foreign = (pr: Omit<Owner, "state">, url: string, id: string) => !sameRepo(pr.url, url) || pr.isCrossRepository || pr.headRefName !== `agent/${id}`;
+const foreign = (pr: Omit<Owner, "state">, url: string, id: string, branch?: string | null) => !sameRepo(pr.url, url) || pr.isCrossRepository || (pr.headRefName !== `agent/${id}` && (branch == null || pr.headRefName !== branch));
 
 // Pinned to the viewed base and head, like prHatch; a rebase that changes no line of the PR keeps it.
 async function patchId(io: Io, repo: string, pr: PrView) {
@@ -78,7 +78,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   };
   const pr = await view(PR_FIELDS + (hub ? ",headRefName,mergedAt" : "") + (share?.fields ?? ""));
   // Merged only after the attempt started.
-  if (hub && (foreign(pr, hub.url, t.id) || (pr.state === "MERGED" && !(Date.parse(pr.mergedAt ?? "") >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
+  if (hub && (foreign(pr, hub.url, t.id, hub.branch) || (pr.state === "MERGED" && !(Date.parse(pr.mergedAt ?? "") >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
   const f = join(dir, `${t.id}.merge`);
   // Head SHA (on the hub, then its patch-id), then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
   const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
@@ -260,8 +260,8 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   // The fence-checked report, not external_refs, which any token may add to.
   const reported = (id: number) =>
     db
-      .query<{ pr: string | null; merge: string | null; attempt: number; since: number }, [number]>(
-        "SELECT json_extract(e.data, '$.pr') AS pr, json_extract(e.data, '$.merge') AS merge, a.id AS attempt, a.started_at AS since FROM events e JOIN attempts a ON a.id = json_extract(e.data, '$.attempt_id') WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.in_review' ORDER BY e.id DESC LIMIT 1",
+      .query<{ pr: string | null; branch: string | null; merge: string | null; attempt: number; since: number }, [number]>(
+        "SELECT json_extract(e.data, '$.pr') AS pr, json_extract(e.data, '$.branch') AS branch, json_extract(e.data, '$.merge') AS merge, a.id AS attempt, a.started_at AS since FROM events e JOIN attempts a ON a.id = json_extract(e.data, '$.attempt_id') WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.in_review' ORDER BY e.id DESC LIMIT 1",
       )
       .get(id);
   const open = tasks.map((t) => {
@@ -274,7 +274,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     if (!n || !t.hit || !r || r.autoMerge === "off") continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
-    const own = async (pr: Owner) => (pr.state === "OPEN" && !foreign(pr, t.rep!.pr!, t.hit!.ticket.id) ? prFiles(io, t.slug, n) : undefined);
+    const own = async (pr: Owner) => (pr.state === "OPEN" && !foreign(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? prFiles(io, t.slug, n) : undefined);
     t.files = await viewPr<Owner>(io, t.slug, n, "url,state,isCrossRepository,headRefName").then(own).catch((e) => void io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`));
   }
   let steps = overlap(db, now(), open);
@@ -292,6 +292,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       if (m.told) steps++;
       return m.ok;
     };
+    const read = now();
     try {
       const v = await hit.tracker.view(hit.ticket);
       const t = { ...hit.ticket, repo: slug, labels: v.labels };
@@ -303,9 +304,16 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const unloaded = !parked && r.autoMerge !== "off" && !ses;
       const wait = waits.get(id)!;
       const scope = (f = files) => f && trespass(db, now(), repo_id, id, rep.attempt, changed(f));
-      const pr = await autoMerge(cfg, ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([])), t, hit.tracker, io, parked || !judged, undefined, { url, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held: () => parkQueued(db, id) });
+      const rs = ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([]));
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, undefined, { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held: () => parkQueued(db, id) });
       // Read after the ticket, so a close made by this PR's merge is seen as MERGED here.
-      if (!v.open && pr && pr.state !== "MERGED") step("canceled", "ticket closed");
+      if (!v.open && pr && pr.state !== "MERGED") {
+        // A session's PR that cannot merge blocks its review, as PR intake would, rather than cancel it.
+        const why = db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(rep.attempt) !== null && unmergeable(pr.state.toLowerCase(), pr.isDraft, pr.baseRefName === rs.baseBranch);
+        if (!why) step("canceled", "ticket closed");
+        // A PR observation by intake since this read began supersedes it.
+        else if (tx(db, () => db.query("SELECT 1 FROM prs WHERE url = ? AND seen_at >= ?").get(url, read) === null && pinned(db, now(), id, url, why, rep.attempt))) steps++;
+      }
     } catch (e) {
       io.log(`gate T-${id} failed: ${(e as Error).message}`);
     }

@@ -108,16 +108,6 @@ test("findings: a comment that posted though its response was lost is not posted
   expect(sidecar()[1]).toMatchObject({ title: "Bug 2", posted: false });
 });
 
-test("findings: a linking comment posted under the old aw: prefix and aw-findings marker is not posted again", async () => {
-  const { tr, calls } = fakeTracker({});
-  tr.comments = async () => [{ id: "1", body: `aw: ${HEAD.slice(13)}- https://x/1 Bug 1${mark(1).replace("tender-", "aw-")}`, createdAt: "" }];
-  const { io } = fakeIo();
-  writeFindings("gh-1", [f(1)]);
-  await fileFindings(ticket(1), tr, io, dir());
-  expect(calls.filter((c) => c.startsWith("comment"))).toHaveLength(0);
-  expect(sidecar()[0].posted).toBe(true);
-});
-
 test("findings: a tampered sidecar files and posts nothing, and published titles are re-sanitized", async () => {
   const { tr, calls } = fakeTracker({});
   const { io } = fakeIo();
@@ -139,17 +129,6 @@ test("findings: a tampered sidecar files and posts nothing, and published titles
   writeFileSync(join(dir(), "gh-1.findings"), JSON.stringify([{ ...rec, title: "hi @bob https://linear.app/a/profiles/b \x1b[2J a%0Ab%1Bc" }]));
   await fileFindings(ticket(1), tr, io, dir());
   expect(calls).toEqual([`${HEAD}- not confirmed filed: hi @\u200bbob ${GONE} a%0Ab%1Bc\n\ntender-findings ${"a".repeat(12)}`]);
-});
-
-test("findings: a legacy sidecar of bare hashes counts as filed and linked", async () => {
-  const { tr, calls } = fakeTracker({});
-  const { io } = fakeIo();
-  writeFindings("gh-1", [f(1)]);
-  await fileFindings(ticket(1), tr, io, dir());
-  writeFileSync(join(dir(), "gh-1.findings"), JSON.stringify(sidecar().map((r: { h: string }) => r.h)));
-  calls.length = 0;
-  await fileFindings(ticket(1), tr, io, dir());
-  expect(calls).toEqual([]);
 });
 
 test("findings: malformed or oversized input files nothing; text is capped, stripped and mentions neutralized", async () => {

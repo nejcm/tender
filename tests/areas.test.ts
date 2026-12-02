@@ -282,3 +282,17 @@ test("the observed route replaces the caller's report and refuses bad paths and 
   expect(await send([{ repo: "acme/web", paths: ["src/c.ts"] }])).toEqual([200, "ok"]);
   expect(rows()).toEqual(['["/lib/b.ts"]', '["/src/c.ts"]']);
 });
+
+test("with partial, a scoped node's report keeps its in-scope sessions and drops the rest", async () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  propose(db, T0, 1, { repo: "acme/web", title: "a" });
+  propose(db, T0, 1, { repo: "acme/api", title: "b" });
+  const node = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", false, true, ["acme/web"])).token;
+  const api = hub(db, () => T0);
+  const send = async (body: object) => (await api.fetch(new Request("http://hub/v1/scopes/observed", { method: "POST", headers: { authorization: `Bearer ${node}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).status;
+  const sessions = [{ repo: "acme/api", paths: ["x.ts"] }, { repo: "acme/web", paths: ["src/a.ts"] }];
+  expect(await send({ sessions })).toBe(403);
+  expect(await send({ sessions, partial: true })).toBe(200);
+  expect(db.query("SELECT r.slug, a.paths FROM areas a JOIN repos r ON r.id = a.repo_id").all()).toEqual([{ slug: "acme/web", paths: '["/src/a.ts"]' }]);
+});

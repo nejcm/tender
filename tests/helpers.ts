@@ -162,6 +162,7 @@ export const worktree = (id: string, source = "web", repo = "acme/web") => {
   mkdirSync(join(root, repo, id), { recursive: true });
   if (!existsSync(join(root, repo, id, ".git"))) mkdirSync(join(root, repo, id, ".git"));
   writeFileSync(join(root, repo, `${id}.source`), source);
+  if (!existsSync(join(root, repo, `${id}.agent`))) writeFileSync(join(root, repo, `${id}.agent`), "claude");
 };
 export const claudeFile = (wt: string, name: string, ...lines: string[]) => {
   const cd = claudeDir(wt);

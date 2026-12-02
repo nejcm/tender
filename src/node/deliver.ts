@@ -20,6 +20,8 @@ const SOCKET_MS = 5000;
 const QUEUE_SECS = 30;
 const ENTITY: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
 const TRACKER_TRUST: Record<string, Trust> = { owner: "owner", allowlisted: "allowlisted-human" };
+// The hub sets trust against the message's own task's owner, who need not own a task it was routed to.
+const ROUTED_TRUST: Partial<Record<Trust, Trust>> = { owner: "allowlisted-human", "local-agent": "cloud-agent" };
 
 const attr = (v: string) => v.replace(/[\x00-\x1f\x7f]/g, " ").replace(/[&<>"]/g, (c) => ENTITY[c]!);
 
@@ -63,6 +65,12 @@ export async function deliver(db: Database, native: Deliverers, s: Session, m: M
 
 /** The message a feed event carries for sessions, if any. */
 export function message(e: FeedEvent): Message | undefined {
+  // The counterpart's node reported these paths and its task, so the notice carries that node's trust.
+  if (e.kind === "task.overlap") {
+    const o = (e.payload ?? {}) as { task?: string; with?: string | null; by?: string | null; files?: string | null; dirs?: string[]; from?: string; trust?: string };
+    const who = o.with ? `${o.with} (${o.by ?? "no owner"})` : o.by ? `a session with no task (${o.by})` : "a session";
+    return { from: o.from ?? "unknown", trust: o.trust === "local-agent" ? "local-agent" : "cloud-agent", task: String(o.task ?? "?"), kind: "overlap", body: `${who} overlaps your changes ${o.files ? `on ${o.files} ${o.files === "1" ? "file" : "files"}: ` : "in "}${(o.dirs ?? []).join(", ")}` };
+  }
   if (e.subject_type !== "task") return;
   // The reason can quote the PR's paths and the agent's own merge file, so it is not marked as the owner's.
   if (e.kind === "task.bounced") {
@@ -78,7 +86,7 @@ export function message(e: FeedEvent): Message | undefined {
   return { from: p.author ?? "unknown", trust: TRACKER_TRUST[p.trust ?? ""] ?? "external", task: `T-${e.subject_id}`, kind: "tracker", body: String(p.body ?? "") };
 }
 
-/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message or bounce also to each worker ticket this node still holds or has in review on one of them. A held message the owner released goes to its session's hook pull. */
+/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message or bounce also to each worker ticket this node still holds or has in review on one of them. An overlap notice goes only to the shared session or worker task it names. A held message the owner released goes to its session's hook pull. */
 export async function deliverEvent(db: Database, native: Deliverers, e: FeedEvent, log: (line: string) => void, holder?: Holder) {
   if (e.kind === "hold.released") {
     const p = (e.payload ?? {}) as { ask_id?: number; session?: string; text?: string };
@@ -87,12 +95,20 @@ export async function deliverEvent(db: Database, native: Deliverers, e: FeedEven
   }
   const m = message(e);
   if (!m) return;
+  // The hub shows an overlap event only to the node it names, so its session ref is this node's; a private session gets none.
+  if (e.kind === "task.overlap") {
+    const o = (e.payload ?? {}) as { session?: string; attempt?: number };
+    if (o.session === undefined) for (const a of db.query<{ repo: string; ticket: string }, [string, number]>("SELECT repo, ticket FROM attempts WHERE state <> 'lost' AND task = ? AND attempt_id = ?").all(m.task, o.attempt ?? 0)) db.run("INSERT INTO ticket_inbox (repo, ticket, text, attempt_id) VALUES (?, ?, ?, ?)", [a.repo, a.ticket, envelope(m), o.attempt!]);
+    else for (const s of db.query<Session, [string]>("SELECT * FROM sessions WHERE dead_at IS NULL AND share IS NOT 'private' AND cli || ':' || id = ?").all(o.session)) await deliver(db, native, s, m, log, holder, e.id);
+    return;
+  }
   const to = new Set([m.task, ...(e.kind === "task.message" ? ((e.payload as { to?: string[] }).to ?? []) : [])]);
-  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, m, log, holder, e.id);
+  const routed = { ...m, trust: ROUTED_TRUST[m.trust] ?? m.trust };
+  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, s.task === m.task ? m : routed, log, holder, e.id);
   // Tracker comments reach a worker session through its own pass; task messages and bounces wait there for its next prompt, in review too.
   if (e.kind === "task.tracker_comment") return;
   for (const a of db.query<{ repo: string; ticket: string; task: string }, []>("SELECT repo, ticket, task FROM attempts WHERE state <> 'lost'").all())
-    if (to.has(a.task)) db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [a.repo, a.ticket, envelope(m)]);
+    if (to.has(a.task)) db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [a.repo, a.ticket, envelope(a.task === m.task ? m : routed)]);
 }
 
 /** Holds at the hub, for the human owner of this node's token, who alone may release it (`tender asks release`). */

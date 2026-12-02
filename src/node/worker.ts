@@ -1,12 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { rmSync, statSync } from "node:fs";
 import { repoDir } from "../config/config";
+import { appTokenFile } from "../github";
 import type { Bounds } from "../hub/areas";
-import { HOLDING, LAUNCH_MARGIN, LEASE, PLANNER, REVIEWING, type State } from "../hub/tasks";
+import { LAUNCH_MARGIN, LEASE, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
-import type { Config, Io, Ticket, TicketComment } from "../types";
-import { call, token, type Wire } from "./cli";
+import type { Config, Io, Ticket, TicketComment, Tracker } from "../types";
+import { call, save, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
 
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
@@ -15,6 +17,8 @@ type Standing = { as: "holder" | "orphan" | "review" | "canceled" | "stale"; of?
 
 export const RENEW_MS = 60_000;
 const CALL_MS = 30_000;
+// Above nono's 15 min capture cache plus a tick, so a cached App token never outlives its hour.
+export const APP_REFRESH_MS = 20 * 60_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
 // The hub's own refusals of a claim (stored with its key, or before any grant); anything else may hide a lost grant.
 const CLAIM_REFUSED = ["not_claimable", "not_reserved", "reserved", "needs_open", "scope_conflict", "backpressure", "staggered", "idempotency_conflict"];
@@ -33,16 +37,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
   const same = (r: Row, t: HubTask) => t.attempt_id === r.attempt_id && t.fence === r.fence;
   const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
-  // shortcut: a hub older than `standing` is read from the task's state as before; drop this once every hub answers it.
-  const standingOf = (r: Row, got: Wire): Standing => {
-    const t: HubTask = got.task;
-    if (got.standing) return got.standing;
-    if (!same(r, t)) return { as: "stale" };
-    if (HOLDING.includes(t.state) || t.awaiting_human) return { as: "holder" };
-    return REVIEWING.includes(t.state) ? { as: "review", of: t.kind === PLANNER ? "plan" : "work" } : { as: "stale" };
-  };
   // A held row whose report the hub took, but whose answer was lost or never recorded.
-  const reported = (r: Row) => send("GET", fenced(r)).then((got) => standingOf(r, got).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
+  const reported = (r: Row) => send("GET", fenced(r)).then((got) => (got.standing as Standing).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
   // When each held claim was last claimed or renewed, by this clock.
   const since = new Map<string, number>();
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
@@ -84,9 +80,34 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return true;
     });
 
+  // When each claim's App token expires, by this clock; unknown after a restart, so refreshed at once.
+  const expiry = new Map<string, number>();
+  const appFile = (r: Row) => appTokenFile(repoDir(cfg, r.repo), r.ticket);
+  // A hub with no App leaves the session on the shared gh login; a refusal empties the file, so nono's capture fails instead.
+  const mint = async (r: Row): Promise<string | undefined> => {
+    const k = winName(r.repo, r.ticket);
+    try {
+      const got = await post(at(r, "github-token"), hold(r));
+      save(appFile(r), got.token);
+      expiry.set(k, Date.parse(got.expires_at));
+      return got.co_author;
+    } catch (e) {
+      expiry.delete(k);
+      if ((e as { code?: string }).code === "not_configured") return void rmSync(appFile(r), { force: true });
+      if (refused(e)) save(appFile(r), "");
+      throw e;
+    }
+  };
+  const minted = (r: Row) => (statSync(appFile(r), { throwIfNoEntry: false })?.size ?? 0) > 0;
+  const fresh = (repo: string, ticket: string) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      if (!r || r.state === "lost" || !minted(r) || (expiry.get(winName(repo, ticket)) ?? 0) - Date.now() > APP_REFRESH_MS) return;
+      await mint(r).catch((e) => io.log(`github token ${r.task}: not refreshed: ${(e as Error).message}`));
+    });
+
   let ticking = false;
-  const renewAll = async () => {
-    const wins = await windows(cfg, io);
+  const renewAll = async (wins: Awaited<ReturnType<typeof windows>>) => {
     for (const { repo, ticket, attempt_id } of db.query<Row, []>("SELECT * FROM attempts WHERE state = 'held'").all()) {
       const k = winName(repo, ticket);
       if (wins.listed && !wins.has(k) && !starting.has(k) && !handedOff(repoDir(cfg, repo), ticket)) continue;
@@ -117,8 +138,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     } catch (e) {
       if (!refused(e)) return io.log(`${what} ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
     }
-    // A hub older than `holds` cannot say: the claim is released, not lost, so its orphan budget is kept.
-    if (got && got.holds === undefined) return io.log(`${what} ${r.task}: claim unconfirmed: the hub does not answer holds; upgrade it`), false;
     // A reply buffered past its lease margin may predate a reassignment, so it is not trusted.
     if (Date.now() - sent >= LAUNCH_MARGIN) return io.log(`${what} ${r.task}: claim unconfirmed: the hub answered too late for its lease margin`), false;
     // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
@@ -146,6 +165,21 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const r = row(repo, ticket);
       return r?.state === "held" && confirmed(r, open, "start");
     });
+  // A held claim, or one whose PR is in review.
+  const track = (repo: string, ticket: string, op: object) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to write its ticket through the hub with`);
+      await post(at(r, "tracker"), { ...hold(r), ...op });
+    });
+  const parkQueued = (repo: string, ticket: string) =>
+    serial(async () => {
+      const r = row(repo, ticket);
+      return !!r && r.state !== "lost" && (await send("GET", fenced(r))).park_queued === true;
+    });
+  const readOnly = async () => {
+    throw new Error("this host writes its tracker through the hub");
+  };
 
   return {
     /** Claims the hub task linked to `t` before its session starts, answering the areas its PR must keep to; false when it has none yet or another holder has it. */
@@ -195,6 +229,28 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         }
       }),
     held,
+    /** `tr`'s reads, with every write queued on the hub for the ticket's claim here (`trackerWrites: "hub"`). */
+    tracker: (tr: Tracker): Tracker => ({
+      ...tr,
+      outbox: true,
+      claim: (t) => track(t.repo!, t.id, { op: "claim" }),
+      toReview: (t, note) => track(t.repo!, t.id, { op: "to_review", note, ...(t.readyToMerge && { ready: true }) }),
+      ...(tr.toReadyToMerge && { toReadyToMerge: (t: Ticket, note: string) => track(t.repo!, t.id, { op: "to_ready", note }) }),
+      park: (t) => track(t.repo!, t.id, { op: "park" }),
+      comment: (t, body) => track(t.repo!, t.id, { op: "comment", body }),
+      // A park still queued holds the ticket as its label will.
+      parked: async (t) => (await tr.parked(t)) || parkQueued(t.repo!, t.id),
+      ...(tr.linkPr && { linkPr: readOnly }),
+      done: readOnly,
+      createPhase: readOnly,
+      createTicket: readOnly,
+      fileTicket: readOnly,
+      reopen: readOnly,
+      addLabels: readOnly,
+      setPhase: readOnly,
+    }),
+    /** Queues `op` on the hub for the ticket's claim here, as the `tracker` writes do. */
+    track,
     /** Opens a resumed hand-off's window by the hub's task: past a start's check while this attempt holds it, at once while the gate reviews its PR. */
     resumed: (repo: string, ticket: string, open: () => Promise<unknown>) =>
       serial(async () => {
@@ -202,16 +258,30 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (!r || r.state === "lost") return false;
         const got = await send("GET", fenced(r));
         const task: HubTask = got.task;
-        const s = standingOf(r, got);
+        const s: Standing = got.standing;
         if (s.as === "review" && s.of === "work" && typeof got.pr === "string") {
           if (r.state === "held") mark(r, "ended");
+          await mint(r);
           await open();
           return true;
         }
-        if (same(r, task) && r.state === "held") return confirmed(r, open, "resume");
+        if (same(r, task) && r.state === "held") {
+          // Before the check, so the mint's round trips never eat into the launch margin; a refusal is left for the check to lose.
+          await mint(r).catch((e) => { if (!refused(e)) throw e; });
+          return confirmed(r, open, "resume");
+        }
         if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
         return false;
       }),
+    /** Mints the claim's GitHub App token into `<ID>.ghtoken` before its session starts, answering the `Co-authored-by` trailer for its task's human; no live claim here leaves the shared gh login. */
+    github: (repo: string, ticket: string) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        if (r && r.state !== "lost") return mint(r);
+        rmSync(appTokenFile(repoDir(cfg, repo), ticket), { force: true });
+      }),
+    /** Mints the claim's App token again when it nears expiry; the tick does this for every live session. */
+    fresh,
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
     /** Gives back a claim whose session did not start. */
@@ -232,7 +302,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return;
         }
         const task = got.task;
-        const s = live && standingOf(live, got);
+        const s: Standing | undefined = live && got.standing;
         const free = (task.state === "orphaned" && task.requeue_ok === 1) || (task.state === "open" && task.attempt_id !== null);
         if (live && s && (s.as === "review" || (live.state === "held" && s.as === "holder"))) {
           if (live.state === "held" && s.as === "review") mark(live, "ended");
@@ -298,7 +368,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       if (ticking) return;
       ticking = true;
       try {
-        await renewAll();
+        const wins = await windows(cfg, io);
+        await renewAll(wins);
+        for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state IN ('held', 'ended')").all()) if (wins.has(winName(r.repo, r.ticket))) await fresh(r.repo, r.ticket);
       } finally {
         ticking = false;
       }

@@ -37,6 +37,8 @@ export async function baseBranch(io: Io, r: Repo) {
 }
 
 export const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/** A GitHub PR URL in one spelling, `https://github.com/<owner>/<repo>/pull/<n>` (GitHub ignores owner and repo case, and a page suffix, query or fragment names the same PR); any other string as given. */
+export const prKey = (url: string) => url.replace(/^https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/s, (_, o: string, r: string, n: string) => `https://github.com/${o.toLowerCase()}/${r.toLowerCase()}/pull/${n}`);
 
 /** The ticket's open or merged PR, recorded in `<dir>/<ID>.pr` for status. */
 export async function findPr(repo: string, id: string, io: Io, dir: string): Promise<string | undefined> {
@@ -65,8 +67,20 @@ export function prText(raw: string) {
   return { title, body };
 }
 
-/** Opens the PR from the session's `.tender/run/pr.md` once per version of that file; the URL, or undefined if there is nothing to open (or a dry run). */
-export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string): Promise<string | undefined> {
+/** Where a worker host keeps its claim's GitHub App token; nono's capture reads it as `${GH_CONFIG_DIR}token`. */
+export const appTokenFile = (dir: string, id: string) => join(dir, `${id}.ghtoken`);
+
+// GH_TOKEN for the claim's App token; none (the shared gh login) when the hub minted none.
+function appEnv(dir: string, id: string) {
+  const file = appTokenFile(dir, id);
+  if (!existsSync(file)) return;
+  const token = readFileSync(file, "utf8");
+  if (!token) throw new Error("the hub refused this claim a GitHub token");
+  return { env: { ...(process.env as Record<string, string>), GH_TOKEN: token } };
+}
+
+/** Opens the PR from the session's `.tender/run/pr.md` once per version of that file, labeled `tender` when `labeled`; the URL, or undefined if there is nothing to open (or a dry run). */
+export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, labeled = true): Promise<string | undefined> {
   const bad = (m: string) => new BadPr(`pr.md: ${m}`, `${t.repo}/${t.id}:pr:${m}`);
   let raw: string | undefined;
   try {
@@ -90,7 +104,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     const argv = ["gh", "api", "-X", "POST", `repos/${t.repo}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${await baseBranch(io, r)}`, "-f", `body=${body ? `${body}\n\n` : ""}${footer}`];
     io.log(`${io.dry ? "dry: " : ""}${[...argv.slice(0, -1), `body=(${argv.at(-1)!.length - 5} chars)`].join(" ")}`);
     if (io.dry) return;
-    const res = await io.run(argv);
+    const res = await io.run(argv, undefined, undefined, appEnv(dir, t.id));
     const exists = res.code !== 0 && /pull request already exists/i.test(res.out + res.err);
     if (res.code !== 0 && !exists) {
       const msg = `gh api pulls: ${res.err.trim() || `exit ${res.code}`}`;
@@ -105,7 +119,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     url ??= await findPr(t.repo, t.id, io, dir);
     if (!url) throw new Error("gh api pulls: GitHub says the PR exists but does not list it yet");
     put(io, mark, hash);
-    await label(io, t.repo, url.slice(url.lastIndexOf("/") + 1)).catch((e) => io.log(`${t.id}: tender label not added: ${(e as Error).message}`));
+    if (labeled) await label(io, t.repo, url.slice(url.lastIndexOf("/") + 1)).catch((e) => io.log(`${t.id}: tender label not added: ${(e as Error).message}`));
     return url;
   } catch (e) {
     throw e instanceof Kept ? e : new Kept((e as Error).message, `${t.repo}/${t.id}:pr:${(e as Error).message}`);
