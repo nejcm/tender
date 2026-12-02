@@ -18,7 +18,7 @@ import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
+import { accepted, alert, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, STATES, type Standing, standing, type Task, unpark } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -65,9 +65,9 @@ const list = (b: Body, k: string) => {
   return (b[k] ?? []) as unknown[];
 };
 const taskId = (v: unknown) => {
-  const n = typeof v === "string" ? /^T-(\d+)$/.exec(v)?.[1] : undefined;
-  if (!n) throw bad(`${JSON.stringify(v)} is not a task id like T-12`);
-  return Number(n);
+  const n = Number(typeof v === "string" ? /^T-(\d+)$/.exec(v)?.[1] : undefined);
+  if (!Number.isSafeInteger(n) || n < 1) throw bad(`${JSON.stringify(v)} is not a task id like T-12`);
+  return n;
 };
 const ref = (v: unknown): Ref => {
   const r = obj(v, "a ref");
@@ -75,7 +75,7 @@ const ref = (v: unknown): Ref => {
   const kind = optStr(r, "kind");
   if (!SYSTEM.test(system)) throw bad(`system ${JSON.stringify(system)} must be lowercase letters, digits, '_' or '-'`);
   if (kind !== undefined && !REF_KINDS.includes(kind)) throw bad(`kind must be one of ${REF_KINDS.join(", ")}`);
-  return { system, externalId: str(r, "external_id"), kind: kind as Ref["kind"], url: optStr(r, "url") };
+  return checkRef({ system, externalId: str(r, "external_id"), kind: kind as Ref["kind"], url: optStr(r, "url") });
 };
 const note = (b: Body, k: string) => {
   const v = str(b, k);
@@ -347,8 +347,15 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const repo = str(c.body, "repo");
         inScope(c.caller, repo);
         const ticket = optStr(c.body, "ticket");
-        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: [...(ticket === undefined ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        const native = ticket !== undefined && /^T-\d+$/.test(ticket);
+        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
         for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
+        if (native) {
+          checkProposal(p);
+          const named = findTask(db, ticket);
+          if (!named || slug(named.repo_id) !== repo) throw new HubError("ticket_unknown", 404, `no task ${ticket} in ${repo}`);
+          return { task: wire(named), result: "existing" };
+        }
         const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
         inScope(c.caller, slug(task.repo_id));
         return { task: wire(task), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
@@ -360,11 +367,18 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:read",
       run: (c) => {
         const repos = c.caller.scopes.repos;
+        const ticket = c.query.get("ticket");
+        if (ticket !== null && ticket !== "none") throw bad("ticket must be none");
+        const after = c.query.get("after");
+        const from = after === null ? 0 : taskId(after);
+        const states = c.query.get("state")?.split(",") ?? null;
+        const unknown = states?.find((x) => !(STATES as readonly string[]).includes(x));
+        if (unknown !== undefined) throw bad(`state ${JSON.stringify(unknown)} is not one of ${STATES.join(", ")}`);
         const rows = db
-          .query<Task, [string | null, string | null, number, string, number | null]>(
-            `SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state = ?1 OR (?1 = 'open' AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) ORDER BY t.id LIMIT 500`,
+          .query<Task, [string | null, string | null, number, string, number | null, number, number]>(
+            `SELECT t.* FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
           )
-          .all(c.query.get("state"), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null);
+          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from);
         return { tasks: rows.map(wire) };
       },
     },
@@ -383,7 +397,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         room(c);
         try {
           const declared = area(c);
-          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved")), declared);
+          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;
@@ -431,6 +445,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     },
     { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },
     { method: "POST", path: "/v1/tasks/:id/reopen", action: "tasks:cancel", run: (c) => reopen(db, c.at, c.caller.identityId, c.task.id) },
+    { method: "POST", path: "/v1/tasks/:id/park", action: "tasks:cancel", run: (c) => park(db, c.at, c.caller.identityId, c.task.id) },
+    { method: "POST", path: "/v1/tasks/:id/unpark", action: "tasks:cancel", run: (c) => unpark(db, c.at, c.caller.identityId, c.task.id) },
     {
       method: "POST",
       path: "/v1/events",
@@ -528,7 +544,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         return { ...s, inbox: inbox(db, c.at, me, c.caller.scopes.repos, Number(after)) };
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
+    // Its standing is judged at write time, not when the request began: the lease may run out while the body arrives.
+    { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, now(), c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
     { method: "POST", path: "/v1/tasks/:id/artifacts", action: "tasks:claim", run: (c) => attach(db, c.at, c.caller.identityId, { ...hold(c), ...artifact(c.body) }) },
     {

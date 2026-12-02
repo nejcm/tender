@@ -189,6 +189,21 @@ test("the claim route declares named areas and globs; a conflict answers 409 and
   expect([res.status, ((await res.json()) as { message: string }).message]).toEqual([400, "the repo's named areas could not be read; declare paths"]);
 });
 
+test("a reserving claim refused for an overlapping area leaves no reservation; a granted one reserves", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  for (const title of ["a", "b", "c"]) propose(db, T0, 1, { repo: "acme/web", title });
+  claim(db, T0, 1, 1, false, ex("src/**"));
+  const api = hub(db, () => T0);
+  const call = async (id: number, paths: string[]) => {
+    const res = await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": `k${id}` }, body: JSON.stringify({ paths, reserve: true }) }));
+    return [res.status, ((await res.json()) as { error?: string }).error ?? "ok", findTask(db, `T-${id}`)!.reserved_for];
+  };
+  expect(await call(2, ["src/x.ts"])).toEqual([409, "scope_conflict", null]);
+  expect(await call(3, ["web/**"])).toEqual([200, "ok", 1]);
+  expect(db.query("SELECT subject_id FROM events WHERE kind = 'task.reserved'").all()).toEqual([{ subject_id: 3 }]);
+});
+
 test("a claim answers its declared area and the other tasks' active exclusive ones; its pre-push hook gives the gate's answer before the push", async () => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");

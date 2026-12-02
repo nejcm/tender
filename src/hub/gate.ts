@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
-import { baseBranch, canonical, findPr, sameRepo } from "../github";
+import { baseBranch, canonical, findPr, prKey, sameRepo } from "../github";
 import { type Assessment, checkState, type PrFacts, type PrView, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prFiles, prHatch, prMode, PR_FIELDS, viewPr, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
@@ -12,10 +12,10 @@ import { GIT, put, read, readRun, remove, write } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { hubMarker, parkQueued, routed, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, CLOSED, inSet, pinned, PLANNER, REVIEWING, unmergeable } from "./tasks";
+import { alert, CLOSED, inSet, paused, pinned, PLANNER, REVIEWING, type State, unmergeable } from "./tasks";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string; held?: () => boolean };
+export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void } };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -152,16 +152,18 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     if (now.headRefOid !== pr.headRefOid) return void remove(io, f);
     if (now.baseRefOid !== pr.baseRefOid) return;
     if (mergeDecision(now, a, r, t.labels).merge !== true) return;
-    // The listing may predate a human parking it; a failed read throws, so no merge. The hub's own checks follow the read, with no await before the merge call.
-    const stopped = async () => (await tr.parked(t)) || !!hub?.held?.() || (!!hub && !hub.step("verifying", d.reason));
-    if (await stopped()) return;
-    const merge = (...del: string[]) => write(io, ["gh", "pr", "merge", n, "--repo", r.key, "--squash", ...del, "--match-head-commit", pr.headRefOid]);
-    // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge); without it, gh enqueues the PR, so it is held again first.
-    const queued = await merge("--delete-branch").then(
-      () => true,
-      async (e) => (/^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` when merge queue enabled$/.test(e.message) ? !(await stopped()) && (await merge(), true) : Promise.reject(e)),
-    );
-    if (!queued) return void io.log(`merge ${t.id}: parked or closed during gh pr merge, so not enqueued`);
+    // The listing may predate a human parking it; a failed read throws, so no merge. The hub's checks then run with no await before gh starts.
+    const merge = async (...del: string[]) => {
+      if ((await tr.parked(t)) || hub?.held?.() || (hub?.merging && !hub.merging.free()) || (hub && !hub.step("verifying", d.reason))) return false;
+      hub?.merging?.set();
+      await write(io, ["gh", "pr", "merge", n, "--repo", r.key, "--squash", ...del, "--match-head-commit", pr.headRefOid]);
+      return true;
+    };
+    if (!(await merge("--delete-branch").catch(async (e) => {
+      // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge); without it, gh enqueues the PR, so it is held again first.
+      if (!/^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` when merge queue enabled$/.test(e.message)) throw e;
+      return (await merge()) || void io.log(`merge ${t.id}: parked or closed during gh pr merge, so not enqueued`);
+    }))) return;
     const state = io.dry ? "MERGED" : (await view<Pick<PrView, "state">>("state")).state;
     if (state !== "MERGED") return void io.log(`merge ${t.id}: ${pr.url} is ${state} after gh pr merge, rechecking next poll`);
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
@@ -201,7 +203,7 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
     const state = t?.attempt_id === attemptId ? t.state : "";
     const kind = step === "back" ? "task.bounced" : `task.${step}`;
     const moves = (from as readonly string[]).includes(state);
-    if (moves) db.run("UPDATE tasks SET state = ?, updated_at = ? WHERE id = ?", [to, at, taskId]);
+    if (moves) db.run("UPDATE tasks SET state = ?1, updated_at = ?2, merging = iif(?1 IN ('done', 'canceled'), NULL, merging) WHERE id = ?3", [to, at, taskId]);
     const dup = once !== undefined && !!db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once);
     const told = !dup && (moves || (step === "bounced" && state === to));
     if (told) append(db, { at, actorId: null, kind, subjectType: "task", subjectId: taskId, payload, once });
@@ -252,8 +254,24 @@ async function mergedAfterCancel(db: Database, at: number, io: Io) {
   }
 }
 
+// Only the gate retires a merge marker, from a fresh read of the marked PR before any merge this round: closed, or merged once no longer the task's current review (that one goes done).
+async function reconcile(db: Database, io: Io) {
+  const rows = db
+    .query<{ id: number; merging: string; state: State; current: string | null }, []>(
+      "SELECT t.id, t.merging, t.state, (SELECT json_extract(e.data, '$.pr') FROM events e WHERE e.subject_type = 'task' AND e.subject_id = t.id AND e.kind = 'task.in_review' AND json_extract(e.data, '$.attempt_id') = t.attempt_id ORDER BY e.id DESC LIMIT 1) AS current FROM tasks t WHERE t.merging IS NOT NULL",
+    )
+    .all();
+  for (const t of rows) {
+    const [, repo, n] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(t.merging) ?? [];
+    const pr = repo && n ? await viewPr<Pick<PrView, "state">>(io, repo, n, "state").catch((e) => void io.log(`gate T-${t.id}: ${t.merging} unread, so parks stay refused: ${e.message}`)) : undefined;
+    const reviewing = REVIEWING.includes(t.state) && t.current !== null && prKey(t.current) === t.merging;
+    if (pr?.state === "CLOSED" || (pr?.state === "MERGED" && !reviewing)) tx(db, () => db.run("UPDATE tasks SET merging = NULL WHERE id = ? AND merging = ?", [t.id, t.merging]));
+  }
+}
+
 /** One gate round on the hub: each task in review is judged on the PR its attempt reported, with the same decision and merge as a single-host poll, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route) {
+  await reconcile(db, io);
   const sessions = new Map<string, Promise<Session | undefined>>();
   const load = (r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, cloned(cfg, io, r).then((ok) => (ok ? loadSession(io, r) : undefined))).get(r.key)!;
   const tasks = db.query<{ id: number; slug: string; repo_id: number }, [string]>(`SELECT t.id, r.slug, t.repo_id FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.state IN ${inSet(REVIEWING)} AND t.kind <> ? ORDER BY t.id`).all(PLANNER);
@@ -296,7 +314,13 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     try {
       const v = await hit.tracker.view(hit.ticket);
       const t = { ...hit.ticket, repo: slug, labels: v.labels };
-      const parked = !v.open || parkQueued(db, id) || (await hit.tracker.parked(t));
+      const held = () => parkQueued(db, id) || paused(db, id);
+      // One marker a task: a merge already sent for another PR still open blocks this one until the reconcile retires it.
+      const merging = {
+        free: () => db.query("SELECT 1 FROM tasks WHERE id = ? AND merging IS NOT NULL AND merging <> ?").get(id, prKey(url)) === null || (io.log(`merge T-${id}: a merge sent for another PR of it is unresolved, so ${url} waits`), false),
+        set: () => void db.run("UPDATE tasks SET merging = ? WHERE id = ? AND attempt_id = ?", [prKey(url), id, rep.attempt]),
+      };
+      const parked = !v.open || held() || (await hit.tracker.parked(t));
       const ses = r.autoMerge === "off" ? undefined : await load(r).catch((e) => void io.log(`gate T-${id}: .tender/ unavailable, so only a merged PR closes it: ${e.message}`));
       // A parked ticket, a closed one or one without a valid merge mode is only closed once a human merges its PR; a closed one is canceled otherwise.
       const judged = !!ses && prMode(ses) !== "off";
@@ -305,7 +329,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const wait = waits.get(id)!;
       const scope = (f = files) => f && trespass(db, now(), repo_id, id, rep.attempt, changed(f));
       const rs = ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([]));
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, undefined, { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held: () => parkQueued(db, id) });
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, undefined, { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, merging });
       // Read after the ticket, so a close made by this PR's merge is seen as MERGED here.
       if (!v.open && pr && pr.state !== "MERGED") {
         // A session's PR that cannot merge blocks its review, as PR intake would, rather than cancel it.

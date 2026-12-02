@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { memoryDb, openDb, openHubDb } from "../src/db";
+import { memoryDb, openDb, openHubDb, tx } from "../src/db";
 import { createIdentity, HubError, linkHuman } from "../src/hub/auth";
-import { poll, unlinked, type Watch } from "../src/hub/intake";
+import { apply, poll, unlinked, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
 import { cancel, claim, findTask, propose, renew } from "../src/hub/tasks";
@@ -444,4 +444,23 @@ test("an open PR whose branch names a registered tracker's ticket is a link cand
   db.run("INSERT INTO prs (url, repo, branch, state, draft, on_base, seen_at) VALUES (?, 'acme/web', 'odd-7-fix', 'open', 0, 1, ?)", ["https://github.com/acme/web/pull/3", T0]);
   expect(unlinked(db)).toEqual([]);
   await withOdd(() => expect(unlinked(db)).toEqual(["https://github.com/acme/web/pull/3"]));
+});
+
+test("a ready ticket whose id is shaped T-<n> is skipped and logged, since its branch would name a hub task", () => {
+  const db = memoryDb();
+  const logs: string[] = [];
+  const seen = (externalId: string) => ({ id: externalId, ref: externalId, repo: "acme/web", externalId, title: "Linear team T", body: "", url: "", state: "ready" as const });
+  expect(apply(db, T0, { adapter: "linear", system: "linear" }, { tickets: [seen("T-12"), seen("TT-12")], comments: [] }, (m) => void logs.push(m))).toBe(1);
+  expect(db.query("SELECT system, external_id FROM external_refs").all()).toEqual([{ system: "linear", external_id: "TT-12" }]);
+  expect(logs).toEqual(["linear: T-12 skipped: T-<n> names a hub task"]);
+});
+
+test("a closed T-<n> ticket or its comment never reaches a task, even one a ref of that id links", () => {
+  const db = memoryDb();
+  const logs: string[] = [];
+  propose(db, T0, 1, { repo: "acme/web", title: "Native" });
+  db.run("INSERT INTO external_refs (task_id, system, kind, external_id, role, linked_at) VALUES (1, 'linear', 'other', 'T-12', 'link', ?)", [T0]);
+  const comment = { id: "c1", externalId: "T-12", author: "x", body: "hi", createdAt: new Date(T0).toISOString() };
+  expect(tx(db, () => apply(db, T0, { adapter: "linear", system: "linear" }, { tickets: [{ id: "T-12", ref: "T-12", repo: "acme/web", externalId: "T-12", title: "", body: "", url: "", state: "closed" }], comments: [comment] }, (m) => void logs.push(m)))).toBe(0);
+  expect([db.query("SELECT state FROM tasks").get(), logs]).toEqual([{ state: "open" }, ["linear: T-12 skipped: T-<n> names a hub task", "linear: comment on T-12 skipped: T-<n> names a hub task"]]);
 });

@@ -6,7 +6,7 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
-import { cancel, claim, findTask, LEASE, propose, release, reserve, sweep } from "../src/hub/tasks";
+import { cancel, claim, findTask, LEASE, park, propose, release, reserve, sweep, unpark } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { bindClaim, repoShare, tend } from "../src/node/link";
 import { observe } from "../src/node/observe";
@@ -161,6 +161,38 @@ test("a private session is left out of presence and observed paths; an explicit 
   expect(presence(g.d)).toHaveLength(1);
   await tend(g.io, { ...g.node, share: { "acme/web": "ticket-branch" } }, g.d);
   expect(findTask(g.hubDb, "linear:ENG-123")).toMatchObject({ state: "claimed" });
+});
+
+test("a session on a hub task's own agent/T-<n> branch links that task, even with a tracker source that takes the key", async () => {
+  const h = setup("agent/T-1", (system) => (system === "linear" ? ({} as ReturnType<Route>) : undefined));
+  propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Native" });
+  await h.run();
+  expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", reserved_for: 1, claimed_by: 3 });
+  expect([h.hubDb.query("SELECT count(*) AS n FROM tasks").get(), h.hubDb.query("SELECT count(*) AS n FROM external_refs").get()]).toEqual([{ n: 1 }, { n: 0 }]);
+  expect(h.row()).toMatchObject({ task: "T-1", ticket: "T-1" });
+  expect(h.logs).toEqual([]);
+});
+
+test("a paused native task on the session's branch is never reserved: the same session claims it after unpark, and one gone private leaves it free", async () => {
+  for (const when of ["before", "after propose", "private"]) {
+    const h = setup("agent/T-1", (system) => (system === "linear" ? ({} as ReturnType<Route>) : undefined));
+    propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Native" });
+    if (when === "before") park(h.hubDb, T0, 1, 1);
+    const fetch = h.io.fetch;
+    h.io.fetch = (async (r: Request) => {
+      const res = await fetch(r);
+      if (when !== "before" && new URL(r.url).pathname.endsWith("/propose") && !h.events("task.parked").length) park(h.hubDb, T0, 1, 1);
+      return res;
+    }) as typeof fetch;
+    await h.run();
+    expect([when, findTask(h.hubDb, "T-1")]).toEqual([when, expect.objectContaining({ state: "open", paused: 1, attempt_id: null, reserved_for: null })]);
+    expect(h.row()).toMatchObject({ task: null, attempt_id: null });
+    if (when === "private") setShare(h.d, "private", self);
+    unpark(h.hubDb, T0, 1, 1);
+    await h.run();
+    expect([when, findTask(h.hubDb, "T-1")]).toEqual([when, when === "private" ? expect.objectContaining({ state: "open", reserved_for: null, attempt_id: null }) : expect.objectContaining({ state: "claimed", claimed_by: 3, reserved_for: 1 })]);
+    if (when !== "private") expect(h.row()).toMatchObject({ task: "T-1", ticket: "T-1" });
+  }
 });
 
 test("the repo's share: unset or missing is ticket-branch, an invalid one explicit", () => {

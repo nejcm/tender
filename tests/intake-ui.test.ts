@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { utimesSync, writeFileSync } from "node:fs";
 import { holdLock } from "../tender";
 import { join } from "node:path";
-import { openDb } from "../src/db";
+import { openDb, SCHEMA } from "../src/db";
 import { header, type Line, palette } from "../src/ui/dash-view";
 import { type IntakeInfo, intakeChip, intakeInfo, intakeScreen, nextRun, tickAt } from "../src/ui/intake";
 import { config, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
@@ -71,7 +71,7 @@ test("info: a still-empty db is no history; one of another version is a db probl
   const s = setup();
   writeFileSync(join(root, "tender.db"), "");
   expect((await s.info())!.problem).toBeUndefined();
-  db((d) => d.run("PRAGMA user_version = 2"));
+  db((d) => d.run(`PRAGMA user_version = ${SCHEMA.version + 1}`));
   expect((await s.info())!.problem).toContain("tender.db unreadable: ");
 });
 

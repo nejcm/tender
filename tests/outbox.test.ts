@@ -7,7 +7,7 @@ import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, type Route, trackerWrite } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
-import { alert, claim, propose, report } from "../src/hub/tasks";
+import { alert, claim, LEASE, propose, report } from "../src/hub/tasks";
 import type { Ticket, TicketComment } from "../src/types";
 import { refRouter } from "../src/trackers";
 import { config, fakeIo, fakeTracker, root, src, useTempRoot, withOdd } from "./helpers";
@@ -51,9 +51,57 @@ test("POST /v1/tasks/:id/tracker queues a write for the holder only, once per Id
   expect(s.kinds().map((e) => e.kind)).toEqual(Array(4).fill("task.tracker_queued"));
   const other = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "No ticket", refs: [{ system: "github", externalId: "acme/web#99" }] }).task;
   const c = claim(s.db, T0, s.agentId, other.id);
-  expect(await call(s.agent, { attempt_id: c.attemptId, fence: c.fence, op: "park" }, undefined, `T-${other.id}`)).toEqual([409, expect.objectContaining({ error: "no_tracker" })]);
+  expect(await call(s.agent, { attempt_id: c.attemptId, fence: c.fence, op: "park" }, undefined, `T-${other.id}`)).toEqual([200, { outbox_id: null }]);
   const doc = readFileSync(path(import.meta.dir, "../docs/hub-api.md"), "utf8");
   expect(doc).toContain("`POST /v1/tasks/:id/tracker`");
+});
+
+test("a holder's park of a task with no ticket pauses it, on a live lease and in review; every other op stays no_tracker", async () => {
+  const s = setup();
+  const api = hub(s.db, () => T0 + 1000);
+  const call = async (task: number, body: object) => {
+    const res = await api.fetch(new Request(`http://hub/v1/tasks/T-${task}/tracker`, { method: "POST", headers: { authorization: `Bearer ${s.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+    return [res.status, await res.json()];
+  };
+  const paused = (task: number) => s.db.query<{ paused: number }, [number]>("SELECT paused FROM tasks WHERE id = ?").get(task)!.paused;
+  const parked = () => s.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.parked' ORDER BY id").all().map((e) => JSON.parse(e.data));
+  const live = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "Live" }).task.id;
+  const a = claim(s.db, T0, s.agentId, live);
+  for (const op of [{ op: "comment", body: "hi" }, { op: "claim" }, { op: "to_review", note: "PR" }, { op: "to_ready", note: "ok" }, { op: "link_pr", url: "https://github.com/acme/web/pull/5" }]) expect(await call(live, { attempt_id: a.attemptId, fence: a.fence, ...op })).toEqual([409, expect.objectContaining({ error: "no_tracker" })]);
+  expect(paused(live)).toBe(0);
+  expect(await call(live, { attempt_id: a.attemptId, fence: a.fence, op: "park" })).toEqual([200, { outbox_id: null }]);
+  expect(await call(live, { attempt_id: a.attemptId, fence: a.fence, op: "park" })).toEqual([200, { outbox_id: null }]);
+  expect(paused(live)).toBe(1);
+  const review = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "Review" }).task.id;
+  const b = claim(s.db, T0, s.agentId, review);
+  report(s.db, T0, s.agentId, { taskId: review, attemptId: b.attemptId, fence: b.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/6" });
+  expect(await call(review, { attempt_id: b.attemptId, fence: b.fence, op: "park" })).toEqual([200, { outbox_id: null }]);
+  expect(await call(review, { attempt_id: b.attemptId, fence: b.fence + 1, op: "park" })).toEqual([409, expect.objectContaining({ error: "fence_stale" })]);
+  expect([paused(review), parked()]).toEqual([1, [{ by: "holder", attempt_id: a.attemptId, fence: a.fence }, { by: "holder", attempt_id: b.attemptId, fence: b.fence }]]);
+  expect(s.rows()).toEqual([]);
+});
+
+test("a holder's park of a ticketed task still queues its label while a merge is marked", () => {
+  const s = setup();
+  s.db.run("UPDATE tasks SET merging = 'https://github.com/acme/web/pull/5' WHERE id = ?", [s.taskId]);
+  expect(trackerWrite(s.db, T0 + 1000, s.agentId, { ...s.hold, op: "park" })).toBe(1);
+});
+
+test("a holder whose lease runs out while its park's body is still arriving is fence_stale and pauses nothing", async () => {
+  const s = setup();
+  let clock = T0;
+  const api = hub(s.db, () => clock);
+  const id = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "Live" }).task.id;
+  const a = claim(s.db, T0, s.agentId, id);
+  let send = () => {};
+  const arrived = new Promise<void>((r) => (send = r));
+  const body = new ReadableStream({ async pull(c) { await arrived; c.enqueue(new TextEncoder().encode(JSON.stringify({ attempt_id: a.attemptId, fence: a.fence, op: "park" }))); c.close(); } });
+  const res = api.fetch(new Request(`http://hub/v1/tasks/T-${id}/tracker`, { method: "POST", headers: { authorization: `Bearer ${s.agent}`, "idempotency-key": "k" }, body }));
+  await Bun.sleep(0);
+  clock = T0 + LEASE + 1;
+  send();
+  const r = await res;
+  expect([r.status, (await r.json()).error, s.db.query("SELECT paused FROM tasks WHERE id = ?").get(id)]).toEqual([409, "fence_stale", { paused: 0 }]);
 });
 
 test("drain sends each op once with the hub marker and records it sent", async () => {

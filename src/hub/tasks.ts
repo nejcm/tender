@@ -12,7 +12,8 @@ export const MAX_ORPHANED = 2;
 /** The kind of a planner task: it ends by proposing child tasks (see `plan`), never a PR. */
 export const PLANNER = "plan";
 
-export type State = "open" | "claimed" | "working" | "in_review" | "verifying" | "done" | "blocked" | "failed" | "canceled" | "orphaned";
+export const STATES = ["open", "claimed", "working", "in_review", "verifying", "done", "blocked", "failed", "canceled", "orphaned"] as const;
+export type State = (typeof STATES)[number];
 export type Task = {
   id: number;
   repo_id: number;
@@ -33,6 +34,10 @@ export type Task = {
   created_at: number;
   updated_at: number;
   paths: string | null;
+  /** The needs-human label of a task with no ticket: set by its holder or a human, cleared only by a human. */
+  paused: number;
+  /** The PR the gate sent a merge for, until it is seen closed or the task is done or canceled. */
+  merging: string | null;
 };
 export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
 /** `paths`: the globs the task expects to touch; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it; `parentId`: the planner task it is a child of. */
@@ -97,7 +102,17 @@ function must(db: Database, id: number) {
   return t;
 }
 
+/** Whether a foreign id reads as a hub task's own `T-<n>` (a ticket's branch would be `agent/T-<n>`), so no ref may hold it and intake skips it. */
+export const reservedId = (system: string, externalId: string) => system === "tender" || /^T-\d+$/.test(externalId);
+
+/** Refuses a ref whose id is reserved for hub tasks. */
+export const checkRef = (r: Ref) => {
+  if (reservedId(r.system, r.externalId)) throw new HubError("bad_request", 400, `a ref cannot be ${r.system}:${r.externalId}: T-<n> names a hub task`);
+  return r;
+};
+
 function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" | "link") {
+  checkRef(r);
   if (r.system === "pr") r = { ...r, externalId: prKey(r.externalId), url: r.url && prKey(r.url) };
   const owner = refTask(db, r.system, r.externalId);
   if (owner === task) return false;
@@ -177,17 +192,23 @@ function requeue(db: Database, at: number, actor: number | null, t: Task, cause:
   return false;
 }
 
-/** The task behind `T-<n>` or `<system>:<external id>`, e.g. `github:acme/web#12`. */
+/** The task behind `T-<n>` (also `tender:T-<n>`) or `<system>:<external id>`, e.g. `github:acme/web#12`. */
 export function findTask(db: Database, ref: string) {
-  const n = /^T-(\d+)$/.exec(ref)?.[1];
+  const n = /^(?:tender:)?T-(\d+)$/.exec(ref)?.[1];
   const colon = ref.indexOf(":");
   const id = n ? Number(n) : colon > 0 ? refTask(db, ref.slice(0, colon), ref.slice(colon + 1)) : undefined;
   return id === undefined ? undefined : get(db, id);
 }
 
+/** Refuses a proposal with a blank repo or title. */
+export const checkProposal = (p: Pick<Proposal, "repo" | "title">) => {
+  if (!p.repo.trim() || !p.title.trim()) throw new HubError("bad_task", 400, "a task needs a repo and a title");
+};
+
 /** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead; a ref hit in the same repo gains the dedupe key if it has none. A new task with `paths` that look like an open task's (see `DUPLICATE_TITLE`) starts `blocked` as a `possible_duplicate` of each. */
 export function propose(db: Database, at: number, actor: number, p: Proposal) {
-  if (!p.repo.trim() || !p.title.trim()) throw new HubError("bad_task", 400, "a task needs a repo and a title");
+  checkProposal(p);
+  p.refs?.forEach(checkRef);
   return tx(db, () => {
     const repoId = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(p.repo)?.id;
     for (const r of p.refs ?? []) {
@@ -221,27 +242,33 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false) {
+/** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, an unreserved task is also reserved for the caller's owner (as `reserve` checks), only if the claim is granted. */
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false) {
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
   if (!claimable(seen)) throw new HubError("not_claimable", 409, `T-${taskId} is ${seen.state}`);
+  if (seen.paused) throw new HubError("paused", 409, `T-${taskId} is paused for a human`);
   const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
-  if (seen.reserved_for === null && reservedOnly) throw new HubError("not_reserved", 409, `T-${taskId} is not reserved; this token claims only tasks reserved for its owner`);
-  if (seen.reserved_for !== null && (who?.owner !== seen.reserved_for || (who.kind !== "human" && !reservedOnly))) throw new HubError("reserved", 409, `T-${taskId} is reserved for ${who?.owner === seen.reserved_for ? "its owner's interactive sessions" : "another owner"}`);
+  const reserving = reserve && seen.reserved_for === null;
+  if (reserving && (!who || (who.kind !== "human" && !reservedOnly))) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
+  if (reserving && seen.state !== "open") throw new HubError("not_reservable", 409, `T-${taskId} is ${seen.state}; only an open, unclaimed task can be reserved`);
+  const reservedFor = reserving ? who!.owner : seen.reserved_for;
+  if (reservedFor === null && reservedOnly) throw new HubError("not_reserved", 409, `T-${taskId} is not reserved; this token claims only tasks reserved for its owner`);
+  if (reservedFor !== null && (who?.owner !== reservedFor || (who.kind !== "human" && !reservedOnly))) throw new HubError("reserved", 409, `T-${taskId} is reserved for ${who?.owner === reservedFor ? "its owner's interactive sessions" : "another owner"}`);
   const out = db.transaction(() => {
     const won = db
       .query<{ fence: number }, [number, number, number, number]>(
-        `UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND ${CLAIMABLE} AND ${NEEDS_MET("?4")} RETURNING fence`,
+        `UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND ${CLAIMABLE} AND NOT paused AND ${NEEDS_MET("?4")} RETURNING fence`,
       )
       .get(actor, at + LEASE, at, taskId);
     if (!won) {
       const t = must(db, taskId);
+      if (t.paused) throw new HubError("paused", 409, `T-${taskId} is paused for a human`);
       if (claimable(t)) throw new HubError("needs_open", 409, `T-${taskId} needs a task that is not done, failed or canceled`);
       throw new HubError("not_claimable", 409, `T-${taskId} is ${t.state}`);
     }
-    if (seen.reserved_for === null) paced(db, at, seen, pace);
+    if (reservedFor === null) paced(db, at, seen, pace);
     // Checked under the write lock the CAS took, so of two racing overlapping claims the second sees the first's area.
     const held = area?.mode === "exclusive" ? conflicts(db, at, seen.repo_id, taskId, area.paths) : [];
     if (held.length) {
@@ -250,8 +277,12 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
       return held;
     }
     // A session's edits come and go with no release to wait on, so the task stays open for a later claim.
-    const seenBy = area?.mode === "exclusive" && seen.reserved_for === null ? observedBy(db, at, seen.repo_id, area.paths) : [];
+    const seenBy = area?.mode === "exclusive" && reservedFor === null ? observedBy(db, at, seen.repo_id, area.paths) : [];
     if (seenBy.length) throw new HubError("scope_conflict", 409, `T-${taskId}: its area overlaps changes in a session on ${seenBy.join(", ")}`);
+    if (reserving) {
+      db.run("UPDATE tasks SET reserved_for = ? WHERE id = ?", [reservedFor, taskId]);
+      event(db, at, actor, "task.reserved", taskId, { reserved_for: reservedFor });
+    }
     const attemptId = Number(db.run("INSERT INTO attempts (task_id, fence, agent_id, started_at) VALUES (?, ?, ?, ?)", [taskId, won.fence, actor, at]).lastInsertRowid);
     db.run("UPDATE tasks SET attempt_id = ? WHERE id = ?", [attemptId, taskId]);
     if (session) db.run("UPDATE attempts SET session = 1 WHERE id = ?", [attemptId]);
@@ -277,7 +308,7 @@ function paced(db: Database, at: number, t: Task, pace: Pace) {
 export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace }) {
   const rows = db
     .query<{ id: number; slug: string }, [string | null, number, string, string | null, number]>(
-      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND ${NEEDS_MET("t.id")} ORDER BY t.id`,
+      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND ${NEEDS_MET("t.id")} ORDER BY t.id`,
     )
     .all(o.repo ?? null, o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), o.kinds ? JSON.stringify(o.kinds) : null, o.reservedOnly ? 1 : 0);
   const full = new Set<string>();
@@ -401,7 +432,7 @@ export function cancel(db: Database, at: number, actor: number, taskId: number) 
     mustHuman(db, actor, "cancel");
     const t = must(db, taskId);
     if (CLOSED.includes(t.state)) throw new HubError("task_closed", 409, `T-${taskId} is already ${t.state}`);
-    db.run("UPDATE tasks SET state = 'canceled', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
+    db.run("UPDATE tasks SET state = 'canceled', lease_expires_at = NULL, merging = NULL, updated_at = ? WHERE id = ?", [at, taskId]);
     endAttempt(db, at, t.attempt_id, "canceled");
     event(db, at, actor, "task.canceled", taskId, { attempt_id: t.attempt_id, fence: t.fence });
     freeAreas(db, at, taskId);
@@ -421,6 +452,42 @@ export function reopen(db: Database, at: number, actor: number, taskId: number) 
   });
 }
 
+/** Refuses a park once the gate sent a merge for the task's PR, since it may still land. */
+export function notMerging(db: Database, taskId: number) {
+  if (db.query("SELECT 1 FROM tasks WHERE id = ? AND merging IS NOT NULL").get(taskId)) throw new HubError("merging", 409, `T-${taskId} has a merge sent for its open PR; close the PR to stop it`);
+}
+
+/** Whether the task is paused now, read fresh for the gate's last check before a merge. */
+export const paused = (db: Database, taskId: number) => db.query("SELECT 1 FROM tasks WHERE id = ? AND paused").get(taskId) !== null;
+
+/** Sets (`on`) or clears the task's pause flag inside the caller's transaction, with `task.parked` or `task.unparked`; false when it already was so. */
+export function pause(db: Database, at: number, actor: number, taskId: number, on: boolean, payload?: object) {
+  if (db.run("UPDATE tasks SET paused = ?1, updated_at = ?2 WHERE id = ?3 AND paused <> ?1", [+on, at, taskId]).changes === 0) return false;
+  event(db, at, actor, on ? "task.parked" : "task.unparked", taskId, payload);
+  return true;
+}
+
+/** Pauses a task that is not closed and has no ticket (one with a ticket is parked on it); only a human may. */
+export function park(db: Database, at: number, actor: number, taskId: number) {
+  tx(db, () => {
+    mustHuman(db, actor, "park");
+    const t = must(db, taskId);
+    if (CLOSED.includes(t.state)) throw new HubError("task_closed", 409, `T-${taskId} is already ${t.state}`);
+    if (db.query("SELECT 1 FROM external_refs WHERE task_id = ? AND kind = 'ticket'").get(taskId)) throw new HubError("has_tracker", 409, `T-${taskId} has a tracker ticket; park it there`);
+    notMerging(db, taskId);
+    pause(db, at, actor, taskId, true, { by: "owner" });
+  });
+}
+
+/** Clears a task's pause flag; only a human may. */
+export function unpark(db: Database, at: number, actor: number, taskId: number) {
+  tx(db, () => {
+    mustHuman(db, actor, "unpark");
+    must(db, taskId);
+    pause(db, at, actor, taskId, false);
+  });
+}
+
 /** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review or blocked on its PR) or a planner in review, `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
 export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "ready") {
   return tx(db, () => {
@@ -432,7 +499,7 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
     const gated = (REVIEWING.includes(t.state) && !(t.kind === PLANNER && t.state === "in_review")) || (t.attempt_id !== null && pinBlocked(db, taskId, t.attempt_id));
     const to = seen === "closed" ? (CLOSED.includes(t.state) || gated ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || awaiting(db, t) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
     if (!to) return false;
-    db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, requeue_ok = 0, updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
+    db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, requeue_ok = 0, merging = iif(?1 = 'canceled', NULL, merging), updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
     endAttempt(db, at, t.attempt_id, to === "canceled" ? "canceled" : "released");
     event(db, at, actor, to === "open" ? "task.reopened" : `task.${to}`, taskId, { by: "tracker", seen, attempt_id: t.attempt_id, fence: t.fence });
     freeAreas(db, at, taskId);
