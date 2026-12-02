@@ -21,6 +21,7 @@ const NODE_MIGRATIONS = [
   "CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
   "ALTER TABLE sessions ADD COLUMN attempt_id INTEGER; ALTER TABLE sessions ADD COLUMN fence INTEGER; ALTER TABLE sessions ADD COLUMN ticket TEXT; ALTER TABLE sessions ADD COLUMN branch TEXT; ALTER TABLE sessions ADD COLUMN share TEXT; ALTER TABLE sessions ADD COLUMN link TEXT",
   "ALTER TABLE sessions ADD COLUMN head TEXT",
+  "ALTER TABLE ticket_inbox ADD COLUMN attempt_id INTEGER",
 ];
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 const RETRY_MS = 1000;

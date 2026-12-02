@@ -68,10 +68,14 @@ export function prePush(base: string, { area, taken: others }: Bounds) {
 /** How long a node's report of its sessions' changed paths holds without a newer one. */
 export const OBSERVED_MS = 3 * 60_000;
 
+/** One session's or worker clone's changed paths; `ref` names a developer's session, `taskId` the task it works on, `attemptId` the clone's attempt, `truncated` a report cut to top-level directories. */
+export type Observed = { repoId: number; paths: string[]; ref?: string; taskId?: number; attemptId?: number; truncated?: boolean };
+
 /** Replaces the node's observed areas with each session's changed paths, anchored at the repo root. */
-export function observe(db: Database, at: number, nodeId: number, seen: { repoId: number; paths: string[] }[]) {
+export function observe(db: Database, at: number, nodeId: number, seen: Observed[]) {
   db.run("DELETE FROM areas WHERE source = 'observed' AND holder_id = ?", [nodeId]);
-  for (const s of seen) db.run("INSERT INTO areas (repo_id, holder_type, holder_id, paths, mode, source, expires_at) VALUES (?, 'session', ?, ?, 'exclusive', 'observed', ?)", [s.repoId, nodeId, JSON.stringify(s.paths.map((p) => `/${p}`)), at + OBSERVED_MS]);
+  // The task goes in `observed_task`, not `task_id`, so it never counts as that task's claimed area.
+  for (const s of seen) db.run("INSERT INTO areas (repo_id, holder_type, holder_id, paths, mode, source, expires_at, session_ref, observed_task, observed_attempt, truncated) VALUES (?, 'session', ?, ?, 'exclusive', 'observed', ?, ?, ?, ?, ?)", [s.repoId, nodeId, JSON.stringify(s.paths.map((p) => `/${p}`)), at + OBSERVED_MS, s.ref ?? null, s.taskId ?? null, s.attemptId ?? null, s.truncated ? 1 : null]);
 }
 
 /** The nodes whose unexpired observed areas in the repo overlap `paths`. */

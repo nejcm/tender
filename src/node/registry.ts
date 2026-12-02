@@ -107,21 +107,29 @@ export const presence = (db: Database, full = false) =>
 /** Sends the hub this node's sessions, replacing its last report; `tender node` sends one every minute. */
 export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database) => call(io, node, "POST", "/v1/presence", { sessions: presence(db, true) }, undefined, AbortSignal.timeout(DEAD_MS));
 
-/** The task messages queued for a worker ticket's session, oldest first, and their removal once delivered. */
+/** The task messages queued for a worker ticket's session, oldest first, less those queued for an earlier attempt, and their removal once delivered. */
 export const ticketInbox = (db: Database, repo: string, ticket: string) => ({
-  list: () => db.query<{ seq: number; text: string }, [string, string]>("SELECT seq, text FROM ticket_inbox WHERE repo = ? AND ticket = ? ORDER BY seq").all(repo, ticket),
+  list: () => db.query<{ seq: number; text: string }, [string, string]>("SELECT seq, text FROM ticket_inbox WHERE repo = ?1 AND ticket = ?2 AND (attempt_id IS NULL OR attempt_id = (SELECT attempt_id FROM attempts WHERE repo = ?1 AND ticket = ?2)) ORDER BY seq").all(repo, ticket),
   drop: (through: number) => void db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ? AND seq <= ?", [repo, ticket, through]),
 });
 
 export const enqueue = (db: Database, cli: Cli, session: string, text: string) => db.run("INSERT INTO inbox (cli, session, text) VALUES (?, ?, ?)", [cli, session, text]);
 
-/** Removes and returns the session's oldest pending messages, as many as fit one hook's context (always at least one). */
+/** An overlap notice's envelope; attribute values escape `"` and `>`, so only the tag can match. */
+export const OVERLAP = /^<hub-message [^>]* kind="overlap">/;
+
+/** Removes and returns the session's oldest pending messages, as many as fit one hook's context (always at least one); a private session's overlap notices are dropped. */
 export const pull = (db: Database, cli: Cli, session: string) =>
   db.transaction(() => {
     const out: string[] = [];
     let size = 0;
     let last = 0;
+    const hidden = db.query("SELECT 1 FROM sessions WHERE cli = ? AND id = ? AND share IS 'private'").get(cli, session) !== null;
     for (const m of db.query<{ seq: number; text: string }, [string, string]>("SELECT seq, text FROM inbox WHERE cli = ? AND session = ? ORDER BY seq").all(cli, session)) {
+      if (hidden && OVERLAP.test(m.text)) {
+        last = m.seq;
+        continue;
+      }
       size += m.text.length + 2;
       if (out.length && size > MAX_CONTEXT) break;
       out.push(m.text);

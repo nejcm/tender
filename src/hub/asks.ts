@@ -47,7 +47,11 @@ export function answer(db: Database, at: number, actor: number, askId: number, t
     if (a.state !== "open") throw new HubError("ask_closed", 409, `ask ${askId} is ${a.state}`);
     if (a.kind === "question" && !text?.trim()) throw new HubError("bad_request", 400, "a question needs an answer");
     db.run("UPDATE asks SET state = 'answered', answer = ?, answered_by = ?, answered_at = ? WHERE id = ?", [text ?? null, actor, at, askId]);
-    if (a.kind === "hold") return void append(db, { at, actorId: actor, kind: "hold.released", subjectType: "identity", subjectId: a.from_id, payload: { ask_id: askId, task: `T-${a.task_id}`, session: a.session, text: a.question } });
+    if (a.kind === "hold") {
+      // With its task's repo, so the feed shows the released message only to a token that still covers it.
+      const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(a.task_id)!.slug;
+      return void append(db, { at, actorId: actor, kind: "hold.released", subjectType: "identity", subjectId: a.from_id, payload: { ask_id: askId, task: `T-${a.task_id}`, session: a.session, text: a.question }, repo });
+    }
     append(db, { at, actorId: actor, kind: "ask.answered", subjectType: "task", subjectId: a.task_id, payload: { ask_id: askId, answer: text, via } });
     // A lease that ran out while it waited orphans the task, as the sweep would have.
     const t = db.query<{ state: string; fence: number }, [string | null, number, number, number | null]>("UPDATE tasks SET state = iif(lease_expires_at > ?2, ?1, 'orphaned'), updated_at = ?2 WHERE id = ?3 AND state = 'blocked' AND attempt_id = ?4 RETURNING state, fence").get(a.from_state, at, a.task_id, a.attempt_id);

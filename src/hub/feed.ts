@@ -9,12 +9,12 @@ export type Page = { events: FeedEvent[]; next: number };
 const head = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
 const known = (db: Database, id: number) => Number.isSafeInteger(id) && (id === 0 || db.query("SELECT 1 FROM events WHERE id = ?").get(id) !== null);
 
-// Task events need the task's repo in the caller's scopes; identity events go to that identity and its owner.
+// Task events need the task's repo in the caller's scopes; identity events go to that identity and its owner, and one naming a repo needs it in scope too.
 const VISIBLE = `SELECT e.id, e.at, e.kind, e.actor_id, e.subject_type, e.subject_id, e.data FROM events e
   LEFT JOIN tasks t ON e.subject_type = 'task' AND t.id = e.subject_id
   LEFT JOIN repos r ON r.id = t.repo_id
   LEFT JOIN identities i ON e.subject_type = 'identity' AND i.id = e.subject_id
-  WHERE e.id > ?1 AND e.id <= ?2 AND ((e.subject_type = 'task' AND (?3 OR r.slug IN (SELECT value FROM json_each(?4)))) OR (e.subject_type = 'identity' AND ?5 IN (i.id, i.owner_id)))
+  WHERE e.id > ?1 AND e.id <= ?2 AND ((e.subject_type = 'task' AND (?3 OR r.slug IN (SELECT value FROM json_each(?4)))) OR (e.subject_type = 'identity' AND ?5 IN (i.id, i.owner_id) AND (e.repo = '' OR ?3 OR e.repo IN (SELECT value FROM json_each(?4)))))
   ORDER BY e.id LIMIT ${PAGE}`;
 
 /** Up to `PAGE` events after cursor `after` that `caller` may see; `next` is the cursor for the following call. Refuses a cursor this db never gave out. */

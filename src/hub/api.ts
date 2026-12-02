@@ -13,7 +13,8 @@ import { adapterIdentity, linkPr, serial, settle, unlinked, type Watch } from ".
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { type Op, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
-import { presence, type Reported, report as reportPresence } from "./presence";
+import { notice } from "./overlap";
+import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { status } from "./status";
 import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, prOwners, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
@@ -169,7 +170,10 @@ const changedPaths = (v: unknown) => {
   const s = obj(v, "a session");
   const paths = list(s, "paths");
   if (paths.length > MAX_AREA_PATHS || !paths.every((p) => typeof p === "string" && /^[^/\0][^\0]{0,1023}$/.test(p))) throw bad(`paths must be at most ${MAX_AREA_PATHS} repo-relative paths`);
-  return { repo: str(s, "repo"), paths: paths as string[] };
+  if (s.session_ref !== undefined && s.session_ref !== null && !(typeof s.session_ref === "string" && SESSION_REF.test(s.session_ref))) throw bad("session_ref must be 1-160 letters, digits, '_', '.', ':' or '-'");
+  if (s.task !== undefined && s.task !== null && typeof s.task !== "string") throw bad("task must be a task id");
+  if (s.attempt !== undefined && s.attempt !== null && !(Number.isSafeInteger(s.attempt) && (s.attempt as number) > 0)) throw bad("attempt must be an attempt id");
+  return { repo: str(s, "repo"), paths: paths as string[], ref: (s.session_ref ?? undefined) as string | undefined, task: (s.task ?? undefined) as string | undefined, attemptId: (s.attempt ?? undefined) as number | undefined, truncated: s.truncated === true };
 };
 const oneOf = <T extends string>(b: Body, k: string, allowed: readonly T[]) => {
   const v = str(b, k);
@@ -448,13 +452,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const seen = list(c.body, "sessions");
         if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
         const partial = c.body.partial === true;
-        const known = seen.map(changedPaths).flatMap(({ repo, paths }) => {
+        const known = seen.map(changedPaths).flatMap(({ repo, task, ...s }) => {
           if (partial && !grants(c.caller.scopes.repos, repo)) return [];
           inScope(c.caller, repo);
           const id = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(repo)?.id;
-          return id === undefined || !paths.length ? [] : [{ repoId: id, paths }];
+          // A task outside the entry's repo is dropped, as presence drops one outside the token's.
+          const t = task === undefined ? undefined : findTask(db, task);
+          return id === undefined || !s.paths.length ? [] : [{ ...s, repoId: id, taskId: t?.repo_id === id ? t.id : undefined }];
         });
         observe(db, c.at, c.caller.identityId, known);
+        notice(db, c.at, known.map((k) => k.repoId));
       },
     },
     {
@@ -468,7 +475,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const t = task === undefined ? undefined : findTask(db, task);
           return t && grants(c.caller.scopes.repos, slug(t.repo_id)) ? { ...r, taskId: t.id } : r;
         });
+        const known = new Set(db.query<{ a: number }, [number, number]>("SELECT attempt_id AS a FROM presence WHERE identity_id = ? AND attempt_id IS NOT NULL AND last_seen_at > ?").all(c.caller.identityId, c.at - STALE_MS).map((r) => r.a));
         reportPresence(db, c.at, c.caller.identityId, sessions);
+        // A session newly holding a claim takes over its area's overlaps, so those are told now, not at the repo's next report.
+        notice(db, c.at, sessions.flatMap((s) => ("taskId" in s && s.attemptId !== undefined && !known.has(s.attemptId) ? [findTask(db, `T-${s.taskId}`)!.repo_id] : [])));
         // Only the authorized task's own repo, so a checkout elsewhere links nothing outside the token's scope.
         for (const s of sessions) {
           const taskId = "taskId" in s ? s.taskId : undefined;

@@ -18,7 +18,7 @@ export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"
     (e) => ({ error: (e as Error).message }),
   );
 
-/** `status`'s hub lines: a summary, then each node, area and open ask. */
+/** `status`'s hub lines: a summary, then each node, area, open ask and overlap. */
 export function hubLines(url: string, h: HubView, now = Date.now()) {
   if ("error" in h) return [`hub ${clean(url, 80)}  ${clean(h.error, 200)}`];
   return [
@@ -26,6 +26,7 @@ export function hubLines(url: string, h: HubView, now = Date.now()) {
     ...h.nodes.map((n) => `node ${clean(n.name, 64)}  ${n.following ? "following" : "not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}`),
     ...h.areas.map((a) => `area ${clean(a.repo, 80)}  ${a.task ?? "-"}  ${clean(a.holder ?? "-", 64)}  ${a.source} ${a.mode}  ${clean(a.paths.slice(0, 3).join(", "), 160)}${a.paths.length > 3 ? ` +${a.paths.length - 3}` : ""}`),
     ...h.asks.map((a) => `ask ${a.id}  ${a.task}  ${a.kind}  from ${clean(a.from, 64)}  ${clean(a.question, 120)}`),
+    ...(h.overlaps ?? []).map((o) => `overlap ${clean(o.repo, 80)}  ${clean(o.session, 160)}  ${o.task ?? "-"} ~ ${o.other ?? "-"} (${clean(o.by ?? "no owner", 64)})  ${o.files ? `${o.files} files` : "dirs"}  ${clean(o.dirs.join(", "), 160)}`),
   ];
 }
 

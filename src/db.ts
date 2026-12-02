@@ -29,6 +29,8 @@ export const MIGRATIONS = [
   "CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL; CREATE INDEX task_needs_needed ON task_needs (needs_task_id, task_id)",
   "ALTER TABLE presence ADD COLUMN task_id INTEGER; ALTER TABLE attempts ADD COLUMN session INTEGER",
   "ALTER TABLE presence ADD COLUMN branch TEXT; ALTER TABLE presence ADD COLUMN repo TEXT; ALTER TABLE presence ADD COLUMN attempt_id INTEGER; CREATE TABLE prs (url TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT, state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')), draft INTEGER NOT NULL DEFAULT 0, on_base INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL); CREATE INDEX prs_branch ON prs (branch)",
+  "ALTER TABLE areas ADD COLUMN session_ref TEXT; ALTER TABLE areas ADD COLUMN observed_task INTEGER; ALTER TABLE areas ADD COLUMN truncated INTEGER",
+  "ALTER TABLE areas ADD COLUMN observed_attempt INTEGER",
 ];
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
@@ -104,12 +106,12 @@ export const openHubDb = (file: string) => openDb(file, HUB_BUSY_MS);
 /** Runs the synchronous `fn` in one `BEGIN IMMEDIATE` transaction: its writes all commit, or none do when it throws. */
 export const tx = <T>(db: Database, fn: () => T): T => db.transaction(fn).immediate();
 
-export type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string };
+export type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };
 
 /** Appends a hub event inside a `tx` and returns its id, the feed cursor; unlike `recorder` it throws on any failure, including a second event with the same `kind` and `once`. */
 export function append(db: Database, e: HubEvent) {
   if (!db.inTransaction) throw new Error(`event ${e.kind} appended outside a transaction`);
-  const row = db.run("INSERT INTO events (at, host, repo, ticket, kind, data, actor_id, subject_type, subject_id, once) VALUES (?, '', '', '', ?, ?, ?, ?, ?, ?)", [new Date(e.at).toISOString(), e.kind, e.payload ? JSON.stringify(e.payload) : null, e.actorId, e.subjectType, e.subjectId, e.once ?? null]);
+  const row = db.run("INSERT INTO events (at, host, repo, ticket, kind, data, actor_id, subject_type, subject_id, once) VALUES (?, '', ?, '', ?, ?, ?, ?, ?, ?)", [new Date(e.at).toISOString(), e.repo ?? '', e.kind, e.payload ? JSON.stringify(e.payload) : null, e.actorId, e.subjectType, e.subjectId, e.once ?? null]);
   return Number(row.lastInsertRowid);
 }
 
