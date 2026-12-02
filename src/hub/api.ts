@@ -425,6 +425,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const h = hold(c);
         const s = standing(db, c.at, c.caller.identityId, h);
         accepted(s, c.caller.identityId, h, (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
+        if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(h.attemptId)) throw new HubError("forbidden", 403, "a session's claim gets no App token; use your own gh login");
         return repoToken(db, app, c.at, slug(c.task.repo_id), c.task);
       },
     },

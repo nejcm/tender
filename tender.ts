@@ -256,7 +256,7 @@ export function parseArgs(argv: string[]) {
     if (id === "status" && extra.length === 2 && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
     if (id === "status" && !extra.at(-1)!.trim()) return fail("usage: task status [<task>] <text>");
     const ticket = vals.get("--ticket");
-    if (ticket !== undefined && !/^(#?\d+|[A-Z][A-Z0-9]*-\d+)$/.test(ticket)) return fail("--ticket must be a GitHub issue number of the repo (12 or #12) or a Linear or Jira key (ENG-12)");
+    if (ticket !== undefined && !/^(#?\d+|[A-Z][A-Z0-9]*-\d+)$/.test(ticket)) return fail("--ticket must be a GitHub issue number of the repo (12) or a Linear or Jira key (ENG-12)");
     const ref = vals.get("--ref");
     if (ref !== undefined && !/^[a-z][a-z0-9_-]{0,31}:./.test(ref)) return fail("--ref must be <system>:<external id>, e.g. github:acme/web#12");
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);

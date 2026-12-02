@@ -72,10 +72,11 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
   const db = new Database(file, { create: true });
   try {
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
-    walMode(db);
-    // There is no upgrade path: a file this tender did not make is refused.
+    // There is no upgrade path: a file this tender did not make is refused, before WAL mode rewrites its header.
     const hint = "; delete it and its -wal and -shm to start fresh";
-    if (isStore(db, schema, file, hint)) return db;
+    const ours = isStore(db, schema, file, hint);
+    walMode(db);
+    if (ours) return db;
     // IMMEDIATE: a second process creating the same new file waits, then finds it made.
     db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
     db.transaction(() => create(db, schema, file, hint)).immediate();

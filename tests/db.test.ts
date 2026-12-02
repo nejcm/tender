@@ -30,6 +30,9 @@ test("a new db is created at the current schema in WAL mode, and one at another 
   foreign.run("CREATE TABLE events (x)");
   foreign.close();
   expect(() => openDb(file())).toThrow("is not a tender store of this tender version (application_id 0, schema 0)");
+  const left = new Database(file());
+  expect(left.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("delete");
+  left.close();
 });
 
 test("a hub store and a node store refuse to open as each other", () => {
@@ -117,4 +120,7 @@ test("a file whose tables mimic the header pragmas is not taken for a store", ()
   db.run(`INSERT INTO pragma_user_version VALUES (${SCHEMA.version})`);
   db.close();
   expect(() => openDb(file())).toThrow("is not a tender store of this tender version (application_id 0, schema 0)");
+  const left = new Database(file());
+  expect(left.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("delete");
+  left.close();
 });

@@ -88,6 +88,14 @@ test("a hub with no App answers not_configured, even to a stale fence, so a node
   expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence + 1 })).toEqual({ status: 404, body: { error: "not_configured", message: expect.any(String) } });
 });
 
+test("a developer session's claim gets no App token, before GitHub is asked", async () => {
+  const gh = fakeGithub();
+  const h = setup({ fetch: gh.fetch });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id, false, undefined, {}, true);
+  expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence })).toEqual({ status: 403, body: { error: "forbidden", message: expect.any(String) } });
+  expect(gh.calls).toEqual([]);
+});
+
 const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
 
 const node = (app?: Omit<GithubApp, "id" | "key">, name = "a") => {
