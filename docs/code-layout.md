@@ -39,7 +39,7 @@ The coordination hub's core, plain functions over the db.
 - `src/hub/planner.ts`: planner tasks (kind `plan`): a planner attempt's report proposes its children with their `needs` and one `plan` artifact instead of a PR, and the planners whose children are all done, for the gate to close.
 - `src/hub/runs.ts`: the run log: runner events (forwarded by nodes through `POST /v1/events`, or the hub's own) kept where `stats` reads them, and `GET /v1/runs`, one JSON line per finished attempt.
 - `src/hub/backup.ts`: `hub backup` (`VACUUM INTO <store>.bak` while the hub writes) and `hub restore`, which checks the backup, swaps it in and appends `hub.restored` past an id gap, so a node cursor past the backup is refused, never reused.
-- `src/hub/status.ts`: what `status` and `watch` show from the hub (`GET /v1/status`): the caller's nodes, active areas, open asks and the outbox depth.
+- `src/hub/status.ts`: what `status` and `watch` show from the hub (`GET /v1/status`): the caller's nodes, active areas, open asks, the outbox depth and current overlaps, and the opt-in inbox page of what waits on the caller's human.
 - `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap, the timer for the lease sweeper, the outbox and the gate, and the tracker poll.
 
 ## `src/node/`
@@ -98,7 +98,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 `status`, `watch` and `tail`.
 
 - `src/ui/status.ts`: per-worktree status rows, the live-state snapshot and the table.
-- `src/ui/hub.ts`: with `node`, the hub's status for `status` (one line per node, area and open ask) and the dashboard's hub chip; an unreachable hub is one line, not a failure.
+- `src/ui/hub.ts`: with `node`, the hub's status for `status` (one line per node, area, open ask and overlap), `inbox` (one line per inbox item) and the dashboard's hub chip; an unreachable hub is one line, not a failure.
 - `src/ui/dash.ts`: the `watch` dashboard (OpenTUI): keys, selection, attach/open and the renderer wiring.
 - `src/ui/dash-view.ts`: the dashboard's pure view: palette, layout, cards, progress bars, detail and transcript rows, every screen line as styled spans.
 - `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout, spatial selection and tree/detail rows using the dashboard's spans, drawn for a given animation frame.

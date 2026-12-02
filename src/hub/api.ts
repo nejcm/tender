@@ -16,7 +16,7 @@ import { type Child, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
-import { status } from "./status";
+import { inbox, status } from "./status";
 import { alert, awaiting, CLAIMABLE, cancel, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, type Pace, prOwners, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, type Standing, standing, type Task } from "./tasks";
 import { webhook } from "./webhook";
 
@@ -493,7 +493,20 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "presence:read",
       run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId).map((p) => (p.task && !grants(c.caller.scopes.repos, slug(findTask(db, p.task)!.repo_id)) ? { ...p, task: null, branch: null } : p)) }),
     },
-    { method: "GET", path: "/v1/status", action: "status:read", run: (c) => status(db, c.at, c.caller, new Set([...waiters].map((w) => w.caller.identityId))) },
+    {
+      method: "GET",
+      path: "/v1/status",
+      action: "status:read",
+      run: (c) => {
+        const s = status(db, c.at, c.caller, new Set([...waiters].map((w) => w.caller.identityId)));
+        const after = c.query.get("inbox");
+        if (after === null) return s;
+        if (!/^\d{1,9}$/.test(after)) throw bad("inbox must be a page offset, 0 or more");
+        const me = c.caller.kind === "human" ? c.caller.identityId : c.caller.ownerId;
+        if (me === null) throw bad(`a ${c.caller.kind} token has no human to show an inbox for`);
+        return { ...s, inbox: inbox(db, c.at, me, c.caller.scopes.repos, Number(after)) };
+      },
+    },
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, c.at, c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
     { method: "POST", path: "/v1/tasks/:id/artifacts", action: "tasks:claim", run: (c) => attach(db, c.at, c.caller.identityId, { ...hold(c), ...artifact(c.body) }) },

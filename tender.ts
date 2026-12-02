@@ -33,7 +33,7 @@ import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { makeTracker, pass } from "./src/pass";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
-import { hubLines, hubStatus } from "./src/ui/hub";
+import { hubLines, hubStatus, inbox } from "./src/ui/hub";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { refRouter, TRACKERS, watches } from "./src/trackers";
@@ -131,6 +131,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json]
   msg ls [<task>]
   feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
   asks [answer <id> <answer> | release <id>]
+  inbox [--after <n>]
   node
   private | share
   hook claude | codex [--print]
@@ -162,6 +163,7 @@ const CMD_FLAGS: Record<string, string[]> = {
   "task status": [],
   feed: ["--after", "--task", "--no-follow"],
   asks: [],
+  inbox: ["--after"],
   msg: ["--reply-to", "--mention"],
   "msg ls": [],
   node: [],
@@ -274,7 +276,7 @@ export function parseArgs(argv: string[]) {
     if (!TRUSTS.includes(trust!)) return fail(`trust must be one of ${TRUSTS.join(", ")}`);
     if (tracker === "jira" && !/^[\w:-]{1,128}$/.test(user!)) return fail("a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
   }
-  if (!count(vals.get("--after"), 0)) return fail("--after must be an event id, 0 or more");
+  if (!count(vals.get("--after"), 0)) return fail(`--after must be ${cmd === "inbox" ? "a page offset" : "an event id"}, 0 or more`);
   if (vals.has("--for") && vals.get("--for") !== "me") return fail("--for takes me");
   if (vals.has("--task") && !TASK_REF.test(vals.get("--task")!)) return fail(`${vals.get("--task")}: a task is T-<n> or <system>:<external id>`);
   const tool = vals.get("--tool");
@@ -419,7 +421,7 @@ async function main(argv: string[]) {
     }
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
-  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "msg" || cmd === "private" || cmd === "share") {
+  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "msg" || cmd === "private" || cmd === "share") {
     const node = cfg.node;
     if (!node) {
       console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file`);
@@ -454,6 +456,10 @@ async function main(argv: string[]) {
       }
       if (cmd === "asks") {
         const out = await asks({ fetch }, node, id, rest);
+        return out && console.log(out);
+      }
+      if (cmd === "inbox") {
+        const out = await inbox({ fetch }, node, Number(opts["--after"] ?? 0));
         return out && console.log(out);
       }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
