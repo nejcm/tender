@@ -2,10 +2,12 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node
 import { join } from "node:path";
 import { allowedRepo, repoDir, validRepo } from "./config/config";
 import { fileFindings } from "./review/findings";
-import { codexHome, recordedAgent } from "./session/agents";
+import { recordedAgent } from "./agents";
+import { codexHome } from "./agents/codex";
+import { authStamp, CODEX_AUTH, codexIdentity, codexLogin, codexRecorded, refreshCodexCopy } from "./agents/codex/login";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { BadPr, baseBranch, canonical, findPr, openPr, sameRepo } from "./github";
-import { authStamp, claim, cloned, CODEX_AUTH, codexIdentity, codexLogin, codexRecorded, handedOff, nonoRun, refreshCodexCopy, relaunch, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
+import { claim, cloned, handedOff, nonoRun, relaunch, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { reviewRound } from "./review/round";
 export { readReady } from "./review/round";

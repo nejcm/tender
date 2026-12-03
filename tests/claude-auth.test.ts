@@ -2,8 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CAPTURE_COMMAND, cached, checkLogin, CREDENTIALS, findClaude, hostExe, hostLogin, needsRefresh, readLogin, refresher } from "../src/session/claude-auth";
-import { TENDER_DIR } from "../src/util";
+import { CAPTURE_COMMAND, checkLogin, CREDENTIALS, findClaude, hostLogin, needsRefresh, readLogin, refresher } from "../src/agents/claude/auth";
+import { cached, hostExe, TENDER_DIR } from "../src/util";
 
 let t: string;
 beforeEach(() => (t = realpathSync(mkdtempSync(join(tmpdir(), "tender-auth-")))));

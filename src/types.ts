@@ -1,6 +1,6 @@
+import type { AgentName } from "./agents";
 import type { SourceBase } from "./trackers/adapter";
 
-export type AgentName = "claude" | "codex";
 export interface AgentConfig {
   name: AgentName;
   model?: string;

@@ -9,7 +9,7 @@ import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
 import { bind, enqueue, hook, installHooks, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
-import { nodeHooks } from "../src/session/agents";
+import { nodeHooks } from "../src/agents";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";

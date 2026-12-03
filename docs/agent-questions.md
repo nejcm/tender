@@ -50,7 +50,7 @@ Done when: existing tests pass with the renamed `readRun` and the new comment te
 
 ### 4. Delivering answers
 
-- Live state for `pass`: reuse the feed from `src/session/agents.ts` (Claude's session records once per pass, Codex `.tender/run/codex-state.json`), queried only when some sidecar has no `answerId`.
+- Live state for `pass`: reuse the feed from `src/agents/` (Claude's session records once per pass, Codex `.tender/run/codex-state.json`), queried only when some sidecar has no `answerId`.
 - `deliverAnswer`: sidecar without `answerId` → `tr.comments` → `pickAnswer` → state `idle`, window `@N` exists, a live Claude waiter or (paste) its launcher pane not in copy mode → record `answerId` + `answeredAt` → `writeRun(answer.md)` → `nudge`: `writeRun(inbox)` (live Claude waiter) or `tmux set-buffer` + `paste-buffer -p -t <%pane>` (pointer line) + `send-keys Enter` → `removeRun(question.md)` if its hash still matches.
 - Tests: no answer → nothing; answer while `working`/`waiting`/`unknown` → retried next pass; window gone → nothing; happy path order (sidecar, file, keys, remove); a delivered answer is never re-sent; a new question after delivery starts a new round.
 - Manual check, once per agent (paste transport, before the Claude inbox): done. Both submit with the bracketed paste; Codex turned an `Enter` right after `send-keys -l` into a newline.

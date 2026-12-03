@@ -1,21 +1,22 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { EFFORTS, MODEL } from "../session/agents";
-import type { AgentConfig, AgentName, Check, Needs, Profile, TaskType } from "../types";
+import { AGENT_NAMES, AGENTS, type AgentName, MODEL } from "../agents";
+import type { AgentConfig, Check, Needs, Profile, TaskType } from "../types";
 import { hasLabel, TENDER_DIR } from "../util";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const KEYS = ["name", "match", "instructions", "agent", "needs", "output", "ends"];
+const NAMES = AGENT_NAMES.map((n) => `"${n}"`).join(" | ");
 const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export function agentConfig(a: unknown, at: string, check: Check): AgentConfig {
-  if (typeof a === "string") return (check(a === "claude" || a === "codex", `${at}: "claude" | "codex" or { name, model, effort }`), { name: a as AgentName });
-  if (!obj(a)) return (check(false, `${at}: "claude" | "codex" or { name, model, effort }`), { name: "claude" });
+  if (typeof a === "string") return (check(AGENT_NAMES.includes(a as AgentName), `${at}: ${NAMES} or { name, model, effort }`), { name: a as AgentName });
+  if (!obj(a)) return (check(false, `${at}: ${NAMES} or { name, model, effort }`), { name: "claude" });
   check(Object.keys(a).every((k) => ["name", "model", "effort"].includes(k)), `${at}: mapping with name, model and effort`);
-  const known = a.name === "claude" || a.name === "codex";
-  check(known, `${at}.name: "claude" | "codex"`);
+  const known = AGENT_NAMES.includes(a.name);
+  check(known, `${at}.name: ${NAMES}`);
   check(a.model === undefined || (typeof a.model === "string" && MODEL.test(a.model)), `${at}.model: model name like sonnet or gpt-5 ([A-Za-z0-9._:[]/-], at most 100 chars)`);
-  if (known) check(a.effort === undefined || EFFORTS[a.name as AgentName].includes(a.effort), `${at}.effort: ${EFFORTS[a.name as AgentName].join(" | ")} for ${a.name}`);
+  if (known) check(a.effort === undefined || AGENTS[a.name as AgentName].efforts.includes(a.effort), `${at}.effort: ${AGENTS[a.name as AgentName].efforts.join(" | ")} for ${a.name}`);
   return { name: a.name, model: a.model, effort: a.effort };
 }
 

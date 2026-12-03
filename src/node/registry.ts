@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { originRepo, validRepo } from "../config/config";
-import { nodeHooks } from "../session/agents";
+import { nodeHooks } from "../agents";
 import type { Config, Io, Share } from "../types";
 import { call } from "./cli";
 import { DEAD_MS } from "./client";

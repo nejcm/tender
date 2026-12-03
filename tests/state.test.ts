@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENTS, codexState } from "../src/session/agents";
+import { AGENTS } from "../src/agents";
+import { codexState } from "../src/agents/codex";
 import { resolve, STALE_MS, UNKNOWN } from "../src/session/state";
 import { snapshot, table } from "../src/ui/status";
 import { config, fakeIo, root, session, useTempRoot, windowsOut, worktree } from "./helpers";

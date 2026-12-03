@@ -1,7 +1,7 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, join } from "node:path";
-import type { Io, Run } from "../types";
-import { COMPILED, TENDER_DIR, nonEmpty } from "../util";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Io, Run } from "../../types";
+import { cached, findBun, findExe, nonEmpty, real, TENDER_DIR, writableBy } from "../../util";
 
 /** The host login tender keeps fresh, relative to home. */
 export const CREDENTIALS = ".claude/.credentials.json";
@@ -13,35 +13,7 @@ const CAPTURE_JS =
 /** nono's capture for the anthropic_oauth route, exactly as in the profiles; -p skips bash env imports, the lock wait a rotation in flight. */
 export const CAPTURE_COMMAND = ["/bin/sh", "-p", "-c", 'cd / && exec /usr/bin/env -i HOME="$HOME" "$TENDER_BUN" --no-env-file -e "$1"', "sh", CAPTURE_JS];
 
-const WRAPPER = /\/mise\/(shims|command-wrappers)\//;
-const under = (p: string, dir: string) => p === dir || p.startsWith(`${dir}/`);
-const real = (p: string) => (existsSync(p) ? realpathSync(p) : p);
-const writableBy = (paths: string[], writable: string[]) => paths.some((p) => writable.flatMap((w) => [w, real(w)]).some((w) => under(p, w)));
-
-/** realpath of an executable tender runs on the host; throws for a mise wrapper or a path sessions can write. */
-export function hostExe(name: string, path: string | null | undefined, writable: string[]) {
-  if (!path) throw new Error(`${name}: not found`);
-  const r = realpathSync(path);
-  if ([path, r].some((p) => WRAPPER.test(p)) || writableBy([path, r], writable) || basename(r) === "mise") throw new Error(`${name}: ${path} resolves to ${r}, a mise wrapper or a path sessions can write`);
-  return r;
-}
-
-/** The real executable for `name`: `mise which` when mise exists, else PATH. */
-export async function findExe(name: string, run: Run, writable: string[], which: (cmd: string) => string | null = Bun.which) {
-  const viaMise = which("mise") ? await run(["mise", "which", name], TENDER_DIR) : undefined;
-  return hostExe(name, viaMise?.code === 0 ? viaMise.out.trim() : which(name), writable);
-}
-
 export const findClaude = (run: Run, writable: string[], which?: (cmd: string) => string | null) => findExe("claude", run, writable, which);
-
-// A compiled tender is not bun: it rejects `--no-env-file -e`.
-export const findBun = (writable: string[]) => hostExe("bun", COMPILED ? Bun.which("bun") : process.execPath, writable);
-
-/** Caches `find`, resolving again once the path is gone (a Claude upgrade removes the old version dir). */
-export function cached(find: () => Promise<string>) {
-  let path: string | undefined;
-  return async () => (path && existsSync(path) ? path : (path = await find()));
-}
 
 export interface Login {
   expiresAt?: number;
