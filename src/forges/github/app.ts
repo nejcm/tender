@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { createSign } from "node:crypto";
-import { HubError } from "./auth";
-import { human } from "./messages";
-import type { Task } from "./tasks";
+import { HubError } from "../../hub/auth";
+import { human } from "../../hub/messages";
+import type { Task } from "../../hub/tasks";
 
 /** The GitHub App the hub mints worker tokens with: its app id, its PEM private key, and the `fetch` that reaches GitHub. */
 export type GithubApp = { id: number; key: string; fetch: (req: Request) => Promise<Response> };

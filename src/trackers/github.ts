@@ -1,4 +1,4 @@
-import { canonical, sameRepo } from "../github";
+import { canonical, sameRepo } from "../forges/github";
 import type { Changes, Check, Io, Seen, SeenPr, Ticket, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, signed, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const ALLOWED = /^src\/(trackers\/|github\.ts$|hub\/github-app\.ts$)/;
+const ALLOWED = /^src\/(trackers\/|forges\/)/;
 const NAMED = /linear|jira|atlassian|plane|clickup/i;
 // The GitHub tracker's shapes: its system name and `gh-<n>` ids; `github.com`, `GITHUB_` env and code-host calls stay allowed.
 const GITHUB_TRACKER = /\bgh-|["'`]github["'`]/;
@@ -12,6 +12,16 @@ const COMPAT_EXPORT = 'export type { GitHubSource, JiraSource, LinearSource } fr
 test("no tracker-specific name outside the adapters and the code host", () => {
   const files = ["tender.ts", ...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].filter((f) => !ALLOWED.test(f));
   const hits = files.flatMap((f) => readFileSync(join(ROOT, f), "utf8").split("\n").flatMap((l, i) => ((NAMED.test(l) || GITHUB_TRACKER.test(l)) && l !== COMPAT_EXPORT ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
+  expect(files.length).toBeGreaterThan(20);
+  expect(hits).toEqual([]);
+});
+
+const ALLOWED_FORGE = /^src\/(forges\/|trackers\/github\.ts$)/;
+const FORGE_NAMED = [/["'`]gh["'`]/, /\bgh (api|pr|repo|run|issue|label)\b/, /github\.com/, /api\.github/, /GH_(TOKEN|CONFIG_DIR)/];
+
+test("no code-host call or URL outside the forge", () => {
+  const files = ["tender.ts", ...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].filter((f) => !ALLOWED_FORGE.test(f));
+  const hits = files.flatMap((f) => readFileSync(join(ROOT, f), "utf8").split("\n").flatMap((l, i) => (FORGE_NAMED.some((r) => r.test(l)) ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
   expect(files.length).toBeGreaterThan(20);
   expect(hits).toEqual([]);
 });

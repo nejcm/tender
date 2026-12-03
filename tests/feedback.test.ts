@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FEEDBACK_POINTER, lineComments } from "../src/session/feedback";
+import { lineComments } from "../src/forges/github";
+import { FEEDBACK_POINTER } from "../src/session/feedback";
 import { pass } from "../src/pass";
 import type { State } from "../src/session/state";
 import { configCache } from "../src/config/repo-config";

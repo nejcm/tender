@@ -6,7 +6,7 @@ import { repoDir } from "../config/config";
 import { helpOverlay, type Line, type Pane, palette, screen, sortRows } from "./dash-view";
 import { hubChip, hubStatus, type HubView } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "./intake";
-import { PR_URL } from "../github";
+import { PR_URL } from "../forges/github";
 import { type Row, reviewLimit, snapshot } from "./status";
 import { follower } from "./tail";
 import { clean } from "../util";

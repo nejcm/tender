@@ -2,20 +2,17 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { combine, parseRepoConfig, repoConfig } from "./config/repo-config";
 import { hubFile, isStore, SCHEMA } from "./db";
-import { baseBranch, canonical, sameRepo } from "./github";
+import { baseBranch, canonical, listPrsSince, revertOf, sameRepo } from "./forges/github";
 import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
 import type { AutoMerge, Config, Io, Session } from "./types";
-import { clean, read } from "./util";
+import { clean } from "./util";
 
 const DAY = 86_400_000;
 export const DEFAULT_DAYS = 90;
-// shortcut: at most 500 PRs opened in the window per repo (newest first); page with `gh api` if a repo opens more.
+// shortcut: at most 500 PRs opened in the window per repo (newest first); page the API if a repo opens more.
 export const LIMIT = 500;
-const FIELDS = "number,url,state,headRefName,headRefOid,isCrossRepository,createdAt,mergedAt,body,files";
-// GitHub's revert button writes this line; a hand-made revert has no such line and is not counted.
-const REVERTS = /^Reverts ([\w.-]+\/[\w.-]+)#(\d+)\b/m;
 const REST = "(rest)";
 const MIXED = "(mixed)";
 const UNKNOWN = "(unknown)";
@@ -135,7 +132,7 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     ({ s, configError } = await session(io, cfg, key));
     if (configError) out.configError = configError;
     const day = new Date(since).toISOString().slice(0, 10);
-    list = JSON.parse(await read(io, ["gh", "pr", "list", "--repo", key, "--state", "all", "--search", `created:>=${day}`, "--limit", String(LIMIT), "--json", FIELDS]));
+    list = await listPrsSince(io, key, day, LIMIT);
   } catch (e) {
     io.log(`stats ${key}: skipped: ${(e as Error).message}`);
     return { ...out, error: (e as Error).message };
@@ -144,8 +141,8 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
   list = list.filter((p) => Date.parse(p.createdAt) >= since);
   const reverted = new Set(
     list.flatMap((p) => {
-      const m = p.state === "MERGED" ? REVERTS.exec(p.body ?? "") : null;
-      return m && sameRepo(m[1]!, key) && Number(m[2]) < p.number ? [Number(m[2])] : [];
+      const m = p.state === "MERGED" ? revertOf(p.body ?? "") : undefined;
+      return m && sameRepo(m.repo, key) && m.n < p.number ? [m.n] : [];
     }),
   );
   const rounds = (id: string) => mine.filter((e) => e.kind === "feedback-round" && e.ticket === id).length;

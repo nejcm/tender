@@ -45,6 +45,7 @@ export const validBranch = (b: string) => /^[\w.][\w./-]*$/.test(b) && !b.includ
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+export const agentBranch = (id: string) => `agent/${id}`;
 
 export const subdirs = (d: string) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []);
 export const diskRepos = (cfg: Config) => subdirs(cfg.workspaceRoot).filter((o) => !o.startsWith(".")).flatMap((o) => subdirs(join(cfg.workspaceRoot, o)).map((n) => `${o}/${n}`));

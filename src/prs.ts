@@ -1,19 +1,17 @@
 import { repoDir } from "./config/config";
-import { canonical, prKey, sameRepo } from "./github";
+import { canonical, checkState, closePr, deleteBranch, editIssueBody, listOpenPrs, prKey, sameRepo } from "./forges/github";
 import { unmention } from "./review/findings";
 import { adapter } from "./trackers";
-import { checkState } from "./review/merge";
 import { handedOff, windows, winName } from "./session/launcher";
 import { makeTracker, sourceOf } from "./pass";
 import { call, token, type Wire } from "./node/cli";
 import { NATIVE } from "./trackers/tender";
 import type { Config, Io, Source, Tracker } from "./types";
-import { clean, passLocked, read, SAFE_ID, write } from "./util";
+import { agentBranch, clean, passLocked, SAFE_ID } from "./util";
 
 const DAY = 86_400_000;
-// shortcut: only the first 200 open PRs per repo are swept; page with `gh api` if a repo ever has more.
+// shortcut: only the first 200 open PRs per repo are swept; page the API if a repo ever has more.
 const LIMIT = 200;
-const FIELDS = "number,title,url,author,headRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,updatedAt";
 // One argv string is capped at 128 KiB; 30k chars stay under it even at 4 bytes each.
 const MAX_DIGEST = 30_000;
 // Per command under the poll lock; the runner adds at most 10 s to kill and drain, so a close holds the lock under 90 s.
@@ -46,9 +44,11 @@ export function classify(pr: Pr, staleDays: number, now: number) {
   return c;
 }
 
+const AGENT_BRANCH = new RegExp(`^${agentBranch("(.+)")}$`);
+
 /** The ticket id of a same-repo `agent/<ID>` PR, else undefined. */
 export const agentTicket = (pr: Pick<Pr, "headRefName" | "isCrossRepository">) => {
-  const id = /^agent\/(.+)$/.exec(pr.headRefName)?.[1];
+  const id = AGENT_BRANCH.exec(pr.headRefName)?.[1];
   return !pr.isCrossRepository && id && SAFE_ID.test(id) ? id : undefined;
 };
 
@@ -90,7 +90,7 @@ export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Conf
       const t = got?.task as { id: string; repo: string; state: string } | undefined;
       const refs = (got?.refs ?? []) as { kind: string; system: string; external_id: string }[];
       const ours = refs.some((r) => r.system === "pr" && r.external_id === prKey(pr.url)) && !refs.some((r) => r.kind === "ticket");
-      return t && ours && pr.headRefName === `agent/${t.id}` && t.repo.toLowerCase() === repo.toLowerCase() && (t.state === "canceled" || t.state === "failed") ? "canceled" : undefined;
+      return t && ours && pr.headRefName === agentBranch(t.id) && t.repo.toLowerCase() === repo.toLowerCase() && (t.state === "canceled" || t.state === "failed") ? "canceled" : undefined;
     },
   };
 }
@@ -108,7 +108,7 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
     if (!name || !sameRepo(name, key)) continue;
     let list: Pr[];
     try {
-      list = JSON.parse(await read(io, ["gh", "pr", "list", "--repo", key, "--state", "open", "--limit", String(LIMIT), "--json", FIELDS]));
+      list = await listOpenPrs(io, key, LIMIT);
     } catch (e) {
       io.log(`repo ${key}: pr list failed, skipped: ${(e as Error).message}`);
       lines.push(`- ${key}: PR list failed`);
@@ -166,14 +166,14 @@ async function blocker(cfg: Config, io: Io, key: string, id: string) {
 
 async function close(io: Io, key: string, pr: Pr, id: string, end: string) {
   try {
-    await write(io, ["gh", "pr", "close", String(pr.number), "--repo", key, "--comment", `tender: closed, ticket ${id} is ${end}`], undefined, GH_SECS);
+    await closePr(io, key, pr.number, `tender: closed, ticket ${id} is ${end}`, GH_SECS);
     io.event?.("pr-closed", key, id, { pr: pr.url, ticket: end }, pr.url);
   } catch (e) {
     io.log(`${key}#${pr.number}: close failed: ${(e as Error).message}`);
     return false;
   }
   // Through the API rather than `--delete-branch`, which would also delete a local branch in the cwd's repo.
-  await write(io, ["gh", "api", "-X", "DELETE", `repos/${key}/git/refs/heads/agent/${id}`], undefined, GH_SECS).catch((e) => io.log(`${key}#${pr.number}: branch agent/${id} not deleted: ${e.message}`));
+  await deleteBranch(io, key, agentBranch(id), GH_SECS).catch((e) => io.log(`${key}#${pr.number}: branch ${agentBranch(id)} not deleted: ${e.message}`));
   return true;
 }
 
@@ -181,5 +181,5 @@ async function digest(io: Io, issue: string, report: string) {
   const [repo, n] = issue.split("#") as [string, string];
   const body = report.length > MAX_DIGEST ? `${report.slice(0, MAX_DIGEST)}\n\n…cut, see the journal for the rest` : report;
   if (io.dry) return io.log(`dry: rewrite ${issue}`);
-  await read(io, ["gh", "issue", "edit", n, "--repo", repo, "--body", body]).catch((e) => io.log(`digest ${issue} not updated: ${e.message}`));
+  await editIssueBody(io, repo, n, body).catch((e) => io.log(`digest ${issue} not updated: ${e.message}`));
 }
