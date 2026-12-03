@@ -3,7 +3,6 @@ import { createPrivateKey } from "node:crypto";
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { hostLogin } from "./src/agents/claude/auth";
 import { checkProfile, feedbackWarnings, loadConfig, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { doctor } from "./src/doctor";
@@ -18,12 +17,12 @@ import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { asks, feed, joinHub, say, thread, TOKEN_EXIT, task } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
-import { claudeSocket, codexQueue, deliverEvent, hubHolder } from "./src/node/deliver";
+import { deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { nodeHooks } from "./src/agents";
+import { AGENT_NAMES, AGENTS, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
 import { installService, serviceJob } from "./src/service";
@@ -143,7 +142,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   status [--json]
   watch [--interval 2] [--plain]
   tail <ID | owner/repo/ID> [-n 20] [--no-follow]
-  open <ID | owner/repo/ID> [--tool claude|codex|t3|editor] [--exec]
+  open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
   resume <ID | owner/repo/ID>
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
@@ -167,8 +166,8 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   inbox [--after <n>]
   node
   private | share
-  hook claude | codex [--print]
-  hook install claude | codex
+  hook ${AGENT_NAMES.join(" | ")} [--print]
+  hook install ${AGENT_NAMES.join(" | ")}
   service run | intake | prs | hub | node | backup [--print]`;
 const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
 const CMD_FLAGS: Record<string, string[]> = {
@@ -211,7 +210,7 @@ const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, park: TASK, unpark: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
-  hook: { claude: [], codex: [], install: ["<cli>"] },
+  hook: { ...Object.fromEntries(AGENT_NAMES.map((n) => [n, []])), install: ["<cli>"] },
   asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
   service: { run: [], intake: [], prs: [], hub: [], node: [], backup: [] },
 };
@@ -308,7 +307,7 @@ export function parseArgs(argv: string[]) {
   if (!count(vals.get("--reply-to"), 1)) return fail("--reply-to must be a message id");
   const repos = vals.get("--repos")?.split(",");
   if (repos && !repos.every(validRepo)) return fail("--repos must be owner/repo,… with no spaces");
-  if (cmd === "hook" && id === "install" && !["claude", "codex"].includes(extra[0]!)) return fail("usage: hook install claude | codex");
+  if (cmd === "hook" && id === "install" && !(AGENT_NAMES as readonly string[]).includes(extra[0]!)) return fail(`usage: hook install ${AGENT_NAMES.join(" | ")}`);
   if (cmd === "hub" && id === "link") {
     const trust = extra[3];
     if (!TRUSTS.includes(trust!)) return fail(`trust must be one of ${TRUSTS.join(", ")}`);
@@ -369,10 +368,9 @@ async function main(argv: string[]) {
     const cli = (id === "install" ? rest[0] : id) as Cli;
     // From `/`, so bun reads no bunfig.toml or .env from the session's project.
     const command = `cd / && exec ${quote(process.execPath)}${COMPILED ? "" : ` --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))}`} hook ${cli} --config ${quote(path)}${plugins ? "" : " --no-plugins"}`;
-    if (argv.includes("--print")) return console.log(cli === "claude" ? JSON.stringify({ hooks: nodeHooks(command) }, null, 2) : command);
+    if (argv.includes("--print")) return console.log(AGENTS[cli].hooks.print(command));
     if (id === "install") {
-      const env = process.env;
-      const file = cli === "claude" ? join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json") : join(env.CODEX_HOME || join(homedir(), ".codex"), "hooks.json");
+      const file = join(AGENTS[cli].userHome(process.env, homedir()), AGENTS[cli].hooks.file);
       try {
         return console.error(`${installHooks(file, command) ? "write" : "ok   "} ${file} (tender node hooks)`);
       } catch (e) {
@@ -497,7 +495,7 @@ async function main(argv: string[]) {
               .then(() => reportPresence({ fetch }, node, db).catch((e) => console.error(`presence not sent: ${(e as Error).message}`))),
           ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
-        const native = { claude: claudeSocket, codex: codexQueue({ run: spawnRun }) };
+        const native = Object.fromEntries(Object.entries(AGENTS).map(([n, a]) => [n, a.deliverer({ run: spawnRun })]));
         return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error, hubHolder({ fetch }, node))));
       }
       if (cmd === "asks") {
@@ -527,7 +525,7 @@ async function main(argv: string[]) {
         return console.log(await say({ fetch }, node, t, cmd === "task" ? "status" : all[0]!, all.at(-1)!, opts));
       }
       if (cmd === "private" || cmd === "share") {
-        if (!withNodeDb((db) => !!db && setShare(db, cmd === "private" ? "private" : "ticket-branch"))) throw new Error(`no live registered session runs this command; run it from inside a Claude Code or Codex session that has tender's hooks (\`tender hook install claude|codex\`)`);
+        if (!withNodeDb((db) => !!db && setShare(db, cmd === "private" ? "private" : "ticket-branch"))) throw new Error(`no live registered session runs this command; run it from inside an agent session that has tender's hooks (\`tender hook install ${AGENT_NAMES.join("|")}\`)`);
         return console.error(cmd === "private" ? "this session is private: it reports nothing and holds no task from the next minute" : "this session shares: its ticket-named branch links that ticket's task");
       }
       const claimed = async (t: string, hold: { attempt_id: number; fence: number }) => {
@@ -612,7 +610,7 @@ async function main(argv: string[]) {
     });
   if (cmd === "open") {
     const env = process.env;
-    const stores = { claude: env.CLAUDE_CONFIG_DIR || join(io.home, ".claude"), codex: env.CODEX_HOME || join(io.home, ".codex") };
+    const stores = Object.fromEntries(AGENT_NAMES.map((n) => [n, AGENTS[n].userHome(env, io.home)])) as Record<AgentName, string>;
     const err = (m: string) => console.error(m);
     const hio = { ...io, log: err, event: record(err) };
     const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
@@ -668,12 +666,14 @@ async function main(argv: string[]) {
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
   if (io.dry) for (const w of feedbackWarnings(cfg)) io.log(w);
-  const refresh = Object.values(cfg.repos).some((r) => r.sandbox === "nono")
-    ? await hostLogin(io, [cfg.workspaceRoot]).catch((e) => {
-        console.error(`claude login: ${e.message}`);
-        process.exit(1);
-      })
-    : undefined;
+  const refreshes: (() => unknown)[] = [];
+  for (const [name, a] of Object.entries(AGENTS)) {
+    const refresh = await a.hostRefresh?.(cfg, io).catch((e) => {
+      console.error(`${name} login: ${e.message}`);
+      process.exit(1);
+    });
+    if (refresh) refreshes.push(refresh);
+  }
   await cloneAll(cfg, io);
   if (cfg.node && !io.dry) mkdirSync(cfg.workspaceRoot, { recursive: true });
   const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
@@ -681,8 +681,8 @@ async function main(argv: string[]) {
   const tick = () => node?.tick().catch((e) => io.log(`renew failed: ${e.message}`));
   const poll = async () => (io.dry ? pass(cfg, io) : (await tick(), passLocked(cfg, io.log, () => pass(cfg, io, makeTracker, TENDER_DIR, undefined, node))));
   if (cmd === "once") return poll();
-  // Its own timer: a pass can block for minutes, longer than Claude's 5-minute refresh window.
-  if (refresh) setInterval(refresh, 60_000);
+  // Its own timer: a pass can block for minutes, longer than a host login's 5-minute refresh window.
+  for (const refresh of refreshes) setInterval(refresh, 60_000);
   // Off the pass for the same reason: a lease is 5 minutes.
   if (node) setInterval(tick, RENEW_MS);
   for (;;) {

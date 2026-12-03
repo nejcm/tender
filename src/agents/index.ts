@@ -32,7 +32,3 @@ export function recordedAgentConfig(dir: string, id: string): AgentConfig | unde
 export const recordedAgent = (dir: string, id: string) => recordedAgentConfig(dir, id)?.name;
 /** "Claude (claude-opus-5-5)", or "Codex" with no model. */
 export const agentLabel = (name: AgentName, model?: string) => `${name[0]!.toUpperCase()}${name.slice(1)}${model ? ` (${model})` : ""}`;
-
-/** Claude Code or Codex `hooks` settings that run the node hook `command` at each session start, end and turn boundary. */
-// Codex caps a SessionEnd hook at 3 seconds and warns at anything longer.
-export const nodeHooks = (command: string) => Object.fromEntries(["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop"].map((e) => [e, [{ hooks: [{ type: "command", command, timeout: e === "SessionEnd" ? 3 : 10 }] }]]));

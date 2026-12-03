@@ -2,12 +2,13 @@ import type { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { originRepo, validRepo } from "../config/config";
-import { nodeHooks } from "../agents";
+import { AGENT_NAMES, AGENTS, type AgentName } from "../agents";
+import { nodeHooks } from "../agents/agent";
 import type { Config, Io, Share } from "../types";
 import { call } from "./cli";
 import { DEAD_MS } from "./client";
 
-export type Cli = "claude" | "codex";
+export type Cli = AgentName;
 export interface Session {
   cli: Cli;
   id: string;
@@ -23,7 +24,7 @@ export interface Session {
 }
 type Proc = { pid: number; start: string };
 
-// Claude Code caps a hook's additionalContext at 10,000 characters.
+// The agent CLI caps a hook's additionalContext at 10,000 characters.
 const MAX_CONTEXT = 10_000;
 const SHELL = /^(ba|da|z)?sh$/;
 const ID = /^[\w.:-]{1,128}$/;
@@ -148,20 +149,19 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   if (!id) return "";
   if (event === "SessionEnd") return void unregister(db, now, cli, id), "";
   const repo = typeof input.cwd === "string" ? repoOf(input.cwd) : undefined;
-  const address = cli === "claude" ? str(env.CLAUDE_CODE_MESSAGING_SOCKET, ABSOLUTE) : id;
+  const address = AGENTS[cli].hooks.address(env, id);
   register(db, now, { cli, id, address, repo: validRepo(repo) ? repo! : null, mode: str(input.permission_mode, /^[\w-]{1,32}$/), cwd: str(input.cwd, ABSOLUTE) }, proc);
   const busy = event === "UserPromptSubmit" ? 1 : event === "Stop" || event === "SessionStart" ? 0 : undefined;
   if (busy !== undefined) db.run("UPDATE sessions SET busy = ? WHERE cli = ? AND id = ?", [busy, cli, id]);
   if (event !== "Stop" && event !== "UserPromptSubmit") return "";
   const text = pull(db, cli, id).join("\n\n");
   if (!text) return "";
-  // Codex documents no additionalContext on Stop; a block reason becomes its continuation prompt.
-  return JSON.stringify(cli === "codex" && event === "Stop" ? { decision: "block", reason: text } : { hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+  return JSON.stringify(AGENTS[cli].hooks.reply(event, text));
 }
 
-const TENDER_HOOK = /^cd \/ && exec .* hook (?:claude|codex) --config /;
+const TENDER_HOOK = new RegExp(`^cd \\/ && exec .* hook (?:${AGENT_NAMES.join("|")}) --config `);
 
-/** Claude Code `settings.json` or Codex `hooks.json` text with the node hook `command` on each of its events, replacing tender's older node hooks; other settings and hooks stay. */
+/** An agent CLI's `hooks.file` text with the node hook `command` on each of its events, replacing tender's older node hooks; other settings and hooks stay. */
 export function withHooks(text: string, command: string) {
   const s = text.trim() ? JSON.parse(text) : {};
   if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("not a JSON object");

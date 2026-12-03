@@ -1,14 +1,19 @@
 import { existsSync, mkdirSync, opendirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { join } from "node:path";
-import { type Agent, argSummary, jsonl, pick, textOf, tmpHome, UUID } from "../agent";
-import { checkLogin, readLogin } from "./auth";
+import { type Agent, argSummary, jsonl, nodeHooks, pick, textOf, tmpHome, UUID } from "../agent";
+import { checkLogin, CREDENTIALS, hostLogin, readLogin } from "./auth";
 import { codexHome } from "../codex";
+import type { Deliverer } from "../../node/deliver";
+import type { Session } from "../../node/registry";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
-import { clean, inDir, quote, readIn } from "../../util";
+import { clean, findBun, inDir, quote, readIn } from "../../util";
 
 const CLAUDE = new Map<unknown, State>([["busy", "working"], ["waiting", "waiting"], ["idle", "idle"]]);
 const MAX_SESSION = 64 * 1024;
+const SOCKET_MS = 5000;
+const ABSOLUTE = /^\/.{0,4095}$/;
 
 /** A `claude setup-token` token for `sandbox: "none"` lanes, relative to home; read by the launch script on the host. nono lanes get a phantom from nono's proxy instead. */
 export const CLAUDE_TOKEN = ".claude-tender/oauth-token";
@@ -112,7 +117,42 @@ export const claude: Agent = {
     if (warn) io.log(warn);
   },
   inboxWaiter: INBOX_WAITER,
+  userHome: (env, home) => env.CLAUDE_CONFIG_DIR || join(home, ".claude"),
+  hooks: {
+    file: "settings.json",
+    print: (command) => JSON.stringify({ hooks: nodeHooks(command) }, null, 2),
+    address: (env) => (typeof env.CLAUDE_CODE_MESSAGING_SOCKET === "string" && ABSOLUTE.test(env.CLAUDE_CODE_MESSAGING_SOCKET) ? env.CLAUDE_CODE_MESSAGING_SOCKET : null),
+    reply: (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }),
+  },
+  deliverer: () => claudeSocket,
+  judge: {
+    argv: (exe, model, prompt, _dir, spec) => [exe, "-p", prompt, "--model", model, "--system-prompt", spec.system, "--tools", "", "--strict-mcp-config", "--safe-mode", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(spec.schema)],
+    env: async (cfg, _io, base, home, dir) => ({ ...base, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_TMPDIR: join(dir, "tmp"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", TENDER_BUN: findBun([cfg.workspaceRoot]) }),
+    reply: (out) => {
+      const o = JSON.parse(out);
+      if (o?.is_error) throw new Error(`claude: ${clean(String(o.result ?? o.subtype), 200)}`);
+      return o?.structured_output;
+    },
+  },
+  doctor: (home) => ({ deny: { probe: "writes to ~/.claude* and reads of .credentials.json are denied", write: [".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map((p) => join(home, p)), read: [join(home, CREDENTIALS)] } }),
+  manual: [["your CLAUDE.md, AGENTS.md and skills load in a sandboxed session", true]],
+  // Any nono repo, whatever its agent: nono's credential capture serves every lane's Claude helper.
+  hostRefresh: (cfg, io) => (Object.values(cfg.repos).some((r) => r.sandbox === "nono") ? hostLogin(io, [cfg.workspaceRoot]) : Promise.resolve(undefined)),
 };
+
+const post = (path: string, line: string) =>
+  new Promise<void>((done, fail) => {
+    const sock = createConnection(path, () => sock.end(line, (e?: Error | null) => (e ? fail(e) : done())));
+    // A wall-clock limit: an idle timeout never fires while a write to a peer that does not read is stalled.
+    const timer = setTimeout(() => sock.destroy(new Error(`no answer from ${path} in ${SOCKET_MS / 1000}s`)), SOCKET_MS);
+    sock.on("close", () => clearTimeout(timer));
+    sock.on("error", fail);
+  });
+
+// shortcut: unverified line format (the docs name only the auth line); confirm against a live session in the P0b harness.
+const socketLine = (s: Session, text: string) => post(s.address!, `${JSON.stringify({ type: "message", text })}\n`);
+/** Claude Code's cross-session socket: a message mid-turn is read between tool calls, and one to an idle session starts a turn. */
+export const claudeSocket: Deliverer = { inject: socketLine, wake: socketLine };
 
 const TEMPLATE = ["settings.json", "CLAUDE.md", "AGENTS.md", "skills", "plugins"];
 const ACCOUNT = ["hasCompletedOnboarding", "lastOnboardingVersion", "oauthAccount", "userID"];

@@ -1,7 +1,9 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import type { Spec } from "../judge";
+import type { Deliverer } from "../node/deliver";
 import type { Live } from "../session/state";
-import type { Io } from "../types";
+import type { Config, Io } from "../types";
 import { clean } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
@@ -43,6 +45,29 @@ export interface Agent {
   inboxWaiter?: string;
   /** Once per pass, with the sessions whose windows are listed and a fresh window listing. */
   passRefresh?(io: Io, live: () => LiveSession[], windows: () => Promise<{ listed: boolean; get(win: string): string | undefined }>): Promise<void>;
+  /** The person's own config dir, which `open` adopts sessions from and `hook install` writes to. */
+  userHome(env: Record<string, string | undefined>, home: string): string;
+  /** The node hooks: the config file in `userHome`, what `--print` shows, the session's messaging address and a hook's inbox reply. */
+  hooks: {
+    file: string;
+    print(command: string): string;
+    address(env: Record<string, string | undefined>, id: string): string | null;
+    reply(event: string, text: string): object;
+  };
+  /** How the node hands a message to a live session of this CLI. */
+  deliverer(io: Pick<Io, "run">): Deliverer;
+  /** The judge call: argv, and env in `dir` with the nono `profile` edited in place; `reply` reads stdout as the verdict object. */
+  judge: {
+    argv(exe: string, model: string, prompt: string, dir: string, spec: Spec): string[];
+    env(cfg: Config, io: Io, base: Record<string, string>, home: string, dir: string, profile: any, spec: Spec): Promise<Record<string, string>>;
+    reply(out: string): unknown;
+  };
+  /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent. */
+  doctor(home: string, primary: boolean): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] } };
+  /** Its first-run checklist lines, [check, applies only with the sandbox]. */
+  manual: [string, boolean][];
+  /** At run start: the host login refresh, for a 60 s timer; throws when the host is unsafe. */
+  hostRefresh?(cfg: Config, io: Io): Promise<(() => unknown) | undefined>;
 }
 
 export type LiveSession = { win: string; wid: string; wt: string };
@@ -51,6 +76,10 @@ export const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /** The session's TMPDIR, made fresh on the host at each start; a sidecar, so nothing in it shows in the clone. */
 export const tmpHome = (wt: string) => `${wt}.tmpdir`;
+
+/** Claude Code or Codex `hooks` settings that run the node hook `command` at each session start, end and turn boundary. */
+// Codex caps a SessionEnd hook at 3 seconds and warns at anything longer.
+export const nodeHooks = (command: string) => Object.fromEntries(["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop"].map((e) => [e, [{ hooks: [{ type: "command", command, timeout: e === "SessionEnd" ? 3 : 10 }] }]]));
 
 export const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined).map((k) => [k, o[k]]));
 

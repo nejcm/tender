@@ -17,8 +17,8 @@ test("no tracker-specific name outside the adapters and the code host", () => {
 });
 
 const AGENT_NAMED = /claude|codex|anthropic|openai|chatgpt/i;
-// Not yet routed through the agent adapters; later phases shrink this list.
-const AGENT_PENDING = new Set(["tender.ts", "src/config/profile.ts", "src/doctor.ts", "src/guardrail.ts", "src/judge.ts", "src/node/deliver.ts", "src/node/registry.ts", "src/review/merge.ts", "src/service.ts"]);
+// These name instruction files a repo may hold, not CLIs tender runs.
+const AGENT_PENDING = new Set(["src/guardrail.ts", "src/review/merge.ts"]);
 
 test("no agent CLI name outside the agent adapters", () => {
   const files = ["tender.ts", ...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].filter((f) => !f.startsWith("src/agents/") && !AGENT_PENDING.has(f));
