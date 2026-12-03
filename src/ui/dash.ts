@@ -6,7 +6,7 @@ import { repoDir } from "../config/config";
 import { helpOverlay, type Line, type Pane, palette, screen, sortRows } from "./dash-view";
 import { hubChip, hubStatus, type HubView } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "./intake";
-import { PR_URL } from "../forges/github";
+import { forgeOf } from "../forges";
 import { type Row, reviewLimit, snapshot } from "./status";
 import { follower } from "./tail";
 import { clean } from "../util";
@@ -151,7 +151,7 @@ export function attachCmd(session: string, win: string | null, inTmux: boolean) 
   return inTmux ? { argv: [...pick, "switch-client", "-t", `=${session}`], suspend: false } : { argv: [...pick, "attach-session", "-t", `=${session}`], suspend: true };
 }
 
-export const openable = (url: string | null): url is string => !!url && PR_URL.test(url);
+export const openable = (url: string | null): url is string => !!url && forgeOf().isPrUrl(url);
 
 /** Wraps `fn` so a call while one is in flight is skipped (resolves false). */
 export function exclusive(fn: () => Promise<void>) {

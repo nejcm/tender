@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { mergedPrs, visibility } from "./forges/github";
+import { forgeOf } from "./forges";
 import { hubFile, memoryDb, openHubDb, tx } from "./db";
 import { adapterIdentity } from "./hub/intake";
 import { propose } from "./hub/tasks";
@@ -253,7 +253,7 @@ async function fileRule(cfg: Config, io: Io, db: Database, hub: Database, work: 
   if (!canFile(io, tr, s, "intake")) return;
   // The fix PR lands on the GitHub repo whatever the tracker, so `private` checks it for every tracker.
   if (rule.private) {
-    if (!vis.has(r.key)) vis.set(r.key, await visibility(io, r.key));
+    if (!vis.has(r.key)) vis.set(r.key, await forgeOf(r.key).visibility(io, r.key));
     const v = vis.get(r.key)!;
     if (!["PRIVATE", "INTERNAL"].includes(v)) throw new Error(`private: ${r.key} is ${/^[A-Z]{1,20}$/.test(v) ? v : "of unknown visibility"}, so this rule files nothing there`);
   }
@@ -340,7 +340,7 @@ async function reopenOnce(tr: With<"reopen">, t: Ticket, m: string, id: string, 
 // The latest merge of the ticket's agent branch; undefined when tender did not open one, so observed-Done time stands in.
 async function mergedAt(io: Io, repo: string, id: string) {
   try {
-    const prs = await mergedPrs(io, repo, agentBranch(id));
+    const prs = await forgeOf(repo).mergedPrs(io, repo, agentBranch(id));
     const at = Math.max(...prs.map((p) => Date.parse(p?.mergedAt)).filter(Number.isFinite));
     return Number.isFinite(at) ? new Date(at).toISOString() : undefined;
   } catch (e) {

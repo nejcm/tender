@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, type AgentName, recordedAgentConfig } from "../agents";
 import { tmpHome } from "../agents/agent";
 import { repoDir } from "../config/config";
-import { canonical, clone, NO_PR_CREATE, PR_LOOKUP, sameRepo, sessionEnv } from "../forges/github";
+import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { PHASES, type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type Ticket, type Tracker } from "../types";
@@ -77,7 +77,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, sessionGrants(wt, l.path, ports), quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // A private XDG cache: the host's ~/.cache (the agent CLIs' caches included) stays out of the sandbox.
-  const box = nono ? `unset ${agentSecrets().join(" ")}\nexport ${sessionEnv(wt)} XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : "";
+  const box = nono ? `unset ${agentSecrets().join(" ")}\nexport ${forgeOf().sessionEnv(wt)} XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : "";
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
   const expand = !systemd ? "" : `expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
@@ -127,9 +127,9 @@ export async function cloneAll(cfg: Config, io: Io) {
 
 /** Clones `r` if it has no clone yet; false, not cloned, if GitHub now resolves it to another repo (logged by `canonical`). */
 export async function cloned(cfg: Config, io: Io, r: Repo) {
-  const name = existsSync(r.path) ? r.key : await canonical(io, r.key, true);
+  const name = existsSync(r.path) ? r.key : await forgeOf(r.key).canonical(io, r.key, true);
   if (!name) throw new Error(`${r.key}: GitHub lookup failed`);
-  if (!sameRepo(name, r.key)) return false;
+  if (!forgeOf(r.key).sameRepo(name, r.key)) return false;
   await ensureClone(cfg, io, r);
   return true;
 }
@@ -146,7 +146,7 @@ async function ensureClone(cfg: Config, io: Io, r: Repo) {
     return;
   }
   const tmp = `${r.path}.tmp-${process.pid}-${Date.now()}`;
-  await clone(io, r.key, tmp);
+  await forgeOf(r.key).clone(io, r.key, tmp);
   io.log(`${io.dry ? "dry: " : ""}mv ${tmp} ${r.path}`);
   if (!io.dry) renameSync(tmp, r.path);
 }
@@ -220,11 +220,11 @@ const NO_MIRROR = "Nothing mirrors them to the tracker; do not touch the tracker
 const FILING = "A tool outside this session files each one once as a new,\nunlabelled ticket and links them from {{id}}; nobody works on them automatically. ";
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
 
-const RESTART = "You are restarting ticket {{id}}: an earlier session worked on it. Before changing anything, read `.tender/run/history.md` and the rest of `.tender/run/`, `git status`, `git log origin/{{base}}..HEAD`, `origin/{{branch}}` after `git fetch origin` (continue from it if it holds earlier work) and the PR for branch {{branch}} (" + PR_LOOKUP + ") if there is one, then do the task below from where it stands.\n\n";
+const RESTART = "You are restarting ticket {{id}}: an earlier session worked on it. Before changing anything, read `.tender/run/history.md` and the rest of `.tender/run/`, `git status`, `git log origin/{{base}}..HEAD`, `origin/{{branch}}` after `git fetch origin` (continue from it if it holds earlier work) and the PR for branch {{branch}} (" + forgeOf().prLookup + ") if there is one, then do the task below from where it stands.\n\n";
 
-const CONTINUE = "You are taking ticket {{id}} back after a human worked on it outside tender. Before changing anything, read `git status`, `git log origin/{{base}}..HEAD`, the PR for branch {{branch}} (" + PR_LOOKUP + ") if there is one, and `.tender/run/`, then finish the task below from where it stands. Open the PR by writing `.tender/run/pr.md` (first line the title, the rest the body); " + NO_PR_CREATE + ".\n\n";
+const CONTINUE = "You are taking ticket {{id}} back after a human worked on it outside tender. Before changing anything, read `git status`, `git log origin/{{base}}..HEAD`, the PR for branch {{branch}} (" + forgeOf().prLookup + ") if there is one, and `.tender/run/`, then finish the task below from where it stands. Open the PR by writing `.tender/run/pr.md` (first line the title, the rest the body); " + forgeOf().noPrCreate + ".\n\n";
 
-const RELAUNCH = "Your earlier session on ticket {{id}} ended while its PR had feedback waiting. Before changing anything, read `.tender/run/feedback.md`, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + PR_LOOKUP + "), then address the feedback and push; the original task follows.\n\n";
+const RELAUNCH = "Your earlier session on ticket {{id}} ended while its PR had feedback waiting. Before changing anything, read `.tender/run/feedback.md`, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback and push; the original task follows.\n\n";
 
 /** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `held` opens its window, as at a start. */
 export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held?: Held) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held));

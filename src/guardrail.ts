@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { sanitized } from "./review/findings";
 import { byOperator } from "./session/question";
-import { lineComments, prNumber, viewPr } from "./forges/github";
+import { forgeOf } from "./forges";
 import { prItems } from "./session/feedback";
 import { loadSession } from "./config/repo-config";
 import { agentReply, callJudge, safeReason, type Spec } from "./judge";
@@ -109,14 +109,15 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
     if (budget.left <= 0) return io.log(`guardrail: maxPerRun ${cfg.judge!.maxPerRun} reached, ${c.repo}/${c.ticket} waits for the next run`);
     // Failures and skips count too, so PRs that keep failing cannot turn one run into a scan of the whole window.
     if (examined++ >= READS_PER_CALL * cfg.judge!.maxPerRun) return io.log(`guardrail: ${READS_PER_CALL * cfg.judge!.maxPerRun} PRs examined, ${c.repo}/${c.ticket} waits for the next run`);
-    const n = prNumber(c.repo, c.pr);
+    const forge = forgeOf(c.repo);
+    const n = forge.prNumber(c.repo, c.pr);
     const decide = (data: object) => io.event?.("guardrail", c.repo, c.ticket, { pr: c.pr, ...data }, c.pr);
     if (!n) {
       decide({ skipped: "not a PR of this repo" });
       continue;
     }
     try {
-      const pr = await viewPr<any>(io, c.repo, n, "state,mergedAt,headRefName,isCrossRepository,files,reviews,comments");
+      const pr = await forge.prHistory(io, c.repo, n);
       if (pr.state === "OPEN") continue;
       if (pr.state !== "MERGED" || pr.isCrossRepository || pr.headRefName !== agentBranch(c.ticket)) {
         decide({ skipped: "not a merged agent PR" });
@@ -128,7 +129,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
         decide({ skipped: `merged over ${WINDOW_DAYS} days ago` });
         continue;
       }
-      const lines = await lineComments(io, c.repo, n);
+      const lines = await forge.lineComments(io, c.repo, n);
       const ok = byOperator(cfg.repos[c.repo]!.feedbackAuthors);
       const feedback = prItems(pr, lines)
         // Comments by feedbackAuthors up to the last round's time, an approximation of what rounds delivered.

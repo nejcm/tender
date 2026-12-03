@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { repoConfig } from "./config/repo-config";
-import { baseBranch, SANDBOX_PROBE } from "./forges/github";
+import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, type AgentName, DEFAULT_AGENT } from "./agents";
 import { tmpHome } from "./agents/agent";
 import { nonoRun, sessionGrants } from "./session/launcher";
@@ -30,7 +30,7 @@ const PROBE = {
 const MANUAL: [string, boolean][] = [
   ...Object.values(AGENTS).flatMap((a) => a.manual),
   ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender unless the hub writes the tracker", false],
-  [`writing under the repos root or another session's clone fails; commit, fetch, rebase and push -u work; ${SANDBOX_PROBE}`, true],
+  [`writing under the repos root or another session's clone fails; commit, fetch, rebase and push -u work; ${forgeOf().sandboxProbe}`, true],
   ["a ticket that names a repo not in repos gets one comment and no worktree, also after restarting tender", false],
   ["issue → PR → in-review; closing the issue removes the window and the session clone", false],
 ];

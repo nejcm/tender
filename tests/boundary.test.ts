@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 const ALLOWED = /^src\/(trackers\/|forges\/)/;
@@ -23,6 +23,16 @@ test("no code-host call or URL outside the forge", () => {
   const files = ["tender.ts", ...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].filter((f) => !ALLOWED_FORGE.test(f));
   const hits = files.flatMap((f) => readFileSync(join(ROOT, f), "utf8").split("\n").flatMap((l, i) => (FORGE_NAMED.some((r) => r.test(l)) ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
   expect(files.length).toBeGreaterThan(20);
+  expect(hits).toEqual([]);
+});
+
+test("the forge never imports a tracker", () => {
+  const files = [...new Bun.Glob("src/forges/**/*.ts").scanSync(ROOT)];
+  // scanImports drops type-only imports, so `from` specifiers are read too.
+  const scan = new Bun.Transpiler({ loader: "ts" });
+  const specifiers = (src: string) => [...scan.scanImports(src).map((i) => i.path), ...[...src.matchAll(/\bfrom\s*["']([^"']+)["']/g)].map((m) => m[1])];
+  const hits = files.flatMap((f) => specifiers(readFileSync(join(ROOT, f), "utf8")).map((p) => relative(ROOT, resolve(ROOT, dirname(f), p))).filter((p) => /^src\/trackers(\/|\.ts$|$)/.test(p)).map((p) => `${f}: ${p}`));
+  expect(files.length).toBeGreaterThan(2);
   expect(hits).toEqual([]);
 });
 

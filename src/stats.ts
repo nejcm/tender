@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { combine, parseRepoConfig, repoConfig } from "./config/repo-config";
 import { hubFile, isStore, SCHEMA } from "./db";
-import { baseBranch, canonical, listPrsSince, revertOf, sameRepo } from "./forges/github";
+import { baseBranch, forgeOf } from "./forges";
 import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
@@ -123,16 +123,17 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
   const rechecks = mine.filter((e) => e.kind === "recheck");
   const out: RepoStats = { repo: key, truncated: false, paths: [], judge, recheck: { rechecked: rechecks.length, reopened: rechecks.filter((e) => data(e).state === "still").length }, ...(byType && { byType: [] }) };
 
+  const forge = forgeOf(key);
   let list: ListedPr[];
   let s: Session;
   try {
-    const name = await canonical(io, key);
-    if (!name || !sameRepo(name, key)) throw new Error("GitHub resolves it to another repo");
+    const name = await forge.canonical(io, key);
+    if (!name || !forge.sameRepo(name, key)) throw new Error("GitHub resolves it to another repo");
     let configError: string | undefined;
     ({ s, configError } = await session(io, cfg, key));
     if (configError) out.configError = configError;
     const day = new Date(since).toISOString().slice(0, 10);
-    list = await listPrsSince(io, key, day, LIMIT);
+    list = await forge.listPrsSince(io, key, day, LIMIT);
   } catch (e) {
     io.log(`stats ${key}: skipped: ${(e as Error).message}`);
     return { ...out, error: (e as Error).message };
@@ -141,8 +142,8 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
   list = list.filter((p) => Date.parse(p.createdAt) >= since);
   const reverted = new Set(
     list.flatMap((p) => {
-      const m = p.state === "MERGED" ? revertOf(p.body ?? "") : undefined;
-      return m && sameRepo(m.repo, key) && m.n < p.number ? [m.n] : [];
+      const m = p.state === "MERGED" ? forge.revertOf?.(p.body ?? "") : undefined;
+      return m && forge.sameRepo(m.repo, key) && m.n < p.number ? [m.n] : [];
     }),
   );
   const rounds = (id: string) => mine.filter((e) => e.kind === "feedback-round" && e.ticket === id).length;

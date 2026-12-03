@@ -1,11 +1,13 @@
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { allowedRepo, repoDir, validRepo } from "./config/config";
-import { fileFindings } from "./review/findings";
-import { AGENTS, recordedAgent } from "./agents";
+import { fileFindings, unmention } from "./review/findings";
+import { AGENTS, agentLabel, recordedAgent, recordedAgentConfig } from "./agents";
 import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
-import { BadPr, baseBranch, canonical, findPr, headRef, openPr, sameRepo } from "./forges/github";
+import { baseBranch, forgeOf } from "./forges";
+import { BadPr } from "./forges/forge";
 import { claim, cloned, handedOff, nonoRun, relaunch, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { reviewRound } from "./review/round";
@@ -15,11 +17,11 @@ import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
 import { sessionOf } from "./config/repo-config";
 import { lastSay, transcript } from "./ui/tail";
-import { adapter, makeTracker, withoutTrackerSecrets } from "./trackers";
+import { adapter, adapterOf, makeTracker, withoutTrackerSecrets } from "./trackers";
 import { NATIVE, runsNative, tenderTracker } from "./trackers/tender";
 import type { Worker } from "./node/worker";
-import type { Config, Io, Session, Source, Ticket, TicketComment, Tracker } from "./types";
-import { agentBranch, TENDER_DIR, byPriority, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, can, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
+import type { Config, Io, Repo, Session, Source, Ticket, TicketComment, Tracker } from "./types";
+import { agentBranch, TENDER_DIR, byPriority, clean, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, can, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
@@ -36,6 +38,51 @@ const mergeFile = (io: Io, dir: string, id: string) => {
 const hasTrace = (cfg: Config, key: string, id: string) => existsSync(join(repoDir(cfg, key), id)) || existsSync(join(repoDir(cfg, key), `${id}.source`));
 // Global-id trackers only: an id is unique across the tracker's workspace, so the marker is shared by all its sources.
 const rejectFile = (cfg: Config, id: string) => join(cfg.workspaceRoot, ".rejected", id);
+
+export const PR_TITLE_MAX = 120;
+export const PR_BODY_MAX = 16_000;
+
+/** Title and body from the agent-written `pr.md`: first non-empty line is the title, the rest the body; both sanitized and capped. */
+export function prText(raw: string) {
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const at = lines.findIndex((l) => clean(l));
+  const title = at < 0 ? "" : unmention(clean(lines[at]!).replace(/^#+\s*/, "").slice(0, PR_TITLE_MAX)).slice(0, PR_TITLE_MAX);
+  const body = unmention(lines.slice(at + 1).map((l) => strip(l).trimEnd()).join("\n").trim()).slice(0, PR_BODY_MAX);
+  return { title, body };
+}
+
+/** Opens the PR from the session's `.tender/run/pr.md` once per version of that file, labeled `tender` when `labeled`; the URL, or undefined if there is nothing to open (or a dry run). */
+export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, labeled = true, s?: Source): Promise<string | undefined> {
+  const bad = (m: string) => new BadPr(`pr.md: ${m}`, `${t.repo}/${t.id}:pr:${m}`);
+  let raw: string | undefined;
+  try {
+    raw = readRun(join(dir, t.id), "pr.md", 64 * 1024);
+  } catch (e) {
+    throw bad((e as Error).message);
+  }
+  if (raw === undefined) return;
+  const mark = join(dir, `${t.id}.prfile`);
+  const hash = createHash("sha256").update(raw).digest("hex");
+  if (existsSync(mark) && readFileSync(mark, "utf8") === hash) return;
+  const { title, body } = prText(raw);
+  if (!title) throw bad("no title on its first line");
+  const branch = agentBranch(t.id);
+  const forge = forgeOf(t.repo);
+  try {
+    if (!forge.sameRepo((await forge.canonical(io, t.repo, true)) ?? "", t.repo)) throw new Error(`${t.repo} does not resolve to itself on GitHub`);
+    if (!(await read(io, [...GIT, "-C", r.path, "ls-remote", "origin", `refs/heads/${branch}`])).trim()) throw bad(`${branch} is not pushed`);
+    const a = recordedAgentConfig(dir, t.id);
+    const closes = adapterOf(t.id, s)?.closes?.(t);
+    const footer = ["---", ...(t.url ? [`Ticket: ${t.url}`] : []), ...(closes ? [closes] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");
+    const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base: await baseBranch(io, r), title, body: `${body ? `${body}\n\n` : ""}${footer}` });
+    if (!url) return;
+    put(io, mark, hash);
+    if (labeled) await forge.label(io, t.repo, url).catch((e) => io.log(`${t.id}: tender label not added: ${(e as Error).message}`));
+    return url;
+  } catch (e) {
+    throw e instanceof Kept ? e : new Kept((e as Error).message, `${t.repo}/${t.id}:pr:${(e as Error).message}`);
+  }
+}
 
 const SCAN_CAP = 100_000;
 // Per repo and pass; the rest of a repo's hub tasks wait for the next pass.
@@ -114,9 +161,9 @@ async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket
   if (!open) return;
   if (open.length) return once(io, `skip ${key}/${t.id}: blocked by ${open.join(", ")}`);
   // Uncached: a transfer must stop new clones and starts at once, not after the listing cache expires.
-  const name = await canonical(io, key, true);
+  const name = await forgeOf(key).canonical(io, key, true);
   if (!name) return;
-  if (!sameRepo(name, key)) {
+  if (!forgeOf(key).sameRepo(name, key)) {
     if (tr.globalIds) await step(io, `reject ${t.id}`, () => reject(cfg, t, tr, io, `repo ${key} now resolves to ${name} on GitHub, which is not in the tender allowlist`));
     return;
   }
@@ -237,7 +284,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
         const dir = repoDir(cfg, key);
         parks.listed(io, dir, t.id, hasLabel(t.labels, s.needsHumanLabel));
         const parked = hasLabel(t.labels, s.needsHumanLabel) || handedOff(dir, t.id);
-        let pr = await findPr(key, t.id, io, dir);
+        let pr = await forgeOf(key).findPr(key, t.id, io, dir);
         // A PR file that could still become a PR holds back the ended notice for that poll.
         let pending = false;
         if (!pr && !parked)
@@ -452,8 +499,8 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
         const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
         const git = (...c: string[]) => write(x.io, [...box, ...GIT, "-c", "status.showUntrackedFiles=all", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c]);
         // Pushed means reachable from the real remote (its HEAD, the branch, the PR head) or the base's refs, never the clone's own refs/remotes.
-        const pr = /\/pull\/(\d+)$/.exec(existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "")?.[1];
-        const prHead = pr && headRef(pr);
+        const pr = forgeOf(r.key).numberOf(existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "");
+        const prHead = pr && forgeOf(r.key).headRef(pr);
         const branch = await baseBranch(x.io, r);
         const advertised = await write(x.io, [...GIT, "-C", r.path, "ls-remote", "origin", "HEAD", "refs/heads/*", ...(prHead ? [prHead] : [])]);
         const remote = new Map(advertised.split("\n").map((l) => l.split("\t").reverse() as [string, string]));

@@ -116,7 +116,7 @@ const merging = (tracker?: ReturnType<typeof fakeTracker>["tr"]) => {
   const db = inReview();
   if (!tracker) db.run("DELETE FROM external_refs WHERE kind = 'ticket'");
   const merges: string[] = [];
-  const gh = { state: "OPEN", state8: "OPEN", merges: "now" as "now" | "queue" | "auto" | "fail", pending: false, onMerge: (_: string[]) => {}, hold: undefined as Promise<void> | undefined, unread: false };
+  const gh = { state: "OPEN", state8: "OPEN", merges: "now" as "now" | "queue" | "auto" | "fail", pending: false, onMerge: (_: string[]) => {}, hold: undefined as Promise<void> | undefined, unread: false, nullState: false };
   const { io, logs } = fakeIo((a) => {
     if (a[1] === "pr" && a[2] === "merge") {
       merges.push(a[3]!);
@@ -125,6 +125,7 @@ const merging = (tracker?: ReturnType<typeof fakeTracker>["tr"]) => {
       if (gh.merges === "now") gh.state = "MERGED";
     }
     if (a[1] === "pr" && a[2] === "view" && gh.unread) return { code: 1, err: "HTTP 502" };
+    if (a[1] === "pr" && a[2] === "view" && gh.nullState && a.at(-1) === "state") return { out: "null" };
     if (a[1] === "pr" && a[2] === "view" && a[3] === "8") return { out: JSON.stringify({ ...facts, number: 8, url: PR8, headRefName: "agent/T-1", state: gh.state8 }) };
     if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify({ ...facts, ...(gh.pending && { statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] }), headRefName: tracker ? "agent/gh-1" : "agent/T-1", state: gh.state, mergedAt: gh.state === "MERGED" ? new Date(T0).toISOString() : null }) };
     return a[1] === "api" && a[2] === "--paginate" ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
@@ -223,6 +224,16 @@ test("a failed read of the marked PR keeps the marker and parks refused", async 
   m.gh.unread = true;
   await m.round();
   expect([m.task()!.merging, m.parks()[0], m.logs.some((l) => l.includes(`${PR} unread, so parks stay refused`))]).toEqual([PR, "merging", true]);
+});
+
+test("a marked PR whose state reads as null keeps the marker and parks refused, with no unread log", async () => {
+  const m = merging();
+  m.gh.merges = "queue";
+  await m.round();
+  m.gh.nullState = true;
+  const before = m.logs.length;
+  await m.round();
+  expect([m.task()!.merging, m.parks()[0], m.logs.slice(before).filter((l) => l.includes("unread"))]).toEqual([PR, "merging", []]);
 });
 
 test("a merge sent for PR 7 keeps parks refused and blocks a merge of a later attempt's PR 8 until the gate reads PR 7 closed", async () => {

@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
-import { prKey } from "../forges/github";
+import { forgeOf } from "../forges";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
 
@@ -63,7 +63,7 @@ const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && 
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const exactRef = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
 /** The task with a `pr` ref to `url` in any spelling, since refs are stored as `prKey`s. */
-export const prOwner = (db: Database, url: string) => exactRef(db, "pr", prKey(url));
+export const prOwner = (db: Database, url: string) => exactRef(db, "pr", forgeOf().prKey(url));
 const refTask = (db: Database, system: string, externalId: string) => (system === "pr" ? prOwner(db, externalId) : exactRef(db, system, externalId));
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
 export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
@@ -113,7 +113,7 @@ export const checkRef = (r: Ref) => {
 
 function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" | "link") {
   checkRef(r);
-  if (r.system === "pr") r = { ...r, externalId: prKey(r.externalId), url: r.url && prKey(r.url) };
+  if (r.system === "pr") r = { ...r, externalId: forgeOf().prKey(r.externalId), url: r.url && forgeOf().prKey(r.url) };
   const owner = refTask(db, r.system, r.externalId);
   if (owner === task) return false;
   if (owner !== undefined) throw new HubError("ref_taken", 409, `${r.system}:${r.externalId} already links T-${owner}`);
@@ -353,7 +353,7 @@ export function renew(db: Database, at: number, actor: number, h: Hold) {
 
 /** The holder's progress: `working` keeps the claim; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate; a planner reports `plan` instead) and `failed` end the attempt. While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. `branch` is the PR's head the gate accepts besides `agent/<ticket>`; only the hub's own PR linking sets it. */
 export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string; branch?: string }) {
-  if (h.pr) h = { ...h, pr: prKey(h.pr) };
+  if (h.pr) h = { ...h, pr: forgeOf().prKey(h.pr) };
   if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
   const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
   tx(db, () => {
