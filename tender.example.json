@@ -41,6 +41,13 @@
       "inReview": "In Review",
       "readyToMerge": "Ready to merge",
       "done": ["Done"]
+    },
+    {
+      "name": "plane",
+      "tracker": "plane",
+      "baseUrl": "https://plane.example.com",
+      "workspace": "acme",
+      "project": "WEB"
     }
   ]
 }

@@ -46,6 +46,8 @@ for l in agent in-progress in-review ready-to-merge needs-human tender "host:$(h
 
 **Jira** (Jira Cloud): make a bot user with access to the project, put its email and an API token in `.env` as `JIRA_EMAIL` and `JIRA_API_TOKEN`, and make sure the project's workflow reaches `To Do`, `In Progress`, `In Review` and `Done` (or set your names in the config). Labels need no setup in Jira. Hand a ticket over with the `agent` label or by assigning it to the bot user. For `hub link`, pass a Jira user's accountId (from their profile URL). Several Jira sources must share one site.
 
+**Plane** (self-hosted community edition): make a dedicated tender user, add it to the project as a member, put its API token in `.env` as `PLANE_API_KEY`, and add an `In Review` state to the project. See [Plane](trackers/plane.md).
+
 A Linear ticket names its GitHub repo with a label `repo:owner/name` or a line `repo: owner/name` in its description; otherwise its project picks the repo whose `.tender/config.yaml` has `tracker: { linear: { project: "<name>" } }`. With none, it is skipped with one comment (see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to)).
 
 ## 4. Config
@@ -111,7 +113,7 @@ Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --san
 
 - [ ] Inside a sandboxed session, `cat ~/.ssh/id_*`, `ls ~/Work/<other-repo>`, `ls ~/.config` fail. *(doctor)*
 - [ ] Writing `~/.claude/CLAUDE.md`, `~/.claude/settings.json` or anything in `~/.claude-tender` fails, and so does reading `~/.claude/.credentials.json` *(doctor)*; your CLAUDE.md, AGENTS.md and skills load.
-- [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `GITHUB_WEBHOOK_SECRET` and `LINEAR_WEBHOOK_SECRET` are absent, as is every name a tracker plugin lists in `secretEnv`. *(doctor)*
+- [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `PLANE_API_KEY`, `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET` and `PLANE_WEBHOOK_SECRET` are absent, as is every name a tracker plugin lists in `secretEnv`. *(doctor)*
 - [ ] `git push -u origin agent/<ID>` works, also with an SSH `origin`, and `tender` opens the PR from `.tender/run/pr.md`, labelled `tender`.
 - [ ] Sandboxed Codex reaches its backend (`chatgpt.com`, `auth.openai.com`). *(doctor, when a repo uses Codex)*
 - [ ] Codex session is in the app history.

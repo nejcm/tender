@@ -103,7 +103,7 @@ test("each refusal fails config load with the file named, and the trust checks r
   symlinkSync(join(root, "outside/evil.ts"), name("evil.ts"));
   expect(await refused(path)).toBe(`${name("evil.ts")}: resolves outside ${join(root, "cfg/trackers")}`);
   path = setup({}, [{ name: "p", tracker: "../outside/evil" }]);
-  expect(await refused(path)).toBe(`${join(root, "cfg/trackers")}/../outside/evil: a tracker plugin name is [a-z0-9-] starting with a letter, up to 32 characters, and not pr; built in: github, linear, jira`);
+  expect(await refused(path)).toBe(`${join(root, "cfg/trackers")}/../outside/evil: a tracker plugin name is [a-z0-9-] starting with a letter, up to 32 characters, and not pr; built in: github, linear, jira, plane`);
   expect(existsSync(marker())).toBe(false);
 
   // Bun caches a module by path, so each case gets its own config dir.
@@ -119,7 +119,7 @@ test("each refusal fails config load with the file named, and the trust checks r
   path = setup({ "plug.ts": plugin("plug", "", ", webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })") }, undefined, join(root, "hook"));
   expect(await refused(path)).toBe(`${realpathSync(join(root, "hook/trackers/plug.ts"))}: source p: the tracker's webhook and verifyWebhook must both be set or both be absent`);
   path = setup({ "plug.ts": plugin("plug") }, [{ name: "p", tracker: "absent" }]);
-  expect(await refused(path)).toBe(`${join(root, "cfg/trackers")}: no plugin for tracker "absent" (absent.ts, absent.js or absent/index.ts|js); built in: github, linear, jira`);
+  expect(await refused(path)).toBe(`${join(root, "cfg/trackers")}: no plugin for tracker "absent" (absent.ts, absent.js or absent/index.ts|js); built in: github, linear, jira, plane`);
 });
 
 test("generated hooks and services keep a config found in the cwd without plugins, the user-config dir as cwd included", () => {

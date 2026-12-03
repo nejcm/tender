@@ -248,8 +248,8 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   ...over,
 });
 
-/** The five tracker secret names, spelled out so tests do not mirror `TRACKER_SECRETS`. */
-export const SECRETS = ["LINEAR_API_KEY", "JIRA_EMAIL", "JIRA_API_TOKEN", "GITHUB_WEBHOOK_SECRET", "LINEAR_WEBHOOK_SECRET"];
+/** The tracker secret names, spelled out so tests do not mirror `TRACKER_SECRETS`. */
+export const SECRETS = ["LINEAR_API_KEY", "JIRA_EMAIL", "JIRA_API_TOKEN", "GITHUB_WEBHOOK_SECRET", "LINEAR_WEBHOOK_SECRET", "PLANE_API_KEY", "PLANE_WEBHOOK_SECRET"];
 
 /** Runs `fn` with every tracker secret set in tender's own env; returns the env each matching command was given. */
 export async function envOf(match: (argv: string[]) => boolean, fn: (io: Io) => Promise<unknown>, io: Io) {
@@ -264,4 +264,90 @@ export async function envOf(match: (argv: string[]) => boolean, fn: (io: Io) => 
     for (const [k, v] of prev) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }
   return seen;
+}
+
+export const PLANE = "https://plane.acme.test";
+export const PLANE_PID = "00000000-0000-4000-8000-0000000000aa";
+export const PLANE_BOT = "00000000-0000-4000-8000-0000000000b0";
+const planeUuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+export type PlaneItem = { seq: number; name?: string; description_html?: string; labels?: string[]; assignees?: string[]; state?: string; priority?: string; updated_at?: string; project?: string; blockedBy?: number[] };
+export type PlaneNote = { id: string; comment_html: string; created_at: string; actor: string };
+const PLANE_STATES = [["Backlog", "backlog"], ["Todo", "unstarted"], ["In Progress", "started"], ["In Review", "started"], ["Ready to merge", "started"], ["Done", "completed"], ["Cancelled", "cancelled"]].map(([name, group], i) => ({ id: `st-${i}`, name: name!, group: group! }));
+
+/** A Plane v1 API as v1.5.1 answers it, over `items` (labels and states by name), with every request in `reqs`. */
+export function planeWorld(items: PlaneItem[], notes: Record<number, PlaneNote[]> = {}, users: Record<string, string> = { [PLANE_BOT]: "tender" }) {
+  const reqs: { method: string; path: string; body?: any }[] = [];
+  const { io, logs } = fakeIo();
+  const state = { down: false };
+  const labels = new Map([["agent", "lb-agent"], ["needs-human", "lb-needs-human"]]);
+  const links: Record<number, string[]> = {};
+  const nameOf = (id: string) => [...labels].find(([, v]) => v === id)?.[0] ?? id;
+  const st = (name = "Todo") => PLANE_STATES.find((s) => s.name === name)!;
+  const user = (id: string) => ({ id, display_name: users[id] ?? id });
+  const bean = (i: PlaneItem, expand: string[]) => ({
+    id: planeUuid(i.seq),
+    sequence_id: i.seq,
+    name: i.name ?? `Fix ${i.seq}`,
+    description_html: i.description_html ?? "<p>repo: acme/web</p>",
+    priority: i.priority ?? "medium",
+    updated_at: i.updated_at ?? "2026-11-28T10:00:00.000000Z",
+    state: expand.includes("state") ? st(i.state) : st(i.state).id,
+    labels: (i.labels ?? ["agent"]).map((n) => (expand.includes("labels") ? { id: labels.get(n) ?? n, name: n } : (labels.get(n) ?? n))),
+    assignees: (i.assignees ?? []).map((a) => (expand.includes("assignees") ? user(a) : a)),
+    project: expand.includes("project") ? { id: i.project ?? PLANE_PID, identifier: i.project ? "OPS" : "ENG" } : (i.project ?? PLANE_PID),
+  });
+  const page = (all: object[], q: URLSearchParams) => {
+    const per = Number(q.get("per_page") ?? 1000);
+    const at = Number((q.get("cursor") ?? `${per}:0:0`).split(":")[1]);
+    const results = all.slice(at * per, (at + 1) * per);
+    return Response.json({ next_cursor: `${per}:${at + 1}:0`, next_page_results: all.length > (at + 1) * per, count: results.length, total_count: all.length, results });
+  };
+  const notFound = () => Response.json({ error: "The requested resource does not exist." }, { status: 404 });
+  io.fetch = (async (url: string, init: any) => {
+    const [path = "", query = ""] = url.replace(`${PLANE}/api/v1/`, "").split("?");
+    const q = new URLSearchParams(query);
+    const expand = (q.get("expand") ?? "").split(",");
+    const body = init.body && JSON.parse(init.body);
+    reqs.push({ method: init.method, path: query ? `${path}?${query}` : path, ...(body && { body }) });
+    if (init.headers["X-API-Key"] !== "pk") return Response.json({ detail: "Given API token is not valid" }, { status: 401 });
+    if (state.down) return Response.json({ error: "down" }, { status: 503 });
+    if (path === "users/me/") return Response.json(user(PLANE_BOT));
+    if (path === "workspaces/acme/projects/") return page([{ id: PLANE_PID, identifier: "ENG" }], q);
+    const pp = `workspaces/acme/projects/${PLANE_PID}/`;
+    if (path === `${pp}states/`) return page(PLANE_STATES, q);
+    if (path === `${pp}labels/` && init.method === "GET") return page([...labels].map(([name, id]) => ({ id, name })), q);
+    if (path === `${pp}labels/`) return Response.json({ error: "You don't have the required permissions." }, { status: 403 });
+    if (path === `${pp}work-items/` && init.method === "GET") return page([...items].sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? "")).map((i) => bean(i, expand)), q);
+    if (path === `${pp}work-items/`) {
+      const i: PlaneItem = { seq: 100 + items.length, name: body.name, description_html: body.description_html, labels: (body.labels ?? []).map(nameOf), state: "Backlog" };
+      items.push(i);
+      return Response.json(bean(i, []), { status: 201 });
+    }
+    const byKey = /^workspaces\/acme\/work-items\/ENG-(\d+)\/$/.exec(path)?.[1];
+    const [, pid, id, rest = ""] = /^workspaces\/acme\/projects\/([\w-]+)\/work-items\/([\w-]+)\/(.*)$/.exec(path) ?? [];
+    const i = items.find((x) => (byKey ? x.seq === Number(byKey) : planeUuid(x.seq) === id && (x.project ?? PLANE_PID) === pid));
+    if (!byKey && !id) return Response.json({ error: "Page not found." }, { status: 404 });
+    if (!i || i.state === "archived") return notFound();
+    if (rest === "" && init.method === "GET") return Response.json(bean(i, expand));
+    if (rest === "" && init.method === "PATCH") {
+      if (body.state) i.state = PLANE_STATES.find((s) => s.id === body.state)!.name;
+      if (body.labels) i.labels = body.labels.map(nameOf);
+      if (body.assignees) i.assignees = body.assignees;
+      return Response.json(bean(i, []));
+    }
+    if (rest === "comments/" && init.method === "POST") {
+      (notes[i.seq] ??= []).unshift({ id: `cm-${reqs.length}`, comment_html: body.comment_html, created_at: "2026-11-28T10:00:00.000000Z", actor: PLANE_BOT });
+      return Response.json({ id: notes[i.seq]![0]!.id }, { status: 201 });
+    }
+    if (rest === "comments/") return page((notes[i.seq] ?? []).map((c) => ({ ...c, actor: expand.includes("actor") ? user(c.actor) : c.actor, created_by: c.actor })), q);
+    if (rest === "links/" && init.method === "GET") return page((links[i.seq] ?? []).map((u, n) => ({ id: `ln-${n}`, url: u })), q);
+    if (rest === "links/") {
+      if (links[i.seq]?.includes(body.url)) return Response.json({ error: "URL already exists for this Issue" }, { status: 400 });
+      (links[i.seq] ??= []).push(body.url);
+      return Response.json({ id: "ln" }, { status: 201 });
+    }
+    if (rest === "relations/") return Response.json({ blocking: [], blocked_by: (i.blockedBy ?? []).map((n) => ({ project_id: items.find((x) => x.seq === n)?.project ?? PLANE_PID, issue_id: planeUuid(n) })), duplicate: [], relates_to: [] });
+    return Response.json({ error: `unexpected ${init.method} ${path}` }, { status: 400 });
+  }) as any;
+  return { io, logs, reqs, state, links, uuid: planeUuid, writes: () => reqs.filter((r) => r.method !== "GET").length };
 }
