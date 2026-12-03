@@ -74,6 +74,16 @@ test("prs: canceled tickets close too; Linear ids ask the team's source", async 
   expect(writes(other.cmds)).toEqual([]);
 });
 
+test("prs: a canceled hub task's PR closes when this host runs hub tasks; without them it stays open", async () => {
+  const native = fakeTracker({ canceled: ["T-3"] }).tr;
+  const s = setup([pr(1, { headRefName: "agent/T-3" })]);
+  const { io, cmds } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([pr(1, { headRefName: "agent/T-3" })]) } : a[0] === "tmux" && a[1] === "list-windows" ? windowsOut([]) : undefined));
+  expect(await prs(config(), io, { now: NOW, tracker: () => fakeTracker({}).tr, native })).toContain("orphan (ticket canceled), closed");
+  expect(writes(cmds)).toEqual(["gh pr close 1 --repo acme/web --comment tender: closed, ticket T-3 is canceled", "gh api -X DELETE repos/acme/web/git/refs/heads/agent/T-3"]);
+  await s.go();
+  expect(writes(s.cmds)).toEqual([]);
+});
+
 test("prs: never closes with a live window, a hand-off, a fork, or an unknown ticket state", async () => {
   const live = setup([pr(1, { headRefName: "agent/gh-3" })], { done: ["gh-3"] }, { wins: ["acme/web/gh-3"] });
   expect(await live.go()).toContain("not closed: live session");

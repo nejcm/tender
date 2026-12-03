@@ -5,7 +5,8 @@ import { join as path } from "node:path";
 import { append, DB_FILE, events, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken, type Scopes } from "../src/hub/auth";
-import { cancel, propose } from "../src/hub/tasks";
+import { linkPr } from "../src/hub/intake";
+import { cancel, propose, reopen } from "../src/hub/tasks";
 import { forward, NODE_DB, openNodeDb } from "../src/node/client";
 import { stats } from "../src/stats";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
@@ -121,6 +122,34 @@ test("a jq one-liner counts merged and parked runs per week", async () => {
     { week: "2026-W45", merged: 2, parked: 1 },
     { week: "2026-W46", merged: 0, parked: 1 },
   ]);
+});
+
+test("a holder's park of a task with no ticket marks its run parked; an owner's park does not", async () => {
+  const h = setup();
+  for (const n of [1, 2]) propose(h.db, T0, 1, { repo: "acme/web", title: `Native ${n}` });
+  const a = await h.claim("T-1");
+  expect(await h.post(h.worker, "/v1/tasks/T-1/tracker", { ...h.hold(a), op: "park" })).toEqual({ outbox_id: null });
+  await h.post(h.worker, "/v1/tasks/T-1/report", { ...h.hold(a), outcome: "failed" });
+  const b = await h.claim("T-2");
+  await h.post(h.owner, "/v1/tasks/T-2/park");
+  await h.post(h.worker, "/v1/tasks/T-2/report", { ...h.hold(b), outcome: "failed" });
+  const { text } = await h.lines();
+  expect(text.trimEnd().split("\n").map((l) => JSON.parse(l)).map((x) => [x.task, x.parked])).toEqual([["T-1", true], ["T-2", false]]);
+});
+
+test("a holder's park counts only on its own attempt, not on an earlier one still waiting in review", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Native" });
+  const a = await h.claim("T-1");
+  await h.post(h.worker, "/v1/tasks/T-1/report", { ...h.hold(a), outcome: "in_review", pr: PR });
+  h.db.run("UPDATE attempts SET session = 1");
+  linkPr(h.db, T0, 1, { repo: "acme/web", url: PR, state: "open", draft: true, branch: "agent/T-1" }, () => {});
+  reopen(h.db, T0, 1, 1);
+  const b = await h.claim("T-1");
+  expect(await h.post(h.worker, "/v1/tasks/T-1/tracker", { ...h.hold(b), op: "park" })).toEqual({ outbox_id: null });
+  cancel(h.db, h.step(MIN), 1, 1);
+  const { text } = await h.lines();
+  expect(text.trimEnd().split("\n").map((l) => JSON.parse(l)).map((x) => [x.attempts, x.parked])).toEqual([[1, false], [2, true]]);
 });
 
 test("POST /v1/events checks its input and keeps the event where stats reads it", async () => {

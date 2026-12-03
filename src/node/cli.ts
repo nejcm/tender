@@ -28,7 +28,8 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
   if (bearer) headers.authorization = `Bearer ${bearer}`;
   if (method === "POST") headers["idempotency-key"] = key;
   const res = await io.fetch(new Request(node.hub + path, { method, headers, body: body && JSON.stringify(body), signal }));
-  const json = (await res.json().catch(() => ({}))) as Wire;
+  // A body cut off by the deadline is a failed call, not an empty answer.
+  const json = (await res.json().catch((e) => (signal?.aborted ? Promise.reject(e) : {}))) as Wire;
   if (!res.ok) throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${json.message ?? res.statusText}`), { status: res.status, code: json.error });
   return json;
 }

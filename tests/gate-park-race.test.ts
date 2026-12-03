@@ -116,7 +116,7 @@ const merging = (tracker?: ReturnType<typeof fakeTracker>["tr"]) => {
   const db = inReview();
   if (!tracker) db.run("DELETE FROM external_refs WHERE kind = 'ticket'");
   const merges: string[] = [];
-  const gh = { state: "OPEN", state8: "OPEN", merges: "now" as "now" | "queue" | "auto" | "fail", pending: false, onMerge: (_: string[]) => {}, hold: undefined as Promise<void> | undefined };
+  const gh = { state: "OPEN", state8: "OPEN", merges: "now" as "now" | "queue" | "auto" | "fail", pending: false, onMerge: (_: string[]) => {}, hold: undefined as Promise<void> | undefined, unread: false };
   const { io, logs } = fakeIo((a) => {
     if (a[1] === "pr" && a[2] === "merge") {
       merges.push(a[3]!);
@@ -124,6 +124,7 @@ const merging = (tracker?: ReturnType<typeof fakeTracker>["tr"]) => {
       if (gh.merges === "queue" && a.includes("--delete-branch")) return { code: 1, err: "X Cannot use `-d` or `--delete-branch` when merge queue enabled" };
       if (gh.merges === "now") gh.state = "MERGED";
     }
+    if (a[1] === "pr" && a[2] === "view" && gh.unread) return { code: 1, err: "HTTP 502" };
     if (a[1] === "pr" && a[2] === "view" && a[3] === "8") return { out: JSON.stringify({ ...facts, number: 8, url: PR8, headRefName: "agent/T-1", state: gh.state8 }) };
     if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify({ ...facts, ...(gh.pending && { statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] }), headRefName: tracker ? "agent/gh-1" : "agent/T-1", state: gh.state, mergedAt: gh.state === "MERGED" ? new Date(T0).toISOString() : null }) };
     return a[1] === "api" && a[2] === "--paginate" ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
@@ -199,6 +200,29 @@ test("a failed merge keeps parks refused until the PR is seen closed; a cancel c
   await c.round();
   cancel(c.db, T0, 1, 1);
   expect(c.task()).toEqual({ state: "canceled", paused: 0, merging: null });
+});
+
+test("a task that goes failed clears its merge marker, as done and cancel do", async () => {
+  const m = merging();
+  m.db.run("UPDATE attempts SET session = 1");
+  m.gh.merges = "queue";
+  await m.round();
+  linkPr(m.db, T0, 1, { repo: "acme/web", url: PR, state: "open", draft: true, branch: "agent/T-1" }, () => {});
+  reopen(m.db, T0, 1, 1);
+  const c = claim(m.db, T0, 1, 1);
+  expect(m.task()!.merging).toBe(PR);
+  report(m.db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "failed" });
+  expect(m.task()).toEqual({ state: "failed", paused: 0, merging: null });
+});
+
+test("a failed read of the marked PR keeps the marker and parks refused", async () => {
+  const m = merging();
+  m.gh.merges = "queue";
+  await m.round();
+  m.gh.state = "CLOSED";
+  m.gh.unread = true;
+  await m.round();
+  expect([m.task()!.merging, m.parks()[0], m.logs.some((l) => l.includes(`${PR} unread, so parks stay refused`))]).toEqual([PR, "merging", true]);
 });
 
 test("a merge sent for PR 7 keeps parks refused and blocks a merge of a later attempt's PR 8 until the gate reads PR 7 closed", async () => {

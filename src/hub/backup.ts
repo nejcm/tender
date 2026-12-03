@@ -2,24 +2,25 @@ import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { HUB_BUSY_MS, isStore, SCHEMA, tx } from "../db";
+import { TASK_HEAD } from "./tasks";
 
 // More events than a hub writes between two backups: ids handed out after the backup are never given out again.
 export const ID_GAP = 1_000_000_000;
 
 const headOf = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
 
-// The store being replaced may have handed out ids past the backup's (a restore of the same backup twice); a missing or unreadable one counts as 0, and the clock covers that.
+// The store being replaced may have handed out ids past the backup's (a restore of the same backup twice); a missing or unreadable one counts as 0, and the clock covers that for events.
 function liveHead(file: string) {
-  if (!existsSync(file)) return 0;
+  if (!existsSync(file)) return { events: 0, tasks: 0 };
   try {
     const db = new Database(file, { readonly: true });
     try {
-      return headOf(db);
+      return { events: headOf(db), tasks: db.query<{ id: number }, []>(`SELECT ${TASK_HEAD} AS id`).get()!.id };
     } finally {
       db.close();
     }
   } catch {
-    return 0;
+    return { events: 0, tasks: 0 };
   }
 }
 
@@ -40,14 +41,14 @@ const rmSidecars = (file: string) => {
 const rolledBack = new Error("rolled back");
 
 // Restore's own work on a staged copy, inside the caller's transaction: check it is a tender store at this version and append `hub.restored`; returns that event's id.
-function prepare(db: Database, from: string, live: number, now: number) {
+function prepare(db: Database, from: string, live: { events: number; tasks: number }, now: number) {
   const ok = db.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
   if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
   if (!isStore(db, SCHEMA, from)) throw new Error(`${from}: not a tender store: it is empty`);
   try {
     const head = headOf(db);
-    const marker = Math.max(head, live, now) + ID_GAP;
-    db.run("INSERT INTO events (id, at, host, repo, ticket, kind, data, subject_type, subject_id) VALUES (?, ?, '', '', '', 'hub.restored', ?, 'hub', 0)", [marker, new Date().toISOString(), JSON.stringify({ from, head, live })]);
+    const marker = Math.max(head, live.events, now) + ID_GAP;
+    db.run("INSERT INTO events (id, at, host, repo, ticket, kind, data, subject_type, subject_id) VALUES (?, ?, '', '', '', 'hub.restored', ?, 'hub', 0)", [marker, new Date().toISOString(), JSON.stringify({ from, head, live: live.events, tasks: live.tasks })]);
     return marker;
   } catch (e) {
     throw new Error(`${from}: not a tender store: ${(e as Error).message}`);
@@ -71,7 +72,7 @@ export function backup(file: string, to = `${file}.bak`) {
     const trial = new Database(tmp);
     try {
       trial.transaction(() => {
-        prepare(trial, file, 0, Date.now());
+        prepare(trial, file, { events: 0, tasks: 0 }, Date.now());
         throw rolledBack;
       })();
     } catch (e) {
@@ -89,7 +90,7 @@ export function backup(file: string, to = `${file}.bak`) {
   }
 }
 
-/** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` an `ID_GAP` past the newest id of either and past `now`, so no id is ever given out twice and a feed cursor past the backup stays refused; returns that event's id. */
+/** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` an `ID_GAP` past the newest id of either and past `now`, and records the replaced store's newest task id, when it can still be read, so `propose` numbers past it, so no event id is given out twice and a feed cursor past the backup stays refused; returns that event's id. */
 export function restore(from: string, file: string, now = Date.now()) {
   const live = liveHead(file);
   const dir = mkdtempSync(join(dirname(file), ".restore-"));

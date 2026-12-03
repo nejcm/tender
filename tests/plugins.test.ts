@@ -292,6 +292,18 @@ test("a plugin's parse and make failures name its file, whatever they throw, and
   expect(() => watches(cfg, fakeIo().io)).toThrow("source p: the tracker's webhook and verifyWebhook must both be set or both be absent");
 });
 
+test("an export getter that throws, at validation or registration, and a thrown Error whose message is not a string, name the plugin file", async () => {
+  const file = (d: string) => realpathSync(join(root, d, "trackers/plug.ts"));
+  let path = setup({ "plug.ts": plugin("plug", ', get secretEnv() { throw new Error("getter boom"); }') }, undefined, join(root, "getter"));
+  expect(await refused(path)).toBe(`${file("getter")}: getter boom`);
+  path = setup({ "plug.ts": plugin("plug", ', make: () => { throw Object.assign(new Error(), { message: Symbol("sym") }); }') }, undefined, join(root, "sym"));
+  expect(await refused(path)).toBe(`${file("sym")}: source p: Symbol(sym)`);
+  path = setup({ "plug.ts": plugin("plug", ', reads: 0, get apiVersion() { if (this.reads++) throw new Error("second read"); return 1; }') }, undefined, join(root, "again"));
+  expect(await refused(path)).toBe(`${file("again")}: second read`);
+  path = setup({ "plug.ts": plugin("plug", ', make: () => { throw Object.assign(new Error(), { message: undefined }); }') }, undefined, join(root, "undef"));
+  expect(await refused(path)).toBe(`${file("undef")}: source p: threw with no message`);
+});
+
 test("a plugin cannot take a built-in's name, the reserved tender included", async () => {
   for (const [system, extra] of [["github", { owner: "acme" }], ["tender", {}]] as const) {
     const path = setup({ [`${system}.ts`]: plugin(system) }, [{ name: "p", tracker: system, ...extra }]);

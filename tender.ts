@@ -27,7 +27,7 @@ import { nodeHooks } from "./src/session/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { intake } from "./src/intake";
 import { installService, serviceJob } from "./src/service";
-import { prs } from "./src/prs";
+import { nativeEnds, prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
 import { cloned, cloneAll, resume } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
@@ -428,7 +428,7 @@ async function main(argv: string[]) {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender run holds ${hubDb}.lock; stop it first`);
-      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new or hub link holds ${hubDb}.admin.lock; let it finish first`);
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${hubDb}.admin.lock; let it finish first`);
       for (const [what, lock] of [["run or once", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["open or resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
@@ -652,7 +652,20 @@ async function main(argv: string[]) {
       console.error(`another tender prs holds ${held}`);
       process.exit(1);
     }
-    return console.log(await prs(cfg, io));
+    const own = !io.dry && runsLocal(cfg);
+    if (own && !holdLock(`${hubDb}.admin.lock`, true)) {
+      console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+      process.exit(1);
+    }
+    // The owner token on a local hub, so prs never re-mints the node token a run holds.
+    let hub: ReturnType<typeof localHub> | undefined;
+    try {
+      hub = own ? localHub(cfg, log) : undefined;
+    } catch (e) {
+      log(`hub tasks' PRs not checked: ${(e as Error).message}`);
+    }
+    const node = own ? hub?.owner : cfg.node;
+    return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
   if (io.dry) for (const w of feedbackWarnings(cfg)) io.log(w);
   const refresh = Object.values(cfg.repos).some((r) => r.sandbox === "nono")
