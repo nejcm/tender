@@ -1,8 +1,9 @@
+import { forgeOf } from "../forges";
 import type { Watch } from "../hub/intake";
 import type { Config, Io, Source, Ticket, Tracker } from "../types";
 import type { Adapter, Context, SourceBase } from "./adapter";
 import { clickupAdapter } from "./clickup";
-import { type GitHubSource, github, githubAdapter, parseGitHub } from "./github";
+import { githubAdapter } from "./github";
 import { jiraAdapter } from "./jira";
 import { linearAdapter } from "./linear";
 import { planeAdapter } from "./plane";
@@ -58,20 +59,20 @@ export function invalidTracker(t: any) {
   if (!t.webhook !== !t.verifyWebhook) return "the tracker's webhook and verifyWebhook must both be set or both be absent";
 }
 
-/** The sources `hub serve` feeds from, by polling `changes` or taking webhooks, and, with no GitHub source, `github.prs`, which reads the repos' PRs alone. Throws for a source with neither, as the hub would never make a task for its tickets. */
+/** The sources `hub serve` feeds from, by polling `changes` or taking webhooks, and, with no GitHub source (whose watch carries the forge's PRs), the forge's PR feed `<forge>.prs`. Throws for a source with neither, as the hub would never make a task for its tickets. */
 export function watches(cfg: Config, io: Io): Watch[] {
   const repos = Object.keys(cfg.repos);
   const bases = Object.fromEntries(Object.entries(cfg.repos).flatMap(([k, r]) => (r.baseBranch ? [[k, r.baseBranch]] : [])));
-  const ws = cfg.sources.map((s) => {
+  const ws = cfg.sources.map((s): Watch => {
     const tracker = makeTracker(s, cfg.host, io, cfg.defaultHost, repos, undefined, bases);
     const why = invalidTracker(tracker);
     if (why) throw new Error(`source ${s.name}: ${why}`);
     if (!tracker.changes && !tracker.webhook) throw new Error(`source ${s.name}: tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
-    return { adapter: s.name, system: s.tracker, tracker };
+    return { adapter: s.name, system: s.tracker, tracker, forge: s.tracker === "github" };
   });
-  if (ws.some((w) => w.system === "github") || !repos.length) return ws;
-  const prs: GitHubSource = { name: "github.prs", tracker: "github", readyLabel: "-", needsHumanLabel: "-", ...parseGitHub({}, "github.prs", () => {}) };
-  return [...ws, { adapter: prs.name, system: "github", tracker: github(prs, cfg.host, io, cfg.defaultHost, repos, true, bases) }];
+  if (ws.some((w) => w.forge) || !repos.length) return ws;
+  const f = forgeOf();
+  return [...ws, { adapter: `${f.name}.prs`, system: f.name, tracker: f.prFeed(io, repos, bases), forge: true }];
 }
 
 /** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: the first source of that system whose adapter takes the id, on `site` when given, for an allowlisted repo when the id names one. */

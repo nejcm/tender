@@ -24,7 +24,7 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | `park` / `parked` | the needs-human label |
 | `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
 | `comment` / `comments` | the comment endpoints and their author |
-| hub feed | `changes` (a cursor the API can list from), or `webhook` + `verifyWebhook` (the signature scheme) |
+| hub feed | `changes` (a cursor the API can list from), or `webhook` + `verifyWebhook` (the signature scheme); tickets and comments only, since PRs reach the hub through the forge |
 | phases | `PHASES` in `src/types.ts` |
 | intake | `INTAKE` in `src/types.ts`, plus `fromUrl` on the adapter (`canFile` in `src/intake.ts`) |
 | judge | `ownComments` and `addLabels`, plus `fromUrl` (`judgeRule` in `src/judge.ts`) |

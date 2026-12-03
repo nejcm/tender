@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Task } from "../hub/tasks";
-import type { Io } from "../types";
+import type { Changes, Io } from "../types";
 import { Kept } from "../util";
 import type { GithubApp } from "./github/app";
 
@@ -45,9 +45,25 @@ export type Pr = {
 };
 export type OpenPr = Pick<Pr, "number" | "title" | "url" | "author" | "head" | "fork" | "draft" | "mergeable" | "mergeState" | "checks" | "createdAt" | "updatedAt">;
 export type SincePr = Pick<Pr, "number" | "url" | "state" | "head" | "headSha" | "fork" | "createdAt" | "mergedAt" | "body" | "files">;
+/** A PR seen open with its head branch in its own (base) repo, never a fork's, or seen closed or merged (then with no branch). */
+export type SeenPr = { repo: string; url: string; state: "open" | "closed" | "merged"; branch?: string; draft?: boolean; onBase?: boolean };
+
+/** The hub's PR intake over a set of repos, for a hub with no tracker source that carries them. */
+export interface PrFeed {
+  /** Same-repo PRs (open, merged or closed unmerged) changed since `cursor` (opaque; unset on the first poll; `at` is the caller's clock), with no tickets or comments, and the cursor for the next call; a repo that failed keeps its old place. */
+  changes(cursor?: string, at?: number): Promise<Changes & { prs: SeenPr[]; cursor: string }>;
+  /** The PR at `url` read fresh, when it is one of the feed's repos and counts (see `changes`). */
+  pr(url: string): Promise<SeenPr | undefined>;
+  /** Whether a webhook request carries the forge's signature; it reads a clone, so the body stays unread. */
+  verifyWebhook(req: Request): Promise<boolean>;
+  /** A verified webhook request's delivery id, and a fresh read of the PR it names. */
+  webhook(req: Request): Promise<{ delivery: string; changes(): Promise<Changes & { prs: SeenPr[] }> }>;
+}
 
 /** The code host: clone, PRs, checks, merge. */
 export interface Forge {
+  /** Names its PR feed's watch (`<name>.prs`) and webhook route (`/v1/hooks/<name>`). */
+  name: string;
   /** The repo's resolved name, caching its default branch; undefined, logged, when the lookup fails. */
   canonical(io: Io, key: string, fresh?: boolean): Promise<string | undefined>;
   /** Whether two repo names (or PR URLs) name the same thing on this host. */
@@ -117,6 +133,8 @@ export interface Forge {
   tools: string[];
   /** What the sandbox check expects of the host's CLI. */
   sandboxProbe: string;
+  /** The PR feed over `repos`, each held to its `bases` entry, else its default branch. */
+  prFeed(io: Io, repos: string[], bases: Record<string, string>): PrFeed;
   /** Where a worker host keeps its claim's hub-minted token. */
   tokenFile(dir: string, id: string): string;
   /** The hub's per-claim token for `repo`, and the co-author trailer for the task's human. */

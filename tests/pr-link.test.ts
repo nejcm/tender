@@ -14,8 +14,10 @@ import { claim, findTask, LEASE, linkRef, propose, release, reopen, report, swee
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { presence, register, reportPresence as sendPresence } from "../src/node/registry";
 import { watches } from "../src/trackers";
+import type { SeenPr } from "../src/forges/forge";
+import { prFeed } from "../src/forges/github";
 import { github } from "../src/trackers/github";
-import type { SeenPr, Ticket } from "../src/types";
+import type { Ticket } from "../src/types";
 import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -55,7 +57,7 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
     if (broken.has(n)) return { code: 1, err: "gh: Server Error (HTTP 502)" };
     if (n) return prs.has(n) ? { out: `${JSON.stringify(prs.get(n))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"], o.prsOnly, o.bases) as Watch["tracker"] });
+  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: o.prsOnly ? prFeed(fake.io, ["acme/web"], o.bases) : github(gh(), "box", fake.io, true, ["acme/web"], o.bases), forge: true });
   // `twice`: a second GitHub source over the same repo, as two configured sources are.
   const ws = o.twice ? [source("web"), source("web2")] : [source("web")];
   const w = ws[0]!;
@@ -911,6 +913,71 @@ test("a hub with no GitHub source still reads its repos' PRs, and only PRs", asy
   h.listed.push(row(7, stamp), { number: 12, title: "Fix 12", body: "", html_url: "https://github.com/acme/web/issues/12", state: "open", updated_at: stamp, labels: ["agent"], assignees: [] });
   expect(await h.tick()).toBe(1);
   expect([h.state(t), findTask(h.db, "github:acme/web#12")]).toEqual(["in_review", undefined]);
+});
+
+test("with no GitHub source, the forge's github.prs feed polls and takes signed deliveries for PRs alone, under main's cursor", async () => {
+  const stamp = "2026-12-02T10:00:00Z";
+  const rows: object[] = [];
+  let down = true;
+  const f = fakeIo((a) =>
+    a[2] === "--paginate" ? (down ? { code: 1, err: "gh: Server Error (HTTP 502)" } : { out: rows.map((r) => JSON.stringify(r)).join("\n") })
+    : a[2] === "repos/acme/web/pulls/7" ? { out: JSON.stringify(pr(7, "fix")) }
+    : a[2] === "repos/acme/web/pulls/8" ? { code: 1, err: "gh: Server Error (HTTP 502)" }
+    : a[2] === "repos/acme/web/pulls/5" ? { code: 1, err: "gh: Not Found (HTTP 404)" }
+    : undefined);
+  const cfg = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const w = watches(cfg, f.io).at(-1)!;
+  expect([w.adapter, w.system, w.forge]).toEqual(["github.prs", "github", true]);
+  const db = memoryDb();
+  const cursor = () => db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()?.cursor;
+  const listing = (q: string) => `gh api --paginate repos/acme/web/issues?${q}&sort=updated&direction=asc&per_page=100 --jq .[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]} end`;
+  const read = (n: number) => `gh api repos/acme/web/pulls/${n} --jq {number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}`;
+  const reads = () => f.cmds.splice(0).filter((c) => c.startsWith("gh api"));
+  // A failed first listing is logged and leaves no place, so the next poll lists the PR already open.
+  await poll(db, () => T0, w, () => {});
+  expect([reads(), f.logs.at(-1), cursor()]).toEqual([[listing("state=open")], "repo acme/web: changes skipped: gh api --paginate: gh: Server Error (HTTP 502)", "{}"]);
+  down = false;
+  // The place is the latest row's stamp, though an earlier row's PR is gone.
+  rows.push(row(5, "2026-12-02T09:58:00Z"), row(7, stamp));
+  await poll(db, () => T0, w, () => {});
+  expect([reads(), cursor()]).toEqual([[listing("state=open"), read(5), read(7)], JSON.stringify({ "acme/web": stamp })]);
+  rows.shift();
+  expect(db.query("SELECT url, branch FROM prs").all()).toEqual([{ url: url(7), branch: "fix" }]);
+  // The next poll looks back a minute; a failed read holds the place at that PR's stamp.
+  rows.push(row(8, "2026-12-02T10:05:00Z"), row(9, "2026-12-02T10:06:00Z", "closed"));
+  await poll(db, () => T0, w, () => {});
+  expect([reads(), cursor()]).toEqual([[listing("state=all&since=2026-12-02T09:59:00Z"), read(8)], JSON.stringify({ "acme/web": "2026-12-02T10:05:00Z" })]);
+  // An empty first poll starts the place at the poll's time.
+  const empty = memoryDb();
+  rows.length = 0;
+  await poll(empty, () => T0, watches(cfg, f.io).at(-1)!, () => {});
+  expect(empty.query("SELECT cursor FROM tracker_cursors").get()).toEqual({ cursor: JSON.stringify({ "acme/web": "2026-12-02T10:00:00Z" }) });
+  reads();
+  const api = hub(db, () => T0, [w], () => {});
+  const send = async (event: string, body: string, delivery: string, sig = sha(body)) => {
+    const res = await api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "content-type": "application/json", "x-github-event": event, "x-github-delivery": delivery, "x-hub-signature-256": sig }, body }));
+    return [res.status, await res.json()];
+  };
+  const opened = JSON.stringify({ action: "opened", pull_request: { number: 7 }, repository });
+  expect(await send("pull_request", opened, "d-1", "sha256=00")).toEqual([401, expect.objectContaining({ error: "signature_invalid" })]);
+  expect(await send("pull_request", opened, "d-1")).toEqual([200, { result: "applied", changed: 0 }]);
+  expect(await send("pull_request", opened, "d-1")).toEqual([200, { result: "replayed" }]);
+  expect(await send("issues", JSON.stringify({ action: "opened", issue: { number: 12 }, pull_request: { number: 7 }, repository }), "d-2")).toEqual([200, { result: "applied", changed: 0 }]);
+  expect((await send("issue_comment", "null", "d-3"))[0]).toBe(400);
+  expect(reads()).toEqual([read(7)]);
+  expect(db.query("SELECT once FROM events WHERE kind = 'hook.delivered' ORDER BY id").all()).toEqual([{ once: "github.prs:d-1" }, { once: "github.prs:d-2" }]);
+});
+
+test("a PR read before a ticket that fails in the same listing is still applied", async () => {
+  const f = fakeIo((a) =>
+    a[2] === "user" ? { code: 1, err: "gh: Server Error (HTTP 502)" }
+    : a[2] === "--paginate" ? { out: a[3]!.includes("/comments?") ? "" : [row(7, "2026-12-02T10:00:00Z"), { number: 12, title: "Fix 12", body: "", html_url: "https://github.com/acme/web/issues/12", state: "open", updated_at: "2026-12-02T10:01:00Z", labels: [], assignees: ["bob"] }].map((x) => JSON.stringify(x)).join("\n") }
+    : a[2] === "repos/acme/web/pulls/7" ? { out: JSON.stringify(pr(7, "fix")) }
+    : undefined);
+  const db = memoryDb();
+  await poll(db, () => T0, { adapter: "web", system: "github", tracker: github(gh(), "box", f.io, true, ["acme/web"]), forge: true }, () => {});
+  expect(f.logs.some((l) => l.startsWith("repo acme/web: changes skipped:"))).toBe(true);
+  expect(db.query("SELECT url FROM prs").all()).toEqual([{ url: url(7) }]);
 });
 
 const t1 = (): Ticket => ({ id: "gh-1", ref: "1", externalId: "acme/web#1", title: "", body: "", url: "", repo: "acme/web", labels: [] });

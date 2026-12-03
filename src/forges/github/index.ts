@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BadPr, type Forge, type OpenPr, type Pr, type SincePr } from "../forge";
+import { BadPr, type Forge, type OpenPr, type Pr, type PrFeed, type SeenPr, type SincePr } from "../forge";
 import { repoToken } from "./app";
 import { checkName, checkState, toFile, toPr } from "./pr";
 import type { Io } from "../../types";
-import { agentBranch, GIT, Kept, mtime, put, quote, read, SLOW_SECS, validBranch, write } from "../../util";
+import { agentBranch, GIT, Kept, mtime, put, quote, read, signed, SLOW_SECS, validBranch, write } from "../../util";
 
 const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
@@ -170,7 +170,111 @@ const clone = (io: Io, repo: string, dest: string) => write(io, ["gh", "repo", "
 // nono's capture reads the App token at `${GH_CONFIG_DIR}token` (`appTokenFile`): keep the two in step.
 const sessionEnv = (wt: string) => `GH_CONFIG_DIR=${quote(wt)}.gh`;
 
+const parsePr = (url: string) => {
+  const [, repo, n] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url) ?? [];
+  return repo && n ? { repo, n } : undefined;
+};
+
+// A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
+const OVERLAP = 60_000;
+export const FIELDS = "{number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}";
+// A PR in the issues listing is only its number and state; an open one is read in full by `pull`.
+const ISSUE = `.[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else ${FIELDS} end`;
+const PULL = "{number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}";
+const PR_ACTIONS = ["opened", "reopened", "edited", "ready_for_review", "converted_to_draft", "closed"];
+const gone = (e: unknown) => /\(HTTP 404\)\s*$/m.test((e as Error).message);
+const jsonLines = (out: string): any[] => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+
+/** Lists each of `repos`' issues (PRs included) since its place in `cursor`, open ones on the first poll, and hands them to `each` with `from` and `page` for its own listings; `each` returns the stamp the repo's place moves to. Returns the next cursor. */
+export async function pollIssues(io: Io, repos: string[], cursor: string | undefined, at: number, each: (repo: string, issues: any[], from: string | undefined, page: (path: string, jq: string) => Promise<any[]>) => Promise<string | undefined>) {
+  const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
+  const start = iso(at);
+  for (const repo of repos) {
+    const name = await canonical(io, repo);
+    if (!name || !sameRepo(name, repo)) continue;
+    const from = since[repo] && iso(Date.parse(since[repo]) - OVERLAP);
+    const page = (path: string, jq: string) => read(io, ["gh", "api", "--paginate", `repos/${repo}/${path}&sort=updated&direction=asc&per_page=100`, "--jq", jq]).then(jsonLines);
+    try {
+      const last = await each(repo, await page(`issues?${from ? `state=all&since=${from}` : "state=open"}`, ISSUE), from, page);
+      if (last && !(since[repo]! >= last)) since[repo] = last;
+      // An empty first poll starts the window now, so a PR linked by webhook meanwhile is seen when it closes.
+      else if (!last && !from) since[repo] = start;
+    } catch (e) {
+      io.log(`repo ${repo}: changes skipped: ${(e as Error).message}`);
+    }
+  }
+  return JSON.stringify(since);
+}
+
+/** The PR feed; `rows` and `delivered` also serve a GitHub tracker that lists the same issues for its tickets. */
+export function prFeed(io: Io, repos: string[], bases: Record<string, string> = {}) {
+  const prUrl = (repo: string, n: number, url: unknown) => (String(url ?? "").toLowerCase().endsWith(`/${repo}/pull/${n}`.toLowerCase()) ? String(url) : undefined);
+  // The stamp each open PR was last read at, so the cursor's overlap does not read an unchanged PR again.
+  const readAt = new Map<string, unknown>();
+  // Read fresh. An open PR counts only from a branch of its own repo (not a fork's, nor a deleted one) other than the default branch.
+  const pull = async (repo: string, n: number): Promise<SeenPr | undefined> => {
+    const p = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/pulls/${n}`, "--jq", PULL]));
+    const url = p.number === n && sameRepo(String(p.base ?? ""), repo) ? prUrl(repo, n, p.html_url) : undefined;
+    if (!url) return;
+    const onBase = p.target === (bases[repo] ?? p.main);
+    if (p.state !== "open") return { repo, url, state: p.merged ? "merged" : "closed", onBase };
+    const own = typeof p.branch === "string" && p.branch !== p.main && sameRepo(String(p.head ?? ""), repo);
+    return own ? { repo, url, state: "open", branch: p.branch, draft: p.draft === true, onBase } : undefined;
+  };
+  // Adds the PRs among `repo`'s listed issue rows to `prs` as it reads them, handing each other row to `ticket`; returns the stamp the repo's place stays at.
+  const rows = async (repo: string, issues: any[], prs: SeenPr[], ticket?: (i: any) => Promise<void>) => {
+    // A PR whose read failed holds the cursor at its stamp, so the next poll reads it again; a deleted one does not.
+    let hold: string | undefined;
+    for (const i of issues) {
+      if (i.pr === undefined) await ticket?.(i);
+      else if (!Number.isSafeInteger(i.pr)) continue;
+      else if (i.state !== "open" && !i.merged) {
+        const url = prUrl(repo, i.pr, i.html_url);
+        if (url) prs.push({ repo, url, state: "closed" });
+      } else if (readAt.get(`${repo}#${i.pr}`) !== i.updated_at)
+        await pull(repo, i.pr).then(
+          (pr) => void (readAt.set(`${repo}#${i.pr}`, i.updated_at), pr && prs.push(pr)),
+          (e) => {
+            io.log(`repo ${repo}: PR ${i.pr} unread: ${(e as Error).message}`);
+            if (!gone(e)) hold ??= String(i.updated_at ?? "");
+          },
+        );
+    }
+    return hold;
+  };
+  const delivered = async (p: any) => {
+    const repo = repos.find((r) => sameRepo(r, String(p?.repository?.full_name ?? "")));
+    const pr = repo && PR_ACTIONS.includes(p.action) && Number.isSafeInteger(p.pull_request?.number) ? await pull(repo, p.pull_request.number) : undefined;
+    return pr ? [pr] : [];
+  };
+  const feed = {
+    rows,
+    delivered,
+    async changes(cursor?: string, at = Date.now()) {
+      const prs: SeenPr[] = [];
+      const next = await pollIssues(io, repos, cursor, at, async (repo, issues) => (await rows(repo, issues, prs)) ?? issues.map((x) => String(x.updated_at ?? "")).sort().at(-1));
+      return { tickets: [], comments: [], prs, cursor: next };
+    },
+    async pr(url: string) {
+      const p = parsePr(url);
+      const repo = p && repos.find((r) => sameRepo(r, p.repo));
+      return repo ? pull(repo, Number(p.n)) : undefined;
+    },
+    verifyWebhook: async (req: Request) => signed(process.env.GITHUB_WEBHOOK_SECRET, await req.clone().text(), /^sha256=(.*)$/.exec(req.headers.get("x-hub-signature-256") ?? "")?.[1]),
+    async webhook(req: Request) {
+      const event = req.headers.get("x-github-event");
+      const p = await req.json();
+      // A null comment body is refused, as a GitHub tracker's webhook refuses it.
+      if (event === "issue_comment" && p === null) throw new Error("no body");
+      return { delivery: req.headers.get("x-github-delivery") ?? "", changes: async () => ({ tickets: [], comments: [], prs: event === "pull_request" ? await delivered(p) : [] }) };
+    },
+  };
+  return feed satisfies PrFeed;
+}
+
 export const githubForge: Forge = {
+  name: "github",
   canonical,
   sameRepo,
   defaultBranch,
@@ -201,10 +305,7 @@ export const githubForge: Forge = {
   failedLogNote: (lines) => `last ${lines} of gh run view --log-failed`,
   prNumber,
   numberOf: (url) => /\/pull\/(\d+)$/.exec(url)?.[1],
-  parsePr: (url) => {
-    const [, repo, n] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url) ?? [];
-    return repo && n ? { repo, n } : undefined;
-  },
+  parsePr,
   prKey,
   isPrUrl: (url) => PR_URL.test(url),
   headRef: (n) => `refs/pull/${n}/head`,
@@ -214,6 +315,7 @@ export const githubForge: Forge = {
   sessionEnv,
   tools: ["gh"],
   sandboxProbe: "`gh api user` works, a comment POST and `gh pr view` fail with HTTP 401",
+  prFeed,
   tokenFile: appTokenFile,
   repoToken,
 };

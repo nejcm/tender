@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { forgeOf } from "../forges";
+import type { PrFeed, SeenPr } from "../forges/forge";
 import { branchTicket, ticketRefs } from "../trackers";
-import type { Changes, SeenPr, Tracker } from "../types";
+import type { Changes, Tracker } from "../types";
 import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
 import { fromHub } from "./outbox";
@@ -11,15 +12,21 @@ import { CLOSED, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, pro
 
 export const POLL_MS = 20_000;
 
-/** A tracker source the hub polls: `adapter` names its cursor and its identity, `system` its refs. */
-export type Watch = { adapter: string; system: string; tracker: Tracker };
+type Intake = Changes & { prs?: SeenPr[] };
+/** A tracker source, or a forge's PR feed, the hub polls: `adapter` names its cursor and its identity, `system` its refs. Only a `forge` watch's PRs (`prs`, `pr`) are taken, so a plugin's never are. */
+export type Watch = {
+  adapter: string;
+  system: string;
+  tracker: Pick<Tracker, "verifyWebhook"> & Partial<Pick<PrFeed, "pr">> & { changes?(cursor?: string, at?: number): Promise<Intake & { cursor: string }>; webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Intake> }> };
+  forge?: boolean;
+};
 
 /** The `adapter` identity a source writes as, created on first use. */
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
 /** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker, and comments not written by the hub are added to their task with the author's trust (one by the owner answers its open question). Returns how many changes it made. */
-export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system">, seen: Changes, log: (m: string) => void) {
+export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge">, seen: Intake, log: (m: string) => void) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
   for (const t of seen.tickets) {
@@ -50,7 +57,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     trackerAnswer(db, at, w.system, task.id, c);
     changed++;
   }
-  for (const pr of seen.prs ?? []) if (linkPr(db, at, actor, pr, log)) changed++;
+  if (w.forge) for (const pr of seen.prs ?? []) if (linkPr(db, at, actor, pr, log)) changed++;
   return changed;
 }
 

@@ -39,7 +39,7 @@ function world() {
     const n = a[1] === "api" ? /^repos\/acme\/web\/issues\/(\d+)$/.exec(a[2]!)?.[1] : undefined;
     if (n) return issues.has(Number(n)) ? { out: `${JSON.stringify(issues.get(Number(n)))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"] };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
   const db = memoryDb();
   const api = hub(db, () => T0, [w], () => {});
   let n = 0;
@@ -176,7 +176,7 @@ test("deliveries for one source are read and applied in turn, so an older snapsh
     if (++reads === 2) await stalled;
     return { code: 0, out: snap, err: "" };
   };
-  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"] };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
   const db = memoryDb();
   const api = hub(db, () => T0, [w], () => {});
   const send = (delivery: string, action: string) => {
@@ -199,7 +199,7 @@ test("a delivery is applied for every source of the system, each with its own la
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
     if (a[2] === "repos/acme/web/issues/12") return { out: JSON.stringify(issue(12, { labels: ["other-ready"] })) };
   });
-  const make = (adapter: string, readyLabel: string): Watch => ({ adapter, system: "github", tracker: github({ ...gh(), readyLabel }, "box", fake.io, true, ["acme/web"]) as Watch["tracker"] });
+  const make = (adapter: string, readyLabel: string): Watch => ({ adapter, system: "github", tracker: github({ ...gh(), readyLabel }, "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true });
   const db = memoryDb();
   const api = hub(db, () => T0, [make("web", "agent"), make("other", "other-ready")], () => {});
   const body = JSON.stringify({ action: "labeled", issue: hooked(issue(12)), repository });
