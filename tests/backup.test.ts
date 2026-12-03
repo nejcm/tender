@@ -86,6 +86,19 @@ test("restore drill: stop, replace the store, start; a node cursor in the backup
   db.close();
 });
 
+test("restore over a readable store never gives a task id out twice, even restored twice: a task created after the backup keeps its number", () => {
+  let db = openHubDb(file());
+  const task = (title: string) => propose(db, Date.now(), 1, { repo: "acme/web", title }).task.id;
+  backup(file());
+  expect(task("lost")).toBe(1);
+  db.close();
+  for (const _ of [1, 2]) restore(`${file()}.bak`, file());
+  db = openHubDb(file());
+  expect(count(db, "tasks")).toBe(0);
+  expect(task("new")).toBe(2);
+  db.close();
+});
+
 test("restore refuses a file that is not a tender store and leaves the live store as it was", () => {
   const db = openHubDb(file());
   propose(db, Date.now(), 1, { repo: "acme/web", title: "a" });

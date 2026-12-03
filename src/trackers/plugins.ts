@@ -48,7 +48,7 @@ const tree = (p: string, seen = new Set<string>()) => {
 /** A thrown value as a message that is never empty. */
 export const said = (e: unknown) => {
   try {
-    return (e instanceof Error ? e.message : String(e)) || "threw with no message";
+    return (e instanceof Error ? String(e.message ?? "") : String(e)) || "threw with no message";
   } catch {
     return "threw a value with no message";
   }
@@ -101,8 +101,14 @@ export async function loadPlugins(dir: string | undefined, names: unknown[]) {
     } catch (e) {
       throw new Error(`${real}: ${said(e)}`);
     }
-    const why = invalid(a, name);
-    if (why) throw new Error(`${real}: ${why}`);
-    loaded.push({ system: name, file: real, off: register(a) });
+    let off: () => void;
+    try {
+      const why = invalid(a, name);
+      if (why) throw new Error(why);
+      off = register(a);
+    } catch (e) {
+      throw new Error(`${real}: ${said(e)}`);
+    }
+    loaded.push({ system: name, file: real, off });
   }
 }

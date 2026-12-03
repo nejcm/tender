@@ -548,6 +548,7 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
     for (const { s, t } of ready) listers.set(t.id, (listers.get(t.id) ?? new Map()).set(s.tracker, s.name));
     // A refused claim still spends the hub's write budget, which renews share; the listing filters what it can see.
     const refusedIn = new Map<string, number>();
+    const capped = new Set<string>();
     const limits = worker?.rateLimits?.();
     for (const { s, io: sio, tr, t } of ready) {
       if (running() >= cfg.maxConcurrent || worker?.rateLimits?.() !== limits) break;
@@ -557,7 +558,11 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
         continue;
       }
       const repo = t.repo?.toLowerCase() ?? "";
-      if (s === NATIVE && (refusedIn.get(repo) ?? 0) >= NATIVE_REFUSALS) continue;
+      if (s === NATIVE && (refusedIn.get(repo) ?? 0) >= NATIVE_REFUSALS) {
+        if (!capped.has(repo)) sio.log(`${t.repo}: the hub refused ${NATIVE_REFUSALS} hub tasks this pass; the rest wait for the next`);
+        capped.add(repo);
+        continue;
+      }
       let refused = false as boolean;
       await step(sio, `ready ${t.id}`, async () => void (refused = (await startReady(cfg, s, tr, sio, t, wins, running, reviewing, tenderDir, worker)) === true));
       if (refused && s === NATIVE) refusedIn.set(repo, (refusedIn.get(repo) ?? 0) + 1);

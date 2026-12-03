@@ -205,6 +205,9 @@ export const checkProposal = (p: Pick<Proposal, "repo" | "title">) => {
   if (!p.repo.trim() || !p.title.trim()) throw new HubError("bad_task", 400, "a task needs a repo and a title");
 };
 
+/** SQL for the newest task id this store, or a readable store `hub restore` replaced, handed out; `propose` numbers past it. */
+export const TASK_HEAD = "max(ifnull((SELECT max(id) FROM tasks), 0), ifnull((SELECT max(json_extract(data, '$.tasks')) FROM events WHERE kind = 'hub.restored'), 0))";
+
 /** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead; a ref hit in the same repo gains the dedupe key if it has none. A new task with `paths` that look like an open task's (see `DUPLICATE_TITLE`) starts `blocked` as a `possible_duplicate` of each. */
 export function propose(db: Database, at: number, actor: number, p: Proposal) {
   checkProposal(p);
@@ -223,7 +226,7 @@ export function propose(db: Database, at: number, actor: number, p: Proposal) {
     const like = p.paths?.length && repoId !== undefined ? lookalikes(db, repoId, p.title, p.paths, p.parentId) : [];
     const repo = repoId ?? Number(db.run("INSERT INTO repos (slug) VALUES (?)", [p.repo]).lastInsertRowid);
     const id = Number(
-      db.run("INSERT INTO tasks (repo_id, title, body, kind, state, parent_id, dedupe_key, reserved_for, created_by, created_at, updated_at, paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady || like.length ? "blocked" : "open", p.parentId ?? null, p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at, p.paths?.length ? JSON.stringify(p.paths) : null]).lastInsertRowid,
+      db.run(`INSERT INTO tasks (id, repo_id, title, body, kind, state, parent_id, dedupe_key, reserved_for, created_by, created_at, updated_at, paths) VALUES (${TASK_HEAD} + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady || like.length ? "blocked" : "open", p.parentId ?? null, p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at, p.paths?.length ? JSON.stringify(p.paths) : null]).lastInsertRowid,
     );
     for (const r of p.refs ?? []) addRef(db, at, id, r, "origin");
     for (const n of p.needs ?? []) db.run("INSERT OR IGNORE INTO task_needs VALUES (?, ?)", [id, n]);
@@ -367,7 +370,7 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     if (h.outcome === "in_review" && !h.pr) throw new HubError("pr_required", 400, `T-${h.taskId} goes to review only with its PR`);
     if (t.state === "blocked" && h.outcome === "working") throw new HubError("awaiting_human", 409, `T-${h.taskId} waits for its owner's answer`);
     if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
-    db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
+    db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : ""}${h.outcome === "failed" ? ", merging = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
     if (ends) endAttempt(db, at, h.attemptId, ends);
     event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }), ...(h.branch !== undefined && { branch: h.branch }) });
     if (h.outcome === "failed") freeAreas(db, at, h.taskId);

@@ -94,6 +94,7 @@ test("130 hub tasks the hub refuses cost three claims a pass, so the ready ticke
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect(sent).toEqual(["tender:T-2", "tender:T-3", "tender:T-4", "github:acme/web#1"]);
   expect(a.starts()).toBe(1);
+  expect(a.logs.filter((l) => l.includes("the rest wait for the next"))).toEqual(["[tender] acme/api: the hub refused 3 hub tasks this pass; the rest wait for the next"]);
   a.live.wins = ["acme/web/gh-1"];
   for (let i = 0; i < 3; i++) {
     h.step(60_000);

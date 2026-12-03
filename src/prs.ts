@@ -1,10 +1,12 @@
 import { repoDir } from "./config/config";
-import { canonical, sameRepo } from "./github";
+import { canonical, prKey, sameRepo } from "./github";
 import { unmention } from "./review/findings";
 import { adapter } from "./trackers";
 import { checkState } from "./review/merge";
 import { handedOff, windows, winName } from "./session/launcher";
 import { makeTracker, sourceOf } from "./pass";
+import { call, token, type Wire } from "./node/cli";
+import { NATIVE } from "./trackers/tender";
 import type { Config, Io, Source, Tracker } from "./types";
 import { clean, passLocked, read, SAFE_ID, write } from "./util";
 
@@ -51,22 +53,51 @@ export const agentTicket = (pr: Pick<Pr, "headRefName" | "isCrossRepository">) =
 };
 
 // The source that started it when its sidecar is still there; else every source that could own the id.
-function owners(cfg: Config, key: string, id: string) {
+function owners(cfg: Config, key: string, id: string, native: boolean) {
+  const all = native ? [NATIVE, ...cfg.sources] : cfg.sources;
   const named = sourceOf(repoDir(cfg, key), id);
-  if (named !== undefined) return cfg.sources.filter((s) => s.name === named);
-  return cfg.sources.filter((s) => adapter(s.tracker)?.ownsId(id, s));
+  if (named !== undefined) return all.filter((s) => s.name === named);
+  return all.filter((s) => adapter(s.tracker)?.ownsId(id, s));
 }
 
+type Ends = { closed: (id: string, repo: string, pr: Pick<Pr, "url" | "headRefName">) => ReturnType<Tracker["closed"]> };
+
 // Done, canceled or deleted only when every owning tracker says so; none, an open state or an error is unknown.
-async function ticketEnd(trs: Tracker[], id: string, key: string) {
+async function ticketEnd(trs: Ends[], id: string, key: string, pr: Pick<Pr, "url" | "headRefName">) {
   if (!trs.length) return;
-  const ends = await Promise.all(trs.map((t) => t.closed(id, key)));
+  const ends = await Promise.all(trs.map((t) => t.closed(id, key, pr)));
   return ends.every(Boolean) ? ends[0] : undefined;
 }
 
-/** Sweeps open PRs in the allowlisted repos: closes orphan agent PRs, reports the rest, rewrites `prs.digestIssue`; returns the report. */
-export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s: Source) => makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)) } = {}) {
-  const trackers = new Map<string, Tracker>();
+const HUB_READ_MS = 10_000;
+// A refused token, or a hub behind a proxy that cannot reach it.
+const OFF = [401, 502, 503, 504];
+
+/** Hub tasks with no ticket, read with `node`'s token and no presence refresh: "canceled" only for a task this hub has in that repo, with no ticket, canceled or failed, that recorded that PR, from `agent/T-<n>`; anything else, a 404 included, leaves its PR open. A missing or refused token, or a hub unreachable, behind a failing gateway or past `HUB_READ_MS`, stops the reads, logged once. */
+export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Config["node"]>, ms = HUB_READ_MS): Ends {
+  let off = false;
+  const stop = (e: Error) => void ((off = true), io.log(`hub tasks' PRs not checked: ${e.message}`));
+  return {
+    closed: async (id, repo, pr) => {
+      if (off) return;
+      let bearer: string;
+      try {
+        bearer = token(node);
+      } catch (e) {
+        return stop(e as Error);
+      }
+      const got = await call(io, node, "GET", `/v1/tasks/${encodeURIComponent(id)}?presence=0`, undefined, bearer, AbortSignal.timeout(ms)).catch((e: Error & Wire) => (e.status === 404 ? undefined : e.status === undefined || OFF.includes(e.status) ? stop(e) : Promise.reject(e)));
+      const t = got?.task as { id: string; repo: string; state: string } | undefined;
+      const refs = (got?.refs ?? []) as { kind: string; system: string; external_id: string }[];
+      const ours = refs.some((r) => r.system === "pr" && r.external_id === prKey(pr.url)) && !refs.some((r) => r.kind === "ticket");
+      return t && ours && pr.headRefName === `agent/${t.id}` && t.repo.toLowerCase() === repo.toLowerCase() && (t.state === "canceled" || t.state === "failed") ? "canceled" : undefined;
+    },
+  };
+}
+
+/** Sweeps open PRs in the allowlisted repos: closes orphan agent PRs (with `native`, hub tasks' too), reports the rest, rewrites `prs.digestIssue`; returns the report. */
+export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s: Source) => makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)), native = undefined as Ends | undefined } = {}) {
+  const trackers = new Map<string, Ends>(native ? [[NATIVE.name, native]] : []);
   const trackerOf = (s: Source) => trackers.get(s.name) ?? trackers.set(s.name, tracker(s)).get(s.name)!;
   const locked = <T>(fn: () => Promise<T>) => (io.dry ? fn() : passLocked(cfg, io.log, fn));
   const lines: string[] = [];
@@ -89,17 +120,17 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
       const notes = classify(pr, cfg.prs.staleDays, now);
       const id = agentTicket(pr);
       if (id) {
-        const trs = owners(cfg, key, id).map(trackerOf);
+        const trs = owners(cfg, key, id, !!native).map(trackerOf);
         const unknown = (e: Error) => {
           io.log(`${key}#${pr.number}: ticket ${id} state unknown: ${e.message}`);
           return "unknown";
         };
-        const end = await ticketEnd(trs, id, key).catch(unknown);
+        const end = await ticketEnd(trs, id, key, pr).catch(unknown);
         if (end === "unknown") notes.push(`ticket ${id} state unknown`);
         else if (end) {
           // Sessions are rechecked under the poll lock, so a start, resume or hand-off can't land between the check and the close.
           const outcome =
-            (await ticketEnd(trs, id, key).catch(unknown)) !== end
+            (await ticketEnd(trs, id, key, pr).catch(unknown)) !== end
               ? "not closed: ticket state changed"
               : await locked(async () => {
                   const busy = await blocker(cfg, io, key, id);

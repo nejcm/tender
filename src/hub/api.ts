@@ -659,7 +659,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
-    const caller = authenticate(db, at, bearer, (who) => heartbeat(db, at, who.identityId));
+    // A task read with ?presence=0 (`tender prs`) leaves the caller's heartbeat and idle window as they were; a holder's fenced read (`attempt_id`) and every other route ignore it.
+    const caller = authenticate(db, at, bearer, req.method === "GET" && m.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id") ? false : (who) => heartbeat(db, at, who.identityId));
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
     const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
     if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);

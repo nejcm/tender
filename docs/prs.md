@@ -18,7 +18,7 @@ A PR is an orphan when all of these hold:
 
 - its head branch is `agent/<ID>`, tender's branch for ticket `<ID>`;
 - it is from the same repo, not a fork;
-- the ticket is done, canceled or deleted, read from its tracker in this run (the same `closed` check as cleanup). The tracker is the source named in `<ID>.source` when that sidecar is still there; otherwise every GitHub source for `gh-<n>` ids, or every Linear source whose `team` is the id's prefix. All of them must say done, canceled or deleted; an open state, no matching source or a tracker error leaves the PR open.
+- the ticket is done, canceled or deleted, read from its tracker in this run (the same `closed` check as cleanup). The tracker is the source named in `<ID>.source` when that sidecar is still there; otherwise every GitHub source for `gh-<n>` ids, or every Linear source whose `team` is the id's prefix. A hub task with no ticket (`T-<n>`) is read from the hub on a host that [runs those tasks](config.md#sources): a worker host with its node token, or a host on its [local hub](config.md#local-hub) with the owner token. It counts as canceled only when the hub has that task in the PR's repo, with no ticket, `canceled` or `failed`, and recorded that PR (reported by an attempt or linked); after a lost or recreated hub store a new task can reuse an old number and with it the old task's `agent/T-<n>` PR (see the [known limit](config.md#cli)), so close leftover `agent/T-*` PRs first; an unknown id (404), another repo's task, a task that never recorded the PR or any other state leaves the PR open. These reads do not refresh the token's heartbeat or idle window, so a dead worker's tasks still requeue on time. With no token, one the hub refuses, a hub it cannot reach in 10 seconds or a gateway error (502, 503, 504), or a local hub store that cannot open, hub tasks' PRs are left open for that run, logged once, and the rest of the sweep goes on. All of them must say done, canceled or deleted; an open state, no matching source or a tracker error leaves the PR open.
 
 An orphan is still not closed while:
 
@@ -46,7 +46,7 @@ Agent PRs also show `ticket <ID> state unknown` when the tracker lookup failed, 
 
 The report is printed to stdout (the journal under the timer). With `prs.digestIssue` set, that issue's body is replaced with it on each run (cut at 30,000 characters).
 
-`--dry-run` reads GitHub and the trackers but closes, deletes, records and rewrites nothing; the report says `would close` and the log lists each command it skipped.
+`--dry-run` reads GitHub and the trackers (on a worker host the hub too; on a local hub it opens no store, so hub tasks' PRs are not checked) but closes, deletes, records and rewrites nothing; the report says `would close` and the log lists each command it skipped.
 
 ## Config
 

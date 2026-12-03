@@ -11,6 +11,7 @@ import { NODE_DB, openNodeDb } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
+import { nativeEnds } from "../src/prs";
 import { config, fakeIo, fakeTracker, noPr, raw, root, useTempRoot, windowsOut } from "./helpers";
 
 useTempRoot();
@@ -107,6 +108,21 @@ test("park and unpark through tender task with the local owner token hold the ta
   await h.cli("unpark", ["T-1"]);
   await h.round();
   expect(h.row().state).toBe("done");
+});
+
+test("tender task park while the task runs holds its session as on a node host, and unpark releases it", async () => {
+  const h = single();
+  await h.cli("new", ["acme/web", "Native work"]);
+  await h.once();
+  h.live.wins = ["acme/web/T-1"];
+  await h.once();
+  const parked = join(h.ws, "acme/web/T-1.parked");
+  await h.cli("park", ["T-1"]);
+  await h.once();
+  expect([h.row(), existsSync(parked), h.node.cmds.some((c) => c.includes("kill-window"))]).toEqual([{ state: "claimed", paused: 1 }, true, false]);
+  await h.cli("unpark", ["T-1"]);
+  await h.once();
+  expect([h.row(), existsSync(parked), h.starts()]).toEqual([{ state: "claimed", paused: 0 }, false, ["acme/web/T-1"]]);
 });
 
 test("a local run's start gates, and its feed follow brings a gate bounce and a tender msg to the session", async () => {
@@ -215,11 +231,16 @@ const cli = (h: ReturnType<typeof single>) => {
   // tender's git refuses file:// remotes; the test's origin is a local bare repo.
   writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a; do shift; [ "$a" = protocol.file.allow=never ] && a=protocol.file.allow=always; set -- "$@" "$a"; done\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
   const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` };
+  const spawn = (argv: string[]) => Bun.spawnSync(["bun", resolve(import.meta.dir, "../tender.ts"), ...argv, "--config", file], { env });
   const run = (...argv: string[]) => {
-    const p = Bun.spawnSync(["bun", resolve(import.meta.dir, "../tender.ts"), ...argv, "--config", file], { env });
+    const p = spawn(argv);
     return { code: p.exitCode, err: p.stderr.toString() };
   };
-  return { run, tmux: () => (existsSync(tmuxLog) ? readFileSync(tmuxLog, "utf8") : "") };
+  const out = (...argv: string[]) => {
+    const p = spawn(argv);
+    return { code: p.exitCode, out: p.stdout.toString() };
+  };
+  return { run, out, tmux: () => (existsSync(tmuxLog) ? readFileSync(tmuxLog, "utf8") : "") };
 };
 
 const inReview = async (h: ReturnType<typeof single>) => {
@@ -258,6 +279,132 @@ test("tender resume on a local hub checks the hub's task first: a hand-off cance
   expect(c.tmux()).not.toContain("new-window");
   expect(existsSync(join(h.ws, "acme/web/T-1.handoff"))).toBe(true);
   expect(r).toEqual({ code: 1, err: "T-1: its hub claim no longer holds or is unconfirmed, so no session started\n" });
+}, 30_000);
+
+test("tender task new --areas on a local hub resolves the repo's named areas from its clone, as hub serve does", () => {
+  const h = single(Date.now());
+  const git = (...a: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a]).exitCode).toBe(0);
+  const web = join(root, "src-web");
+  git("init", "-q", "--bare", "-b", "main", join(root, "origin.git"));
+  git("init", "-q", "-b", "main", web);
+  mkdirSync(join(web, ".tender"));
+  writeFileSync(join(web, ".tender/config.yaml"), 'scopes:\n  api: ["src/api/**"]\n');
+  git("-C", web, "add", ".tender");
+  git("-C", web, "commit", "-q", "-m", "init");
+  git("-C", web, "remote", "add", "origin", join(root, "origin.git"));
+  git("-C", web, "push", "-q", "origin", "main");
+  const c = cli(h);
+  expect(c.run("task", "new", "acme/web", "Areas work", "--areas", "api").code).toBe(0);
+  expect(c.run("task", "new", "acme/web", "Bad area", "--areas", "nope")).toEqual({ code: 1, err: expect.stringContaining('no area "nope" in the repo\'s .tender/ scopes') });
+  expect(h.local.db.query("SELECT title, paths FROM tasks").all()).toEqual([{ title: "Areas work", paths: '["src/api/**"]' }]);
+}, 30_000);
+
+// gh for `tender prs`: every repo is itself, `pr list` answers `prs`, and closes and branch deletes are logged.
+const prsGh = (bin: string, prs: { number: number; headRefName: string }[]) => {
+  const list = JSON.stringify(prs.map((p) => ({ ...p, title: `PR ${p.number}`, url: `https://github.com/acme/web/pull/${p.number}`, isCrossRepository: false, isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", statusCheckRollup: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })));
+  writeFileSync(join(root, "prs.json"), list);
+  const log = join(root, "gh.log");
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\ncase "$1 $2" in\n"repo view") echo '{"nameWithOwner":"'$3'"}';;\n"pr list") cat ${join(root, "prs.json")};;\n*) echo "$@" >> ${log};;\nesac\n`, { mode: 0o755 });
+  return () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+};
+const head = (id: number) => `agent/T-${id}`;
+const recordPr = (h: ReturnType<typeof single>, task: number, n: number) =>
+  h.local.db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (?1, 'pr', 'pr', ?2, ?2, 'link', 0)", [task, `https://github.com/acme/web/pull/${n}`]);
+
+test("tender prs on a local hub closes the PR of a hub task canceled or failed in that repo, and leaves an unknown id, another repo's task and an open one", async () => {
+  const h = single(Date.now());
+  const c = cli(h);
+  for (const [repo, title] of [["acme/web", "canceled"], ["acme/api", "elsewhere"], ["acme/web", "open"], ["acme/web", "failed"]]) await h.cli("new", [repo!, title!]);
+  await h.cli("cancel", ["T-1"]);
+  await h.cli("cancel", ["T-2"]);
+  h.local.db.run("UPDATE tasks SET state = 'failed' WHERE id = 4");
+  for (const n of [1, 2, 3, 4]) recordPr(h, n, n);
+  const gh = prsGh(join(root, "bin"), [1, 2, 3, 4, 9].map((n) => ({ number: n, headRefName: n === 9 ? "agent/T-9" : head(n) })));
+  const token = readFileSync(join(h.ws, "node.token"), "utf8");
+  const r = c.out("prs");
+  expect(r.code).toBe(0);
+  expect(r.out).not.toContain("state unknown");
+  expect(gh().trim().split("\n")).toEqual([
+    "pr close 1 --repo acme/web --comment tender: closed, ticket T-1 is canceled",
+    `api -X DELETE repos/acme/web/git/refs/heads/${head(1)}`,
+    "pr close 4 --repo acme/web --comment tender: closed, ticket T-4 is canceled",
+    `api -X DELETE repos/acme/web/git/refs/heads/${head(4)}`,
+  ]);
+  expect(readFileSync(join(h.ws, "node.token"), "utf8")).toBe(token);
+}, 30_000);
+
+test("tender prs leaves open a canceled hub task's PR it never recorded, one of a task with a ticket, and one on a non-canonical branch", async () => {
+  const h = single(Date.now());
+  const c = cli(h);
+  for (const title of ["recorded", "no pr", "ticketed"]) await h.cli("new", ["acme/web", title]);
+  for (const id of ["T-1", "T-2", "T-3"]) await h.cli("cancel", [id]);
+  for (const n of [1, 3]) recordPr(h, n, n);
+  recordPr(h, 1, 5);
+  h.local.db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (3, 'github', 'ticket', 'acme/web#40', NULL, 'origin', 0)");
+  const gh = prsGh(join(root, "bin"), [{ number: 1, headRefName: "agent/T-1" }, { number: 7, headRefName: "agent/T-1" }, { number: 2, headRefName: "agent/T-2" }, { number: 3, headRefName: "agent/T-3" }, { number: 5, headRefName: "agent/T-01" }]);
+  expect(c.run("prs").code).toBe(0);
+  expect(gh().trim().split("\n")).toEqual(["pr close 1 --repo acme/web --comment tender: closed, ticket T-1 is canceled", "api -X DELETE repos/acme/web/git/refs/heads/agent/T-1"]);
+}, 30_000);
+
+test("tender prs on a local hub whose store cannot open logs it once, checks no hub task and still reports the PRs", () => {
+  const h = single(Date.now());
+  const c = cli(h);
+  h.local.db.run("PRAGMA user_version = 999");
+  const gh = prsGh(join(root, "bin"), [{ number: 1, headRefName: "agent/T-1" }, { number: 3, headRefName: "feat/x" }]);
+  const r = c.out("prs");
+  expect([r.code, r.out.split("\n").filter((l) => l.includes("not checked")).length]).toEqual([0, 1]);
+  expect(r.out).toContain("2 open PRs, 0 orphans closed");
+  expect(gh()).toBe("");
+}, 30_000);
+
+test("tender prs on a worker host reads a hub task without refreshing its token's heartbeat or idle window; the feed and a fenced read do, flag or not", async () => {
+  const h = single();
+  await h.cli("new", ["acme/web", "canceled"]);
+  await h.cli("cancel", ["T-1"]);
+  recordPr(h, 1, 1);
+  const seen = () => h.local.db.query("SELECT i.last_seen_at, t.last_used_at, t.idle_expires_at FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE i.kind = 'agent'").all();
+  const before = seen();
+  h.clock.at += 60_000;
+  const io = { fetch: ((input: RequestInfo | URL, init?: RequestInit) => h.local.api.fetch(new Request(input, init))) as typeof fetch, log: () => {} };
+  expect([await nativeEnds(io, h.local.node).closed("T-1", "acme/web", { url: PR, headRefName: "agent/T-1-old" }), await nativeEnds(io, h.local.node).closed("T-1", "acme/web", { url: PR, headRefName: head(1) })]).toEqual([undefined, "canceled"]);
+  expect(seen()).toEqual(before);
+  await call(io, h.local.node, "GET", "/v1/feed?after=0&wait=0&presence=0");
+  const fed = seen();
+  expect(fed).not.toEqual(before);
+  h.clock.at += 60_000;
+  await call(io, h.local.node, "GET", "/v1/tasks/T-1?presence=0&attempt_id=1&fence=1");
+  expect(seen()).not.toEqual(fed);
+});
+
+test("tender prs on a worker host whose hub refuses its token, cannot be reached, answers 502 or stalls mid-body logs it once and leaves hub tasks' PRs open", async () => {
+  const h = single();
+  await h.cli("new", ["acme/web", "canceled"]);
+  await h.cli("cancel", ["T-1"]);
+  recordPr(h, 1, 1);
+  writeFileSync(join(root, "bad.token"), "nope\n");
+  const logs: string[] = [];
+  let calls = 0;
+  const api = ((input: RequestInfo | URL, init?: RequestInit) => (calls++, h.local.api.fetch(new Request(input, init)))) as typeof fetch;
+  const refused = nativeEnds({ fetch: api, log: (m) => logs.push(m) }, { hub: h.local.node.hub, tokenFile: join(root, "bad.token") });
+  expect([await refused.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), await refused.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), calls]).toEqual([undefined, undefined, 1]);
+  const down = nativeEnds({ fetch: (() => (calls++, Promise.reject(new Error("connect refused")))) as unknown as typeof fetch, log: (m) => logs.push(m) }, h.local.node);
+  expect([await down.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), await down.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), calls]).toEqual([undefined, undefined, 2]);
+  const gateway = nativeEnds({ fetch: (() => (calls++, Promise.resolve(new Response("<html>", { status: 502, statusText: "Bad Gateway" })))) as unknown as typeof fetch, log: (m) => logs.push(m) }, h.local.node);
+  expect([await gateway.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), await gateway.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), calls]).toEqual([undefined, undefined, 3]);
+  expect(logs).toEqual(["hub tasks' PRs not checked: hub: token_invalid: token unknown or expired", "hub tasks' PRs not checked: connect refused", "hub tasks' PRs not checked: hub: 502: Bad Gateway"]);
+  const stalled = nativeEnds({ fetch: ((r: Request) => (calls++, Promise.resolve(new Response(new ReadableStream({ start: (c) => (c.enqueue(new TextEncoder().encode("{")), r.signal.addEventListener("abort", () => c.error(r.signal.reason))) }))))) as unknown as typeof fetch, log: (m) => logs.push(m) }, h.local.node, 50);
+  expect([await stalled.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), await stalled.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), calls, logs.length]).toEqual([undefined, undefined, 4, 4]);
+});
+
+test("tender prs on a worker host whose hub token is missing logs it once, leaves hub tasks' PRs open and still sweeps the rest", () => {
+  const h = single(Date.now());
+  const c = cli(h);
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ workspaceRoot: h.ws, defaults: { sandbox: "none" }, node: { hub: "http://127.0.0.1:9", token: "file:missing.token" }, repos: [{ name: "acme/web", path: join(root, "src-web") }] })));
+  const gh = prsGh(join(root, "bin"), [{ number: 1, headRefName: "agent/T-1" }, { number: 2, headRefName: "agent/T-2" }, { number: 3, headRefName: "feat/x" }]);
+  const r = c.out("prs");
+  expect([r.code, r.out.split("\n").filter((l) => l.includes("not checked")).map((l) => l.slice(l.indexOf(" ") + 1))]).toEqual([0, [`hub tasks' PRs not checked: no hub token at ${join(root, "missing.token")}; run \`tender join <code>\`, or save an owner token there`]]);
+  expect(r.out).toContain("3 open PRs, 0 orphans closed");
+  expect(gh()).toBe("");
 }, 30_000);
 
 test("a local hub given a GitHub App mints a claim's repo token through the route, as hub serve does", async () => {
