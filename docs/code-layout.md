@@ -73,16 +73,17 @@ Ticket trackers.
 
 The code host.
 
-- `src/forges/forge.ts`: the `Forge` interface core calls (optional members a forge may omit: `queueNoDelete`, `revertOf`, `repoToken`) and `BadPr`.
+- `src/forges/forge.ts`: the `Forge` interface core calls (optional members a forge may omit: `queueNoDelete`, `revertOf`, `repoToken`), `BadPr`, and the PR data every forge returns: `Pr` (state, draft and fork flags, base and head, mergeability, merge state, review, checks, labels, size, files, reviews and comments as `talk`), `PrFile` and `Check` (`success`, `neutral`, `pending` or `failed`, with its CI run).
 - `src/forges/index.ts`: `forgeOf(repo)`, GitHub until a second forge exists, and `baseBranch`, the configured base or the forge's default branch.
-- `src/forges/github/index.ts`: `githubForge`, every `gh` call and GitHub PR shape: canonical-repo and default-branch lookup, PR lookup and opening (the `tender` label), the PR view and its fields, files, compare diff and patch-id, base-branch check failures, the squash merge, PR listings for the sweep, stats and intake, close, branch delete, the digest issue edit, repo visibility, line comments, failed CI logs, the clone, and the PR lookup line, `GH_CONFIG_DIR` and tool list sessions and the service get.
+- `src/forges/github/index.ts`: `githubForge`, every `gh` call: canonical-repo and default-branch lookup, PR lookup and opening (the `tender` label), the PR view and its fields, files, compare diff and patch-id, base-branch check failures, the squash merge, PR listings for the sweep, stats and intake, close, branch delete, the digest issue edit, repo visibility, line comments, failed CI logs, the clone, and the PR lookup line, `GH_CONFIG_DIR` and tool list sessions and the service get.
+- `src/forges/github/pr.ts`: GitHub's PR JSON as `Pr`: `MERGEABLE`/`CONFLICTING`/anything else as `yes`/`no`/`unknown`, `mergeStateStatus` as `clean`/`blocked`/`dirty`/`other`, only `CHANGES_REQUESTED` and `REVIEW_REQUIRED` of `reviewDecision`, a state other than `OPEN`/`MERGED`/`CLOSED` as `unknown`, a null or missing rollup or label list as unread (the gate then refuses; `[]` is zero checks), a CheckRun's status and conclusion or a StatusContext's state as a `Check` (`SKIPPED` and `NEUTRAL` neutral, `EXPECTED` pending), and REST or GraphQL files as `PrFile`.
 - `src/forges/github/app.ts`: the hub's GitHub App: signs its JWT from the configured key and mints a claim's one-hour, single-repo token (`contents` and `pull_requests` write) for `POST /v1/tasks/:id/github-token`.
 
-Core code reaches the code host through `forgeOf(repo)`; `tests/boundary.test.ts` fails on a `gh` call, `github.com` or `api.github` URL, or `GH_TOKEN`/`GH_CONFIG_DIR` outside `src/forges/` and `src/trackers/github.ts`, and on any import of `src/trackers/` from `src/forges/`.
+Core code reaches the code host through `forgeOf(repo)`; `tests/boundary.test.ts` fails on a `gh` call, `github.com` or `api.github` URL, or `GH_TOKEN`/`GH_CONFIG_DIR` outside `src/forges/` and `src/trackers/github.ts`, on a GitHub PR field name (`statusCheckRollup`, `reviewDecision`, `headRefOid`, …) outside `src/forges/`, and on any import of `src/trackers/` from `src/forges/`.
 
 Adding a forge:
 
-- `src/forges/<name>/` implementing every non-optional `Forge` member; PR data still uses GitHub's shape (`PrView`, `checkState`, `checkName`, `checkRun` from `src/forges/github/`) until PR data is normalised.
+- `src/forges/<name>/` implementing every non-optional `Forge` member, its PR reads mapped to `Pr`, `PrFile` and `Check`.
 - A `repos[].forge` config key, or the host inferred from the clone's origin, and `forgeOf` choosing by it.
 - `prompts/protocol.md` and `prompts/header.md` text, worded for GitHub today, as `{{forge…}}` variables.
 - A nono profile per agent (`nono/tender-*.json`) with the forge's API host, git credential helper and token env.

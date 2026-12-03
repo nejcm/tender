@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { combine, parseRepoConfig, repoConfig } from "./config/repo-config";
 import { hubFile, isStore, SCHEMA } from "./db";
 import { baseBranch, forgeOf } from "./forges";
+import type { SincePr } from "./forges/forge";
 import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
@@ -21,20 +22,6 @@ export const MIN_MERGED = 20;
 /** Moving `shadow` to `intelligent` also needs this many shadow decisions, agreeing at this rate. */
 export const MIN_SHADOW = 20;
 export const MIN_AGREE = 0.95;
-
-interface ListedPr {
-  number: number;
-  url: string;
-  state: string;
-  headRefName: string;
-  headRefOid: string;
-  isCrossRepository: boolean;
-  createdAt: string;
-  mergedAt: string | null;
-  body: string;
-  // GraphQL's list has no rename old path and stops at 100 files, so those PRs go under MIXED.
-  files: { path: string; changeType?: string }[] | null;
-}
 
 export interface PathStats {
   path: string;
@@ -90,10 +77,11 @@ export function recommend(p: Pick<PathStats, "mode" | "merged" | "reverted" | "s
 }
 
 // The trust rule every file falls under, REST when none matches any, else MIXED (several, or a file list that may be incomplete).
-function pathOf(s: Session, pr: ListedPr) {
+// The listing has no rename old path and stops at 100 files, so those PRs go under MIXED.
+function pathOf(s: Session, pr: SincePr) {
   const files = pr.files ?? [];
-  if (!files.length || files.length >= 100 || files.some((f) => f.changeType === "RENAMED")) return MIXED;
-  const rules = new Set(files.map((f) => trustRule(s, f.path)));
+  if (!files.length || files.length >= 100 || files.some((f) => f.status === "renamed")) return MIXED;
+  const rules = new Set(files.map((f) => trustRule(s, f.filename)));
   const [only] = rules;
   return rules.size > 1 ? MIXED : only ? only.paths.join(", ") : REST;
 }
@@ -124,7 +112,7 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
   const out: RepoStats = { repo: key, truncated: false, paths: [], judge, recheck: { rechecked: rechecks.length, reopened: rechecks.filter((e) => data(e).state === "still").length }, ...(byType && { byType: [] }) };
 
   const forge = forgeOf(key);
-  let list: ListedPr[];
+  let list: SincePr[];
   let s: Session;
   try {
     const name = await forge.canonical(io, key);
@@ -139,31 +127,31 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     return { ...out, error: (e as Error).message };
   }
   out.truncated = list.length >= LIMIT;
-  list = list.filter((p) => Date.parse(p.createdAt) >= since);
+  list = list.filter((p) => Date.parse(p.createdAt!) >= since);
   const reverted = new Set(
     list.flatMap((p) => {
-      const m = p.state === "MERGED" ? forge.revertOf?.(p.body ?? "") : undefined;
+      const m = p.state === "merged" ? forge.revertOf?.(p.body ?? "") : undefined;
       return m && forge.sameRepo(m.repo, key) && m.n < p.number ? [m.n] : [];
     }),
   );
   const rounds = (id: string) => mine.filter((e) => e.kind === "feedback-round" && e.ticket === id).length;
-  const fared = (merged: ListedPr[]) => ({
+  const fared = (merged: SincePr[]) => ({
     merged: merged.length,
     reverted: merged.filter((x) => reverted.has(x.number)).length,
     rounds: round1(merged.length ? merged.reduce((n, x) => n + rounds(agentTicket(x)!), 0) / merged.length : null),
-    medianHoursToMerge: round1(median(merged.map((x) => (Date.parse(x.mergedAt!) - Date.parse(x.createdAt)) / 3_600_000))),
+    medianHoursToMerge: round1(median(merged.map((x) => (Date.parse(x.mergedAt!) - Date.parse(x.createdAt!)) / 3_600_000))),
   });
   const auto = new Set(mine.filter((e) => e.kind === "merged" && data(e).auto).map((e) => data(e).pr));
   const shadow = new Map(mine.filter((e) => e.kind === "gate" && data(e).mode === "shadow").map((e) => [data(e).pr as string, data(e)]));
-  const paths = new Map<string, { merged: ListedPr[]; shadow: { agreed: number; total: number } }>();
+  const paths = new Map<string, { merged: SincePr[]; shadow: { agreed: number; total: number } }>();
   for (const pr of list) {
     if (!agentTicket(pr)) continue;
     const path = pathOf(s, pr);
     const p = paths.get(path) ?? paths.set(path, { merged: [], shadow: { agreed: 0, total: 0 } }).get(path)!;
-    if (pr.state === "MERGED") p.merged.push(pr);
+    if (pr.state === "merged") p.merged.push(pr);
     const g = shadow.get(pr.url);
-    if (!g || pr.state === "OPEN" || auto.has(pr.url)) continue;
-    const unchanged = pr.state === "MERGED" && pr.headRefOid === g.head;
+    if (!g || pr.state === "open" || auto.has(pr.url)) continue;
+    const unchanged = pr.state === "merged" && pr.headSha === g.head;
     p.shadow.total++;
     if (g.merge === unchanged) p.shadow.agreed++;
   }
@@ -183,13 +171,13 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
   const typeOf = new Map<string, string>();
   for (const e of mine) if (e.kind === "start") typeOf.set(e.ticket, typeof data(e).type === "string" ? clean(data(e).type, 32) || UNKNOWN : UNKNOWN);
   const parked = new Set(mine.filter((e) => e.kind === "park").map((e) => e.ticket));
-  const types = new Map<string, { started: number; parked: number; merged: ListedPr[] }>();
+  const types = new Map<string, { started: number; parked: number; merged: SincePr[] }>();
   const group = (t: string) => types.get(t) ?? types.set(t, { started: 0, parked: 0, merged: [] }).get(t)!;
   for (const [ticket, t] of typeOf) {
     group(t).started++;
     if (parked.has(ticket)) group(t).parked++;
   }
-  for (const pr of list) if (pr.state === "MERGED" && agentTicket(pr)) group(typeOf.get(agentTicket(pr)!) ?? UNKNOWN).merged.push(pr);
+  for (const pr of list) if (pr.state === "merged" && agentTicket(pr)) group(typeOf.get(agentTicket(pr)!) ?? UNKNOWN).merged.push(pr);
   out.byType = [...types]
     .sort(([a], [b]) => Number(a === UNKNOWN) - Number(b === UNKNOWN) || a.localeCompare(b))
     .map(([type, g]) => ({ type, started: g.started, parked: g.parked, ...fared(g.merged) }));

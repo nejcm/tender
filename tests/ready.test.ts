@@ -1,6 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Pr } from "../src/forges/forge";
 import { canonCache } from "../src/forges/github";
 import { prReady } from "../src/review/merge";
 import { windows } from "../src/session/launcher";
@@ -58,11 +59,14 @@ function setup(o: { autoMerge?: string; file?: string; authors?: string[]; win?:
 }
 
 test("prReady: open, not a draft, mergeable, green checks and no changes requested", () => {
-  expect(prReady(facts())).toBe(true);
-  expect(prReady(facts({ statusCheckRollup: [] }))).toBe(true);
-  expect(prReady(facts({ statusCheckRollup: [{ ...ok, conclusion: "SKIPPED" }] }))).toBe(true);
-  for (const over of [{ state: "CLOSED" }, { isDraft: true }, { mergeable: "UNKNOWN" }, { mergeable: "CONFLICTING" }, { reviewDecision: "CHANGES_REQUESTED" }, { statusCheckRollup: [ok, pending] }, { statusCheckRollup: [failed] }])
-    expect(prReady(facts(over))).toBe(false);
+  const green = { name: "test", state: "success" } as const;
+  const pr = (over: Partial<Pr> = {}): Pr => ({ number: 7, url: URL, state: "open", draft: false, fork: false, base: "main", baseSha: "f", headSha: "a", mergeable: "yes", mergeState: "clean", additions: 1, deletions: 0, changedFiles: 1, checks: [green], labels: [], talk: [], ...over });
+  expect(prReady(pr())).toBe(true);
+  expect(prReady(pr({ checks: [] }))).toBe(true);
+  expect(prReady(pr({ checks: [{ ...green, state: "neutral" }] }))).toBe(true);
+  for (const over of [{ state: "closed" }, { draft: true }, { mergeable: "unknown" }, { mergeable: "no" }, { review: "changes" }, { checks: [green, { ...green, state: "pending" }] }, { checks: [{ ...green, state: "failed" }] }] as Partial<Pr>[])
+    expect(prReady(pr(over))).toBe(false);
+  expect(() => prReady(pr({ checks: undefined }))).toThrow("PR checks unread");
 });
 
 test("ready to merge: a clean PR whose window is gone moves once, recording its head", async () => {
@@ -127,6 +131,20 @@ test("ready to merge: held back by each unmet condition, and a stale marker is c
   d.pr({ comments: [{ id: "c1", author: { login: "op" }, body: "nit", createdAt: new Date().toISOString() }] });
   await d.run();
   expect(d.calls).toEqual([]);
+});
+
+test("ready to merge: never on checks the forge left unread, nor kept there when moved by hand", async () => {
+  for (const over of [{ statusCheckRollup: null }, { statusCheckRollup: undefined }]) {
+    const d = setup();
+    d.pr(over);
+    await d.run();
+    expect([d.calls, d.marker()]).toEqual([[], undefined]);
+    const hand = setup();
+    hand.t.readyToMerge = true;
+    hand.pr(over);
+    await hand.run();
+    expect([hand.calls, hand.marker()]).toEqual([[], undefined]);
+  }
 });
 
 test("ready to merge: not when auto-merge merges it; yes when a gate blocks it or in shadow", async () => {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cloneAll } from "../src/session/launcher";
-import type { PrFacts } from "../src/forges/github";
+import type { Pr } from "../src/forges/forge";
 import { mergeDecision } from "../src/review/merge";
 import { pass } from "../src/pass";
 import { checkProfile } from "../src/config/config";
@@ -179,7 +179,7 @@ test("combine: autoMerge is the lower of the repo's request and the host's ceili
   expect(rounds({ feedback: { maxRounds: 5 } }, "feedback: { maxRounds: 1 }\n")).toBe(1);
   const s = combine(host("all"), "dev", repo('autoMerge: intelligent\ncriticalPaths: ["src/billing/**"]\n'));
   expect(s).toMatchObject({ baseBranch: "dev", sandbox: "nono", agent: "claude" });
-  const pr = (filename: string): PrFacts => ({ state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "dev", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [], labels: [], files: [{ filename, status: "modified", additions: 1, deletions: 0 }] }) as any;
+  const pr = (filename: string): Pr => ({ state: "open", draft: false, fork: false, base: "dev", mergeable: "yes", additions: 1, deletions: 0, changedFiles: 1, checks: [], labels: [], files: [{ filename, status: "modified", additions: 1, deletions: 0 }] }) as any;
   expect(mergeDecision(pr(".tender/config.yaml"), undefined, s).reason).toBe("touches critical path .tender/config.yaml");
   expect(mergeDecision(pr(".tender/prompts/default.md"), undefined, combine(host("all"), "dev", repo("autoMerge: intelligent\n"))).merge).toBe(false);
   expect(mergeDecision(pr("src/billing/pay.ts"), undefined, s).merge).toBe(false);

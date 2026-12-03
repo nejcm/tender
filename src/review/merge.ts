@@ -1,6 +1,6 @@
 import { AUTO_MERGE } from "../config/config";
 import { forgeOf } from "../forges";
-import { checkState, type PrFacts, type PrView } from "../forges/github";
+import type { Pr, PrFile } from "../forges/forge";
 import { hatchInWorker } from "./hatch";
 import type { AutoMerge, Io, Session } from "../types";
 
@@ -52,9 +52,8 @@ export const isCritical = (path: string, extra: string[] = []) => [...CRITICAL_P
 export const isTest = (path: string, extra: string[] = []) => [...TEST_PATHS, ...extra].some((g) => globRe(g).test(path));
 
 type Trust = Pick<Session, "autoMerge" | "ceiling" | "trust">;
-type PrFile = NonNullable<PrFacts["files"]>[number];
 const rank = (m: AutoMerge) => AUTO_MERGE.indexOf(m);
-const paths = (f: PrFile) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])];
+const paths = (f: PrFile) => [f.filename, ...(f.previous ? [f.previous] : [])];
 export const trustRule = (s: Pick<Session, "trust">, path: string) => s.trust.find((t) => t.paths.some((g) => globRe(g).test(path)));
 
 /** The lowest mode across the PR's files and old paths, capped by the host; without files, the highest any file could get. */
@@ -68,23 +67,29 @@ const OPT_OUT = "no-automerge";
 // updatedAt moves on every push, so with zero checks it bounds how long CI had to register one.
 const CI_GRACE_MS = 2 * 60_000;
 
+/** A field the forge may leave unread; throws then, so the gate never reads it as passing. */
+export const prField = <T>(v: T | undefined, name: string): T => {
+  if (v === undefined) throw new Error(`PR ${name} unread`);
+  return v;
+};
+
 /** Whether tender may merge the PR now. The assessment is agent-written and untrusted: it can only hold a merge back. */
-export function mergeDecision(pr: PrFacts, a: Assessment | undefined, s: Pick<Session, "autoMerge" | "ceiling" | "trust" | "criticalPaths" | "testPaths" | "baseBranch" | "intake">, ticketLabels: string[] = []): { merge: boolean | "wait"; reason: string } {
+export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session, "autoMerge" | "ceiling" | "trust" | "criticalPaths" | "testPaths" | "baseBranch" | "intake">, ticketLabels: string[] = []): { merge: boolean | "wait"; reason: string } {
   const no = (reason: string) => ({ merge: false, reason });
   const mode = prMode(s, pr.files);
   const offAt = pr.files?.flatMap(paths).find((p) => trustRule(s, p)?.autoMerge === "off");
   if (mode === "off") return no(offAt ? `trust sets ${offAt} to off` : "autoMerge is off");
-  if (pr.isCrossRepository) return no("PR is from a fork");
-  if (pr.baseRefName !== s.baseBranch) return no(`PR targets ${pr.baseRefName}, not ${s.baseBranch}`);
-  if (pr.state !== "OPEN") return no(`PR is ${pr.state}`);
-  if (pr.isDraft) return no("PR is a draft");
-  if ([...pr.labels.map((l) => l.name), ...ticketLabels].some((x) => x.toLowerCase() === OPT_OUT)) return no(`labelled ${OPT_OUT}`);
-  if (pr.mergeable === "CONFLICTING") return no("PR has merge conflicts");
-  if (pr.reviewDecision === "CHANGES_REQUESTED") return no("changes requested in review");
-  const checks = pr.statusCheckRollup.map(checkState);
+  if (pr.fork) return no("PR is from a fork");
+  if (pr.base !== s.baseBranch) return no(`PR targets ${pr.base}, not ${s.baseBranch}`);
+  if (pr.state !== "open") return no(`PR is ${pr.state.toUpperCase()}`);
+  if (pr.draft) return no("PR is a draft");
+  if ([...prField(pr.labels, "labels"), ...ticketLabels].some((x) => x.toLowerCase() === OPT_OUT)) return no(`labelled ${OPT_OUT}`);
+  if (pr.mergeable === "no") return no("PR has merge conflicts");
+  if (pr.review === "changes") return no("changes requested in review");
+  const checks = prField(pr.checks, "checks").map((c) => c.state);
   const failed = checks.filter((x) => x === "failed").length;
   if (failed) return no(`${failed} check(s) failed`);
-  if (pr.reviewDecision === "REVIEW_REQUIRED") return no("needs review");
+  if (pr.review === "required") return no("needs review");
   const lines = pr.additions + pr.deletions;
   const tier = lines <= 150 && pr.changedFiles <= 5 ? "small" : lines <= 500 && pr.changedFiles <= 15 ? "medium" : "large";
   if (pr.files) {
@@ -109,32 +114,31 @@ export function mergeDecision(pr: PrFacts, a: Assessment | undefined, s: Pick<Se
     }
   }
   if (pr.hatch) return no(pr.hatch);
-  if (pr.mergeable !== "MERGEABLE" || checks.includes("pending")) return { merge: "wait", reason: "checks pending or mergeability unknown" };
+  if (pr.mergeable !== "yes" || checks.includes("pending")) return { merge: "wait", reason: "checks pending or mergeability unknown" };
   if (!checks.length && pr.updatedAt && Date.now() - Date.parse(pr.updatedAt) < CI_GRACE_MS) return { merge: "wait", reason: "no checks yet on a fresh head" };
   // Even in `all`: CI is what stands in for tests on anything but a small change.
   if (!checks.length && tier !== "small") return no(`${tier} change without a CI check`);
-  if (pr.mergeStateStatus === "BLOCKED") return no("blocked by branch protection");
+  if (pr.mergeState === "blocked") return no("blocked by branch protection");
   return { merge: true, reason: mode === "all" ? "autoMerge all" : `${tier} change${a ? `; agent: ${a.reason}` : ""}` };
 }
 
-/** Whether a PR is ready for a human to merge, from GitHub's view alone; nothing the agent writes counts. */
-export const prReady = (pr: PrFacts) =>
-  pr.state === "OPEN" && !pr.isDraft && pr.mergeable === "MERGEABLE" && pr.reviewDecision !== "CHANGES_REQUESTED" && pr.statusCheckRollup.every((c) => ["success", "neutral"].includes(checkState(c)));
+/** Whether a PR is ready for a human to merge, from the forge's view alone; nothing the agent writes counts. */
+export const prReady = (pr: Pr) => pr.state === "open" && !pr.draft && pr.mergeable === "yes" && pr.review !== "changes" && prField(pr.checks, "checks").every((c) => ["success", "neutral"].includes(c.state));
 
-/** GitHub refuses the merge until a review or another branch rule is satisfied. */
-export const policyBlocked = (pr: PrFacts) => pr.reviewDecision === "REVIEW_REQUIRED" || pr.mergeStateStatus === "BLOCKED";
+/** The forge refuses the merge until a review or another branch rule is satisfied. */
+export const policyBlocked = (pr: Pick<Pr, "review" | "mergeState">) => pr.review === "required" || pr.mergeState === "blocked";
 
 export const WOULD = "would ";
 
 export const hatchCache = new Map<string, { key: string; hatch: string }>();
 
 // Pinned to both SHAs, so a head pushed after the view cannot land in the cache under it; `head` bounds what is buffered.
-export async function prHatch(io: Io, repo: string, pr: PrView, extra: string[]) {
-  const range = `${pr.baseRefOid}...${pr.headRefOid}`;
+export async function prHatch(io: Io, repo: string, pr: Pick<Pr, "number" | "baseSha" | "headSha">, extra: string[]) {
+  const range = `${pr.baseSha}...${pr.headSha}`;
   const key = `${range}\0${extra.join("\0")}`;
   const hit = hatchCache.get(`${repo}#${pr.number}`);
   if (hit?.key === key) return hit.hatch;
-  const out = await forgeOf(repo).diff(io, repo, pr.baseRefOid, pr.headRefOid, MAX_DIFF_BYTES);
+  const out = await forgeOf(repo).diff(io, repo, pr.baseSha, pr.headSha, MAX_DIFF_BYTES);
   const hatch = Buffer.byteLength(out) > MAX_DIFF_BYTES ? `diff is over ${MAX_DIFF_BYTES / 1024 / 1024} MB` : await hatchInWorker(out, extra);
   hatchCache.delete(`${repo}#${pr.number}`);
   hatchCache.set(`${repo}#${pr.number}`, { key, hatch });
@@ -145,4 +149,4 @@ export async function prHatch(io: Io, repo: string, pr: PrView, extra: string[])
 const offPossible = (s: Trust) => s.autoMerge === "off" || s.trust.some((t) => t.autoMerge === "off");
 
 /** A policy hold the PR's files could resolve to off: a human then gets it as Ready to merge, so the files are fetched to decide. */
-export const policyHoldMayBeOff = (pr: PrFacts, s: Trust) => policyBlocked(pr) && offPossible(s);
+export const policyHoldMayBeOff = (pr: Pick<Pr, "review" | "mergeState">, s: Trust) => policyBlocked(pr) && offPossible(s);

@@ -964,6 +964,8 @@ test("the gate blocks, not cancels, a session review whose ticket closed while i
   expect((await gated(true, { ...facts, isDraft: true }, undefined, false)).state).toBe("blocked");
   expect((await gated(true, { ...facts, baseRefName: "staging" }, undefined, false)).state).toBe("blocked");
   expect((await gated(true, facts, undefined, false)).state).toBe("canceled");
+  // An unread PR state leaves the review alone rather than cancel it.
+  expect((await gated(true, { ...facts, state: null }, undefined, false)).state).toBe("in_review");
 });
 
 test("the gate's block on a closed ticket yields to a newer attempt or a newer PR observation made while it read", async () => {

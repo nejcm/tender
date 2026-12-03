@@ -1,0 +1,81 @@
+import { expect, test } from "bun:test";
+import { toFile, toPr as mapPr } from "../src/forges/github/pr";
+import { prItems } from "../src/session/feedback";
+
+const toPr = (raw: unknown) => mapPr(raw)!;
+const states = (rollup: unknown) => toPr({ statusCheckRollup: rollup }).checks!.map((c) => c.state);
+
+test("checks: a CheckRun reads status and conclusion, SKIPPED and NEUTRAL are neutral", () => {
+  const run = (status: string, conclusion?: string | null) => ({ __typename: "CheckRun", name: "test", status, conclusion });
+  expect(states([run("COMPLETED", "SUCCESS"), run("COMPLETED", "NEUTRAL"), run("COMPLETED", "SKIPPED"), run("COMPLETED", "FAILURE"), run("COMPLETED", "CANCELLED"), run("COMPLETED", ""), run("IN_PROGRESS", null), run("QUEUED")])).toEqual(["success", "neutral", "neutral", "failed", "failed", "failed", "pending", "pending"]);
+});
+
+test("checks: a StatusContext reads state, EXPECTED is pending", () => {
+  const ctx = (state: string) => ({ __typename: "StatusContext", context: "ci/legacy", state });
+  expect(states([ctx("SUCCESS"), ctx("PENDING"), ctx("EXPECTED"), ctx("ERROR"), ctx("FAILURE")])).toEqual(["success", "pending", "pending", "failed", "failed"]);
+  expect(states([{ state: "SUCCESS", status: "IN_PROGRESS" }])).toEqual(["success"]);
+});
+
+test("checks: a null or missing rollup stays unread, never zero checks; name, run and url from either kind", () => {
+  expect(states([])).toEqual([]);
+  expect(toPr({ statusCheckRollup: null }).checks).toBeUndefined();
+  expect(toPr({}).checks).toBeUndefined();
+  const [a, b, c] = toPr({ statusCheckRollup: [
+    { name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://github.com/acme/web/actions/runs/42/job/1" },
+    { context: "ci/legacy", state: "ERROR", targetUrl: "https://ci.example/7" },
+    { name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+  ] }).checks!;
+  expect(a).toEqual({ name: "test", state: "failed", run: "42", url: "https://github.com/acme/web/actions/runs/42/job/1" });
+  expect(b).toEqual({ name: "ci/legacy", state: "failed", run: undefined, url: "https://ci.example/7" });
+  expect(c).toEqual({ name: "lint", state: "success", run: undefined, url: undefined });
+});
+
+test("mergeable, merge state and review: only the values core reads", () => {
+  expect(["MERGEABLE", "CONFLICTING", "UNKNOWN", undefined].map((mergeable) => toPr({ mergeable }).mergeable)).toEqual(["yes", "no", "unknown", "unknown"]);
+  expect(["CLEAN", "BLOCKED", "DIRTY", "BEHIND", "UNSTABLE", undefined, null].map((mergeStateStatus) => toPr({ mergeStateStatus }).mergeState)).toEqual(["clean", "blocked", "dirty", "other", "other", undefined, undefined]);
+  expect(["CHANGES_REQUESTED", "REVIEW_REQUIRED", "APPROVED", "", undefined].map((reviewDecision) => toPr({ reviewDecision }).review)).toEqual(["changes", "required", undefined, undefined, undefined]);
+});
+
+test("a view: every field it fetched, state lowercased, labels by name, refs and fork flag renamed; a null read stays null", () => {
+  const raw = { number: 7, url: "u", state: "MERGED", isDraft: true, isCrossRepository: true, title: "Fix", author: { login: "op" }, body: "b0", baseRefName: "main", baseRefOid: "b", headRefName: "agent/gh-1", headRefOid: "h", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "CHANGES_REQUESTED", statusCheckRollup: [], labels: [{ name: "No-AutoMerge" }], additions: 1, deletions: 2, changedFiles: 3, createdAt: "t0", updatedAt: "t1", mergedAt: "t2", files: [], reviews: [] };
+  expect(toPr(raw)).toEqual({ number: 7, url: "u", state: "merged", draft: true, fork: true, title: "Fix", author: "op", body: "b0", base: "main", baseSha: "b", head: "agent/gh-1", headSha: "h", mergeable: "yes", mergeState: "clean", review: "changes", checks: [], labels: ["No-AutoMerge"], additions: 1, deletions: 2, changedFiles: 3, createdAt: "t0", updatedAt: "t1", mergedAt: "t2", files: [], talk: [] });
+  expect(toPr({ ...raw, isDraft: false, isCrossRepository: false })).toMatchObject({ draft: false, fork: false });
+  expect(toPr({ number: 7 }).talk).toBeUndefined();
+  expect(mapPr(null)).toBeNull();
+});
+
+test("state: only OPEN, MERGED and CLOSED are named; anything else is unknown", () => {
+  expect(["OPEN", "MERGED", "CLOSED", "open", "DRAFT", "", null, undefined].map((state) => toPr({ state }).state)).toEqual(["open", "merged", "closed", "unknown", "unknown", "unknown", "unknown", "unknown"]);
+});
+
+test("labels: a null or missing list stays unread, never no labels", () => {
+  expect([[], null, undefined].map((labels) => toPr({ labels }).labels)).toEqual([[], undefined, undefined]);
+});
+
+test("files: REST keeps a rename's old path; GraphQL's path and changeType map to the same shape", () => {
+  expect(toFile({ filename: "b.ts", previous_filename: "a.ts", status: "renamed", additions: 0, deletions: 0 })).toEqual({ filename: "b.ts", previous: "a.ts", status: "renamed", additions: 0, deletions: 0 });
+  expect(toFile({ filename: "b.ts", previous_filename: null, status: "modified", additions: 1, deletions: 0 }).previous).toBeUndefined();
+  expect(["RENAMED", "DELETED", "ADDED", undefined].map((changeType) => toFile({ path: "x", changeType, additions: 1, deletions: 0 }).status as string | undefined)).toEqual(["renamed", "removed", "added", undefined]);
+  expect(toPr({ files: null }).files).toBeUndefined();
+  expect(toPr({ files: [{ path: "x", additions: 1, deletions: 0 }] }).files![0]!.filename).toBe("x");
+});
+
+test("talk: reviews with a body or requesting changes, then every comment; feedback reads them as before", () => {
+  const pr = toPr({
+    reviews: [
+      { id: 1, author: { login: "op" }, body: "  fix it  ", state: "COMMENTED", submittedAt: "t1" },
+      { id: 2, author: { login: "op" }, body: "", state: "APPROVED", submittedAt: "t2" },
+      { id: 3, author: { login: "op" }, body: " ", state: "CHANGES_REQUESTED", submittedAt: "t3" },
+      { id: 4, author: { login: "op" }, state: "CHANGES_REQUESTED" },
+    ],
+    comments: [{ id: "c1", author: { login: "bob" }, body: " hi ", createdAt: "t5" }, { id: "c2" }],
+  });
+  expect(prItems(pr, [])).toEqual([
+    { id: "1", body: "fix it", createdAt: "t1", author: "op" },
+    { id: "3", body: "(changes requested)", createdAt: "t3", author: "op" },
+    { id: "4", body: "(changes requested)", createdAt: "", author: "op" },
+    { id: "c1", body: " hi ", createdAt: "t5", author: "bob" },
+    { id: "c2", body: "", createdAt: "", author: undefined },
+  ]);
+  expect(toPr({ reviews: [] }).talk).toEqual([]);
+});

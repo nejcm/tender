@@ -341,7 +341,7 @@ async function reopenOnce(tr: With<"reopen">, t: Ticket, m: string, id: string, 
 async function mergedAt(io: Io, repo: string, id: string) {
   try {
     const prs = await forgeOf(repo).mergedPrs(io, repo, agentBranch(id));
-    const at = Math.max(...prs.map((p) => Date.parse(p?.mergedAt)).filter(Number.isFinite));
+    const at = Math.max(...prs.map((p) => Date.parse(p?.mergedAt!)).filter(Number.isFinite));
     return Number.isFinite(at) ? new Date(at).toISOString() : undefined;
   } catch (e) {
     io.log(`intake: merge time of ${repo}/${id} unknown, using now: ${(e as Error).message}`);

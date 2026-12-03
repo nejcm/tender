@@ -5,8 +5,8 @@ import { repoDir } from "../config/config";
 import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
 import { baseBranch, forgeOf } from "../forges";
-import { checkName, checkState, type PrFacts, type PrView } from "../forges/github";
-import { type Assessment, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prHatch, prMode, WOULD } from "../review/merge";
+import type { Pr, PrFile } from "../forges/forge";
+import { type Assessment, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prField, prHatch, prMode, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { agentBranch, put, readRun, remove } from "../util";
@@ -16,7 +16,7 @@ import { rolledUp } from "./planner";
 import { alert, CLOSED, inSet, paused, pinned, PLANNER, REVIEWING, type State, unmergeable } from "./tasks";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFacts["files"]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void } };
+export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFile[]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void } };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -31,17 +31,17 @@ const NO_TRACKER = { view: async () => ({ title: "", body: "", labels: [], open:
 const hubOnly = (id: number, repo: string) => ({ tracker: NO_TRACKER, ticket: { id: `T-${id}`, ref: `T-${id}`, title: "", body: "", url: "", repo } satisfies Ticket });
 
 // The URL is the agent's claim, like findPr's filter: only the ticket's own branch, or the branch the hub linked the PR by.
-type Owner = Pick<PrView, "url" | "state" | "isCrossRepository" | "headRefName">;
-const foreign = (pr: Omit<Owner, "state">, url: string, id: string, branch?: string | null) => !forgeOf().sameRepo(pr.url, url) || pr.isCrossRepository || (pr.headRefName !== agentBranch(id) && (branch == null || pr.headRefName !== branch));
+type Owner = Pick<Pr, "url" | "state" | "fork" | "head">;
+const foreign = (pr: Omit<Owner, "state">, url: string, id: string, branch?: string | null) => !forgeOf().sameRepo(pr.url, url) || pr.fork || (pr.head !== agentBranch(id) && (branch == null || pr.head !== branch));
 
 // Pinned to the viewed base and head, like prHatch; a rebase that changes no line of the PR keeps it.
-const prPatchId = (io: Io, repo: string, pr: PrView) => forgeOf(repo).patchId(io, repo, pr.baseRefOid, pr.headRefOid);
+const prPatchId = (io: Io, repo: string, pr: Pr) => forgeOf(repo).patchId(io, repo, pr.baseSha, pr.headSha);
 
 // The PR's failed checks that also failed on its base branch's head: noise the PR did not cause.
-async function baseNoise(io: Io, repo: string, pr: PrView): Promise<string[]> {
-  const failed: string[] = [...new Set<string>(pr.statusCheckRollup.filter((c: any) => checkState(c) === "failed").map(checkName).filter(Boolean))];
+async function baseNoise(io: Io, repo: string, pr: Pr): Promise<string[]> {
+  const failed: string[] = [...new Set(prField(pr.checks, "checks").filter((c) => c.state === "failed").map((c) => c.name).filter(Boolean))];
   if (!failed.length) return [];
-  const red = await forgeOf(repo).baseFailures(io, repo, pr.baseRefName);
+  const red = await forgeOf(repo).baseFailures(io, repo, pr.base);
   return failed.filter((n) => red.has(n));
 }
 
@@ -56,7 +56,7 @@ async function close(tr: Tracker, t: Ticket, step?: HubGate["step"]) {
 // tender merges, pinned to the head it judged (the agent's git credential can still push to the base; see docs/auto-merge.md). "Not merged" and shadow's verdict are commented once per head SHA and reason; shadow skips a push that keeps its last verdict.
 // With `share`, the first view also fetches `share.extra` and lands in `share.pr`, so feedback need not view the PR again.
 // Returns that view unless tender merged, or tried to merge, the PR.
-export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked = false, share?: { extra: "talk"[]; pr?: PrView }, hub?: HubGate): Promise<PrView | undefined> {
+export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked = false, share?: { extra: "talk"[]; pr?: Pr }, hub?: HubGate): Promise<Pr | undefined> {
   const dir = repoDir(cfg, r.key);
   const forge = forgeOf(r.key);
   const url = hub ? hub.url : await forge.findPr(r.key, t.id, io, dir);
@@ -69,16 +69,16 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   };
   const pr = await forge.viewPr(io, r.key, n, [...(hub ? ["branch" as const] : []), ...(share?.extra ?? [])]);
   // Merged only after the attempt started.
-  if (hub && (foreign(pr, hub.url, t.id, hub.branch) || (pr.state === "MERGED" && !(Date.parse(pr.mergedAt ?? "") >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
+  if (hub && (foreign(pr, hub.url, t.id, hub.branch) || (pr.state === "merged" && !(Date.parse(pr.mergedAt ?? "") >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
   const f = join(dir, `${t.id}.merge`);
   // Head SHA (on the hub, then its patch-id), then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
   const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
   const [head, pid] = (marker[0] ?? "").split(" ");
-  const id = hub && pid && head !== pr.headRefOid ? await prPatchId(io, r.key, pr) : undefined;
-  const held = head === pr.headRefOid || (!!id && id === pid);
+  const id = hub && pid && head !== pr.headSha ? await prPatchId(io, r.key, pr) : undefined;
+  const held = head === pr.headSha || (!!id && id === pid);
   if (!held) remove(io, f);
-  else if (id) put(io, f, [(marker[0] = `${pr.headRefOid} ${id}`), ...marker.slice(1)].join("\n"));
-  if (pr.state === "MERGED" && !pr.isCrossRepository && pr.baseRefName === r.baseBranch && (await ours())) {
+  else if (id) put(io, f, [(marker[0] = `${pr.headSha} ${id}`), ...marker.slice(1)].join("\n"));
+  if (pr.state === "merged" && !pr.fork && pr.base === r.baseBranch && (await ours())) {
     if (!(await close(tr, t, hub?.step))) return;
     // Keyed by PR: a retry after tender's own merge keeps the first, auto: true, event.
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: false }, pr.url);
@@ -97,8 +97,8 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   const noise = hub ? await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), [])) : [];
   // Judged as if green, so a medium change or a required check counts it; `noisy` below still holds the merge.
   if (noise.length) {
-    pr.statusCheckRollup = pr.statusCheckRollup.map((c: any) => (noise.includes(checkName(c)) && checkState(c) === "failed" ? { __typename: "CheckRun", name: checkName(c), status: "COMPLETED", conclusion: "SUCCESS" } : c));
-    if (pr.mergeStateStatus === "BLOCKED") pr.mergeStateStatus = undefined;
+    for (const c of pr.checks ?? []) if (noise.includes(c.name) && c.state === "failed") c.state = "success";
+    if (pr.mergeState === "blocked") pr.mergeState = undefined;
   }
   let d = mergeDecision(pr, a, r, t.labels);
   // File gates only refuse, so the files are fetched only when everything else would merge.
@@ -117,13 +117,13 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   else if (d.merge === true && hub?.wait) d = { merge: "wait", reason: hub.wait };
   // Held, never bounced: the session cannot fix a check its base fails too.
   const noisy = !!noise.length && d.merge === true;
-  if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.baseRefName}` };
+  if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.base}` };
   const mode = prMode(r, pr.files);
   const line = `${d.merge === true && mode === "shadow" ? WOULD : ""}${JSON.stringify(d.reason)}`;
   const other = (l: string, i: number) => !i || (l.startsWith(WOULD) ? l.slice(WOULD.length) : l) !== JSON.stringify(d.reason);
   const seen = held && !marker.every(other);
-  const gate = () => io.event?.("gate", r.key, t.id, { pr: pr.url, head: pr.headRefOid, mode, merge: d.merge, reason: d.reason });
-  if (d.merge === "wait" || (held && (mode === "shadow" ? seen : !d.merge && (pr.state !== "OPEN" || seen)))) {
+  const gate = () => io.event?.("gate", r.key, t.id, { pr: pr.url, head: pr.headSha, mode, merge: d.merge, reason: d.reason });
+  if (d.merge === "wait" || (held && (mode === "shadow" ? seen : !d.merge && (pr.state !== "open" || seen)))) {
     // A verdict already commented on that comes back is not commented again, but status and stats follow it.
     if (seen && marker.at(-1) !== line) put(io, f, [...marker.filter(other), line].join("\n")), gate();
     // Shared only when nothing was awaited since the view, so feedback never reads a stale one.
@@ -140,14 +140,14 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     now.files = pr.files;
     now.hatch = pr.hatch;
     // A marker kept as `held` names the old head.
-    if (now.headRefOid !== pr.headRefOid) return void remove(io, f);
-    if (now.baseRefOid !== pr.baseRefOid) return;
+    if (now.headSha !== pr.headSha) return void remove(io, f);
+    if (now.baseSha !== pr.baseSha) return;
     if (mergeDecision(now, a, r, t.labels).merge !== true) return;
     // The listing may predate a human parking it; a failed read throws, so no merge. The hub's checks then run with no await before the merge starts.
     const merge = async (del: boolean) => {
       if ((await tr.parked(t)) || hub?.held?.() || (hub?.merging && !hub.merging.free()) || (hub && !hub.step("verifying", d.reason))) return false;
       hub?.merging?.set();
-      await forge.merge(io, r.key, n, pr.headRefOid, del);
+      await forge.merge(io, r.key, n, pr.headSha, del);
       return true;
     };
     if (!(await merge(true).catch(async (e) => {
@@ -155,18 +155,18 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
       if (!forge.queueNoDelete?.test(e.message)) throw e;
       return (await merge(false)) || void io.log(`merge ${t.id}: parked or closed during ${forge.mergeCmd}, so not enqueued`);
     }))) return;
-    const state = io.dry ? "MERGED" : (await forge.prState(io, r.key, n)).state;
-    if (state !== "MERGED") return void io.log(`merge ${t.id}: ${pr.url} is ${state} after ${forge.mergeCmd}, rechecking next poll`);
+    const state = io.dry ? "merged" : (await forge.prState(io, r.key, n)).state;
+    if (state !== "merged") return void io.log(`merge ${t.id}: ${pr.url} is ${state.toUpperCase()} after ${forge.mergeCmd}, rechecking next poll`);
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
     await tr.comment(t, signed(`auto-merged ${pr.url}: ${d.reason}`));
     if (!(await close(tr, t, hub?.step))) return;
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
-  const before = held ? marker : [hub ? `${pr.headRefOid} ${id ?? (await prPatchId(io, r.key, pr)) ?? ""}`.trimEnd() : pr.headRefOid];
+  const before = held ? marker : [hub ? `${pr.headSha} ${id ?? (await prPatchId(io, r.key, pr)) ?? ""}`.trimEnd() : pr.headSha];
   // The caller read the labels before this round's awaits, so a hand-off since then would get a stale verdict.
   if ((await tr.parked(t)) || hub?.held?.()) return hub?.step("back", "held for a human"), pr;
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
-  if (!d.merge && !noisy) hub?.step("bounced", d.reason, `${pr.headRefOid}:${line}`);
+  if (!d.merge && !noisy) hub?.step("bounced", d.reason, `${pr.headSha}:${line}`);
   put(io, f, [...before, line].join("\n"));
   // Shadow's last verdict on the PR, kept across heads, so a push alone does not repeat it.
   const said = join(dir, `${t.id}.said`);
@@ -204,10 +204,10 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
   });
 }
 
-const changed = (files: NonNullable<PrFacts["files"]>) => [...new Set(files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]))];
+const changed = (files: PrFile[]) => [...new Set(files.flatMap((f) => [f.filename, ...(f.previous ? [f.previous] : [])]))];
 
 // Of two PRs in review in one repo that change a path in common, the newer (higher number) needs the older, unless a link already orders them.
-function overlap(db: Database, at: number, open: { id: number; slug: string; n: number; files: PrFacts["files"] }[]) {
+function overlap(db: Database, at: number, open: { id: number; slug: string; n: number; files?: PrFile[] }[]) {
   let links = 0;
   const linked = db.prepare<{ x: number }, [number, number]>("SELECT 1 AS x FROM task_needs WHERE (task_id = ?1 AND needs_task_id = ?2) OR (task_id = ?2 AND needs_task_id = ?1)");
   for (const a of open)
@@ -242,7 +242,7 @@ async function mergedAfterCancel(db: Database, at: number, io: Io) {
     const forge = forgeOf(c.slug);
     const n = forge.numberOf(c.pr ?? "");
     const pr = n ? await forge.prState(io, c.slug, n).catch((e) => void io.log(`gate T-${c.id}: ${c.pr} unread: ${e.message}`)) : undefined;
-    if (pr?.state === "MERGED") tx(db, () => alert(db, at, c.who, c.id, "merged_after_cancel", { pr: c.pr }, `T-${c.id}@${c.attempt}`));
+    if (pr?.state === "merged") tx(db, () => alert(db, at, c.who, c.id, "merged_after_cancel", { pr: c.pr }, `T-${c.id}@${c.attempt}`));
   }
 }
 
@@ -258,7 +258,7 @@ async function reconcile(db: Database, io: Io) {
     const at = forge.parsePr(t.merging);
     const pr = at ? await forge.prState(io, at.repo, at.n).catch((e) => void io.log(`gate T-${t.id}: ${t.merging} unread, so parks stay refused: ${e.message}`)) : undefined;
     const reviewing = REVIEWING.includes(t.state) && t.current !== null && forge.prKey(t.current) === t.merging;
-    if (pr?.state === "CLOSED" || (pr?.state === "MERGED" && !reviewing)) tx(db, () => db.run("UPDATE tasks SET merging = NULL WHERE id = ? AND merging = ?", [t.id, t.merging]));
+    if (pr?.state === "closed" || (pr?.state === "merged" && !reviewing)) tx(db, () => db.run("UPDATE tasks SET merging = NULL WHERE id = ? AND merging = ?", [t.id, t.merging]));
   }
 }
 
@@ -277,7 +277,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       .get(id);
   const open = tasks.map((t) => {
     const r = routed(db, route, t.id);
-    return { ...t, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFacts["files"] };
+    return { ...t, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFile[] | undefined };
   });
   for (const t of open) {
     const forge = forgeOf(t.slug);
@@ -286,7 +286,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     if (!n || !t.hit || !r || r.autoMerge === "off") continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
-    const own = async (pr: Owner) => (pr.state === "OPEN" && !foreign(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
+    const own = async (pr: Owner) => (pr.state === "open" && !foreign(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
     t.files = await forge.prOwner(io, t.slug, n).then(own).catch((e) => void io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`));
   }
   let steps = overlap(db, now(), open);
@@ -324,10 +324,10 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const scope = (f = files) => f && trespass(db, now(), repo_id, id, rep.attempt, changed(f));
       const rs = ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([]));
       const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, undefined, { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, merging });
-      // Read after the ticket, so a close made by this PR's merge is seen as MERGED here.
-      if (!v.open && pr && pr.state !== "MERGED") {
+      // Read after the ticket, so a close made by this PR's merge is seen as merged here.
+      if (!v.open && pr && pr.state !== "merged") {
         // A session's PR that cannot merge blocks its review, as PR intake would, rather than cancel it.
-        const why = db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(rep.attempt) !== null && unmergeable(pr.state.toLowerCase(), pr.isDraft, pr.baseRefName === rs.baseBranch);
+        const why = db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(rep.attempt) !== null && unmergeable(prField(pr.state === "unknown" ? undefined : pr.state, "state"), pr.draft, pr.base === rs.baseBranch);
         if (!why) step("canceled", "ticket closed");
         // A PR observation by intake since this read began supersedes it.
         else if (tx(db, () => db.query("SELECT 1 FROM prs WHERE url = ? AND seen_at >= ?").get(url, read) === null && pinned(db, now(), id, url, why, rep.attempt))) steps++;

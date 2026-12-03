@@ -2,15 +2,51 @@ import type { Database } from "bun:sqlite";
 import type { Task } from "../hub/tasks";
 import type { Io } from "../types";
 import { Kept } from "../util";
-import type { PrFacts, PrView } from "./github";
 import type { GithubApp } from "./github/app";
 
 /** A problem with the agent's PR file or branch, so no PR will come of it until the agent acts. */
 export class BadPr extends Kept {}
 
-type Files = NonNullable<PrFacts["files"]>;
+export type Check = { name: string; state: "success" | "neutral" | "pending" | "failed"; run?: string; url?: string };
+export type PrFile = { filename: string; previous?: string; status: string; additions: number; deletions: number };
+/** A PR in the forge's terms; each read fills only the fields it fetches. */
+export type Pr = {
+  number: number;
+  url: string;
+  /** "unknown" for a state the forge did not send or does not name. */
+  state: "open" | "merged" | "closed" | "unknown";
+  draft: boolean;
+  fork: boolean;
+  title?: string;
+  author?: string;
+  body?: string;
+  base: string;
+  baseSha: string;
+  head?: string;
+  headSha: string;
+  mergeable: "yes" | "no" | "unknown";
+  mergeState?: "clean" | "blocked" | "dirty" | "other";
+  review?: "changes" | "required";
+  /** Undefined when the forge sent none, which the gate refuses; [] is zero checks. */
+  checks?: Check[];
+  labels?: string[];
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  createdAt?: string;
+  updatedAt?: string;
+  mergedAt?: string;
+  /** Fetched only when everything else would merge. */
+  files?: PrFile[];
+  /** From the diff, read once the file gates pass: why it holds back, or "" if nothing does; undefined skips the gate. */
+  hatch?: string;
+  /** Reviews with something to say, then comments; `changes` marks a review requesting changes. */
+  talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean }[];
+};
+export type OpenPr = Pick<Pr, "number" | "title" | "url" | "author" | "head" | "fork" | "draft" | "mergeable" | "mergeState" | "checks" | "createdAt" | "updatedAt">;
+export type SincePr = Pick<Pr, "number" | "url" | "state" | "head" | "headSha" | "fork" | "createdAt" | "mergedAt" | "body" | "files">;
 
-/** The code host: clone, PRs, checks, merge. PR data is GitHub's shape until it is normalised. */
+/** The code host: clone, PRs, checks, merge. */
 export interface Forge {
   /** The repo's resolved name, caching its default branch; undefined, logged, when the lookup fails. */
   canonical(io: Io, key: string, fresh?: boolean): Promise<string | undefined>;
@@ -26,14 +62,14 @@ export interface Forge {
   /** Adds the `tender` label to the PR at `url`. */
   label(io: Io, repo: string, url: string): Promise<void>;
   /** `talk` adds reviews and comments, `branch` the head branch and merge time. */
-  viewPr(io: Io, repo: string, n: string, extra?: ("talk" | "branch")[]): Promise<PrView>;
+  viewPr(io: Io, repo: string, n: string, extra?: ("talk" | "branch")[]): Promise<Pr>;
   /** The PR view with only its state. */
-  prState(io: Io, repo: string, n: string): Promise<Pick<PrView, "state">>;
+  prState(io: Io, repo: string, n: string): Promise<Pick<Pr, "state">>;
   /** Who a PR belongs to: its URL, state, fork flag and head branch. */
-  prOwner(io: Io, repo: string, n: string): Promise<Pick<PrView, "url" | "state" | "isCrossRepository" | "headRefName">>;
+  prOwner(io: Io, repo: string, n: string): Promise<Pick<Pr, "url" | "state" | "fork" | "head">>;
   /** A closed PR's state, merge time, branch, files, reviews and comments. */
-  prHistory(io: Io, repo: string, n: string): Promise<any>;
-  prFiles(io: Io, repo: string, n: string): Promise<Files>;
+  prHistory(io: Io, repo: string, n: string): Promise<Pick<Pr, "state" | "mergedAt" | "head" | "fork" | "files" | "talk">>;
+  prFiles(io: Io, repo: string, n: string): Promise<PrFile[]>;
   /** The `base...head` compare diff, cut at `max` + 1 bytes so an oversized one shows; a failed read under that throws. */
   diff(io: Io, repo: string, base: string, head: string, max: number): Promise<string>;
   /** The stable patch-id of the `base...head` compare, undefined when unread. */
@@ -46,10 +82,10 @@ export interface Forge {
   mergeCmd: string;
   /** A merge error meaning the branch cannot be deleted with the merge (a merge queue); the merge is retried without. */
   queueNoDelete?: RegExp;
-  listOpenPrs(io: Io, repo: string, limit: number): Promise<any[]>;
+  listOpenPrs(io: Io, repo: string, limit: number): Promise<OpenPr[]>;
   /** PRs created on or after `day` (YYYY-MM-DD), newest first. */
-  listPrsSince(io: Io, repo: string, day: string, limit: number): Promise<any[]>;
-  mergedPrs(io: Io, repo: string, branch: string): Promise<any[]>;
+  listPrsSince(io: Io, repo: string, day: string, limit: number): Promise<SincePr[]>;
+  mergedPrs(io: Io, repo: string, branch: string): Promise<Pick<Pr, "mergedAt">[]>;
   closePr(io: Io, repo: string, n: number, comment: string, secs: number): Promise<string>;
   deleteBranch(io: Io, repo: string, branch: string, secs: number): Promise<string>;
   editIssueBody(io: Io, repo: string, n: string, body: string): Promise<string>;
