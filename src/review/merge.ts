@@ -1,7 +1,7 @@
 import { AUTO_MERGE } from "../config/config";
+import { checkState, diff, type PrFacts, type PrView } from "../forges/github";
 import { hatchInWorker } from "./hatch";
 import type { AutoMerge, Io, Session } from "../types";
-import { read } from "../util";
 
 export const MAX_MERGE_BYTES = 4 * 1024;
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
@@ -63,47 +63,9 @@ export function prMode(s: Trust, files?: PrFile[]): AutoMerge {
   return AUTO_MERGE[Math.min(r, rank(s.ceiling))]!;
 }
 
-export interface PrFacts {
-  state: string;
-  isDraft: boolean;
-  isCrossRepository: boolean;
-  baseRefName: string;
-  mergeable: string;
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-  /** From the REST files endpoint, fetched only when everything else would merge. */
-  files?: { filename: string; previous_filename?: string | null; status: string; additions: number; deletions: number }[];
-  /** From the diff, read once the file gates pass: why it holds back, or "" if nothing does; undefined skips the gate. */
-  hatch?: string;
-  statusCheckRollup: any[];
-  labels: { name: string }[];
-  reviewDecision?: string;
-  mergeStateStatus?: string;
-  updatedAt?: string;
-}
-
-/** What `viewPr` returns with PR_FIELDS, plus feedback's reviews and comments and the hub's headRefName and mergedAt. */
-export interface PrView extends PrFacts {
-  number: number;
-  url: string;
-  baseRefOid: string;
-  headRefOid: string;
-  reviews?: any[];
-  comments?: any[];
-  headRefName?: string;
-  mergedAt?: string;
-}
-
 const OPT_OUT = "no-automerge";
 // updatedAt moves on every push, so with zero checks it bounds how long CI had to register one.
 const CI_GRACE_MS = 2 * 60_000;
-
-// CheckRun has status + conclusion; StatusContext has state.
-export const checkState = (c: any) =>
-  c?.state !== undefined
-    ? c.state === "SUCCESS" ? "success" : ["PENDING", "EXPECTED"].includes(c.state) ? "pending" : "failed"
-    : c?.status !== "COMPLETED" ? "pending" : c.conclusion === "SUCCESS" ? "success" : ["NEUTRAL", "SKIPPED"].includes(c.conclusion) ? "neutral" : "failed";
 
 /** Whether tender may merge the PR now. The assessment is agent-written and untrusted: it can only hold a merge back. */
 export function mergeDecision(pr: PrFacts, a: Assessment | undefined, s: Pick<Session, "autoMerge" | "ceiling" | "trust" | "criticalPaths" | "testPaths" | "baseBranch" | "intake">, ticketLabels: string[] = []): { merge: boolean | "wait"; reason: string } {
@@ -163,8 +125,6 @@ export const policyBlocked = (pr: PrFacts) => pr.reviewDecision === "REVIEW_REQU
 
 export const WOULD = "would ";
 
-export const PR_FIELDS = "number,url,state,isDraft,isCrossRepository,baseRefName,baseRefOid,mergeable,additions,deletions,changedFiles,statusCheckRollup,labels,headRefOid,reviewDecision,mergeStateStatus,updatedAt";
-
 export const hatchCache = new Map<string, { key: string; hatch: string }>();
 
 // Pinned to both SHAs, so a head pushed after the view cannot land in the cache under it; `head` bounds what is buffered.
@@ -173,23 +133,13 @@ export async function prHatch(io: Io, repo: string, pr: PrView, extra: string[])
   const key = `${range}\0${extra.join("\0")}`;
   const hit = hatchCache.get(`${repo}#${pr.number}`);
   if (hit?.key === key) return hit.hatch;
-  const script = 'set -o pipefail; gh api -H "Accept: application/vnd.github.diff" "$1" | head -c "$2"';
-  const r = await io.run(["bash", "-c", script, "bash", `repos/${repo}/compare/${range}`, String(MAX_DIFF_BYTES + 1)]);
-  const over = Buffer.byteLength(r.out) > MAX_DIFF_BYTES;
-  if (r.code !== 0 && !over) throw new Error(`gh api compare: ${r.err.trim() || `exit ${r.code}`}`);
-  const hatch = over ? `diff is over ${MAX_DIFF_BYTES / 1024 / 1024} MB` : await hatchInWorker(r.out, extra);
+  const out = await diff(io, repo, pr.baseRefOid, pr.headRefOid, MAX_DIFF_BYTES);
+  const hatch = Buffer.byteLength(out) > MAX_DIFF_BYTES ? `diff is over ${MAX_DIFF_BYTES / 1024 / 1024} MB` : await hatchInWorker(out, extra);
   hatchCache.delete(`${repo}#${pr.number}`);
   hatchCache.set(`${repo}#${pr.number}`, { key, hatch });
   if (hatchCache.size > 256) hatchCache.delete(hatchCache.keys().next().value!);
   return hatch;
 }
-
-// T names what `fields` fetches; the default is PR_FIELDS's full view.
-export const viewPr = async <T = PrView>(io: Io, repo: string, n: string, fields = PR_FIELDS): Promise<NoInfer<T>> => JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", repo, "--json", fields]));
-
-// REST, not `gh pr view --json files`: it has a rename's old path and is not capped at 100 files.
-export const prFiles = async (io: Io, repo: string, n: string): Promise<PrFile[]> =>
-  (await read(io, ["gh", "api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "--jq", ".[] | {filename, previous_filename, status, additions, deletions}"])).split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 const offPossible = (s: Trust) => s.autoMerge === "off" || s.trust.some((t) => t.autoMerge === "off");
 

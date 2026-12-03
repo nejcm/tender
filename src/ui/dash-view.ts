@@ -2,7 +2,7 @@ import type { State } from "../session/state";
 import type { PhaseStatus } from "../review/phases";
 import { dur, label, sessionLook, type Row } from "./status";
 import { fit, KIND } from "./tail";
-import { clean } from "../util";
+import { agentBranch, clean } from "../util";
 
 export interface Span {
   t: string;
@@ -358,7 +358,7 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
     ["started", val(r.startedAt === null ? "-" : when(r.startedAt, ctx.now))],
     ["PR", pr],
   ];
-  const branch = kv("branch", val(`agent/${clean(r.id, 40)}`));
+  const branch = kv("branch", val(agentBranch(clean(r.id, 40))));
   const tree = kv("worktree", val(clean(home(ctx.wt, ctx.home), 300)));
   const type = r.type && kv("type", [s(P, "fg", r.type.name), s(P, "dim", `  ${home(r.type.instructions, ctx.home)}`)]);
   const cols = (ls: Line[], k: number) => [...ls.slice(0, -1).flatMap((l) => clip(l, Math.floor(n / k))), ...ls.at(-1)!];

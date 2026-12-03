@@ -9,7 +9,7 @@ import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
-import { type GithubApp, repoToken } from "./github-app";
+import { type GithubApp, repoToken } from "../forges/github/app";
 import { adapterIdentity, linkPr, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { type Op, parkQueued, routed, type Route as TicketRoute, trackerWrite } from "./outbox";

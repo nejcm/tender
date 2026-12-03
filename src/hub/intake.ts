@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
-import { prKey } from "../github";
+import { prKey } from "../forges/github";
 import { branchTicket, ticketRefs } from "../trackers";
 import type { Changes, SeenPr, Tracker } from "../types";
 import { trackerAnswer } from "./asks";

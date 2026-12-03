@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CLAUDE_TOKEN, claudeDir } from "../src/agents/claude";
 import { CREDENTIALS } from "../src/agents/claude/auth";
 import { parseConfig } from "../src/config/config";
-import { canonCache, labelCache } from "../src/github";
+import { canonCache, labelCache } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";

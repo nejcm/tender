@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
-import { baseBranch, canonical, findPr, prKey, sameRepo } from "../github";
-import { type Assessment, checkState, type PrFacts, type PrView, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prFiles, prHatch, prMode, PR_FIELDS, viewPr, WOULD } from "../review/merge";
+import { baseBranch, baseFailures, canonical, checkName, checkState, findPr, MERGE_CMD, mergePr, patchId, type PrFacts, prFiles, prKey, PR_FIELDS, type PrView, QUEUE_NO_DELETE, sameRepo, viewPr } from "../forges/github";
+import { type Assessment, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prHatch, prMode, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
-import { GIT, put, read, readRun, remove, write } from "../util";
+import { agentBranch, put, readRun, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { hubMarker, parkQueued, routed, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
@@ -25,32 +25,22 @@ const NEXT = {
   canceled: { from: ["in_review", "verifying"], to: "canceled" },
 } as const;
 
-const checkName = (c: any): string => c.name ?? c.context;
-
 // A task with no ticket is judged as its own `T-<n>` ticket, on branch `agent/T-<n>`, with nothing to label, park, comment on or close.
 const NO_TRACKER = { view: async () => ({ title: "", body: "", labels: [], open: true }), parked: async () => false, comment: async () => {}, done: async () => {} } as Partial<Tracker> as Tracker;
 const hubOnly = (id: number, repo: string) => ({ tracker: NO_TRACKER, ticket: { id: `T-${id}`, ref: `T-${id}`, title: "", body: "", url: "", repo } satisfies Ticket });
 
 // The URL is the agent's claim, like findPr's filter: only the ticket's own branch, or the branch the hub linked the PR by.
 type Owner = Pick<PrView, "url" | "state" | "isCrossRepository" | "headRefName">;
-const foreign = (pr: Omit<Owner, "state">, url: string, id: string, branch?: string | null) => !sameRepo(pr.url, url) || pr.isCrossRepository || (pr.headRefName !== `agent/${id}` && (branch == null || pr.headRefName !== branch));
+const foreign = (pr: Omit<Owner, "state">, url: string, id: string, branch?: string | null) => !sameRepo(pr.url, url) || pr.isCrossRepository || (pr.headRefName !== agentBranch(id) && (branch == null || pr.headRefName !== branch));
 
 // Pinned to the viewed base and head, like prHatch; a rebase that changes no line of the PR keeps it.
-async function patchId(io: Io, repo: string, pr: PrView) {
-  const script = 'set -o pipefail; gh api -H "Accept: application/vnd.github.diff" "$1" | "${@:2}" patch-id --stable';
-  const r = await io.run(["bash", "-c", script, "bash", `repos/${repo}/compare/${pr.baseRefOid}...${pr.headRefOid}`, ...GIT]);
-  return (r.code === 0 && r.out.split(" ")[0]) || undefined;
-}
+const prPatchId = (io: Io, repo: string, pr: PrView) => patchId(io, repo, pr.baseRefOid, pr.headRefOid);
 
 // The PR's failed checks that also failed on its base branch's head: noise the PR did not cause.
 async function baseNoise(io: Io, repo: string, pr: PrView): Promise<string[]> {
   const failed: string[] = [...new Set<string>(pr.statusCheckRollup.filter((c: any) => checkState(c) === "failed").map(checkName).filter(Boolean))];
   if (!failed.length) return [];
-  const [owner, name] = repo.split("/");
-  // shortcut: the base's first 100 checks only, so a check past them counts as the PR's; page if a repo runs more.
-  const query = "query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){ref(qualifiedName:$b){target{...on Commit{statusCheckRollup{contexts(first:100){nodes{__typename ...on CheckRun{name status conclusion} ...on StatusContext{context state}}}}}}}}}";
-  const out = await read(io, ["gh", "api", "graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`, "-f", `b=refs/heads/${pr.baseRefName}`, "--jq", ".data.repository.ref.target.statusCheckRollup.contexts.nodes"]);
-  const red = new Set((JSON.parse(out || "null") ?? []).filter((c: any) => checkState(c) === "failed").map(checkName));
+  const red = await baseFailures(io, repo, pr.baseRefName);
   return failed.filter((n) => red.has(n));
 }
 
@@ -83,7 +73,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   // Head SHA (on the hub, then its patch-id), then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
   const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
   const [head, pid] = (marker[0] ?? "").split(" ");
-  const id = hub && pid && head !== pr.headRefOid ? await patchId(io, r.key, pr) : undefined;
+  const id = hub && pid && head !== pr.headRefOid ? await prPatchId(io, r.key, pr) : undefined;
   const held = head === pr.headRefOid || (!!id && id === pid);
   if (!held) remove(io, f);
   else if (id) put(io, f, [(marker[0] = `${pr.headRefOid} ${id}`), ...marker.slice(1)].join("\n"));
@@ -143,7 +133,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   }
   if (d.merge && mode !== "shadow") {
     if (!(await ours())) return;
-    // gh pr merge can pin the head but not the base, so a retarget after this fresh view still races.
+    // The merge can pin the head but not the base, so a retarget after this fresh view still races.
     const now = await view();
     // Files and diff are a function of the head and base, which are checked next.
     now.files = pr.files;
@@ -152,26 +142,26 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     if (now.headRefOid !== pr.headRefOid) return void remove(io, f);
     if (now.baseRefOid !== pr.baseRefOid) return;
     if (mergeDecision(now, a, r, t.labels).merge !== true) return;
-    // The listing may predate a human parking it; a failed read throws, so no merge. The hub's checks then run with no await before gh starts.
+    // The listing may predate a human parking it; a failed read throws, so no merge. The hub's checks then run with no await before the merge starts.
     const merge = async (...del: string[]) => {
       if ((await tr.parked(t)) || hub?.held?.() || (hub?.merging && !hub.merging.free()) || (hub && !hub.step("verifying", d.reason))) return false;
       hub?.merging?.set();
-      await write(io, ["gh", "pr", "merge", n, "--repo", r.key, "--squash", ...del, "--match-head-commit", pr.headRefOid]);
+      await mergePr(io, r.key, n, pr.headRefOid, ...del);
       return true;
     };
     if (!(await merge("--delete-branch").catch(async (e) => {
-      // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge); without it, gh enqueues the PR, so it is held again first.
-      if (!/^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` when merge queue enabled$/.test(e.message)) throw e;
-      return (await merge()) || void io.log(`merge ${t.id}: parked or closed during gh pr merge, so not enqueued`);
+      // Without -d the PR is enqueued, so it is held again first.
+      if (!QUEUE_NO_DELETE.test(e.message)) throw e;
+      return (await merge()) || void io.log(`merge ${t.id}: parked or closed during ${MERGE_CMD}, so not enqueued`);
     }))) return;
     const state = io.dry ? "MERGED" : (await view<Pick<PrView, "state">>("state")).state;
-    if (state !== "MERGED") return void io.log(`merge ${t.id}: ${pr.url} is ${state} after gh pr merge, rechecking next poll`);
+    if (state !== "MERGED") return void io.log(`merge ${t.id}: ${pr.url} is ${state} after ${MERGE_CMD}, rechecking next poll`);
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
     await tr.comment(t, signed(`auto-merged ${pr.url}: ${d.reason}`));
     if (!(await close(tr, t, hub?.step))) return;
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
-  const before = held ? marker : [hub ? `${pr.headRefOid} ${id ?? (await patchId(io, r.key, pr)) ?? ""}`.trimEnd() : pr.headRefOid];
+  const before = held ? marker : [hub ? `${pr.headRefOid} ${id ?? (await prPatchId(io, r.key, pr)) ?? ""}`.trimEnd() : pr.headRefOid];
   // The caller read the labels before this round's awaits, so a hand-off since then would get a stale verdict.
   if ((await tr.parked(t)) || hub?.held?.()) return hub?.step("back", "held for a human"), pr;
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
@@ -236,7 +226,7 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
 
 const DAY = 86_400_000;
 
-// gh pr merge cannot be called back (and a merge queue merges later), so whoever canceled a verifying task is told once its PR merged anyway.
+// A merge cannot be called back (and a merge queue merges later), so whoever canceled a verifying task is told once its PR merged anyway.
 async function mergedAfterCancel(db: Database, at: number, io: Io) {
   const rows = db
     .query<{ id: number; slug: string; attempt: number; pr: string; who: number | null }, [number]>(

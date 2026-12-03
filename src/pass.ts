@@ -5,7 +5,7 @@ import { fileFindings } from "./review/findings";
 import { AGENTS, recordedAgent } from "./agents";
 import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
-import { BadPr, baseBranch, canonical, findPr, openPr, sameRepo } from "./github";
+import { BadPr, baseBranch, canonical, findPr, headRef, openPr, sameRepo } from "./forges/github";
 import { claim, cloned, handedOff, nonoRun, relaunch, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { reviewRound } from "./review/round";
@@ -19,7 +19,7 @@ import { adapter, makeTracker, withoutTrackerSecrets } from "./trackers";
 import { NATIVE, runsNative, tenderTracker } from "./trackers/tender";
 import type { Worker } from "./node/worker";
 import type { Config, Io, Session, Source, Ticket, TicketComment, Tracker } from "./types";
-import { TENDER_DIR, byPriority, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, can, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
+import { agentBranch, TENDER_DIR, byPriority, diskRepos, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, can, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
@@ -453,11 +453,12 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
         const git = (...c: string[]) => write(x.io, [...box, ...GIT, "-c", "status.showUntrackedFiles=all", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c]);
         // Pushed means reachable from the real remote (its HEAD, the branch, the PR head) or the base's refs, never the clone's own refs/remotes.
         const pr = /\/pull\/(\d+)$/.exec(existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "")?.[1];
+        const prHead = pr && headRef(pr);
         const branch = await baseBranch(x.io, r);
-        const advertised = await write(x.io, [...GIT, "-C", r.path, "ls-remote", "origin", "HEAD", "refs/heads/*", ...(pr ? [`refs/pull/${pr}/head`] : [])]);
+        const advertised = await write(x.io, [...GIT, "-C", r.path, "ls-remote", "origin", "HEAD", "refs/heads/*", ...(prHead ? [prHead] : [])]);
         const remote = new Map(advertised.split("\n").map((l) => l.split("\t").reverse() as [string, string]));
         const known = await write(x.io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]);
-        const tips = ["HEAD", `refs/heads/${branch}`, `refs/heads/agent/${id}`, `refs/pull/${pr}/head`].map((k) => remote.get(k) ?? "");
+        const tips = ["HEAD", `refs/heads/${branch}`, `refs/heads/${agentBranch(id)}`, prHead].map((k) => (k && remote.get(k)) ?? "");
         const pushed = [...new Set([...tips, ...known.split("\n")])].filter((h) => /^[0-9a-f]{40,64}$/.test(h));
         // A remote-tracking ref counts as pushed only while origin advertises it at the same SHA.
         const tracking = (await git("for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes")).split("\n").filter(Boolean).map((l) => l.split(" "));

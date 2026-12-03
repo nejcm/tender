@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { repoDir } from "../config/config";
-import { PR_URL } from "../github";
+import { PR_URL } from "../forges/github";
 import { handedOff, windows, winName } from "../session/launcher";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
 import { readParked } from "../session/parked";

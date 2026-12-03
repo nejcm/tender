@@ -1,7 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { canonCache } from "../src/github";
+import { canonCache } from "../src/forges/github";
 import { prReady } from "../src/review/merge";
 import { windows } from "../src/session/launcher";
 import { pass } from "../src/pass";

@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { combine, parseRepoConfig, sessionOf } from "../config/repo-config";
-import { baseBranch, findPr } from "../github";
+import { baseBranch, checkState, findPr, PR_FIELDS, prFiles, type PrView, viewPr } from "../forges/github";
 import { autoMerge } from "../hub/gate";
 import type { Worker } from "../node/worker";
 import { deliverFeedback, feedbackFields } from "../session/feedback";
@@ -10,7 +10,7 @@ import { relaunch, scopeUnit, windows, winName } from "../session/launcher";
 import { deliverMessages, type liveStates } from "../session/question";
 import type { Config, Io, Session, Ticket, Tracker, With } from "../types";
 import { has, put, remove, step, warned } from "../util";
-import { checkState, policyBlocked, policyHoldMayBeOff, PR_FIELDS, prFiles, prMode, prReady, type PrView, viewPr } from "./merge";
+import { policyBlocked, policyHoldMayBeOff, prMode, prReady } from "./merge";
 
 /** What one poll shares across its In Review tickets. */
 export type Poll = { cfg: Config; io: Io; tr: Tracker; wins: Map<string, string>; state: ReturnType<typeof liveStates>; sessions: Map<string, Promise<Session | undefined>>; room: (key: string) => boolean; tenderDir: string; worker?: Worker };

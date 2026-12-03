@@ -1,12 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { sanitized } from "./review/findings";
 import { byOperator } from "./session/question";
-import { lineComments, prItems } from "./session/feedback";
+import { lineComments, prNumber, viewPr } from "./forges/github";
+import { prItems } from "./session/feedback";
 import { loadSession } from "./config/repo-config";
 import { agentReply, callJudge, safeReason, type Spec } from "./judge";
 import { canFile, defang, intakeSource, intakeTarget, ownLabels } from "./intake";
 import type { Config, Io, Session, Source, Tracker } from "./types";
-import { clean, hasLabel, read, SLOW_SECS } from "./util";
+import { agentBranch, clean, hasLabel, SLOW_SECS } from "./util";
 
 export const KINDS = ["lint", "type", "test", "api"] as const;
 export const LABEL = "guardrail";
@@ -108,16 +109,16 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
     if (budget.left <= 0) return io.log(`guardrail: maxPerRun ${cfg.judge!.maxPerRun} reached, ${c.repo}/${c.ticket} waits for the next run`);
     // Failures and skips count too, so PRs that keep failing cannot turn one run into a scan of the whole window.
     if (examined++ >= READS_PER_CALL * cfg.judge!.maxPerRun) return io.log(`guardrail: ${READS_PER_CALL * cfg.judge!.maxPerRun} PRs examined, ${c.repo}/${c.ticket} waits for the next run`);
-    const n = new RegExp(`^https://github\\.com/${c.repo.replace(/\./g, "\\.")}/pull/(\\d+)$`, "i").exec(c.pr)?.[1];
+    const n = prNumber(c.repo, c.pr);
     const decide = (data: object) => io.event?.("guardrail", c.repo, c.ticket, { pr: c.pr, ...data }, c.pr);
     if (!n) {
       decide({ skipped: "not a PR of this repo" });
       continue;
     }
     try {
-      const pr = JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", c.repo, "--json", "state,mergedAt,headRefName,isCrossRepository,files,reviews,comments"]));
+      const pr = await viewPr<any>(io, c.repo, n, "state,mergedAt,headRefName,isCrossRepository,files,reviews,comments");
       if (pr.state === "OPEN") continue;
-      if (pr.state !== "MERGED" || pr.isCrossRepository || pr.headRefName !== `agent/${c.ticket}`) {
+      if (pr.state !== "MERGED" || pr.isCrossRepository || pr.headRefName !== agentBranch(c.ticket)) {
         decide({ skipped: "not a merged agent PR" });
         continue;
       }

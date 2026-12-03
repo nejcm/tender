@@ -9,7 +9,7 @@ import { refRouter } from "../trackers";
 import { NATIVE } from "../trackers/tender";
 import { transcript, withFile } from "../ui/tail";
 import type { Config, Io } from "../types";
-import { diskRepos, passLocked, put, SAFE_ID } from "../util";
+import { agentBranch, diskRepos, passLocked, put, SAFE_ID } from "../util";
 
 export const TOOLS = [...AGENT_NAMES, "t3", "editor"] as const;
 export type Tool = (typeof TOOLS)[number];
@@ -105,6 +105,6 @@ async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | u
   const session = agent && use === agent ? adopt(agent, wt, stores[agent]) : undefined;
   if (session) io.log("this history was written inside the sandbox; resuming it runs with your own login, settings and permissions");
   const tx = transcript(wt, agent, "");
-  const prompt = `Continue ticket ${id} in this clone, on branch agent/${id}. The task is in ${join(dir, `${id}.prompt.md`)}${tx ? `; the earlier session's transcript is ${tx}` : ""}; tender's run files are in .tender/run/. Check git status and git log first.`;
+  const prompt = `Continue ticket ${id} in this clone, on branch ${agentBranch(id)}. The task is in ${join(dir, `${id}.prompt.md`)}${tx ? `; the earlier session's transcript is ${tx}` : ""}; tender's run files are in .tender/run/. Check git status and git log first.`;
   return { key, id, wt, argv: toolArgv(use, session, prompt, editor) };
 }

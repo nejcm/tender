@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkState, PR_FIELDS, type PrView, viewPr } from "../review/merge";
+import { checkState, failedLog, failedLogNote, lineComments, PR_FIELDS, type PrView, viewPr } from "../forges/github";
 import { recordedAgent } from "../agents";
 import { byOperator, deliveryPane, nudge } from "./question";
 import type { State } from "./state";
 import type { Io, Repo, Ticket, TicketComment, Tracker } from "../types";
-import { put, read, writeRun } from "../util";
+import { put, writeRun } from "../util";
 
 const DEBOUNCE_MS = 2 * 60_000;
 const MAX_RUNS = 3;
@@ -35,25 +35,12 @@ export function prItems(pr: Pick<PrView, "reviews" | "comments">, lines: any[]):
   ];
 }
 
-/** A PR's line comments; past 10 pages it throws rather than return part of them. */
-export async function lineComments(io: Io, repo: string, n: string) {
-  const all: any[] = [];
-  for (let page = 1; page <= 11; page++) {
-    const got: any[] = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/pulls/${n}/comments?per_page=100${page > 1 ? `&page=${page}` : ""}`]));
-    if (page > 10 && got.length) break;
-    all.push(...got);
-    if (got.length < 100) return all;
-  }
-  throw new Error(`${repo}#${n}: over 1000 line comments`);
-}
-
 const attr = (s: string) => s.replace(/[&"<]/g, (m) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;" })[m]!);
 const esc = (s: string) => (s.length > MAX_ITEM_CHARS ? `${s.slice(0, MAX_ITEM_CHARS)}\n[truncated]` : s).replace(/<\/(feedback|comment|log)/gi, "&lt;/$1");
 
-async function failedLog(io: Io, repo: string, run: string) {
+async function runLog(io: Io, repo: string, run: string) {
   try {
-    // tail streams, so a huge log is never buffered.
-    const out = (await read(io, ["sh", "-c", `gh run view "$1" --repo "$2" --log-failed | tail -n ${LOG_LINES}`, "sh", run, repo])).trimEnd();
+    const out = (await failedLog(io, repo, run, LOG_LINES)).trimEnd();
     return out || "(log unavailable)";
   } catch (e) {
     return `(log unavailable: ${(e as Error).message})`;
@@ -113,12 +100,12 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   const pane = win ? await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit) : null;
   if (pane === undefined) return out(false);
   const runs = [...new Set(failed.map((c) => /\/actions\/runs\/(\d+)/.exec(c.detailsUrl ?? c.targetUrl ?? "")?.[1]).filter((x): x is string => !!x))].slice(0, MAX_RUNS);
-  const logs = await Promise.all(runs.map((id) => failedLog(io, r.key, id)));
+  const logs = await Promise.all(runs.map((id) => runLog(io, r.key, id)));
   const text = [
     `<feedback ticket="${t.id}" pr="${attr(url)}">`,
     ...items.map((c) => `<comment from="${attr(c.author!)}"${c.on ? ` on="${attr(c.on)}"` : ""}>\n${esc(c.body)}\n</comment>`),
     ...failed.map((c) => `<failed-check name="${attr(String(c.name ?? c.context ?? "?"))}" url="${attr(String(c.detailsUrl ?? c.targetUrl ?? ""))}"/>`),
-    ...logs.map((l, i) => `<log run="${runs[i]}" lines="last ${LOG_LINES} of gh run view --log-failed">\n${esc(l)}\n</log>`),
+    ...logs.map((l, i) => `<log run="${runs[i]}" lines="${failedLogNote(LOG_LINES)}">\n${esc(l)}\n</log>`),
     ...(dirty ? [`<conflict>The PR conflicts with origin/${attr(pr.baseRefName)}: rebase on it, resolve the conflicts, run the tests and push with --force-with-lease.</conflict>`] : []),
     "</feedback>\n",
   ].join("\n");

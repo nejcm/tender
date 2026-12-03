@@ -3,7 +3,7 @@ import { github, githubUserId } from "../src/trackers/github";
 import { LINEAR_ISSUES, linear, linearTicket } from "../src/trackers/linear";
 import { byPriority, Kept, labelPriority } from "../src/util";
 import { makeTracker, pass } from "../src/pass";
-import { BadPr, findPr, openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/github";
+import { BadPr, findPr, openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/forges/github";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { register } from "../src/trackers";

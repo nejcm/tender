@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
-import { prKey } from "../github";
+import { prKey } from "../forges/github";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
 

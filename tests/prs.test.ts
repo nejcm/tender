@@ -46,6 +46,10 @@ test("classify: conflicting, failing, stale, draft-stale, ready", () => {
   expect(classify(pr(1, { statusCheckRollup: [{ status: "IN_PROGRESS" }] }), 14, NOW)).toEqual([]);
 });
 
+test("agentTicket: a row with no branch name is no agent PR", () => {
+  for (const headRefName of [null, undefined, 7]) expect(agentTicket(pr(1, { headRefName: headRefName as any, isCrossRepository: true }))).toBeUndefined();
+});
+
 test("agentTicket: same-repo agent branches only", () => {
   expect(agentTicket(pr(1, { headRefName: "agent/gh-3" }))).toBe("gh-3");
   expect(agentTicket(pr(1, { headRefName: "agent/gh-3", isCrossRepository: true }))).toBeUndefined();
