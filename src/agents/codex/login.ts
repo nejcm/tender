@@ -58,13 +58,13 @@ export async function codexLogin(io: Io, now = Date.now()) {
   return JSON.stringify({ ...pick(o, LOGIN), tokens: { ...pick(o.tokens, TOKENS), ...(o.tokens.oauth_provenance && { oauth_provenance: pick(o.tokens.oauth_provenance, ["issuer", "client_id"]) }), refresh_token: "" } });
 }
 
-/** Host-owned record, beside the session-writable dir, of the account, user and token hash `dir`'s login was last written with. */
-export const codexAccount = (dir: string) => `${dir}-account`;
+// Host-owned record, beside the session-writable dir, of the account, user and token hash `dir`'s login was last written with.
+const codexAccount = (dir: string) => `${dir}-account`;
 const MAX_AUTH = 64 * 1024;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-/** A login's ChatGPT account and user (its id_token `sub`), or undefined without both: account_id alone is a shared workspace. */
-export function codexIdentity(o: any) {
+// A login's ChatGPT account and user (its id_token `sub`), or undefined without both: account_id alone is a shared workspace.
+function codexIdentity(o: any) {
   let user: unknown;
   try {
     user = JSON.parse(Buffer.from(String(o.tokens.id_token).split(".")[1]!, "base64url").toString()).sub;
@@ -73,8 +73,8 @@ export function codexIdentity(o: any) {
   return typeof account === "string" && account && typeof user === "string" && user ? { account, user } : undefined;
 }
 
-/** `dir`'s record when it is for `id`'s account and user. */
-export function codexRecorded(dir: string, id: { account: string; user: string }) {
+// `dir`'s record when it is for `id`'s account and user.
+function codexRecorded(dir: string, id: { account: string; user: string }) {
   try {
     const r = JSON.parse(readFileSync(codexAccount(dir), "utf8"));
     return r.account === id.account && r.user === id.user && typeof r.token === "string" ? (r as { token: string; prev?: string }) : undefined;

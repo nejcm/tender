@@ -18,10 +18,10 @@ test("no tracker-specific name outside the adapters and the code host", () => {
 
 const AGENT_NAMED = /claude|codex|anthropic|openai|chatgpt/i;
 // These name instruction files a repo may hold, not CLIs tender runs.
-const AGENT_PENDING = new Set(["src/guardrail.ts", "src/review/merge.ts"]);
+const AGENT_ALLOWED = new Set(["src/guardrail.ts", "src/review/merge.ts"]);
 
 test("no agent CLI name outside the agent adapters", () => {
-  const files = ["tender.ts", ...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].filter((f) => !f.startsWith("src/agents/") && !AGENT_PENDING.has(f));
+  const files = ["tender.ts", ...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].filter((f) => !f.startsWith("src/agents/") && !AGENT_ALLOWED.has(f));
   const hits = files.flatMap((f) => readFileSync(join(ROOT, f), "utf8").split("\n").flatMap((l, i) => (AGENT_NAMED.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
   expect(files.length).toBeGreaterThan(20);
   expect(hits).toEqual([]);
