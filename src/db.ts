@@ -51,18 +51,21 @@ export function isStore(db: Database, schema: Schema = SCHEMA, file = "the file"
   throw new Error(`${file} is not a ${schema.name} of this tender version (application_id ${id}, schema ${version})${hint}`);
 }
 
-// Switching to WAL fails at once, without the busy timeout, while another process opens the same new file.
-function walMode(db: Database) {
+// Reading the schema or switching to WAL fails at once, without the busy timeout, while another process opens the same new file.
+function retryBusy<T>(f: () => T): T {
   for (let tries = 1; ; tries++) {
     try {
-      const mode = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL").get()?.journal_mode;
-      if (mode === "wal") return;
-      throw new Error(`journal_mode is ${mode}, not wal`);
+      return f();
     } catch (e) {
       if (tries * 20 >= BUSY_MS || !/locked|busy/i.test((e as Error).message)) throw e;
     }
     Bun.sleepSync(20);
   }
+}
+
+function walMode(db: Database) {
+  const mode = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL").get()?.journal_mode;
+  if (mode !== "wal") throw new Error(`journal_mode is ${mode}, not wal`);
 }
 
 /** Opens `file` in WAL mode, creating `schema` in a new file. */
@@ -74,8 +77,8 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
     // There is no upgrade path: a file this tender did not make is refused, before WAL mode rewrites its header.
     const hint = "; delete it and its -wal and -shm to start fresh";
-    const ours = isStore(db, schema, file, hint);
-    walMode(db);
+    const ours = retryBusy(() => isStore(db, schema, file, hint));
+    retryBusy(() => walMode(db));
     if (ours) return db;
     // IMMEDIATE: a second process creating the same new file waits, then finds it made.
     db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
