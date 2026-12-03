@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { forgeOf } from "../forges";
-import { branchTicket, ticketRefs } from "../trackers";
 import type { PrFeed, SeenPr } from "../forges/forge";
-import type { Changes, PollRound, Tracker } from "../types";
+import { branchTicket, ticketRefs } from "../trackers";
+import type { Changes, Tracker } from "../types";
 import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
 import { fromHub } from "./outbox";
@@ -12,14 +12,13 @@ import { CLOSED, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, pro
 
 export const POLL_MS = 20_000;
 
-type Feed = Partial<Changes> & { prs?: SeenPr[] };
-/** A tracker source, or a forge's PR feed, the hub polls: `adapter` names its cursor and its identity, `system` its refs and webhook route. Only a `forge` watch's PRs are read; its `cursorFrom` lists where its cursor lived before it had its own. A watch with a `queue` shares that watch's `serial` queue and webhook transaction. */
+type Intake = Changes & { prs?: SeenPr[] };
+/** A tracker source, or a forge's PR feed, the hub polls: `adapter` names its cursor and its identity, `system` its refs. Only a `forge` watch's PRs (`prs`, `pr`) are taken, so a plugin's never are. */
 export type Watch = {
   adapter: string;
   system: string;
-  tracker: Pick<Tracker, "verifyWebhook"> & Partial<Pick<PrFeed, "pr" | "resume">> & { changes?(cursor?: string, at?: number, round?: PollRound): Promise<Feed & { cursor: string }>; webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Feed> }> };
-  forge?: { cursorFrom: string[] };
-  queue?: Watch;
+  tracker: Pick<Tracker, "verifyWebhook"> & Partial<Pick<PrFeed, "pr">> & { changes?(cursor?: string, at?: number): Promise<Intake & { cursor: string }>; webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Intake> }> };
+  forge?: boolean;
 };
 
 /** The `adapter` identity a source writes as, created on first use. */
@@ -27,10 +26,10 @@ export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
 /** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker, and comments not written by the hub are added to their task with the author's trust (one by the owner answers its open question). Returns how many changes it made. */
-export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge">, seen: Feed, log: (m: string) => void) {
+export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge">, seen: Intake, log: (m: string) => void) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
-  for (const t of seen.tickets ?? []) {
+  for (const t of seen.tickets) {
     if (reservedId(w.system, t.externalId)) {
       log(`${w.adapter}: ${t.externalId} skipped: T-<n> names a hub task`);
       continue;
@@ -45,7 +44,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
       log(`${w.adapter}: ${t.externalId} skipped: ${(e as Error).message}`);
     }
   }
-  for (const c of seen.comments ?? []) {
+  for (const c of seen.comments) {
     if (reservedId(w.system, c.externalId)) {
       log(`${w.adapter}: comment on ${c.externalId} skipped: T-<n> names a hub task`);
       continue;
@@ -140,77 +139,21 @@ const queues = new WeakMap<Watch, Promise<unknown>>();
 
 /** Runs `fn` after every earlier `serial` call for `w`, so a tracker read is applied before the next read starts and an older snapshot never lands after a newer one. */
 export function serial<T>(w: Watch, fn: () => Promise<T>): Promise<T> {
-  const q = w.queue ?? w;
-  const run = (queues.get(q) ?? Promise.resolve()).then(fn);
-  queues.set(q, run.catch(() => {}));
+  const run = (queues.get(w) ?? Promise.resolve()).then(fn);
+  queues.set(w, run.catch(() => {}));
   return run;
 }
 
-const cursorOf = (db: Database, adapter: string) => db.query<{ cursor: string }, [string]>("SELECT cursor FROM tracker_cursors WHERE adapter_id = ?").get(adapter)?.cursor;
-
-/** Once, before any poll: a forge watch with `cursorFrom` merges those cursors and its own, a source with none counting as empty, then marks it done. */
-export function inheritCursors(db: Database, ws: Watch[], log: (m: string) => void) {
-  for (const w of ws) {
-    // A feed row alone proves nothing: a hub with no GitHub source kept one before the upgrade too.
-    const mark = `${w.adapter}:merged`;
-    if (!w.forge?.cursorFrom.length || !w.tracker.resume || cursorOf(db, mark) !== undefined) continue;
-    const from = cursorOf(db, w.adapter) === undefined ? w.forge.cursorFrom : [...w.forge.cursorFrom, w.adapter];
-    const kept = from.map((a) => cursorOf(db, a));
-    const cursor = kept.some((c) => c !== undefined) ? w.tracker.resume(kept.map((c) => c ?? "{}")) : undefined;
-    tx(db, () => {
-      if (cursor) db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, 0) ON CONFLICT DO UPDATE SET cursor = excluded.cursor", [w.adapter, cursor]);
-      db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, '', 0)", [mark]);
-    });
-    if (cursor) log(`${w.adapter}: cursor taken from ${from.join(", ")}: ${cursor}`);
-  }
-}
-
-const pollNow = async (db: Database, now: () => number, w: Watch, log: (m: string) => void, round?: PollRound) => {
-  const seen = await w.tracker.changes!(cursorOf(db, w.adapter), now(), round);
-  // The cursor moves in the same transaction as the changes, so a hub that dies first polls the same window again.
-  return tx(db, () => {
-    const at = now();
-    const changed = apply(db, at, w, seen, log);
-    db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at", [w.adapter, seen.cursor, at]);
-    return changed;
-  });
-};
-
 /** One poll from the stored cursor, applied with `apply`. */
-export const poll = (db: Database, now: () => number, w: Watch, log: (m: string) => void) => serial(w, () => pollNow(db, now, w, log));
-
-/** Polls each of `ws` in order, holding a shared queue across all its watches, which share one `PollRound`, so a delivery cannot land between them; a feed's PRs are applied each after the watch it names. `done` gets each poll's count or error. */
-export async function pollAll(db: Database, now: () => number, ws: Watch[], log: (m: string) => void, done: (w: Watch, r: { changed?: number; error?: Error }) => void) {
-  for (const [q, group] of Map.groupBy(ws, (w) => w.queue ?? w))
-    await serial(q, async () => {
-      const shared = { cursors: group.map((w) => cursorOf(db, w.adapter)), reads: new Map(), listed: new Set<string>() };
-      const seen: (Feed & { cursor: string })[] = [];
-      const failed = new Map<Watch, Error>();
-      for (const [me, w] of group.entries()) seen[me] = await w.tracker.changes!(shared.cursors[me], now(), { ...shared, me }).catch((e: Error) => (failed.set(w, e), { cursor: "" }));
-      const f = group.findIndex((w) => w.forge);
-      let prs: SeenPr[] = [];
-      let feed = 0;
-      for (const [i, w] of group.entries()) {
-        prs.push(...(seen[f]?.prs ?? []).filter((p) => (p.after ?? f) === i));
-        if (failed.has(w)) {
-          done(w, { error: failed.get(w) });
-          continue;
-        }
-        try {
-          // The cursor moves in the same transaction as the changes, so a hub that dies first polls the same window again.
-          const [n, m] = tx(db, () => {
-            const at = now();
-            const n = apply(db, at, w, i === f ? { prs } : seen[i]!, log);
-            const m = i === f || !prs.length ? 0 : apply(db, at, group[f]!, { prs }, log);
-            db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at", [w.adapter, seen[i]!.cursor, at]);
-            return [n, m];
-          });
-          prs = [];
-          feed += m;
-          done(w, { changed: i === f ? n + feed : n });
-        } catch (error) {
-          done(w, { error: error as Error });
-        }
-      }
+export const poll = (db: Database, now: () => number, w: Watch, log: (m: string) => void) =>
+  serial(w, async () => {
+    const cursor = db.query<{ cursor: string }, [string]>("SELECT cursor FROM tracker_cursors WHERE adapter_id = ?").get(w.adapter)?.cursor;
+    const seen = await w.tracker.changes!(cursor, now());
+    // The cursor moves in the same transaction as the changes, so a hub that dies first polls the same window again.
+    return tx(db, () => {
+      const at = now();
+      const changed = apply(db, at, w, seen, log);
+      db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at", [w.adapter, seen.cursor, at]);
+      return changed;
     });
-}
+  });

@@ -46,7 +46,7 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 | `secretEnv` | yes | environment names it reads secrets from, webhook secrets included. They join the reserved intake secrets, are unset in every session launcher, the tmux server and `open --exec`, and are probed by `tender doctor` |
 | `parseRepo(raw, at, check)` | no | parses a repo's `.tender/config.yaml` `tracker.<system>` block; a repo with one files its intake tickets here |
 | `files(s, target)` | no | whether a repo's parsed `tracker.<system>` block files into `s` |
-| `repoNative` | no | tickets live in the repo itself; the hub reads PRs through the forge's own `github.prs` watch either way |
+| `repoNative` | no | tickets live in the repo itself; the hub still reads PRs through its own `github.prs` watch unless a GitHub source is configured |
 | `fromUrl(s, url, repo)` | no | the ticket behind a URL this tracker returned, for intake and findings |
 | `issuePath` | no | a RegExp matching the path of any ticket URL on the tracker's origin: how a stored link is checked |
 | `site(s)` | no | the site a source is on, when the tracker has several |
@@ -64,7 +64,7 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 - intake: `fileTicket`, `findMarker`, `reopen`, `addLabels` (with `fromUrl` on the adapter, and, unless `repoNative`, `parseRepo` and a repo `tracker.<system>` block)
 - judge: `ownComments` and `addLabels` (with `fromUrl` on the adapter, and, unless `repoNative`, `parseRepo` and a repo `tracker.<system>` block)
 - singles: `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`
-- hub feed: `changes`, or `webhook` with `verifyWebhook`. A tracker whose `webhook` and `verifyWebhook` are not both functions or both absent, or whose `changes` is set but not a function, fails config load; so does one missing a core member or whose `globalIds` is not a boolean. `hub serve` checks the tracker it builds, with live I/O, the same way before it starts. `hub serve` refuses to start with a source whose tracker has neither `changes` nor `webhook`, since the hub would never make a task for its tickets. A source with `changes` is polled every 20 s; one with `webhook` takes `POST /v1/hooks/<system>`; one with both does both. PRs reach the hub through the forge, never a tracker: a `pr` member, or `prs` in what `changes` or `webhook` returns, from a plugin written for an older contract is ignored.
+- hub feed: `changes`, or `webhook` with `verifyWebhook`. A tracker whose `webhook` and `verifyWebhook` are not both functions or both absent, or whose `changes` is set but not a function, fails config load; so does one missing a core member or whose `globalIds` is not a boolean. `hub serve` checks the tracker it builds, with live I/O, the same way before it starts. `hub serve` refuses to start with a source whose tracker has neither `changes` nor `webhook`, since the hub would never make a task for its tickets. A source with `changes` is polled every 20 s; one with `webhook` takes `POST /v1/hooks/<system>`; one with both does both. PRs reach the hub through the forge, never a plugin: a `pr` member, or `prs` in what `changes` or `webhook` returns, from a plugin written for an older contract is ignored.
 
 Rules the core relies on: `park` and `toReview` call `go` immediately before their write and send nothing when it throws; a listed `id` matches `[A-Za-z0-9][A-Za-z0-9-]{0,63}`; `closed` returns `"deleted"` for a ticket that no longer exists and `undefined` while it is open.
 

@@ -1,6 +1,7 @@
-import { canonical, FIELDS, jsonLines, listFrom, listIssues, sameRepo } from "../forges/github";
-import type { Changes, Check, Io, PollRound, Seen, Ticket, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, signed, write } from "../util";
+import type { PrFeed, SeenPr } from "../forges/forge";
+import { canonical, FIELDS, pollIssues, prFeed, sameRepo } from "../forges/github";
+import type { Changes, Check, Io, Seen, Ticket, FullTracker } from "../types";
+import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 
 export type GitHubSource = SourceBase & {
@@ -27,7 +28,8 @@ function openBlockers(b: any): string[] | undefined {
   return b.nodes.filter((n: any) => n.state !== "CLOSED").map((n: any) => String(n.url));
 }
 
-export function github(l: GitHubSource, host: string, io: Io, defaultHost: boolean, repos: string[]): FullTracker {
+/** Its `changes`, `webhook` and `pr` also carry the forge's PRs, from the same issues listing, under the same cursor. */
+export function github(l: GitHubSource, host: string, io: Io, defaultHost: boolean, repos: string[], bases: Record<string, string> = {}): FullTracker & Pick<PrFeed, "pr"> {
   const hostLabel = `host:${host}`;
   let login: Promise<string> | undefined;
   const viewer = () =>
@@ -52,6 +54,7 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
   // What tender itself posted (`comment` prefixes it) is not read back as someone's comment.
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
+  const feed = prFeed(io, repos, bases);
   const listMine = (labels: string[], search?: string, complete = false) =>
     defaultHost ? list(labels, search, complete).then((r) => r.filter((t) => ours(t, host, true))) : list([...labels, hostLabel], search, complete);
   // A failed repo is left out; nothing treats a missing ticket as gone (cleanup asks `closed`, limits count windows).
@@ -192,43 +195,30 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     setPhase: (parent, ref, status) =>
       write(io, status === "done" ? ["gh", "issue", "close", ref, "--repo", parent.repo!] : ["gh", "issue", "edit", ref, "--repo", parent.repo!, "--add-label", l.inProgressLabel]).then(() => {}),
-    async changes(cursor, at = Date.now(), round?: PollRound) {
-      const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
-      const start = new Date(at).toISOString().replace(/\.\d+Z$/, "Z");
-      const { tickets, comments }: Changes = { tickets: [], comments: [] };
-      for (const repo of repos) {
-        const name = await canonical(io, repo);
-        if (!name || !sameRepo(name, repo)) continue;
-        // The first poll lists open tickets only; comments start with the second.
-        const range = listFrom(cursor, repo);
-        const from = range.from;
-        try {
-          const issues = await listIssues(io, repo, range, round);
-          const notes = from ? await read(io, ["gh", "api", "--paginate", `repos/${repo}/issues/comments?since=${from}&sort=updated&direction=asc&per_page=100`, "--jq", COMMENT]).then(jsonLines) : [];
-          for (const i of issues) if (i.pr === undefined) tickets.push(await seen(repo, i));
-          for (const c of notes) {
-            const n = /\/issues\/(\d+)$/.exec(c.issue_url ?? "")?.[1];
-            if (n && !(await own(c))) comments.push(note(repo, n, c));
-          }
-          const last = [...issues, ...notes].map((x) => String(x.updated_at ?? "")).sort().at(-1);
-          if (last && !(since[repo]! >= last)) since[repo] = last;
-          // An empty first poll starts the window now, so the next one reads changes rather than open tickets again.
-          else if (!last && !from) since[repo] = start;
-          round?.listed.add(`${round.me} ${repo}`);
-        } catch (e) {
-          io.log(`repo ${repo}: changes skipped: ${(e as Error).message}`);
+    async changes(cursor, at = Date.now()) {
+      const { tickets, comments, prs }: Changes & { prs: SeenPr[] } = { tickets: [], comments: [], prs: [] };
+      // The first poll lists open tickets only; comments start with the second.
+      const next = await pollIssues(io, repos, cursor, at, async (repo, issues, from, page) => {
+        const notes = from ? await page(`issues/comments?since=${from}`, COMMENT) : [];
+        const hold = await feed.rows(repo, issues, prs, async (i) => void tickets.push(await seen(repo, i)));
+        for (const c of notes) {
+          const n = /\/issues\/(\d+)$/.exec(c.issue_url ?? "")?.[1];
+          if (n && !(await own(c))) comments.push(note(repo, n, c));
         }
-      }
-      return { tickets, comments, cursor: JSON.stringify(since) };
+        return hold ?? [...issues, ...notes].map((x) => String(x.updated_at ?? "")).sort().at(-1);
+      });
+      return { tickets, comments, prs, cursor: next };
     },
-    verifyWebhook: async (req) => signed(process.env.GITHUB_WEBHOOK_SECRET, await req.clone().text(), /^sha256=(.*)$/.exec(req.headers.get("x-hub-signature-256") ?? "")?.[1]),
+    pr: feed.pr,
+    verifyWebhook: feed.verifyWebhook,
     async webhook(req) {
       const event = req.headers.get("x-github-event");
       const p = await req.json();
       const repo = repos.find((r) => sameRepo(r, String(p?.repository?.full_name ?? "")));
       const n = p?.issue?.number;
       const c = event === "issue_comment" && p.action === "created" ? p.comment : undefined;
-      const changes = async (): Promise<Changes> => {
+      const changes = async (): Promise<Changes & { prs?: SeenPr[] }> => {
+        if (event === "pull_request") return { tickets: [], comments: [], prs: await feed.delivered(p) };
         if (!repo || (event !== "issues" && event !== "issue_comment") || !Number.isSafeInteger(n) || p.issue.pull_request) return { tickets: [], comments: [] };
         // The ticket is read fresh, so a delivery that arrives late cannot roll it back to an older state.
         const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
@@ -259,7 +249,7 @@ export const githubAdapter: Adapter<GitHubSource> = {
   system: "github",
   parse: parseGitHub,
   repoNative: true,
-  make: (s, c) => github(s, c.host, c.io, c.defaultHost, c.repos),
+  make: (s, c) => github(s, c.host, c.io, c.defaultHost, c.repos, c.bases),
   ticket(_s, externalId) {
     const m = ISSUE_REF.exec(externalId);
     return m ? issue(m[1]!, m[2]!) : undefined;

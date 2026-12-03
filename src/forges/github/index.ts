@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { BadPr, type Forge, type OpenPr, type Pr, type PrFeed, type SeenPr, type SincePr } from "../forge";
 import { repoToken } from "./app";
 import { checkName, checkState, toFile, toPr } from "./pr";
-import type { Io, PollRound } from "../../types";
+import type { Io } from "../../types";
 import { agentBranch, GIT, Kept, mtime, put, quote, read, signed, SLOW_SECS, validBranch, write } from "../../util";
 
 const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
@@ -178,42 +178,39 @@ const parsePr = (url: string) => {
 // A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
 const OVERLAP = 60_000;
 export const FIELDS = "{number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}";
-// The issues listing holds PRs too, as their number and state: the GitHub tracker takes the issues, the PR feed the PRs.
+// A PR in the issues listing is only its number and state; an open one is read in full by `pull`.
 const ISSUE = `.[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else ${FIELDS} end`;
-export const jsonLines = (out: string): any[] => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
-
-/** Where a GitHub poll cursor lists `repo`: from the overlap before its place there, and every open issue when it has none there or its `open` names the repo. */
-export const listFrom = (cursor: string | undefined, repo: string): { from?: string; open: boolean } => {
-  const c = cursor ? JSON.parse(cursor) : {};
-  return { from: c[repo] && iso(Date.parse(c[repo]) - OVERLAP), open: !c[repo] || (c.open ?? []).includes(repo) };
-};
-
-type Range = { from?: string; open?: boolean };
-const inRange = (own: Range, r: any) => (own.from && String(r.updated_at) >= own.from) || (own.open && r.state === "open");
-// The last row per number wins, as listings are oldest first.
-const unique = (rows: any[]) => [...new Map(rows.map((r) => [r.pr ?? r.number, r])).values()];
-
-/** `repo`'s issues in the range `own`; the watches of one `round` share each scan, the dated one from the earliest of their cursors, so they see the same outcome; when that wider scan fails, a narrower range lists on its own. */
-export async function listIssues(io: Io, repo: string, own: Range, round?: PollRound): Promise<any[]> {
-  const from = (round ? round.cursors.map((c) => listFrom(c, repo)) : [own]).flatMap((w) => w.from ?? []).sort()[0];
-  const scan = (q: string) => {
-    const s = (round?.reads.get(`${repo} ${q}`) as Promise<any[]> | undefined) ?? read(io, ["gh", "api", "--paginate", `repos/${repo}/issues?${q}&sort=updated&direction=asc&per_page=100`, "--jq", ISSUE]).then(jsonLines);
-    round?.reads.set(`${repo} ${q}`, s);
-    return s;
-  };
-  const rows: any[] = [];
-  if (own.from) rows.push(...(await scan(`state=all&since=${from}`).catch((e) => (own.from === from ? Promise.reject(e) : scan(`state=all&since=${own.from}`)))));
-  if (own.open) rows.push(...(await scan("state=open")));
-  return unique(rows.filter((r) => inRange(own, r)));
-}
 const PULL = "{number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}";
 const PR_ACTIONS = ["opened", "reopened", "edited", "ready_for_review", "converted_to_draft", "closed"];
 const gone = (e: unknown) => /\(HTTP 404\)\s*$/m.test((e as Error).message);
+const jsonLines = (out: string): any[] => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
-function prFeed(io: Io, repos: string[], bases: Record<string, string>): PrFeed {
+/** Lists each of `repos`' issues (PRs included) since its place in `cursor`, open ones on the first poll, and hands them to `each` with `from` and `page` for its own listings; `each` returns the stamp the repo's place moves to. Returns the next cursor. */
+export async function pollIssues(io: Io, repos: string[], cursor: string | undefined, at: number, each: (repo: string, issues: any[], from: string | undefined, page: (path: string, jq: string) => Promise<any[]>) => Promise<string | undefined>) {
+  const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
+  const start = iso(at);
+  for (const repo of repos) {
+    const name = await canonical(io, repo);
+    if (!name || !sameRepo(name, repo)) continue;
+    const from = since[repo] && iso(Date.parse(since[repo]) - OVERLAP);
+    const page = (path: string, jq: string) => read(io, ["gh", "api", "--paginate", `repos/${repo}/${path}&sort=updated&direction=asc&per_page=100`, "--jq", jq]).then(jsonLines);
+    try {
+      const last = await each(repo, await page(`issues?${from ? `state=all&since=${from}` : "state=open"}`, ISSUE), from, page);
+      if (last && !(since[repo]! >= last)) since[repo] = last;
+      // An empty first poll starts the window now, so a PR linked by webhook meanwhile is seen when it closes.
+      else if (!last && !from) since[repo] = start;
+    } catch (e) {
+      io.log(`repo ${repo}: changes skipped: ${(e as Error).message}`);
+    }
+  }
+  return JSON.stringify(since);
+}
+
+/** The PR feed; `rows` and `delivered` also serve a GitHub tracker that lists the same issues for its tickets. */
+export function prFeed(io: Io, repos: string[], bases: Record<string, string> = {}) {
   const prUrl = (repo: string, n: number, url: unknown) => (String(url ?? "").toLowerCase().endsWith(`/${repo}/pull/${n}`.toLowerCase()) ? String(url) : undefined);
-  // The stamp each open PR was last read at (or found deleted at), so the cursor's overlap does not read an unchanged PR again.
+  // The stamp each open PR was last read at, so the cursor's overlap does not read an unchanged PR again.
   const readAt = new Map<string, unknown>();
   // Read fresh. An open PR counts only from a branch of its own repo (not a fork's, nor a deleted one) other than the default branch.
   const pull = async (repo: string, n: number): Promise<SeenPr | undefined> => {
@@ -225,82 +222,55 @@ function prFeed(io: Io, repos: string[], bases: Record<string, string>): PrFeed 
     const own = typeof p.branch === "string" && p.branch !== p.main && sameRepo(String(p.head ?? ""), repo);
     return own ? { repo, url, state: "open", branch: p.branch, draft: p.draft === true, onBase } : undefined;
   };
-  return {
-    async changes(cursor, at = Date.now(), round) {
-      // `open`: repos whose next poll also lists every open PR, as a GitHub source with no place there did before the upgrade.
-      // `retry`: `<repo>#<n>` to the stamp of a PR whose read failed, read again each poll until it succeeds or answers 404 twice.
-      let { open = [], retry = {}, ...since }: { open?: string[]; retry?: Record<string, string>; [repo: string]: any } = cursor ? JSON.parse(cursor) : {};
-      const start = new Date(at).toISOString().replace(/\.\d+Z$/, "Z");
+  // Adds the PRs among `repo`'s listed issue rows to `prs` as it reads them, handing each other row to `ticket`; returns the stamp the repo's place stays at.
+  const rows = async (repo: string, issues: any[], prs: SeenPr[], ticket?: (i: any) => Promise<void>) => {
+    // A PR whose read failed holds the cursor at its stamp, so the next poll reads it again; a deleted one does not.
+    let hold: string | undefined;
+    for (const i of issues) {
+      if (i.pr === undefined) await ticket?.(i);
+      else if (!Number.isSafeInteger(i.pr)) continue;
+      else if (i.state !== "open" && !i.merged) {
+        const url = prUrl(repo, i.pr, i.html_url);
+        if (url) prs.push({ repo, url, state: "closed" });
+      } else if (readAt.get(`${repo}#${i.pr}`) !== i.updated_at)
+        await pull(repo, i.pr).then(
+          (pr) => void (readAt.set(`${repo}#${i.pr}`, i.updated_at), pr && prs.push(pr)),
+          (e) => {
+            io.log(`repo ${repo}: PR ${i.pr} unread: ${(e as Error).message}`);
+            if (!gone(e)) hold ??= String(i.updated_at ?? "");
+          },
+        );
+    }
+    return hold;
+  };
+  const delivered = async (p: any) => {
+    const repo = repos.find((r) => sameRepo(r, String(p?.repository?.full_name ?? "")));
+    const pr = repo && PR_ACTIONS.includes(p.action) && Number.isSafeInteger(p.pull_request?.number) ? await pull(repo, p.pull_request.number) : undefined;
+    return pr ? [pr] : [];
+  };
+  const feed = {
+    rows,
+    delivered,
+    async changes(cursor?: string, at = Date.now()) {
       const prs: SeenPr[] = [];
-      for (const repo of repos) {
-        const name = await canonical(io, repo);
-        if (!name || !sameRepo(name, repo)) continue;
-        const own = listFrom(cursor, repo);
-        // The dated and open scans each fail alone, as each was a different source's listing; each keeps its own place.
-        const scan = (range: Range) => listIssues(io, repo, range, round).catch((e: Error) => void io.log(`repo ${repo}: changes skipped: ${e.message}`));
-        const dated = own.from ? await scan({ from: own.from }) : [];
-        // A watch with no place in the repo (a GitHub source added since the upgrade) lists its open PRs, which the feed reads too.
-        const wantOpen = own.open || !!round?.cursors.some((c) => listFrom(c, repo).open);
-        const opened = wantOpen ? await scan({ open: true }) : [];
-        // With its own dated scan failed, the feed still takes PRs from any narrower one that listed this round, keeping its place.
-        const narrower = dated ? [] : (await Promise.all([...(round?.reads ?? [])].filter(([k]) => k.startsWith(`${repo} state=all`)).map(([, s]) => (s as Promise<any[]>).catch(() => [])))).flat();
-        const listed = [...(dated ?? []), ...narrower, ...(opened ?? [])];
-        const retried = Object.entries(retry).flatMap(([k, stamp]) => (k.startsWith(`${repo}#`) ? [{ pr: Number(k.slice(repo.length + 1)), state: "open", updated_at: stamp }] : []));
-        const issues = unique([...retried, ...listed]);
-        for (const i of issues) {
-          if (!Number.isSafeInteger(i.pr)) continue;
-          // As each source applied its issues then its PRs, a PR follows the first watch of the round that listed it.
-          const after = round?.cursors.findIndex((c, k) => k === round.me || (round.listed.has(`${k} ${repo}`) && inRange(listFrom(c, repo), i)));
-          if (i.state !== "open" && !i.merged) {
-            const url = prUrl(repo, i.pr, i.html_url);
-            if (url) prs.push({ repo, url, state: "closed", after });
-          } else if (readAt.get(`${repo}#${i.pr}`) !== i.updated_at)
-            await pull(repo, i.pr).then(
-              (pr) => void (readAt.set(`${repo}#${i.pr}`, i.updated_at), delete retry[`${repo}#${i.pr}`], pr && prs.push({ ...pr, after })),
-              (e) => {
-                io.log(`repo ${repo}: PR ${i.pr} unread: ${(e as Error).message}`);
-                const key = `${repo}#${i.pr}`;
-                // A second 404 at one stamp is taken as deleted until the PR changes.
-                if (gone(e) && retry[key] === i.updated_at) void (readAt.set(key, i.updated_at), delete retry[key]);
-                else retry[key] = String(i.updated_at ?? "");
-              },
-            );
-        }
-        const last = listed.map((x) => String(x.updated_at ?? "")).sort().at(-1);
-        if (dated && last && !(since[repo]! >= last)) since[repo] = last;
-        // An empty first poll starts the window now, so a PR linked by webhook meanwhile is seen when it closes.
-        else if (dated && opened && !last && !own.from) since[repo] = start;
-        if (opened) open = open.filter((r) => r !== repo);
-      }
-      return { prs, cursor: JSON.stringify({ ...since, ...(open.length && { open }), ...(Object.keys(retry).length && { retry }) }) };
+      const next = await pollIssues(io, repos, cursor, at, async (repo, issues) => (await rows(repo, issues, prs)) ?? issues.map((x) => String(x.updated_at ?? "")).sort().at(-1));
+      return { tickets: [], comments: [], prs, cursor: next };
     },
-    resume(cursors) {
-      const kept: Record<string, string>[] = cursors.map((c) => JSON.parse(c));
-      // Per repo the earliest place any source kept, as a failed PR read held it there, plus the open scan of a source that kept none.
-      const since: Record<string, string> = {};
-      for (const c of kept) for (const [repo, at] of Object.entries(c)) if (!(since[repo]! <= at)) since[repo] = at;
-      const open = Object.keys(since).filter((r) => kept.some((c) => !c[r]));
-      return JSON.stringify(open.length ? { ...since, open } : since);
-    },
-    async pr(url) {
+    async pr(url: string) {
       const p = parsePr(url);
       const repo = p && repos.find((r) => sameRepo(r, p.repo));
       return repo ? pull(repo, Number(p.n)) : undefined;
     },
-    verifyWebhook: async (req) => signed(process.env.GITHUB_WEBHOOK_SECRET, await req.clone().text(), /^sha256=(.*)$/.exec(req.headers.get("x-hub-signature-256") ?? "")?.[1]),
-    async webhook(req) {
+    verifyWebhook: async (req: Request) => signed(process.env.GITHUB_WEBHOOK_SECRET, await req.clone().text(), /^sha256=(.*)$/.exec(req.headers.get("x-hub-signature-256") ?? "")?.[1]),
+    async webhook(req: Request) {
+      const event = req.headers.get("x-github-event");
       const p = await req.json();
-      // As the GitHub tracker does, a comment delivery whose body is null is refused.
-      if (req.headers.get("x-github-event") === "issue_comment" && p === null) throw new Error("no body");
-      const repo = repos.find((r) => sameRepo(r, String(p?.repository?.full_name ?? "")));
-      const n = req.headers.get("x-github-event") === "pull_request" && repo && PR_ACTIONS.includes(p.action) ? p.pull_request?.number : undefined;
-      const changes = async () => {
-        const pr = Number.isSafeInteger(n) ? await pull(repo!, n) : undefined;
-        return { prs: pr ? [pr] : [] };
-      };
-      return { delivery: req.headers.get("x-github-delivery") ?? "", changes };
+      // A null comment body is refused, as a GitHub tracker's webhook refuses it.
+      if (event === "issue_comment" && p === null) throw new Error("no body");
+      return { delivery: req.headers.get("x-github-delivery") ?? "", changes: async () => ({ tickets: [], comments: [], prs: event === "pull_request" ? await delivered(p) : [] }) };
     },
   };
+  return feed satisfies PrFeed;
 }
 
 export const githubForge: Forge = {

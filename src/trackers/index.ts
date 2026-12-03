@@ -59,7 +59,7 @@ export function invalidTracker(t: any) {
   if (!t.webhook !== !t.verifyWebhook) return "the tracker's webhook and verifyWebhook must both be set or both be absent";
 }
 
-/** The sources `hub serve` feeds from, by polling `changes` or taking webhooks, and each forge's PR feed over its repos, `<forge>.prs`, right after the last GitHub source when it is GitHub's, else last; the GitHub sources and the feed share the first one's queue. Throws for a source with neither, as the hub would never make a task for its tickets. */
+/** The sources `hub serve` feeds from, by polling `changes` or taking webhooks, and, with no GitHub source (whose watch carries the forge's PRs), the forge's PR feed `<forge>.prs`. Throws for a source with neither, as the hub would never make a task for its tickets. */
 export function watches(cfg: Config, io: Io): Watch[] {
   const repos = Object.keys(cfg.repos);
   const bases = Object.fromEntries(Object.entries(cfg.repos).flatMap(([k, r]) => (r.baseBranch ? [[k, r.baseBranch]] : [])));
@@ -68,17 +68,11 @@ export function watches(cfg: Config, io: Io): Watch[] {
     const why = invalidTracker(tracker);
     if (why) throw new Error(`source ${s.name}: ${why}`);
     if (!tracker.changes && !tracker.webhook) throw new Error(`source ${s.name}: tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
-    return { adapter: s.name, system: s.tracker, tracker };
+    return { adapter: s.name, system: s.tracker, tracker, forge: s.tracker === "github" };
   });
-  const out: Watch[] = [...ws];
-  for (const [f, keys] of Map.groupBy(repos, (k) => forgeOf(k))) {
-    // Before its own feed, each GitHub tracker read PRs in its source's poll, queue and cursor: one poll round keeps their order.
-    const legacy = f.name === "github" ? ws.filter((w) => w.system === "github") : [];
-    for (const w of legacy.slice(1)) w.queue = legacy[0];
-    const feed: Watch = { adapter: `${f.name}.prs`, system: f.name, tracker: f.prFeed(io, keys, bases), forge: { cursorFrom: legacy.map((w) => w.adapter) }, queue: legacy[0] };
-    out.splice(legacy.length ? out.indexOf(legacy.at(-1)!) + 1 : out.length, 0, feed);
-  }
-  return out;
+  if (ws.some((w) => w.forge) || !repos.length) return ws;
+  const f = forgeOf();
+  return [...ws, { adapter: `${f.name}.prs`, system: f.name, tracker: f.prFeed(io, repos, bases), forge: true }];
 }
 
 /** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: the first source of that system whose adapter takes the id, on `site` when given, for an allowlisted repo when the id names one. */

@@ -7,16 +7,15 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
-import { inheritCursors, linkPr, poll, pollAll, serial, type Watch } from "../src/hub/intake";
+import { linkPr, poll, serial, type Watch } from "../src/hub/intake";
 import { report as reportPresence, STALE_MS } from "../src/hub/presence";
-import { loops } from "../src/hub/serve";
 import { drain, parkQueued, trackerWrite } from "../src/hub/outbox";
 import { claim, findTask, LEASE, linkRef, propose, release, reopen, report, sweep } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { presence, register, reportPresence as sendPresence } from "../src/node/registry";
 import { watches } from "../src/trackers";
 import type { SeenPr } from "../src/forges/forge";
-import { githubForge } from "../src/forges/github";
+import { prFeed } from "../src/forges/github";
 import { github } from "../src/trackers/github";
 import type { Ticket } from "../src/types";
 import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot } from "./helpers";
@@ -44,27 +43,11 @@ afterEach(() => {
 });
 
 // A hub with human nejc, its interactive laptop agent and a worker, and a gh serving `prs` by number (`broken` ones fail) and `listed` rows since `since`.
-function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: boolean; after?: Watch[] } = {}) {
+function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: boolean } = {}) {
   const prs = new Map<number, Pr>();
   const broken = new Set<number>();
   const listed: object[] = [];
-  const issues = new Map<number, object>();
-  // The issue listings (not comments) that answer 502, counted from 1.
-  const listFails = new Set<number>();
-  let listed_ = 0;
-  // Calls whose args contain one of these answer 502 once (`failEvery`: always); `failNth`: the nth call containing a key answers 502.
-  const failOnce: string[] = [];
-  const failEvery: string[] = [];
-  const failNth = new Map<string, number>();
-  const nth = new Map<string, number>();
   const fake = fakeIo((a) => {
-    const once = failOnce.findIndex((f) => a.join(" ").includes(f));
-    if (once >= 0) return (failOnce.splice(once, 1), { code: 1, err: "gh: Bad Gateway (HTTP 502)" });
-    if (failEvery.some((f) => a.join(" ").includes(f))) return { code: 1, err: "gh: Bad Gateway (HTTP 502)" };
-    for (const [k, n] of failNth) if (a.join(" ").includes(k) && nth.set(k, (nth.get(k) ?? 0) + 1).get(k) === n) return { code: 1, err: "gh: Bad Gateway (HTTP 502)" };
-    if (a[1] === "api" && a[2] === "--paginate" && a[3]!.includes("/issues?") && listFails.has(++listed_)) return { code: 1, err: "gh: Bad Gateway (HTTP 502)" };
-    const i = a[1] === "api" ? Number(/^repos\/acme\/web\/issues\/(\d+)$/.exec(a[2]!)?.[1]) : NaN;
-    if (i) return issues.has(i) ? { out: `${JSON.stringify(issues.get(i))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
     if (a[1] === "api" && a[2] === "--paginate") {
       const since = new URL(`https://x/${a[3]}`).searchParams.get("since") ?? "";
@@ -74,15 +57,10 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
     if (broken.has(n)) return { code: 1, err: "gh: Server Error (HTTP 502)" };
     if (n) return prs.has(n) ? { out: `${JSON.stringify(prs.get(n))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  // `stall`: the source's issue reads (or what `match` takes) wait for it.
-  const gate: { stall?: Promise<unknown>; match?: RegExp } = {};
-  const io: typeof fake.io = { ...fake.io, run: async (a) => (gate.stall && (gate.match ?? /^repos\/acme\/web\/issues\/\d+$/).test(a.slice(2).join(" ")) && (await gate.stall), fake.io.run(a)) };
-  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: github(gh(), "box", io, true, ["acme/web"]) });
-  // The forge's PR feed, after the GitHub sources and on their queue as `watches` orders them; `twice`: a second GitHub source over the same repo, as two configured sources are.
-  const sources = o.prsOnly ? [] : o.twice ? [source("web"), source("web2")] : [source("web")];
-  for (const x of sources.slice(1)) x.queue = sources[0];
-  const w: Watch = { adapter: "github.prs", system: "github", tracker: githubForge.prFeed(io, ["acme/web"], o.bases ?? {}), forge: { cursorFrom: sources.map((x) => x.adapter) }, queue: sources[0] };
-  const ws = [...sources, w, ...(o.after ?? [])];
+  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: o.prsOnly ? prFeed(fake.io, ["acme/web"], o.bases) : github(gh(), "box", fake.io, true, ["acme/web"], o.bases), forge: true });
+  // `twice`: a second GitHub source over the same repo, as two configured sources are.
+  const ws = o.twice ? [source("web"), source("web2")] : [source("web")];
+  const w = ws[0]!;
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   const token = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", false, true)).token;
@@ -92,12 +70,11 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
   let clock = T0;
   const api = hub(db, () => clock, ws, (m) => void logs.push(m));
   let d = 0;
-  const deliver = async (event: string, payload: object, delivery = `d-${++d}`) => {
-    const body = JSON.stringify(payload);
-    const res = await api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "content-type": "application/json", "x-github-event": event, "x-github-delivery": delivery, "x-hub-signature-256": sha(body) }, body }));
+  const send = async (action: string, n: number, o: { delivery?: string; repo?: object } = {}) => {
+    const body = JSON.stringify({ action, number: n, pull_request: { number: n }, repository: o.repo ?? repository });
+    const res = await api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": o.delivery ?? `d-${++d}`, "x-hub-signature-256": sha(body) }, body }));
     return res.json();
   };
-  const send = (action: string, n: number, o: { delivery?: string; repo?: object } = {}) => deliver("pull_request", { action, number: n, pull_request: { number: n }, repository: o.repo ?? repository }, o.delivery);
   // The laptop node's presence report over HTTP: one session on `branch`, bound to `task` on attempt `attempt`.
   const here = async (task: number | null, branch: string, attempt?: number, repo = "acme/web") => {
     const s = { session_ref: "claude:s", state: "working", ...(task && { task: `T-${task}` }), ...(attempt && { attempt_id: attempt }), branch, repo };
@@ -115,15 +92,12 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
   // A poll round as `hub serve` runs it: the poll, then a fresh read of each cached PR a ticket's task now matches.
   const tick = async () => {
     let n = 0;
-    await pollAll(db, () => clock, ws, () => {}, (_, r) => {
-      if (r.error) throw r.error;
-      n += r.changed!;
-    });
+    for (const x of ws) n += await poll(db, () => clock, x, () => {});
     api.reconcile();
     for (const x of ws) await serial(x, async () => {});
     return n;
   };
-  return { db, api, token, w, ws, fake, prs, broken, listed, listFails, failOnce, failEvery, failNth, issues, gate, deliver, laptop, worker, logs, send, here, task, sessionClaim, state, refs, reviews: () => reviews(db), events, reads, tick, step: (ms: number) => (clock += ms), now: () => clock };
+  return { db, api, token, w, prs, broken, listed, laptop, worker, logs, send, here, task, sessionClaim, state, refs, reviews: () => reviews(db), events, reads, tick, step: (ms: number) => (clock += ms), now: () => clock };
 }
 
 test("a PR on the branch a holding session reports moves its session claim to in_review, with the branch for the gate", async () => {
@@ -135,8 +109,6 @@ test("a PR on the branch a holding session reports moves its session claim to in
   expect(await h.send("opened", 7)).toEqual({ result: "applied", changed: 1 });
   expect(h.state(t)).toBe("in_review");
   expect(h.reviews()).toEqual([{ attempt_id: c.attemptId, fence: c.fence, pr: url(7), branch: "fix-login" }]);
-  // As on one GitHub source: the change, then the delivery's receipts.
-  expect(h.db.query("SELECT kind, once FROM events WHERE kind IN ('task.in_review', 'hook.delivered') ORDER BY id").all()).toEqual([{ kind: "task.in_review", once: null }, { kind: "hook.delivered", once: "web:d-1" }, { kind: "hook.delivered", once: "github.prs:d-1" }]);
   expect(h.refs(t)).toEqual([url(7)]);
 });
 
@@ -271,7 +243,7 @@ test("a redelivery, a later delivery and the poll change nothing more; the poll 
   expect(h.reviews().map((r) => r.pr)).toEqual([url(7)]);
 });
 
-test("a failed PR read is logged and kept for the next poll, without holding back issues; a deleted PR is retried once, then not kept", async () => {
+test("a failed PR read is logged and held for the next poll, without holding back issues; a deleted PR is not retried", async () => {
   const h = world();
   const stamp = (min: number) => new Date(T0 + min * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
   h.listed.push(row(7, stamp(0)), row(8, stamp(1)), { number: 12, title: "Fix 12", body: "", html_url: "https://github.com/acme/web/issues/12", state: "open", updated_at: stamp(2), labels: ["agent"], assignees: [] });
@@ -279,407 +251,12 @@ test("a failed PR read is logged and kept for the next poll, without holding bac
   expect(await h.tick()).toBe(1);
   expect(findTask(h.db, "github:acme/web#12")).toBeDefined();
   expect(h.logs).toEqual([]);
-  const cursor = (a = "github.prs") => JSON.parse(h.db.query<{ cursor: string }, [string]>("SELECT cursor FROM tracker_cursors WHERE adapter_id = ?").get(a)!.cursor);
-  expect([cursor(), cursor("web")]).toEqual([{ "acme/web": stamp(2), retry: { "acme/web#7": stamp(0), "acme/web#8": stamp(1) } }, { "acme/web": stamp(2) }]);
+  const cursor = () => JSON.parse(h.db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors").get()!.cursor)["acme/web"];
+  expect(cursor()).toBe(stamp(0));
   h.broken.delete(7);
   h.prs.set(7, pr(7, "fix"));
   await h.tick();
-  expect([cursor(), h.db.query("SELECT url FROM prs").all()]).toEqual([{ "acme/web": stamp(2) }, [{ url: url(7) }]]);
-});
-
-test("in a poll the PR feed is applied where the GitHub source read PRs, before a later Linear source, so a session's PR links to its own task", async () => {
-  const ticket = { id: "ENG-12", ref: "ENG-12", repo: "acme/web", externalId: "ENG-12", title: "Fix ENG-12", body: "", url: "", state: "ready" as const };
-  const lin: Watch = { adapter: "lin", system: "linear", tracker: { changes: async () => ({ cursor: "c", tickets: [ticket], comments: [] }) } };
-  const h = world({ after: [lin] });
-  const t = h.task("Login loops");
-  const c = h.sessionClaim(t);
-  await h.here(t, "ENG-12-fix", c.attemptId);
-  h.prs.set(7, pr(7, "ENG-12-fix"));
-  h.listed.push(row(7, new Date(h.now()).toISOString().replace(/\.\d+Z$/, "Z")));
-  await h.tick();
-  expect([h.state(t), h.refs(t)]).toEqual(["in_review", [url(7)]]);
-});
-
-test("a PR delivery or feed poll waits behind an issue delivery for the same task, as the two GitHub roles share one queue: the close cancels first", async () => {
-  for (const by of ["webhook", "poll"]) {
-    const h = world();
-    const t = h.task("Login loops", 12);
-    const c = h.sessionClaim(t);
-    await h.here(t, "fix-login", c.attemptId);
-    h.prs.set(7, pr(7, "fix-login"));
-    h.listed.push(row(7, new Date(h.now()).toISOString().replace(/\.\d+Z$/, "Z")));
-    h.issues.set(12, { number: 12, title: "Login loops", body: "", html_url: "https://github.com/acme/web/issues/12", state: "closed", updated_at: "2026-11-28T10:00:00Z", labels: [], assignees: [] });
-    let release!: () => void;
-    h.gate.stall = new Promise<void>((r) => (release = r));
-    const closed = h.deliver("issues", { action: "closed", issue: { number: 12 }, repository });
-    await Bun.sleep(5);
-    const opened = by === "webhook" ? h.send("opened", 7) : poll(h.db, h.now, h.w, () => {});
-    await Bun.sleep(5);
-    release();
-    expect([by, await closed, await opened, h.state(t)]).toEqual([by, { result: "applied", changed: 1 }, by === "webhook" ? { result: "applied", changed: 0 } : 0, "canceled"]);
-  }
-});
-
-test("an issue delivery that arrives while a poll lists waits for the whole poll, PR feed included, as one GitHub poll did", async () => {
-  const h = world();
-  const t = h.task("Login loops", 12);
-  const c = h.sessionClaim(t);
-  await h.here(t, "fix-login", c.attemptId);
-  h.prs.set(7, pr(7, "fix-login"));
-  h.listed.push(row(7, new Date(h.now()).toISOString().replace(/\.\d+Z$/, "Z")));
-  h.issues.set(12, { number: 12, title: "Login loops", body: "", html_url: "https://github.com/acme/web/issues/12", state: "closed", updated_at: "2026-11-28T10:00:00Z", labels: [], assignees: [] });
-  let release!: () => void;
-  h.gate.stall = new Promise<void>((r) => (release = r));
-  h.gate.match = /^--paginate repos\/acme\/web\/issues\?/;
-  loops(h.db, h.api, () => {}, () => undefined, h.ws, async () => 0, 60_000, {}, h.now)();
-  await Bun.sleep(5);
-  const closed = h.deliver("issues", { action: "closed", issue: { number: 12 }, repository });
-  await Bun.sleep(5);
-  release();
-  expect([await closed, h.state(t), h.refs(t)]).toEqual([{ result: "applied", changed: 0 }, "in_review", [url(7)]]);
-});
-
-// A held session's open PR listed since the cursors' place, with its ticket closed (and listed so, unless it closes during the listing).
-function heldAndClosed(listClosed = true) {
-  const h = world();
-  const t = h.task("Login loops", 12);
-  const at = new Date(h.now()).toISOString().replace(/\.\d+Z$/, "Z");
-  for (const a of ["web", "github.prs"]) h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, 0)", [a, JSON.stringify({ "acme/web": at })]);
-  const closed = { number: 12, title: "Login loops", body: "", html_url: "https://github.com/acme/web/issues/12", state: "closed", updated_at: at, labels: [], assignees: [] };
-  h.issues.set(12, closed);
-  h.prs.set(7, pr(7, "fix-login"));
-  h.listed.push(row(7, at), ...(listClosed ? [closed] : []));
-  return { h, t };
-}
-
-test("a failed issues listing fails both GitHub halves for that repo, so the next poll applies the ticket's close before the PR, as one listing did", async () => {
-  const { h, t } = heldAndClosed();
-  const c = h.sessionClaim(t);
-  await h.here(t, "fix-login", c.attemptId);
-  h.listFails.add(1);
-  h.step(20_000);
-  expect(await h.tick()).toBe(0);
-  expect(h.state(t)).toBe("claimed");
-  h.step(20_000);
-  await h.tick();
-  expect([h.state(t), h.refs(t)]).toEqual(["canceled", []]);
-});
-
-test("a close delivered while a poll lists is applied after the whole poll: after neither half when its listing fails, after both when it lists", async () => {
-  for (const [fails, outcome] of [[1, [{ result: "applied", changed: 1 }, "canceled"]], [2, [{ result: "applied", changed: 0 }, "in_review"]]] as const) {
-    const { h, t } = heldAndClosed(false);
-    const c = h.sessionClaim(t);
-    await h.here(t, "fix-login", c.attemptId);
-    h.listFails.add(fails);
-    let release!: () => void;
-    h.gate.stall = new Promise<void>((r) => (release = r));
-    h.gate.match = /^--paginate repos\/acme\/web\/issues\?/;
-    h.step(20_000);
-    loops(h.db, h.api, () => {}, () => undefined, h.ws, async () => 0, 60_000, {}, h.now)();
-    await Bun.sleep(5);
-    const closed = h.deliver("issues", { action: "closed", issue: { number: 12 }, repository });
-    await Bun.sleep(5);
-    release();
-    expect([fails, await closed, h.state(t)]).toEqual([fails, ...outcome]);
-  }
-});
-
-test("one listing from the earlier GitHub cursor feeds both halves, and each applies only rows since its own place", async () => {
-  const h = world();
-  const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
-  h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web', ?, 0), ('github.prs', ?, 0)", [JSON.stringify({ "acme/web": iso(h.now() - 3_600_000) }), JSON.stringify({ "acme/web": iso(h.now()) })]);
-  h.prs.set(7, pr(7, "fix-login"));
-  h.listed.push(row(7, iso(h.now() - 1_800_000)));
-  await h.tick();
-  expect([h.reads(), h.fake.cmds.filter((c) => c.includes("/issues?")).length]).toEqual([0, 1]);
-});
-
-const at = (min: number) => new Date(T0 + min * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
-const closedTicket = (updated: string) => ({ number: 12, title: "Login loops", body: "", html_url: "https://github.com/acme/web/issues/12", state: "closed", updated_at: updated, labels: [], assignees: [] });
-
-test("after an upgrade, the dated and open scans two GitHub sources needed each fail alone, so the other's PRs still apply and each keeps its place; a queued close lands after them (main's matches for the open scan; for the dated scan main canceled, a documented deviation)", async () => {
-  for (const [fails, cursor] of [[1, { "acme/web": at(10) }], [2, { "acme/web": at(12), open: ["acme/web"] }]] as const) {
-    const h = world({ twice: true });
-    const t = h.task("Login loops", 12);
-    h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web', ?, 0)", [JSON.stringify({ "acme/web": at(10) })]);
-    h.prs.set(7, pr(7, "fix-login"));
-    h.listed.push(row(7, at(12)));
-    h.issues.set(12, closedTicket(at(13)));
-    h.step(15 * 60_000);
-    const c = h.sessionClaim(t);
-    await h.here(t, "fix-login", c.attemptId);
-    h.listFails.add(fails);
-    let release!: () => void;
-    h.gate.stall = new Promise<void>((r) => (release = r));
-    h.gate.match = /^--paginate repos\/acme\/web\/issues\?state=all/;
-    loops(h.db, h.api, () => {}, () => undefined, h.ws, async () => 0, 60_000, {}, h.now)();
-    await Bun.sleep(5);
-    const closed = h.deliver("issues", { action: "closed", issue: { number: 12 }, repository });
-    await Bun.sleep(5);
-    release();
-    expect([fails, await closed, h.state(t), h.refs(t), JSON.parse(h.db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()!.cursor)]).toEqual([fails, { result: "applied", changed: 0 }, "in_review", [url(7)], cursor]);
-  }
-});
-
-test("a PR is applied after the issues of the first GitHub source that listed it, as each source applied its issues then its PRs: a later source's close lands first only when the earlier source missed the PR", async () => {
-  const cases: { web: number; web2: number; pr: number; close: number; fail: string; state: string }[] = [
-    { web: 18, web2: 10, pr: 12, close: 12, fail: "", state: "canceled" },
-    { web: 14, web2: 10, pr: 15, close: 12, fail: "", state: "in_review" },
-    { web: 10, web2: 10, pr: 12, close: 12, fail: "issues/comments", state: "canceled" },
-  ];
-  for (const k of cases) {
-    const h = world({ twice: true });
-    const t = h.task("Login loops", 12);
-    h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web', ?, 0), ('web2', ?, 0)", [JSON.stringify({ "acme/web": at(k.web) }), JSON.stringify({ "acme/web": at(k.web2) })]);
-    h.prs.set(7, pr(7, "fix-login"));
-    h.listed.push(row(7, at(k.pr)), closedTicket(at(k.close)));
-    h.step(20 * 60_000);
-    const c = h.sessionClaim(t);
-    await h.here(t, "fix-login", c.attemptId);
-    inheritCursors(h.db, h.ws, () => {});
-    if (k.fail) h.failOnce.push(k.fail);
-    await h.tick();
-    expect<object>({ ...k, state: h.state(t) }).toEqual(k);
-  }
-});
-
-test("a PR whose read answers 404 once holds the feed's place, so the next poll reads it, as another GitHub source would have", async () => {
-  const h = world({ twice: true });
-  const t = h.task("Login loops", 12);
-  h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web', ?, 0), ('web2', ?, 0)", [JSON.stringify({ "acme/web": at(10) }), JSON.stringify({ "acme/web": at(10) })]);
-  h.prs.set(7, pr(7, "fix-login"));
-  h.listed.push(row(7, at(12)), { number: 13, title: "Other", body: "", html_url: "https://github.com/acme/web/issues/13", state: "open", updated_at: at(18), labels: [], assignees: [] });
-  h.step(20 * 60_000);
-  const c = h.sessionClaim(t);
-  await h.here(t, "fix-login", c.attemptId);
-  inheritCursors(h.db, h.ws, () => {});
-  h.prs.delete(7);
-  await h.tick();
-  expect(h.state(t)).toBe("claimed");
-  h.prs.set(7, pr(7, "fix-login"));
-  h.step(20_000);
-  await h.tick();
-  expect([h.state(t), h.refs(t)]).toEqual(["in_review", [url(7)]]);
-});
-
-test("a GitHub source added after the upgrade lists its repos' open PRs, and the feed reads those older than its own place", async () => {
-  const h = world({ twice: true });
-  const t = h.task("Login loops", 12);
-  for (const a of ["web", "github.prs"]) h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, 0)", [a, JSON.stringify({ "acme/web": at(20) })]);
-  h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('github.prs:merged', '', 0)");
-  h.prs.set(7, pr(7, "fix-login"));
-  h.listed.push(row(7, at(12)));
-  h.step(25 * 60_000);
-  const c = h.sessionClaim(t);
-  await h.here(t, "fix-login", c.attemptId);
-  inheritCursors(h.db, h.ws, () => {});
-  await h.tick();
-  expect([h.state(t), h.refs(t)]).toEqual(["in_review", [url(7)]]);
-});
-
-test("a delivery whose second GitHub source's read fails keeps the first source's close and receipt, as each source committed its own, and still fails", async () => {
-  const h = world({ twice: true });
-  const t = h.task("Login loops", 12);
-  const c = h.sessionClaim(t);
-  await h.here(t, "fix-login", c.attemptId);
-  h.issues.set(12, closedTicket(at(1)));
-  h.failNth.set("issues/12 --jq", 2);
-  expect(await h.deliver("issues", { action: "closed", issue: { number: 12 }, repository }, "d-close")).toMatchObject({ error: expect.anything() });
-  const receipts = () => h.db.query<{ once: string }, []>("SELECT once FROM events WHERE kind = 'hook.delivered' ORDER BY id").all().map((r) => r.once);
-  expect([h.state(t), receipts()]).toEqual(["canceled", ["web:d-close"]]);
-  h.prs.set(7, pr(7, "fix-login"));
-  await h.send("opened", 7);
-  expect(h.state(t)).toBe("canceled");
-  expect(await h.deliver("issues", { action: "closed", issue: { number: 12 }, repository }, "d-close")).toEqual({ result: "applied", changed: 0 });
-  expect(receipts().filter((r) => r.endsWith(":d-close"))).toEqual(["web:d-close", "web2:d-close"]);
-});
-
-test("a PR delivery whose read fails records no receipt for its sources either, so its redelivery reads the PR", async () => {
-  const h = world();
-  const t = h.task("Login loops", 12);
-  const c = h.sessionClaim(t);
-  await h.here(t, "fix-login", c.attemptId);
-  h.prs.set(7, pr(7, "fix-login"));
-  h.broken.add(7);
-  expect(await h.send("opened", 7, { delivery: "d-pr" })).toMatchObject({ error: expect.anything() });
-  h.broken.delete(7);
-  expect([await h.send("opened", 7, { delivery: "d-pr" }), h.state(t)]).toEqual([{ result: "applied", changed: 1 }, "in_review"]);
-});
-
-test("a PR a later GitHub source's open scan lists, older than the feed's place, is read again after a failed read, across a restart, until it links", async () => {
-  for (const fail of ["502", "404"]) {
-    const h = world({ twice: true });
-    const t = h.task("Login loops", 12);
-    for (const a of ["web", "github.prs"]) h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, 0)", [a, JSON.stringify({ "acme/web": at(20) })]);
-    h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('github.prs:merged', '', 0)");
-    h.listed.push(row(7, at(12)), { number: 13, title: "Other", body: "", html_url: "https://github.com/acme/web/issues/13", state: "open", updated_at: at(20), labels: [], assignees: [] });
-    h.step(25 * 60_000);
-    const c = h.sessionClaim(t);
-    await h.here(t, "fix-login", c.attemptId);
-    if (fail === "502") h.failOnce.push("pulls/7");
-    else h.prs.delete(7);
-    await h.tick();
-    expect([fail, h.state(t)]).toEqual([fail, "claimed"]);
-    h.prs.set(7, pr(7, "fix-login"));
-    h.w.tracker = githubForge.prFeed(h.fake.io, ["acme/web"], {});
-    h.step(20_000);
-    await h.tick();
-    expect([fail, h.state(t), h.refs(t)]).toEqual([fail, "in_review", [url(7)]]);
-  }
-});
-
-test("a wide dated scan that keeps failing leaves the PRs a narrower GitHub source's own scan listed to the feed, which keeps its place and reads each once", async () => {
-  const h = world({ twice: true });
-  const t = h.task("Login loops", 12);
-  h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web', ?, 0), ('web2', ?, 0), ('github.prs', ?, 0), ('github.prs:merged', '', 0)", [JSON.stringify({ "acme/web": at(18) }), JSON.stringify({ "acme/web": at(10) }), JSON.stringify({ "acme/web": at(10) })]);
-  h.prs.set(7, pr(7, "fix-login"));
-  h.listed.push(row(7, at(19)));
-  h.failEvery.push(`since=${at(9)}`);
-  h.step(20 * 60_000);
-  const c = h.sessionClaim(t);
-  await h.here(t, "fix-login", c.attemptId);
-  for (let i = 0; i < 3; i++) {
-    await h.tick();
-    h.step(20_000);
-  }
-  const feed = JSON.parse(h.db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()!.cursor);
-  expect([h.state(t), h.refs(t), h.reads(), feed]).toEqual(["in_review", [url(7)], 1, { "acme/web": at(10) }]);
-});
-
-test("a PR whose read answers 404 is read twice at one stamp, then not again until it changes", async () => {
-  const h = world();
-  h.listed.push(row(7, at(1)));
-  for (let i = 0; i < 6; i++) {
-    await h.tick();
-    h.step(20_000);
-  }
-  expect(h.reads()).toBe(2);
-  h.prs.set(7, pr(7, "fix"));
-  h.listed.push(row(7, at(2)));
-  await h.tick();
-  expect([h.reads(), h.db.query("SELECT url FROM prs").all()]).toEqual([3, [{ url: url(7) }]]);
-});
-
-test("a PR kept for retry that changed meanwhile is read once at its new stamp, not again for the kept one", async () => {
-  const h = world();
-  h.prs.set(7, pr(7, "fix"));
-  h.listed.push(row(7, at(1)));
-  h.failOnce.push("pulls/7");
-  await h.tick();
-  h.listed.splice(0, 1, row(7, at(2)));
-  for (let i = 0; i < 2; i++) {
-    h.step(20_000);
-    await h.tick();
-  }
-  expect([h.reads(), h.db.query("SELECT url FROM prs").all()]).toEqual([2, [{ url: url(7) }]]);
-});
-
-test("an upgraded hub's PR feed starts once from its GitHub source's cursor, where PR reads kept their place, so no PR is skipped and one read again changes nothing", async () => {
-  const h = world();
-  const stamp = (min: number) => new Date(T0 + min * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
-  const t = h.task("Seen before", 13);
-  h.prs.set(7, pr(7, "13-seen"));
-  await h.send("opened", 7);
-  const linked = () => h.db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.ref_linked'").get();
-  expect([h.refs(t), linked()]).toEqual([[url(7)], { n: 1 }]);
-  const old = JSON.stringify({ "acme/web": stamp(5) });
-  h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web', ?, 0)", [old]);
-  h.prs.set(8, pr(8, "fix"));
-  // PR 7 was read before the upgrade, inside the overlap, so the feed reads it again as after any restart; PR 8 changed since; issue 12 moves the source's own cursor past both.
-  h.listed.push(row(7, stamp(4.5)), row(8, stamp(6)), { number: 12, title: "Fix 12", body: "", html_url: "https://github.com/acme/web/issues/12", state: "open", updated_at: stamp(10), labels: [], assignees: [] });
-  const logs: string[] = [];
-  h.step(11 * 60_000);
-  // `hub serve`'s first round polls the source, then the feed.
-  const stop = loops(h.db, h.api, (m) => void logs.push(m), () => undefined, h.ws, async () => 0, 60_000, {}, h.now);
-  stop();
-  const feed = () => h.db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()?.cursor;
-  for (const until = Date.now() + 5000; feed() !== JSON.stringify({ "acme/web": stamp(10) }) && Date.now() < until; ) await Bun.sleep(5);
-  for (const x of h.ws) await serial(x, async () => {});
-  const pulled = () => h.fake.cmds.filter((c) => /^gh api repos\/acme\/web\/pulls\/\d+ /.test(c)).map((c) => c.split(" ")[2]);
-  expect(pulled()).toEqual(["repos/acme/web/pulls/7", "repos/acme/web/pulls/7", "repos/acme/web/pulls/8"]);
-  expect(h.db.query("SELECT url FROM prs ORDER BY url").all()).toEqual([{ url: url(7) }, { url: url(8) }]);
-  expect([h.refs(t), linked()]).toEqual([[url(7)], { n: 1 }]);
-  expect(logs).toEqual([`github.prs: cursor taken from web: ${old}`]);
-  inheritCursors(h.db, h.ws, (m) => void logs.push(m));
-  h.step(20_000);
-  await h.tick();
-  expect([pulled().length, logs.length]).toEqual([3, 1]);
-  expect(h.db.query("SELECT adapter_id, cursor FROM tracker_cursors ORDER BY adapter_id").all()).toEqual([{ adapter_id: "github.prs", cursor: JSON.stringify({ "acme/web": stamp(10) }) }, { adapter_id: "github.prs:merged", cursor: "" }, { adapter_id: "web", cursor: JSON.stringify({ "acme/web": stamp(10) }) }]);
-});
-
-test("the upgrade takes each repo's earliest place across the GitHub sources, so a closure one source had yet to see is seen on the first poll", async () => {
-  const stamp = (min: number) => new Date(T0 + min * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
-  const ten = JSON.stringify({ "acme/web": stamp(10) });
-  for (const [web, merged] of [["{}", JSON.stringify({ "acme/web": stamp(10), open: ["acme/web"] })], [JSON.stringify({ "acme/web": stamp(14) }), ten]]) {
-    const h = world({ twice: true });
-    h.prs.set(7, pr(7, "fix"));
-    await h.send("opened", 7);
-    h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web', ?, 0), ('web2', ?, 0)", [web!, ten]);
-    h.prs.set(7, pr(7, "fix", { state: "closed" }));
-    h.listed.push(row(7, stamp(12), "closed"));
-    h.step(30 * 60_000);
-    const logs: string[] = [];
-    inheritCursors(h.db, h.ws, (m) => void logs.push(m));
-    expect(logs).toEqual([`github.prs: cursor taken from web, web2: ${merged}`]);
-    await h.tick();
-    expect(h.db.query("SELECT state FROM prs").all()).toEqual([{ state: "closed" }]);
-  }
-});
-
-test("the upgrade also lists the open PRs a GitHub source with no place in a repo, or no cursor at all, would have, on the first poll and until they are read", async () => {
-  const stamp = (min: number) => new Date(T0 + min * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
-  for (const [failing, web2] of [[false, true], [true, true], [false, false]]) {
-    const h = world({ twice: true });
-    // PR 7's read failed for good (a 404) at 10:02, so `web` moved on with issue 12 to 10:10; `web2` never kept a place, or never polled.
-    h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web', ?, 0)", [JSON.stringify({ "acme/web": stamp(10) })]);
-    if (web2) h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('web2', '{}', 0)");
-    h.prs.set(7, pr(7, "fix"));
-    h.listed.push(row(7, stamp(2)), { number: 12, title: "Fix 12", body: "", html_url: "https://github.com/acme/web/issues/12", state: "open", updated_at: stamp(10), labels: [], assignees: [] });
-    if (failing) h.broken.add(7);
-    h.step(30 * 60_000);
-    inheritCursors(h.db, h.ws, () => {});
-    const seen = () => {
-      const c = JSON.parse(h.db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()!.cursor);
-      return [h.db.query("SELECT url FROM prs").all(), c.open, c.retry];
-    };
-    await h.tick();
-    if (failing) {
-      expect(seen()).toEqual([[], undefined, { "acme/web#7": stamp(2) }]);
-      h.broken.delete(7);
-      h.step(20_000);
-      await h.tick();
-    }
-    expect(seen()).toEqual([[{ url: url(7) }], undefined, undefined]);
-  }
-});
-
-test("a PR feed row from before the hub had a GitHub source is merged on upgrade like a source's, so a PR the source held for is still read", async () => {
-  const h = world();
-  const stamp = (min: number) => new Date(T0 + min * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
-  // The PR-only feed moved on to 10:18 past PR 7 (its read was a 404 then); the GitHub source added later held at PR 7's 10:11 when its read failed.
-  h.db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('github.prs', ?, 0), ('web', ?, 0)", [JSON.stringify({ "acme/web": stamp(18) }), JSON.stringify({ "acme/web": stamp(11) })]);
-  h.prs.set(7, pr(7, "fix"));
-  h.listed.push(row(7, stamp(11)));
-  h.step(30 * 60_000);
-  const logs: string[] = [];
-  inheritCursors(h.db, h.ws, (m) => void logs.push(m));
-  expect(logs).toEqual([`github.prs: cursor taken from web, github.prs: ${JSON.stringify({ "acme/web": stamp(11) })}`]);
-  await h.tick();
-  expect(h.db.query("SELECT url FROM prs").all()).toEqual([{ url: url(7) }]);
-});
-
-test("a hub that never had a PR cursor starts its PR feed fresh, and one whose feed has its own keeps it", async () => {
-  const h = world();
-  const logs: string[] = [];
-  inheritCursors(h.db, h.ws, (m) => void logs.push(m));
-  h.prs.set(7, pr(7, "fix"));
-  h.listed.push(row(7, new Date(T0).toISOString().replace(/\.\d+Z$/, "Z")));
-  await h.tick();
-  expect([logs, h.reads(), h.fake.cmds.filter((c) => c.includes("issues?state=open")).length]).toEqual([[], 1, 1]);
-  h.db.run("UPDATE tracker_cursors SET cursor = '{}' WHERE adapter_id = 'web'");
-  const own = h.db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get();
-  inheritCursors(h.db, h.ws, (m) => void logs.push(m));
-  expect([logs, h.db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()]).toEqual([[], own]);
+  expect(cursor()).toBe(stamp(2));
 });
 
 // After in_review the node's renew is refused, so it unbinds the session: presence keeps the branch but no task.
@@ -1283,9 +860,8 @@ test("a repo's configured baseBranch is the base a PR must target, not GitHub's 
   await h.send("opened", 8);
   expect(h.reviews().map((r) => r.pr)).toEqual([url(8)]);
   const f = fakeIo((a) => (a[2] === "--paginate" ? { out: a[3]!.includes("/comments?") ? "" : JSON.stringify(row(7, "2026-12-02T10:00:00Z")) } : a[2] === "repos/acme/web/pulls/7" ? { out: JSON.stringify(pr(7, "fix", { target: "develop" })) } : undefined));
-  const w = watches(config({ repos: [{ name: "acme/web", path: join(root, "w"), baseBranch: "develop" }] }), f.io).at(-1)!;
-  expect(w.adapter).toBe("github.prs");
-  expect((await w.tracker.changes!()).prs).toEqual([{ repo: "acme/web", url: url(7), state: "open", branch: "fix", draft: false, onBase: true }]);
+  const [w] = watches(config({ repos: [{ name: "acme/web", path: join(root, "w"), baseBranch: "develop" }] }), f.io);
+  expect((await w!.tracker.changes!()).prs).toEqual([{ repo: "acme/web", url: url(7), state: "open", branch: "fix", draft: false, onBase: true }]);
 });
 
 test("a session's branch counts only in the session's own repo", async () => {
@@ -1337,6 +913,71 @@ test("a hub with no GitHub source still reads its repos' PRs, and only PRs", asy
   h.listed.push(row(7, stamp), { number: 12, title: "Fix 12", body: "", html_url: "https://github.com/acme/web/issues/12", state: "open", updated_at: stamp, labels: ["agent"], assignees: [] });
   expect(await h.tick()).toBe(1);
   expect([h.state(t), findTask(h.db, "github:acme/web#12")]).toEqual(["in_review", undefined]);
+});
+
+test("with no GitHub source, the forge's github.prs feed polls and takes signed deliveries for PRs alone, under main's cursor", async () => {
+  const stamp = "2026-12-02T10:00:00Z";
+  const rows: object[] = [];
+  let down = true;
+  const f = fakeIo((a) =>
+    a[2] === "--paginate" ? (down ? { code: 1, err: "gh: Server Error (HTTP 502)" } : { out: rows.map((r) => JSON.stringify(r)).join("\n") })
+    : a[2] === "repos/acme/web/pulls/7" ? { out: JSON.stringify(pr(7, "fix")) }
+    : a[2] === "repos/acme/web/pulls/8" ? { code: 1, err: "gh: Server Error (HTTP 502)" }
+    : a[2] === "repos/acme/web/pulls/5" ? { code: 1, err: "gh: Not Found (HTTP 404)" }
+    : undefined);
+  const cfg = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const w = watches(cfg, f.io).at(-1)!;
+  expect([w.adapter, w.system, w.forge]).toEqual(["github.prs", "github", true]);
+  const db = memoryDb();
+  const cursor = () => db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()?.cursor;
+  const listing = (q: string) => `gh api --paginate repos/acme/web/issues?${q}&sort=updated&direction=asc&per_page=100 --jq .[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]} end`;
+  const read = (n: number) => `gh api repos/acme/web/pulls/${n} --jq {number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}`;
+  const reads = () => f.cmds.splice(0).filter((c) => c.startsWith("gh api"));
+  // A failed first listing is logged and leaves no place, so the next poll lists the PR already open.
+  await poll(db, () => T0, w, () => {});
+  expect([reads(), f.logs.at(-1), cursor()]).toEqual([[listing("state=open")], "repo acme/web: changes skipped: gh api --paginate: gh: Server Error (HTTP 502)", "{}"]);
+  down = false;
+  // The place is the latest row's stamp, though an earlier row's PR is gone.
+  rows.push(row(5, "2026-12-02T09:58:00Z"), row(7, stamp));
+  await poll(db, () => T0, w, () => {});
+  expect([reads(), cursor()]).toEqual([[listing("state=open"), read(5), read(7)], JSON.stringify({ "acme/web": stamp })]);
+  rows.shift();
+  expect(db.query("SELECT url, branch FROM prs").all()).toEqual([{ url: url(7), branch: "fix" }]);
+  // The next poll looks back a minute; a failed read holds the place at that PR's stamp.
+  rows.push(row(8, "2026-12-02T10:05:00Z"), row(9, "2026-12-02T10:06:00Z", "closed"));
+  await poll(db, () => T0, w, () => {});
+  expect([reads(), cursor()]).toEqual([[listing("state=all&since=2026-12-02T09:59:00Z"), read(8)], JSON.stringify({ "acme/web": "2026-12-02T10:05:00Z" })]);
+  // An empty first poll starts the place at the poll's time.
+  const empty = memoryDb();
+  rows.length = 0;
+  await poll(empty, () => T0, watches(cfg, f.io).at(-1)!, () => {});
+  expect(empty.query("SELECT cursor FROM tracker_cursors").get()).toEqual({ cursor: JSON.stringify({ "acme/web": "2026-12-02T10:00:00Z" }) });
+  reads();
+  const api = hub(db, () => T0, [w], () => {});
+  const send = async (event: string, body: string, delivery: string, sig = sha(body)) => {
+    const res = await api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "content-type": "application/json", "x-github-event": event, "x-github-delivery": delivery, "x-hub-signature-256": sig }, body }));
+    return [res.status, await res.json()];
+  };
+  const opened = JSON.stringify({ action: "opened", pull_request: { number: 7 }, repository });
+  expect(await send("pull_request", opened, "d-1", "sha256=00")).toEqual([401, expect.objectContaining({ error: "signature_invalid" })]);
+  expect(await send("pull_request", opened, "d-1")).toEqual([200, { result: "applied", changed: 0 }]);
+  expect(await send("pull_request", opened, "d-1")).toEqual([200, { result: "replayed" }]);
+  expect(await send("issues", JSON.stringify({ action: "opened", issue: { number: 12 }, pull_request: { number: 7 }, repository }), "d-2")).toEqual([200, { result: "applied", changed: 0 }]);
+  expect((await send("issue_comment", "null", "d-3"))[0]).toBe(400);
+  expect(reads()).toEqual([read(7)]);
+  expect(db.query("SELECT once FROM events WHERE kind = 'hook.delivered' ORDER BY id").all()).toEqual([{ once: "github.prs:d-1" }, { once: "github.prs:d-2" }]);
+});
+
+test("a PR read before a ticket that fails in the same listing is still applied", async () => {
+  const f = fakeIo((a) =>
+    a[2] === "user" ? { code: 1, err: "gh: Server Error (HTTP 502)" }
+    : a[2] === "--paginate" ? { out: a[3]!.includes("/comments?") ? "" : [row(7, "2026-12-02T10:00:00Z"), { number: 12, title: "Fix 12", body: "", html_url: "https://github.com/acme/web/issues/12", state: "open", updated_at: "2026-12-02T10:01:00Z", labels: [], assignees: ["bob"] }].map((x) => JSON.stringify(x)).join("\n") }
+    : a[2] === "repos/acme/web/pulls/7" ? { out: JSON.stringify(pr(7, "fix")) }
+    : undefined);
+  const db = memoryDb();
+  await poll(db, () => T0, { adapter: "web", system: "github", tracker: github(gh(), "box", f.io, true, ["acme/web"]), forge: true }, () => {});
+  expect(f.logs.some((l) => l.startsWith("repo acme/web: changes skipped:"))).toBe(true);
+  expect(db.query("SELECT url FROM prs").all()).toEqual([{ url: url(7) }]);
 });
 
 const t1 = (): Ticket => ({ id: "gh-1", ref: "1", externalId: "acme/web#1", title: "", body: "", url: "", repo: "acme/web", labels: [] });

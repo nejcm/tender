@@ -6,13 +6,14 @@ import { createIdentity, HubError, linkHuman } from "../src/hub/auth";
 import { apply, poll, unlinked, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
+import { webhook } from "../src/hub/webhook";
 import { cancel, claim, findTask, propose, renew } from "../src/hub/tasks";
 import { intake } from "../src/intake";
 import { watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, src, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -38,7 +39,7 @@ function world(issues: Issue[], comments: Comment[] = []) {
     if (url.pathname === "/repos/acme/web/issues") return lines(issues.filter((i) => url.searchParams.get("state") === "all" || i.state === "open"), since);
     return { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"] };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
   return { w, paths, logs: fake.logs };
 }
 
@@ -173,11 +174,7 @@ test("a comment carrying the hub marker is never ingested as a human comment", a
 test("hub serve polls the configured GitHub and Linear sources, GitHub on start", async () => {
   const cfg = two();
   const ws = watches(cfg, fakeIo().io);
-  // The PR feed polls where the GitHub source read PRs before it: after that source, before Linear.
-  expect(ws.map((x) => [x.adapter, x.system, x.forge, x.queue?.adapter])).toEqual([["gh", "github", undefined, undefined], ["github.prs", "github", { cursorFrom: ["gh"] }, "gh"], ["lin", "linear", undefined, undefined]]);
-  // With two GitHub sources around Linear, both and the feed after the second share the first's queue.
-  const three = watches(config({ repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [src({ name: "gh" }), src({ name: "lin", tracker: "linear", team: "ENG" }), src({ name: "gh2" })] }), fakeIo().io);
-  expect(three.map((x) => [x.adapter, x.queue?.adapter])).toEqual([["gh", undefined], ["lin", undefined], ["gh2", "gh"], ["github.prs", "gh"]]);
+  expect(ws.map((x) => [x.adapter, x.system])).toEqual([["gh", "github"], ["lin", "linear"]]);
   const { db } = hub();
   const s = serve(db, "127.0.0.1", 0, () => {}, undefined, [world([issue(12)]).w]);
   try {
@@ -467,4 +464,15 @@ test("a closed T-<n> ticket or its comment never reaches a task, even one a ref 
   const comment = { id: "c1", externalId: "T-12", author: "x", body: "hi", createdAt: new Date(T0).toISOString() };
   expect(tx(db, () => apply(db, T0, { adapter: "linear", system: "linear" }, { tickets: [{ id: "T-12", ref: "T-12", repo: "acme/web", externalId: "T-12", title: "", body: "", url: "", state: "closed" }], comments: [comment] }, (m) => void logs.push(m)))).toBe(0);
   expect([db.query("SELECT state FROM tasks").get(), logs]).toEqual([{ state: "open" }, ["linear: T-12 skipped: T-<n> names a hub task", "linear: comment on T-12 skipped: T-<n> names a hub task"]]);
+});
+
+test("a batch without tickets or comments fails the poll or delivery: no cursor, no receipt", async () => {
+  for (const bad of [{ comments: [] }, { tickets: [] }] as any[]) {
+    const db = memoryDb();
+    const w: Watch = { adapter: "p", system: "plug", tracker: { changes: async () => ({ ...bad, cursor: "after" }), verifyWebhook: async () => true, webhook: async () => ({ delivery: "d-1", changes: async () => bad }) } };
+    await expect(poll(db, () => T0, w, () => {})).rejects.toThrow();
+    expect(db.query("SELECT cursor FROM tracker_cursors").all()).toEqual([]);
+    await expect(webhook(db, () => T0, [w], new Request("http://hub/v1/hooks/plug", { method: "POST", body: "{}" }), () => {})).rejects.toThrow();
+    expect(db.query("SELECT 1 FROM events WHERE kind = 'hook.delivered'").all()).toEqual([]);
+  }
 });

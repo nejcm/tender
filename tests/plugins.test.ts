@@ -193,7 +193,7 @@ test("a repo-native plugin leaves the hub's github.prs watch in place", async ()
   expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["p", "github.prs"]);
 });
 
-test("an old plugin's pr and the PRs its changes return are ignored: PRs reach the hub only through the forge", async () => {
+test("a plugin's pr and the PRs its changes return are ignored: PRs reach the hub only through the forge", async () => {
   const old = ', changes: async () => ({ tickets: [], comments: [], prs: [{ repo: "acme/web", url: "https://github.com/acme/web/pull/9", state: "open", branch: "12-fix" }], cursor: "c" }), pr: async () => { throw new Error("pr called"); }';
   const ws = watches(await loadConfig(setup({ "plug.ts": plugin("plug", "", old) }), true), fakeIo().io);
   const db = memoryDb();

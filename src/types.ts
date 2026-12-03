@@ -170,8 +170,6 @@ export interface TicketComment {
 /** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
 export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "closed" };
 export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[] };
-/** What the watches sharing a queue share in one poll round: their cursors as it starts, reads by key, the caller's index `me`, and `<index> <repo>` for each repo a watch listed in full. */
-export type PollRound = { cursors: (string | undefined)[]; reads: Map<string, Promise<unknown>>; me: number; listed: Set<string> };
 
 export interface Tracker {
   /** Ticket ids are unique across the whole tracker, not per repo, so one ticket may name any repo. */
