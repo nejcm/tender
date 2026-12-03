@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 const ALLOWED = /^src\/(trackers\/|github\.ts$|hub\/github-app\.ts$)/;
-const NAMED = /linear|jira|atlassian|plane/i;
+const NAMED = /linear|jira|atlassian|plane|clickup/i;
 // The GitHub tracker's shapes: its system name and `gh-<n>` ids; `github.com`, `GITHUB_` env and code-host calls stay allowed.
 const GITHUB_TRACKER = /\bgh-|["'`]github["'`]/;
 const COMPAT_EXPORT = 'export type { GitHubSource, JiraSource, LinearSource } from "./trackers";';

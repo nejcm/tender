@@ -8,15 +8,16 @@ import { adapter, makeTracker, refRouter, register, secretEnv, withoutTrackerSec
 import { loadPlugins } from "../src/trackers/plugins";
 import { github } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
+import { clickup, type ClickUpSource } from "../src/trackers/clickup";
 import { plane, type PlaneSource } from "../src/trackers/plane";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, LINEAR_ISSUES, linear } from "../src/trackers/linear";
 import { restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, src, two, useTempRoot } from "./helpers";
+import { clickupWorld, config, CU_LIST, CU_SPACE, CU_TEAM, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, src, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
-const ENV = { LINEAR_API_KEY: "k", JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt", GITHUB_WEBHOOK_SECRET: "gh-secret", LINEAR_WEBHOOK_SECRET: "lin-secret", PLANE_API_KEY: "pk", PLANE_WEBHOOK_SECRET: "plane-secret" };
+const ENV = { LINEAR_API_KEY: "k", JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt", GITHUB_WEBHOOK_SECRET: "gh-secret", LINEAR_WEBHOOK_SECRET: "lin-secret", PLANE_API_KEY: "pk", PLANE_WEBHOOK_SECRET: "plane-secret", CLICKUP_API_KEY: "pk_tok", CLICKUP_WEBHOOK_SECRET: "clickup-secret" };
 let saved: Record<string, string | undefined> = {};
 beforeEach(() => {
   saved = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
@@ -139,6 +140,7 @@ function trackerContract(name: string, make: () => World) {
     delete process.env.GITHUB_WEBHOOK_SECRET;
     delete process.env.LINEAR_WEBHOOK_SECRET;
     delete process.env.PLANE_WEBHOOK_SECRET;
+    delete process.env.CLICKUP_WEBHOOK_SECRET;
     expect(await w.tr.verifyWebhook(req(w.sign!(body)))).toBe(false);
   });
 }
@@ -256,6 +258,13 @@ trackerContract("plane", () => {
   return { tr: plane(c.sources[0] as PlaneSource, "box", w.io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "plane", cfg: c, sign: (b, s = ENV.PLANE_WEBHOOK_SECRET) => ({ "x-plane-signature": hmac(s, b) }), writes: w.writes };
 });
 
+const clickupConfig = () => config({ sources: [src({ name: "clickup", tracker: "clickup", team: CU_TEAM, space: CU_SPACE, lists: [CU_LIST], prefix: "ENG", canceled: ["canceled"], prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" })] });
+trackerContract("clickup", () => {
+  const w = clickupWorld([{ n: 12 }, { n: 15 }, { n: 13, status: "complete" }, { n: 14, status: "canceled" }]);
+  const c = clickupConfig();
+  return { tr: clickup(c.sources[0] as ClickUpSource, "box", w.io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "clickup", cfg: c, sign: (b, s = ENV.CLICKUP_WEBHOOK_SECRET) => ({ "x-signature": hmac(s, b) }), writes: w.writes };
+});
+
 function adapterContract(name: string, make: () => Half) {
   test(`${name} adapter: ticket, ownsId and fromUrl agree on one ticket, and label shows it`, async () => {
     const h = make();
@@ -283,6 +292,7 @@ adapterContract("github", () => ({ system: "github", s: gh(), externalId: "acme/
 adapterContract("linear", () => ({ system: "linear", s: lin(two(), 1), externalId: "ENG-12", id: "ENG-12", url: "https://linear.app/acme/issue/ENG-12/fix-login", repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
 adapterContract("jira", () => ({ system: "jira", s: jiraConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: "https://acme.atlassian.net/browse/ENG-12", repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
 adapterContract("plane", () => ({ system: "plane", s: planeConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: `${PLANE}/acme/browse/ENG-12/`, repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
+adapterContract("clickup", () => ({ system: "clickup", s: clickupConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: `https://app.clickup.com/t/${CU_TEAM}/ENG-12`, repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
 describe("odd", () => {
   let off = () => {};
   beforeEach(() => void (off = register(oddAdapter())));
@@ -349,4 +359,15 @@ test("restJson waits out a read's 429 as told, at most a minute, and retries it 
   const { io, logs } = fakeIo(undefined, true);
   expect(await restJson(io, "odd", "https://odd.example/api/", "x", { method: "PUT", headers: {}, body: { a: 1 } })).toEqual({});
   expect(logs).toEqual(['dry: odd PUT x {"a":1}']);
+});
+
+test("restJson takes a numeric X-RateLimit-Reset as a Unix time in seconds or milliseconds", async () => {
+  const waits: number[] = [];
+  for (const reset of [String(Math.floor(Date.now() / 1000) + 10), String(Date.now() + 10_000)]) {
+    const { io } = fakeIo();
+    const answers = [new Response("slow down", { status: 429, headers: { "x-ratelimit-reset": reset } }), Response.json({ ok: 1 })];
+    io.fetch = (async () => answers.shift()!) as any;
+    expect(await restJson(io, "odd", "https://odd.example/api/", "x", { method: "GET", headers: {} }, false, async (ms) => void waits.push(ms))).toEqual({ ok: 1 });
+  }
+  expect(waits.every((ms) => ms > 8000 && ms <= 11_000)).toBe(true);
 });

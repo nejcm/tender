@@ -171,7 +171,7 @@ test("config: a source's tracker is checked against the registry, so a registere
   expect(() => config({ sources: [src({ tracker: "odd", space: "S" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
   expect(() => config({ hub: { mention: { odd: "@me" } } })).toThrow("hub.mention");
   await withOdd(() => {
-    expect(() => config({ sources: [src({ tracker: "gitlab" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira" | "plane" | "odd"`);
+    expect(() => config({ sources: [src({ tracker: "gitlab" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira" | "plane" | "clickup" | "odd"`);
     expect(config({ sources: [src({ tracker: "odd", space: "S" })] }).sources[0]).toEqual({ name: "web", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" });
     expect(() => config({ sources: [src({ tracker: "odd" })] })).toThrow("sources[0] (web).space: non-empty string");
     expect(config({ hub: { mention: { odd: "@me" } } }).hub?.mention).toEqual({ odd: "@me" });
@@ -181,7 +181,7 @@ test("config: a source's tracker is checked against the registry, so a registere
 test("config: tender is the built-in source of hub tasks with no ticket, so no source may take it as name, tracker or mention", () => {
   expect(() => config({ sources: [src({ name: "tender" })] })).toThrow(`sources[0] (tender).name: "tender" is the built-in source of hub tasks with no ticket`);
   expect(() => config({ sources: [src({ tracker: "tender" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
-  expect(() => config({ hub: { mention: { tender: "@me" } } })).toThrow("hub.mention: object of github, linear, jira, plane to");
+  expect(() => config({ hub: { mention: { tender: "@me" } } })).toThrow("hub.mention: object of github, linear, jira, plane, clickup to");
 });
 
 test("config: no node and no sources is a local hub when repos are set; sources must be an array, and neither repos nor node still fails", () => {

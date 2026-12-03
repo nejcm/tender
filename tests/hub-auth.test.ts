@@ -172,7 +172,7 @@ test("hub link on the CLI: an unknown tracker or a bad user is refused after the
   };
   expect(await cli("gitlab", "nejcm")).toBe(`1 ${path(root, "tender.json")}: not found; run from the directory with tender.json, keep it at ~/.config/tender/tender.json or pass --config <path>`);
   writeFileSync(path(root, "tender.json"), JSON.stringify(raw()));
-  expect(await cli("gitlab", "nejcm")).toBe("1 tracker must be one of github, linear, jira, plane");
+  expect(await cli("gitlab", "nejcm")).toBe("1 tracker must be one of github, linear, jira, plane, clickup");
   expect(await cli("jira", "nejc@example.com")).toBe("1 a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
   expect(existsSync(hubFile(await loadConfig(path(root, "tender.json"))))).toBe(false);
 });

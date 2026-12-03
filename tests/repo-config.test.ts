@@ -465,7 +465,7 @@ test("repo config: a registered adapter's tracker block parses through its parse
     expect(parseRepoConfig([file("config.yaml", odd)]).tracker).toEqual({ odd: { spaceKey: "WEB" } });
     expect(errors([file("config.yaml", "tracker:\n  odd: {}\n")])).toBe("tracker.odd.space: string");
     expect(errors([file("config.yaml", "tracker:\n  gitlab: {}\n")])).toBe("tracker: mapping with linear, odd");
-    expect(secret("ODD_TOKEN")).toContain("intake[0] (errs).secrets: env var names (no GH_, GITHUB_, LINEAR_, JIRA_, PLANE_, ODD_ or other reserved names)");
+    expect(secret("ODD_TOKEN")).toContain("intake[0] (errs).secrets: env var names (no GH_, GITHUB_, LINEAR_, JIRA_, PLANE_, CLICKUP_, ODD_ or other reserved names)");
     expect(secret("ODDHOOK_KEY")).toContain("intake[0] (errs).secrets: env var names");
   });
 });
