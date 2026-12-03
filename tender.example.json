@@ -48,6 +48,12 @@
       "baseUrl": "https://plane.example.com",
       "workspace": "acme",
       "project": "WEB"
+    },
+    {
+      "name": "clickup",
+      "tracker": "clickup",
+      "team": "9012345",
+      "space": "90123456"
     }
   ]
 }

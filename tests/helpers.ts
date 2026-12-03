@@ -249,7 +249,7 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
 });
 
 /** The tracker secret names, spelled out so tests do not mirror `TRACKER_SECRETS`. */
-export const SECRETS = ["LINEAR_API_KEY", "JIRA_EMAIL", "JIRA_API_TOKEN", "GITHUB_WEBHOOK_SECRET", "LINEAR_WEBHOOK_SECRET", "PLANE_API_KEY", "PLANE_WEBHOOK_SECRET"];
+export const SECRETS = ["LINEAR_API_KEY", "JIRA_EMAIL", "JIRA_API_TOKEN", "GITHUB_WEBHOOK_SECRET", "LINEAR_WEBHOOK_SECRET", "PLANE_API_KEY", "PLANE_WEBHOOK_SECRET", "CLICKUP_API_KEY", "CLICKUP_WEBHOOK_SECRET"];
 
 /** Runs `fn` with every tracker secret set in tender's own env; returns the env each matching command was given. */
 export async function envOf(match: (argv: string[]) => boolean, fn: (io: Io) => Promise<unknown>, io: Io) {
@@ -350,4 +350,108 @@ export function planeWorld(items: PlaneItem[], notes: Record<number, PlaneNote[]
     return Response.json({ error: `unexpected ${init.method} ${path}` }, { status: 400 });
   }) as any;
   return { io, logs, reqs, state, links, uuid: planeUuid, writes: () => reqs.filter((r) => r.method !== "GET").length };
+}
+
+export const CU_TEAM = "9012345";
+export const CU_SPACE = "90123456";
+export const CU_LIST = "901234567";
+export const CU_BOT = 81000001;
+export type ClickUpTask = { n: number; custom?: string | null; name?: string; markdown?: string; tags?: string[]; assignees?: number[]; status?: string; priority?: number | null; updated?: number; space?: string; list?: string; parent?: number; dependsOn?: number[]; waitedOnBy?: number[] };
+export type ClickUpNote = { id: string; text: string; date: number; user: number };
+const CU_STATUSES = [["to do", "open"], ["in progress", "custom"], ["in review", "custom"], ["ready to merge", "custom"], ["complete", "closed"], ["canceled", "done"], ["shipped", "done"]].map(([status, type], i) => ({ id: `p-${i}`, status: status!, type: type!, orderindex: i }));
+const cuId = (n: number) => `86a${n.toString(36)}`;
+
+/** The ClickUp v2 API as its reference documents it, over `tasks` (status and tags by name), with every request in `reqs`. */
+export function clickupWorld(tasks: ClickUpTask[], notes: Record<number, ClickUpNote[]> = {}, users: Record<number, string> = { [CU_BOT]: "tender" }) {
+  const reqs: { method: string; path: string; body?: any }[] = [];
+  const { io, logs } = fakeIo();
+  const state = { down: false as false | number, listStatuses: undefined as string[] | undefined, folders: [] as { id: string; lists: { id: string; statuses: { status: string }[] }[] }[], created: 0 };
+  const fields: Record<number, Record<string, string>> = {};
+  const user = (id: number) => ({ id, username: users[id] ?? `u${id}` });
+  const st = (name = "to do") => CU_STATUSES.find((s) => s.status === name)!;
+  const closedType = (t: ClickUpTask) => ["done", "closed"].includes(st(t.status).type);
+  const bean = (t: ClickUpTask, md: boolean) => ({
+    id: cuId(t.n),
+    custom_id: t.custom === undefined ? `ENG-${t.n}` : t.custom,
+    name: t.name ?? `Fix ${t.n}`,
+    description: (t.markdown ?? "repo: acme/web").replace(/\*\*/g, ""),
+    ...(md && { markdown_description: t.markdown ?? "repo: acme/web" }),
+    status: { id: st(t.status).id, status: st(t.status).status, type: st(t.status).type, color: "#000" },
+    date_created: String(1764324000000 + t.n),
+    date_updated: String(t.updated ?? 1764324000000),
+    tags: (t.tags ?? ["agent"]).map((name) => ({ name, tag_fg: "#fff", tag_bg: "#000" })),
+    assignees: (t.assignees ?? []).map(user),
+    priority: t.priority ? { id: String(t.priority), priority: ["", "urgent", "high", "normal", "low"][t.priority], color: "#f00", orderindex: String(t.priority) } : null,
+    url: `https://app.clickup.com/t/${cuId(t.n)}`,
+    list: { id: t.list ?? CU_LIST },
+    space: { id: t.space ?? CU_SPACE },
+    parent: t.parent === undefined ? null : cuId(t.parent),
+    dependencies: [...(t.dependsOn ?? []).map((d) => ({ task_id: cuId(t.n), depends_on: cuId(d), type: 1 })), ...(t.waitedOnBy ?? []).map((d) => ({ task_id: cuId(d), depends_on: cuId(t.n), type: 1 }))],
+  });
+  const notFound = () => Response.json({ err: "Task not found", ECODE: "ITEM_013" }, { status: 404 });
+  io.fetch = (async (url: string, init: any) => {
+    const [path = "", qs = ""] = url.replace("https://api.clickup.com/api/v2/", "").split("?");
+    const q = new URLSearchParams(qs);
+    const body = init.body && JSON.parse(init.body);
+    reqs.push({ method: init.method, path: qs ? `${path}?${qs}` : path, ...(body && { body }) });
+    if (init.headers.Authorization !== "pk_tok") return Response.json({ err: "Token invalid", ECODE: "OAUTH_025" }, { status: 401 });
+    if (state.down) return Response.json({ err: "down" }, { status: state.down, headers: state.down === 429 ? { "x-ratelimit-reset": "99999999999" } : {} });
+    if (path === "user") return Response.json({ user: user(CU_BOT) });
+    if (path === `space/${CU_SPACE}`) return Response.json({ id: CU_SPACE, statuses: CU_STATUSES });
+    if (path === `space/${CU_SPACE}/folder`) return Response.json({ folders: state.folders });
+    if (path === `space/${CU_SPACE}/list`) return Response.json({ lists: [{ id: CU_LIST, override_statuses: !!state.listStatuses }] });
+    if (path === `list/${CU_LIST}` && init.method === "GET") return Response.json({ id: CU_LIST, override_statuses: !!state.listStatuses, statuses: state.listStatuses ? state.listStatuses.map((status) => ({ status, type: "custom" })) : CU_STATUSES });
+    if (path === `team/${CU_TEAM}/task`) {
+      const want = q.getAll("statuses[]").map((s) => s.toLowerCase());
+      const lists = q.getAll("list_ids[]");
+      const gt = q.get("date_updated_gt");
+      const parent = q.get("parent");
+      const hit = [...tasks]
+        .sort((a, b) => a.n - b.n)
+        .filter((t) => q.getAll("space_ids[]").includes(t.space ?? CU_SPACE) && (!lists.length || lists.includes(t.list ?? CU_LIST)))
+        .filter((t) => (!want.length || want.includes(st(t.status).status)) && (q.get("include_closed") === "true" || !closedType(t)))
+        .filter((t) => (gt === null || (t.updated ?? 1764324000000) > Number(gt)) && (parent ? t.parent !== undefined && cuId(t.parent) === parent : q.get("subtasks") === "true" || t.parent === undefined));
+      const page = Number(q.get("page") ?? 0);
+      return Response.json({ tasks: hit.slice(page * 100, (page + 1) * 100).map((t) => bean(t, q.get("include_markdown_description") === "true")) });
+    }
+    const made = /^list\/(\d+)\/task$/.exec(path);
+    if (made && init.method === "POST") {
+      const t: ClickUpTask = { n: 100 + ++state.created, name: body.name, markdown: body.markdown_content, tags: body.tags ?? [], list: made[1], ...(body.parent && { parent: tasks.find((x) => cuId(x.n) === body.parent)!.n }) };
+      tasks.push(t);
+      return Response.json(bean(t, false));
+    }
+    const [, ref, rest = ""] = /^task\/([^/]+)(\/.*)?$/.exec(path) ?? [];
+    if (!ref) return Response.json({ err: `unexpected ${init.method} ${path}` }, { status: 400 });
+    const key = decodeURIComponent(ref);
+    const custom = q.get("custom_task_ids") === "true" && q.get("team_id") === CU_TEAM;
+    const t = tasks.find((x) => (custom ? (x.custom === undefined ? `ENG-${x.n}` : x.custom) === key : cuId(x.n) === key));
+    if (t?.status === "deleted") return Response.json({ err: "Task not found, deleted", ECODE: "ITEM_013" }, { status: 404 });
+    if (!t) return notFound();
+    const bump = () => void (t.updated = (t.updated ?? 1764324000000) + 1000);
+    if (rest === "" && init.method === "GET") return Response.json(bean(t, q.get("include_markdown_description") === "true"));
+    if (rest === "" && init.method === "PUT") {
+      if (body.status) t.status = CU_STATUSES.find((s) => s.status === body.status.toLowerCase())?.status ?? t.status;
+      if (body.assignees?.add) t.assignees = [...new Set([...(t.assignees ?? []), ...body.assignees.add])];
+      if (body.assignees?.rem) t.assignees = (t.assignees ?? []).filter((a) => !body.assignees.rem.includes(a));
+      bump();
+      return Response.json(bean(t, false));
+    }
+    const tag = /^\/tag\/(.+)$/.exec(rest)?.[1];
+    if (tag && init.method === "POST") return (t.tags = [...new Set([...(t.tags ?? ["agent"]), decodeURIComponent(tag)])]), bump(), Response.json({});
+    if (tag && init.method === "DELETE") return (t.tags = (t.tags ?? ["agent"]).filter((x) => x !== decodeURIComponent(tag))), bump(), Response.json({});
+    if (rest === "/comment" && init.method === "POST") {
+      (notes[t.n] ??= []).unshift({ id: `9${reqs.length}`, text: body.comment_text, date: 1764324000000, user: CU_BOT });
+      bump();
+      return Response.json({ id: notes[t.n]![0]!.id, date: 1764324000000 });
+    }
+    if (rest === "/comment") {
+      const all = [...(notes[t.n] ?? [])].sort((a, b) => b.date - a.date);
+      const from = q.get("start_id") ? all.findIndex((c) => c.id === q.get("start_id")) + 1 : 0;
+      return Response.json({ comments: all.slice(from, from + 25).map((c) => ({ id: c.id, comment: [{ text: c.text }], comment_text: c.text, user: user(c.user), resolved: false, date: String(c.date) })) });
+    }
+    const field = /^\/field\/([\w-]+)$/.exec(rest)?.[1];
+    if (field && init.method === "POST") return ((fields[t.n] ??= {})[field] = body.value), Response.json({});
+    return Response.json({ err: `unexpected ${init.method} ${path}` }, { status: 400 });
+  }) as any;
+  return { io, logs, reqs, state, fields, id: cuId, writes: () => reqs.filter((r) => r.method !== "GET").length };
 }

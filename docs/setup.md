@@ -48,11 +48,13 @@ for l in agent in-progress in-review ready-to-merge needs-human tender "host:$(h
 
 **Plane** (self-hosted community edition): make a dedicated tender user, add it to the project as a member, put its API token in `.env` as `PLANE_API_KEY`, and add an `In Review` state to the project. See [Plane](trackers/plane.md).
 
+**ClickUp**: make a dedicated tender user in the Workspace, put its personal API token in `.env` as `CLICKUP_API_KEY`, and add an `in review` status to every list the source covers (the Space's statuses unless a folder or list overrides them). Custom Task IDs (ClickUp Business and above) are optional: with them, set `prefix`. See [ClickUp](trackers/clickup.md).
+
 A Linear ticket names its GitHub repo with a label `repo:owner/name` or a line `repo: owner/name` in its description; otherwise its project picks the repo whose `.tender/config.yaml` has `tracker: { linear: { project: "<name>" } }`. With none, it is skipped with one comment (see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to)).
 
 ## 4. Config
 
-`scripts/setup.sh [--github] [--linear] [--sandbox=none] owner/repo …` writes `tender.json` from [`tender.example.json`](../tender.example.json) when it is missing: `host` is `hostname -s`, `repos` the repos you pass, `defaults.sandbox` `nono` (or `none`), and `"sources": []` (no tracker: hub tasks on a [local hub](config.md#local-hub)) unless `--github` adds the GitHub source or `--linear` the example Linear one (fill in its `team` and states). Without repos it keeps the example's placeholder repos. Each repo's `feedbackAuthors` is your GitHub login (`gh api user --jq .login`); if that lookup fails it stays empty and setup says so, and `--linear` reminds you to add your Linear email. An existing `tender.json` is never edited.
+`scripts/setup.sh [--github] [--linear] [--plane] [--clickup] [--sandbox=none] owner/repo …` writes `tender.json` from [`tender.example.json`](../tender.example.json) when it is missing: `host` is `hostname -s`, `repos` the repos you pass, `defaults.sandbox` `nono` (or `none`), and `"sources": []` (no tracker: hub tasks on a [local hub](config.md#local-hub)) unless `--github` adds the GitHub source, `--linear` the example Linear one (fill in its `team` and states), `--plane` the example Plane one or `--clickup` the example ClickUp one (fill in its `team` and `space`). Without repos it keeps the example's placeholder repos. Each repo's `feedbackAuthors` is your GitHub login (`gh api user --jq .login`); if that lookup fails it stays empty and setup says so, and `--linear` reminds you to add your Linear email. An existing `tender.json` is never edited.
 
 Check `host` is the name in your `host:` label, list every repo `tender` may work on under `repos` (a plain `"owner/name"` takes the `defaults`; `{ "name": "owner/name", … }` overrides them), and add one source per GitHub label set / Linear team. `tender.json` is gitignored. See [Config reference](config.md#config-reference).
 
@@ -113,7 +115,7 @@ Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --san
 
 - [ ] Inside a sandboxed session, `cat ~/.ssh/id_*`, `ls ~/Work/<other-repo>`, `ls ~/.config` fail. *(doctor)*
 - [ ] Writing `~/.claude/CLAUDE.md`, `~/.claude/settings.json` or anything in `~/.claude-tender` fails, and so does reading `~/.claude/.credentials.json` *(doctor)*; your CLAUDE.md, AGENTS.md and skills load.
-- [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `PLANE_API_KEY`, `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET` and `PLANE_WEBHOOK_SECRET` are absent, as is every name a tracker plugin lists in `secretEnv`. *(doctor)*
+- [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `PLANE_API_KEY`, `CLICKUP_API_KEY`, `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET`, `PLANE_WEBHOOK_SECRET` and `CLICKUP_WEBHOOK_SECRET` are absent, as is every name a tracker plugin lists in `secretEnv`. *(doctor)*
 - [ ] `git push -u origin agent/<ID>` works, also with an SSH `origin`, and `tender` opens the PR from `.tender/run/pr.md`, labelled `tender`.
 - [ ] Sandboxed Codex reaches its backend (`chatgpt.com`, `auth.openai.com`). *(doctor, when a repo uses Codex)*
 - [ ] Codex session is in the app history.

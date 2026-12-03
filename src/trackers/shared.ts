@@ -17,7 +17,9 @@ const MAX_WAIT_MS = 60_000;
 function retryAfter(r: Response, now: number) {
   const secs = r.headers.get("retry-after");
   if (secs !== null && /^\d+$/.test(secs.trim())) return Number(secs) * 1000;
-  const reset = Date.parse(r.headers.get("x-ratelimit-reset") ?? "");
+  const raw = r.headers.get("x-ratelimit-reset")?.trim() ?? "";
+  // A number is a Unix time, in seconds or milliseconds; anything else an HTTP date.
+  const reset = /^\d+$/.test(raw) ? Number(raw) * (raw.length > 11 ? 1 : 1000) : Date.parse(raw);
   return Number.isNaN(reset) ? undefined : Math.max(0, reset - now);
 }
 
@@ -36,4 +38,30 @@ export async function restJson(io: Io, name: string, base: string, path: string,
   const text = await r.text();
   if (!r.ok) throw new Error(`${name} ${r.status}: ${text.slice(0, 300)}`);
   return text ? JSON.parse(text) : {};
+}
+
+/** Markdown as plain text for trackers whose comments take no Markdown: fenced code and link URLs kept, emphasis markers and heading marks dropped. */
+export function plainText(md: string) {
+  const parts: string[] = [];
+  let at = 0;
+  // A fence closes with its own run of ``` or ~~~, or runs to the end.
+  for (const m of md.matchAll(/^(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?^\1[ \t]*$|[\s\S]*$)/gm)) {
+    parts.push(flatten(md.slice(at, m.index)), m[0]);
+    at = m.index + m[0].length;
+  }
+  return [...parts, flatten(md.slice(at))].join("");
+}
+
+function flatten(text: string) {
+  const urls: string[] = [];
+  const keep = (url: string) => `\0${urls.push(url) - 1}\0`;
+  return text
+    .replace(/!?\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g, (_, label: string, url: string) => (label && label !== url ? `${label} (${keep(url)})` : keep(url)))
+    .replace(/<(https?:\/\/[^>\s]+)>/g, (_, url: string) => keep(url))
+    .replace(/https?:\/\/[^\s<>()\0]+/g, keep)
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")
+    .replace(/(^|[^\w*_])(\*\*|__)(?=\S)([^\n]*?\S)\2(?![\w*_])/g, "$1$3")
+    .replace(/(^|[^\w*_])([*_])(?=\S)([^\n*_]*?\S)\2(?![\w*_])/g, "$1$3")
+    .replace(/~~(?=\S)([^\n~]*?\S)~~/g, "$1")
+    .replace(/\0(\d+)\0/g, (_, n: string) => urls[Number(n)]!);
 }

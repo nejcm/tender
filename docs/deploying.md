@@ -15,7 +15,7 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 - Always on, with a clock in sync (leases and token expiry are time-based).
 - Disk for one clone per live ticket plus the agent's build output; size it for `maxConcurrent` clones of your largest repo.
 - The hub host needs `gh` and the tracker credentials: its gate merges PRs and closes tickets.
-- Outbound HTTPS to GitHub (and Linear, Jira or your Plane, if used) and to the agents' model APIs.
+- Outbound HTTPS to GitHub (and Linear, Jira, ClickUp or your Plane, if used) and to the agents' model APIs.
 
 ## Network
 
@@ -30,7 +30,7 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
   }
   ```
 
-**Webhooks** are optional; without them the hub polls every 20 seconds. A tracker must reach `POST /v1/hooks/github`, `/v1/hooks/linear` or `/v1/hooks/plane`, so with a private network expose only that path publicly (for example a Tailscale Funnel or one proxy route), and set `GITHUB_WEBHOOK_SECRET` / `LINEAR_WEBHOOK_SECRET` / `PLANE_WEBHOOK_SECRET` in the hub host's `.env`. Every unsigned or wrongly signed delivery is refused before it is parsed.
+**Webhooks** are optional; without them the hub polls every 20 seconds. A tracker must reach `POST /v1/hooks/github`, `/v1/hooks/linear`, `/v1/hooks/plane` or `/v1/hooks/clickup`, so with a private network expose only that path publicly (for example a Tailscale Funnel or one proxy route), and set `GITHUB_WEBHOOK_SECRET` / `LINEAR_WEBHOOK_SECRET` / `PLANE_WEBHOOK_SECRET` / `CLICKUP_WEBHOOK_SECRET` in the hub host's `.env`. Every unsigned or wrongly signed delivery is refused before it is parsed.
 
 ## Install
 

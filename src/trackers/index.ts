@@ -1,6 +1,7 @@
 import type { Watch } from "../hub/intake";
 import type { Config, Io, Source, Ticket, Tracker } from "../types";
 import type { Adapter, Context, SourceBase } from "./adapter";
+import { clickupAdapter } from "./clickup";
 import { type GitHubSource, github, githubAdapter, parseGitHub } from "./github";
 import { jiraAdapter } from "./jira";
 import { linearAdapter } from "./linear";
@@ -8,6 +9,7 @@ import { planeAdapter } from "./plane";
 import { tenderAdapter } from "./tender";
 
 export type { Adapter, Context, SourceBase } from "./adapter";
+export type { ClickUpSource } from "./clickup";
 export type { GitHubSource } from "./github";
 export type { JiraSource } from "./jira";
 export type { LinearSource } from "./linear";
@@ -15,7 +17,7 @@ export type { PlaneSource } from "./plane";
 
 // Built on first use: the built-ins import modules that import this one.
 let registry: Map<string, Adapter<any>> | undefined;
-const reg = () => (registry ??= new Map([tenderAdapter, githubAdapter, linearAdapter, jiraAdapter, planeAdapter].map((a) => [a.system, a as Adapter<any>])));
+const reg = () => (registry ??= new Map([tenderAdapter, githubAdapter, linearAdapter, jiraAdapter, planeAdapter, clickupAdapter].map((a) => [a.system, a as Adapter<any>])));
 
 export const adapter = (system: string): Adapter | undefined => reg().get(system);
 export const adapters = (): Adapter[] => [...reg().values()];
