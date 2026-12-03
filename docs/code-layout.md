@@ -75,12 +75,12 @@ Ticket trackers.
 
 The agent CLIs tender runs, Claude Code and Codex.
 
-- `src/agents/agent.ts`: the `Agent` interface (launch env and command, config dirs and transcript files, live state, valid efforts), the session's TMPDIR and the transcript file walker.
-- `src/agents/index.ts`: the registry (`AGENTS`, `AGENT_NAMES`, `AgentName`), the session's recorded agent config, valid model names, the agent label and the node hooks settings.
+- `src/agents/agent.ts`: the `Agent` interface (launch env and command, config dirs and transcript files, live state, valid efforts, start checks, login and seed, transcript events and resume, per-pass refresh), the session's TMPDIR, the transcript file walker and the tail event text helpers.
+- `src/agents/index.ts`: the registry (`AGENTS`, `AGENT_NAMES`, `AgentName`, `DEFAULT_AGENT`), the host secrets a nono box unsets and the env prefixes reserved for the agents, the session's recorded agent config, valid model names, the agent label and the node hooks settings.
 - `src/agents/claude/index.ts`: the Claude adapter (launch env and command with quoted model and effort flags), its config dirs, live state from its session records (read as untrusted files), the inbox hook and waiter, and the per-start config dir seed.
 - `src/agents/claude/auth.ts`: the host Claude login: finding the host `claude`, reading and checking the login, the refresher that keeps it fresh, nono's capture command.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME` and live state from the hook state file.
-- `src/agents/codex/login.ts`: the Codex login copy sessions get (refreshed on the host, its account record and in-place refresh of a running session's copy), the state hooks warning and the per-start `CODEX_HOME` seed.
+- `src/agents/codex/login.ts`: the Codex login copy sessions get (refreshed on the host, its account record and in-place refresh of a running session's copy, once per pass), the state hooks warning and the per-start `CODEX_HOME` seed.
 
 Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/` and a list of files not yet routed through them.
 

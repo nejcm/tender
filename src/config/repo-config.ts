@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_MERGE, GLOB_RULES, INTAKE_NAME, SHARES, validGlob } from "./config";
+import { agentPrefixes, DEFAULT_AGENT } from "../agents";
 import { agentConfig, defaultProfile, mergeTypes, parseTypes, repoPath } from "./profile";
 import { baseBranch } from "../github";
 import { adapter, adapters, secretEnv } from "../trackers";
@@ -46,7 +47,7 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
   check(obj(raw), "config.yaml: must be a mapping");
   raw = obj(raw) ? raw : {};
   for (const k of Object.keys(raw)) check(KEYS.includes(k), `${k}: unknown key`);
-  const agent = agentConfig(raw.agent === undefined ? "claude" : raw.agent, "agent", check);
+  const agent = agentConfig(raw.agent === undefined ? DEFAULT_AGENT : raw.agent, "agent", check);
   const fb = raw.feedback;
   check(fb === undefined || (obj(fb) && Object.keys(fb).every((k) => k === "maxRounds")), "feedback: mapping with maxRounds");
   if (obj(fb)) check(Number.isInteger(fb.maxRounds) && fb.maxRounds >= 1 && fb.maxRounds <= 10, "feedback.maxRounds: integer 1-10");
@@ -99,7 +100,7 @@ const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
 // No gh token and no tracker key ever reach a script: every tracker's `<SYSTEM>_` prefix and secret names; the rest is the environment tender sets itself.
 const trackerPrefixes = () => ["GH", ...adapters().filter((a) => a.parse).map((a) => a.system.toUpperCase().replace(/-/g, "_"))];
 const reserved = (k: string) =>
-  [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", "CLAUDE", "ANTHROPIC", "OPENAI", "CODEX"].some((p) => k.startsWith(`${p}_`)) || secretEnv().includes(k) || /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP)$/.test(k);
+  [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", ...agentPrefixes()].some((p) => k.startsWith(`${p}_`)) || secretEnv().includes(k) || /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP)$/.test(k);
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 // No comma (gh --label splits on it) and no colon, so never host:<host>.

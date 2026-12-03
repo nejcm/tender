@@ -4,7 +4,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
-import { INBOX_WAITER } from "../agents/claude";
 import { resolve, type State } from "./state";
 import type { Io, Repo, Ticket, TicketComment, Tracker } from "../types";
 import { INVISIBLE, mtime, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
@@ -125,30 +124,31 @@ export async function agentPane(io: Io, win: string, script: string) {
   return panes.length === 1 && panes[0]![2] === "0" ? panes[0]![1] : undefined;
 }
 
-// A bracketed paste: Codex reads fast typed keys as a paste and turns the Enter after them into a newline.
+// A bracketed paste: an agent CLI can read fast typed keys as a paste and turn the Enter after them into a newline.
 export async function paste(io: Io, id: string, pane: string, line: string) {
   await write(io, ["tmux", "set-buffer", "-b", `tender-${id}`, "--", line]);
   await write(io, ["tmux", "paste-buffer", "-p", "-d", "-b", `tender-${id}`, "-t", pane]);
   await write(io, ["tmux", "send-keys", "-t", pane, "Enter"]);
 }
 
-/** A pane gets the line pasted; null (a live Claude waiter) gets it through `.tender/run/inbox`, read even at an idle prompt. */
+/** A pane gets the line pasted; null (a live inbox waiter) gets it through `.tender/run/inbox`, read even at an idle prompt. */
 export async function nudge(io: Io, id: string, wt: string, pane: string | null, line: string) {
   if (pane) return paste(io, id, pane, line);
   io.log(`${io.dry ? "dry: " : ""}inbox ${id}: ${line}`);
   if (!io.dry) writeRun(wt, "inbox", `${line}\n`);
 }
 
-/** null when a Claude inbox waiter runs in the session's scope; otherwise the launcher's pane, undefined if missing or in copy mode. */
+/** null when the agent's inbox waiter runs in the session's scope; otherwise the launcher's pane, undefined if missing or in copy mode. */
 export async function deliveryPane(io: Io, agent: AgentName | undefined, win: string, script: string, unit: string) {
-  return agent === "claude" && (await waiterLive(io, unit)) ? null : agentPane(io, win, script);
+  const waiter = agent && AGENTS[agent].inboxWaiter;
+  return waiter && (await waiterLive(io, unit, waiter)) ? null : agentPane(io, win, script);
 }
 
 // Seen from the host: a session launched without the hook, or whose last turn ended without Stop, has no waiter and gets the paste.
-async function waiterLive(io: Io, unit: string) {
+async function waiterLive(io: Io, unit: string, waiter: string) {
   if (!SYSTEMD) return false;
   const cg = (await io.run(["systemctl", "--user", "show", "-P", "ControlGroup", unit])).out.trim();
-  return cg.startsWith("/") && (await io.run(["pgrep", "-f", "--cgroup", cg, INBOX_WAITER])).code === 0;
+  return cg.startsWith("/") && (await io.run(["pgrep", "-f", "--cgroup", cg, waiter])).code === 0;
 }
 
 export function answerFrame(c: TicketComment, id: string, tag: "answer" | "message" = "answer") {

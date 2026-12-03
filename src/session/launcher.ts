@@ -1,12 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENTS, agentLabel, recordedAgentConfig } from "../agents";
+import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, type AgentName, recordedAgentConfig } from "../agents";
 import { tmpHome } from "../agents/agent";
-import { CLAUDE_TOKEN, claudeHome, seedClaude } from "../agents/claude";
-import { checkLogin, readLogin } from "../agents/claude/auth";
-import { codexHome } from "../agents/codex";
-import { codexHooksWarning, codexLogin, seedCodex } from "../agents/codex/login";
 import { repoDir } from "../config/config";
 import { canonical, sameRepo } from "../github";
 import { labelAgent, typeFor } from "../config/profile";
@@ -68,7 +64,7 @@ export const socketWarning = (tmp: string) => {
 
 /** A session's nono grants: its clone, tmpdir and config dirs read-write, the `base` clone's objects read-only. */
 export function sessionGrants(wt: string, base: string, ports: number[] = []): [string, string][] {
-  const own = [claudeHome(wt), codexHome(wt)].map((p): [string, string] => ["--allow", p]);
+  const own = Object.values(AGENTS).map((a): [string, string] => ["--allow", a.home(wt)]);
   const tmp = tmpHome(wt);
   return [["--allow", wt], ["--allow-unix-socket-subtree-bind", wt], ["--allow", tmp], ["--allow-unix-socket-subtree-bind", tmp], ...own, ["--read", join(base, ".git", "objects")], ...portGrants(ports)];
 }
@@ -82,8 +78,8 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // gh exits if it cannot read its config dir; <ID>.gh is never created, so gh runs on defaults plus nono's GH_TOKEN.
   // nono's capture reads the App token at `${GH_CONFIG_DIR}token` (`appTokenFile`): keep the two in step.
-  // A private XDG cache: the host's ~/.cache (Claude's claude-cli-nodejs included) stays out of the sandbox.
-  const box = nono ? `unset CLAUDE_CODE_OAUTH_TOKEN\nexport GH_CONFIG_DIR=${quote(wt)}.gh XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : "";
+  // A private XDG cache: the host's ~/.cache (the agent CLIs' caches included) stays out of the sandbox.
+  const box = nono ? `unset ${agentSecrets().join(" ")}\nexport GH_CONFIG_DIR=${quote(wt)}.gh XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : "";
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
   const expand = !systemd ? "" : `expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
@@ -281,11 +277,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const text = prompt({ id, branch, base: r.baseBranch, verify: "the project's checks (find how they run: README, CI config, package or build files)", repo: r.key, owner: r.key.slice(0, r.key.indexOf("/")) });
   const kib = Buffer.byteLength(text) / 1024;
   if (kib > MAX_PROMPT_KIB) throw new Error(`${id}: prompt is ${Math.ceil(kib)} KiB, over ${MAX_PROMPT_KIB} KiB`);
-  const token = join(io.home, CLAUDE_TOKEN);
-  // An empty CLAUDE_CODE_OAUTH_TOKEN reads as unset, so the session would start logged out.
-  if (r.agent === "claude" && !nono && !(existsSync(token) && readFileSync(token, "utf8").trim())) throw new Error(`${token} is missing or empty: run \`claude setup-token\` and save the token it prints there (chmod 600)`);
-  const warn = r.agent === "claude" && nono ? checkLogin(readLogin(io.home), Date.now()) : undefined;
-  if (warn) io.log(warn);
+  AGENTS[r.agent].check?.(io, nono);
   const needsFile = join(dir, `${id}.needs`);
   // A fresh start gets new ports; a resume keeps the ones its session already had.
   if (source !== undefined) remove(io, needsFile);
@@ -297,10 +289,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const bun = nono || needs?.compose ? findBun([cfg.workspaceRoot]) : "";
   // No window means any scope left under this name is a stale session, still writing the clone it is about to share.
   await stopScope(cfg, io, r.key, id);
-  // Claude sessions run Codex only as a helper, so a missing Codex login does not stop them.
-  const login = r.agent === "codex" ? await codexLogin(io) : await codexLogin(io).catch(() => undefined);
-  const noHooks = r.agent === "codex" ? codexHooksWarning(io.home) : undefined;
-  if (noHooks) io.log(noHooks);
+  const logins: Partial<Record<AgentName, string>> = {};
+  for (const n of AGENT_NAMES) logins[n] = await AGENTS[n].login?.(io, n === r.agent);
   const long = socketWarning(tmpHome(wt));
   if (long) io.log(long);
   io.log(`${io.dry ? "dry: " : ""}mkdir ${tmpHome(wt)}`);
@@ -329,8 +319,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const services = needs?.compose ? join(dir, `${id}.compose`) : undefined;
   if (services) put(io, join(services, "job.json"), JSON.stringify({ project: composeProject(cfg, r.key, id), repo: r.path, sha: r.baseSha!, file: needs!.compose!, ports } satisfies ComposeJob));
   const root = existsSync(wt) ? realpathSync(wt) : wt;
-  seedCodex(io, codexHome(wt), login, root);
-  if (r.agent === "claude" || nono) seedClaude(io, claudeHome(wt), root);
+  // Reverse registry order keeps the seed order that dry runs print and a failed seed leaves behind.
+  for (const n of [...AGENT_NAMES].reverse()) AGENTS[n].seed(io, wt, root, { primary: n === r.agent, nono, login: logins[n] });
   io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", ".gitignore")}`);
   if (source !== undefined && history) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "history.md")}`);
   if (feedback !== undefined) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "feedback.md")}`);

@@ -31,7 +31,7 @@ export function register<S extends Source>(a: Adapter<S>) {
   return () => void reg().delete(a.system);
 }
 
-/** Every registered adapter's secret environment names: kept from session launchers, the tmux server, `codex queue` and `open --exec`; probed by doctor. */
+/** Every registered adapter's secret environment names: kept from session launchers, the tmux server, an agent CLI's message queue and `open --exec`; probed by doctor. */
 export const secretEnv = () => [...new Set(adapters().flatMap((a) => a.secretEnv))];
 export const withoutTrackerSecrets = (env: Record<string, string | undefined> = process.env) => {
   const secrets = secretEnv();

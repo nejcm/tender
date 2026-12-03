@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENT_NAMES, AGENTS, type AgentName } from "../src/agents";
 import { claudeDir, claudeHome } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
-import { argSummary, events, lastSay, newest, tail, transcript, worktreesFor } from "../src/ui/tail";
+import { argSummary } from "../src/agents/agent";
+import { events, fit, KIND, lastSay, newest, tail, transcript, worktreesFor } from "../src/ui/tail";
 import { clean } from "../src/util";
 import { claudeFile, config, root, useTempRoot, worktree } from "./helpers";
 
@@ -272,4 +274,19 @@ test("lastSay reads codex assistant text from the ticket's own CODEX_HOME only",
   renameSync(join(codexHome(wt), "sessions"), join(other, "sessions"));
   symlinkSync(join(other, "sessions"), join(codexHome(wt), "sessions"));
   expect(lastSay(wt, "codex")).toBeUndefined();
+});
+
+test("each agent parses only its own transcript shape, so the union matches the owner's parse", () => {
+  const own = { claude: [claudeText, claudeTool, claudeErr, claudeOk, claudePrompt], codex: [codexSay, codexDev, codexCustom, codexFn, codexOut, codexMeta("/w")] };
+  for (const [name, ls] of Object.entries(own) as [AgentName, string[]][])
+    for (const l of ls) {
+      const o = JSON.parse(l);
+      for (const other of AGENT_NAMES.filter((n) => n !== name)) {
+        expect(AGENTS[other].events(o)).toEqual([]);
+        expect(AGENTS[other].say(o)).toBe("");
+      }
+      expect(events(l)).toEqual(AGENTS[name].events(o).map(([k, d]) => `${new Date(ts).toTimeString().slice(0, 8)} ${fit(clean(k, 24), KIND)} ${d}`));
+    }
+  expect(AGENTS.claude.say(JSON.parse(claudeText))).toBe("Failures — check whether they're pre-existing.");
+  expect(AGENTS.codex.say(JSON.parse(codexSay))).toBe("rc=1\nrc2=0");
 });
