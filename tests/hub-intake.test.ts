@@ -12,7 +12,7 @@ import { watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, src, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -173,7 +173,11 @@ test("a comment carrying the hub marker is never ingested as a human comment", a
 test("hub serve polls the configured GitHub and Linear sources, GitHub on start", async () => {
   const cfg = two();
   const ws = watches(cfg, fakeIo().io);
-  expect(ws.map((x) => [x.adapter, x.system])).toEqual([["gh", "github"], ["lin", "linear"]]);
+  // The PR feed polls where the GitHub source read PRs before it: after that source, before Linear.
+  expect(ws.map((x) => [x.adapter, x.system, x.forge, x.queue?.adapter])).toEqual([["gh", "github", undefined, undefined], ["github.prs", "github", { cursorFrom: ["gh"] }, "gh"], ["lin", "linear", undefined, undefined]]);
+  // With two GitHub sources around Linear, both and the feed after the second share the first's queue.
+  const three = watches(config({ repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [src({ name: "gh" }), src({ name: "lin", tracker: "linear", team: "ENG" }), src({ name: "gh2" })] }), fakeIo().io);
+  expect(three.map((x) => [x.adapter, x.queue?.adapter])).toEqual([["gh", undefined], ["lin", undefined], ["gh2", "gh"], ["github.prs", "gh"]]);
   const { db } = hub();
   const s = serve(db, "127.0.0.1", 0, () => {}, undefined, [world([issue(12)]).w]);
   try {

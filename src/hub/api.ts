@@ -316,7 +316,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const skip = () => (failed.get(url)?.until ?? 0) > now() || (held.get(key) ?? 0) > now();
     if (skip()) return;
     for (const w of watches)
-      if (w.tracker.pr)
+      if (w.forge && w.tracker.pr)
         void serial(w, async () => {
           if (skip()) return;
           const pr = await w.tracker.pr!(url).catch((e) => void log(`${url}: unread: ${(e as Error).message}`));

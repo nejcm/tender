@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { hub, MAX_WAIT } from "./api";
-import { poll, POLL_MS, type Watch } from "./intake";
+import { inheritCursors, POLL_MS, pollAll, type Watch } from "./intake";
 import { drain, notifyOwners, type Route } from "./outbox";
 import { sweep } from "./tasks";
 
@@ -24,6 +24,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
 
 /** The hub's timers: every `SWEEP_MS` it sweeps expired leases, queues owner alerts as ticket comments starting with `mention[tracker]` and sends due outbox rows through `route`, every `POLL_MS` it polls `watches`, every `gateMs` it runs a `gate` round, and it wakes `api`'s feed waiters on a change. Returns a stop. */
 export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string) => void, route: Route, watches: Watch[], gate: () => Promise<number>, gateMs: number, mention: Record<string, string> = {}, now = Date.now) {
+  inheritCursors(db, watches, log);
   let draining = false;
   const tick = () => {
     try {
@@ -45,10 +46,10 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
     }
   };
   let polling = false;
-  const pollAll = async () => {
+  const pollRound = async () => {
     if (polling) return;
     polling = true;
-    for (const w of watches) if (w.tracker.changes) await poll(db, now, w, log).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
+    await pollAll(db, now, watches.filter((w) => w.tracker.changes), log, (w, r) => (r.error ? log(`${w.adapter}: poll failed: ${r.error.message}`) : r.changed && api.notify()));
     try {
       api.reconcile();
     } catch (e) {
@@ -65,8 +66,8 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
       .finally(() => (gating = false));
   };
   tick();
-  pollAll();
+  pollRound();
   gateAll();
-  const timers = [setInterval(tick, SWEEP_MS), setInterval(pollAll, POLL_MS), setInterval(gateAll, gateMs)];
+  const timers = [setInterval(tick, SWEEP_MS), setInterval(pollRound, POLL_MS), setInterval(gateAll, gateMs)];
   return () => timers.forEach(clearInterval);
 }

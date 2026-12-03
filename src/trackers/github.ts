@@ -1,5 +1,5 @@
-import { canonical, sameRepo } from "../forges/github";
-import type { Changes, Check, Io, Seen, SeenPr, Ticket, FullTracker } from "../types";
+import { canonical, FIELDS, jsonLines, listFrom, listIssues, sameRepo } from "../forges/github";
+import type { Changes, Check, Io, PollRound, Seen, Ticket, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, signed, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 
@@ -18,16 +18,7 @@ export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
 
 // gh issue list pages by 100 itself, so a short listing stays one call.
 const LIST_CAP = 1000;
-// A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
-const OVERLAP = 60_000;
-const FIELDS = "{number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}";
-// A PR in the issues listing is only its number and state; an open one is read in full by `pull`.
-const ISSUE = `.[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else ${FIELDS} end`;
-const PR = "{number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}";
-const PR_ACTIONS = ["opened", "reopened", "edited", "ready_for_review", "converted_to_draft", "closed"];
-const gone = (e: unknown) => /\(HTTP 404\)\s*$/m.test((e as Error).message);
 const COMMENT = ".[] | {id, body, created_at, updated_at, issue_url, user: .user.login, user_id: .user.id}";
-const jsonLines = (out: string): any[] => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 // Undefined when unreadable: only an absent field means none, so a truncated or malformed list never starts a ticket.
 function openBlockers(b: any): string[] | undefined {
@@ -36,8 +27,7 @@ function openBlockers(b: any): string[] | undefined {
   return b.nodes.filter((n: any) => n.state !== "CLOSED").map((n: any) => String(n.url));
 }
 
-/** With `prsOnly`, `changes` and `webhook` see PRs alone: the hub's PR intake when no GitHub source reads issues. */
-export function github(l: GitHubSource, host: string, io: Io, defaultHost: boolean, repos: string[], prsOnly = false, bases: Record<string, string> = {}): FullTracker {
+export function github(l: GitHubSource, host: string, io: Io, defaultHost: boolean, repos: string[]): FullTracker {
   const hostLabel = `host:${host}`;
   let login: Promise<string> | undefined;
   const viewer = () =>
@@ -62,19 +52,6 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
   // What tender itself posted (`comment` prefixes it) is not read back as someone's comment.
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
-  const prUrl = (repo: string, n: number, url: unknown) => (String(url ?? "").toLowerCase().endsWith(`/${repo}/pull/${n}`.toLowerCase()) ? String(url) : undefined);
-  // The stamp each open PR was last read at, so the cursor's overlap does not read an unchanged PR again.
-  const readAt = new Map<string, unknown>();
-  // Read fresh. An open PR counts only from a branch of its own repo (not a fork's, nor a deleted one) other than the default branch.
-  const pull = async (repo: string, n: number): Promise<SeenPr | undefined> => {
-    const p = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/pulls/${n}`, "--jq", PR]));
-    const url = p.number === n && sameRepo(String(p.base ?? ""), repo) ? prUrl(repo, n, p.html_url) : undefined;
-    if (!url) return;
-    const onBase = p.target === (bases[repo] ?? p.main);
-    if (p.state !== "open") return { repo, url, state: p.merged ? "merged" : "closed", onBase };
-    const own = typeof p.branch === "string" && p.branch !== p.main && sameRepo(String(p.head ?? ""), repo);
-    return own ? { repo, url, state: "open", branch: p.branch, draft: p.draft === true, onBase } : undefined;
-  };
   const listMine = (labels: string[], search?: string, complete = false) =>
     defaultHost ? list(labels, search, complete).then((r) => r.filter((t) => ours(t, host, true))) : list([...labels, hostLabel], search, complete);
   // A failed repo is left out; nothing treats a missing ticket as gone (cleanup asks `closed`, limits count windows).
@@ -215,55 +192,34 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     setPhase: (parent, ref, status) =>
       write(io, status === "done" ? ["gh", "issue", "close", ref, "--repo", parent.repo!] : ["gh", "issue", "edit", ref, "--repo", parent.repo!, "--add-label", l.inProgressLabel]).then(() => {}),
-    async changes(cursor, at = Date.now()) {
+    async changes(cursor, at = Date.now(), round?: PollRound) {
       const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
       const start = new Date(at).toISOString().replace(/\.\d+Z$/, "Z");
-      const { tickets, comments, prs }: Required<Changes> = { tickets: [], comments: [], prs: [] };
+      const { tickets, comments }: Changes = { tickets: [], comments: [] };
       for (const repo of repos) {
         const name = await canonical(io, repo);
         if (!name || !sameRepo(name, repo)) continue;
         // The first poll lists open tickets only; comments start with the second.
-        const from = since[repo] && new Date(Date.parse(since[repo]) - OVERLAP).toISOString().replace(/\.\d+Z$/, "Z");
-        const page = (path: string, jq: string) => read(io, ["gh", "api", "--paginate", `repos/${repo}/${path}&sort=updated&direction=asc&per_page=100`, "--jq", jq]).then(jsonLines);
+        const range = listFrom(cursor, repo);
+        const from = range.from;
         try {
-          const issues = await page(`issues?${from ? `state=all&since=${from}` : "state=open"}`, ISSUE);
-          const notes = from && !prsOnly ? await page(`issues/comments?since=${from}`, COMMENT) : [];
-          // A PR whose read failed holds the cursor at its stamp, so the next poll reads it again; a deleted one does not.
-          let hold: string | undefined;
-          for (const i of issues) {
-            if (i.pr === undefined) {
-              if (!prsOnly) tickets.push(await seen(repo, i));
-            } else if (!Number.isSafeInteger(i.pr)) continue;
-            else if (i.state !== "open" && !i.merged) {
-              const url = prUrl(repo, i.pr, i.html_url);
-              if (url) prs.push({ repo, url, state: "closed" });
-            } else if (readAt.get(`${repo}#${i.pr}`) !== i.updated_at)
-              await pull(repo, i.pr).then(
-                (pr) => void (readAt.set(`${repo}#${i.pr}`, i.updated_at), pr && prs.push(pr)),
-                (e) => {
-                  io.log(`repo ${repo}: PR ${i.pr} unread: ${(e as Error).message}`);
-                  if (!gone(e)) hold ??= String(i.updated_at ?? "");
-                },
-              );
-          }
+          const issues = await listIssues(io, repo, range, round);
+          const notes = from ? await read(io, ["gh", "api", "--paginate", `repos/${repo}/issues/comments?since=${from}&sort=updated&direction=asc&per_page=100`, "--jq", COMMENT]).then(jsonLines) : [];
+          for (const i of issues) if (i.pr === undefined) tickets.push(await seen(repo, i));
           for (const c of notes) {
             const n = /\/issues\/(\d+)$/.exec(c.issue_url ?? "")?.[1];
             if (n && !(await own(c))) comments.push(note(repo, n, c));
           }
-          const last = hold ?? [...issues, ...notes].map((x) => String(x.updated_at ?? "")).sort().at(-1);
+          const last = [...issues, ...notes].map((x) => String(x.updated_at ?? "")).sort().at(-1);
           if (last && !(since[repo]! >= last)) since[repo] = last;
-          // An empty first poll starts the window now, so a PR linked by webhook meanwhile is seen when it closes.
+          // An empty first poll starts the window now, so the next one reads changes rather than open tickets again.
           else if (!last && !from) since[repo] = start;
+          round?.listed.add(`${round.me} ${repo}`);
         } catch (e) {
           io.log(`repo ${repo}: changes skipped: ${(e as Error).message}`);
         }
       }
-      return { tickets, comments, prs, cursor: JSON.stringify(since) };
-    },
-    async pr(url) {
-      const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url);
-      const repo = m && repos.find((r) => sameRepo(r, m[1]!));
-      return repo ? pull(repo, Number(m[2])) : undefined;
+      return { tickets, comments, cursor: JSON.stringify(since) };
     },
     verifyWebhook: async (req) => signed(process.env.GITHUB_WEBHOOK_SECRET, await req.clone().text(), /^sha256=(.*)$/.exec(req.headers.get("x-hub-signature-256") ?? "")?.[1]),
     async webhook(req) {
@@ -273,11 +229,7 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       const n = p?.issue?.number;
       const c = event === "issue_comment" && p.action === "created" ? p.comment : undefined;
       const changes = async (): Promise<Changes> => {
-        if (event === "pull_request") {
-          const pr = repo && PR_ACTIONS.includes(p.action) && Number.isSafeInteger(p.pull_request?.number) ? await pull(repo, p.pull_request.number) : undefined;
-          return { tickets: [], comments: [], prs: pr ? [pr] : [] };
-        }
-        if (prsOnly || !repo || (event !== "issues" && event !== "issue_comment") || !Number.isSafeInteger(n) || p.issue.pull_request) return { tickets: [], comments: [] };
+        if (!repo || (event !== "issues" && event !== "issue_comment") || !Number.isSafeInteger(n) || p.issue.pull_request) return { tickets: [], comments: [] };
         // The ticket is read fresh, so a delivery that arrives late cannot roll it back to an older state.
         const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
         // REST follows a transferred issue's 301 to the issue in its new repo, which is not this ticket.
@@ -307,7 +259,7 @@ export const githubAdapter: Adapter<GitHubSource> = {
   system: "github",
   parse: parseGitHub,
   repoNative: true,
-  make: (s, c) => github(s, c.host, c.io, c.defaultHost, c.repos, false, c.bases),
+  make: (s, c) => github(s, c.host, c.io, c.defaultHost, c.repos),
   ticket(_s, externalId) {
     const m = ISSUE_REF.exec(externalId);
     return m ? issue(m[1]!, m[2]!) : undefined;

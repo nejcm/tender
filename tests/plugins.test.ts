@@ -7,6 +7,8 @@ import { loadConfig } from "../src/config/config";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb } from "../src/db";
 import { checks } from "../src/doctor";
+import { hub } from "../src/hub/api";
+import { poll } from "../src/hub/intake";
 import { serve } from "../src/hub/serve";
 import { task } from "../src/node/cli";
 import { pass } from "../src/pass";
@@ -189,6 +191,20 @@ test("the tracker a plugin makes is checked at load, and a throw in its module o
 test("a repo-native plugin leaves the hub's github.prs watch in place", async () => {
   const path = setup({ "plug.ts": plugin("plug", ", repoNative: true") });
   expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["p", "github.prs"]);
+});
+
+test("an old plugin's pr and the PRs its changes return are ignored: PRs reach the hub only through the forge", async () => {
+  const old = ', changes: async () => ({ tickets: [], comments: [], prs: [{ repo: "acme/web", url: "https://github.com/acme/web/pull/9", state: "open", branch: "12-fix" }], cursor: "c" }), pr: async () => { throw new Error("pr called"); }';
+  const ws = watches(await loadConfig(setup({ "plug.ts": plugin("plug", "", old) }), true), fakeIo().io);
+  const db = memoryDb();
+  expect(await poll(db, () => 0, ws[0]!, () => {})).toBe(0);
+  expect(db.query("SELECT url FROM prs").all()).toEqual([]);
+  db.run("INSERT INTO prs (url, repo, branch, state, draft, on_base, seen_at) VALUES ('https://github.com/acme/web/pull/9', 'acme/web', '12-fix', 'open', 0, 1, 0)");
+  propose(db, 0, createIdentity(db, 0, "human", "nejc"), { repo: "acme/web", title: "t", refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  const logs: string[] = [];
+  hub(db, () => 0, ws.slice(0, 1), (m) => void logs.push(m)).reconcile();
+  await Bun.sleep(10);
+  expect(logs).toEqual([]);
 });
 
 test("a plugin name works as a CLI and hub ref system, and names the hub cannot take are refused", async () => {

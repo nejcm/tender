@@ -1,14 +1,16 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { memoryDb } from "../src/db";
+import { append, memoryDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { linkHuman, ownerToken } from "../src/hub/auth";
-import type { Watch } from "../src/hub/intake";
+import { adapterIdentity, type Watch } from "../src/hub/intake";
 import { findTask } from "../src/hub/tasks";
+import { githubForge } from "../src/forges/github";
+import { watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
 import { linear } from "../src/trackers/linear";
-import { fakeIo, gh, lin, two, useTempRoot, withLinearKey } from "./helpers";
+import { config, fakeIo, gh, lin, two, useTempRoot, withLinearKey } from "./helpers";
 
 useTempRoot();
 
@@ -209,6 +211,57 @@ test("a delivery is applied for every source of the system, each with its own la
   expect(findTask(db, "github:acme/web#12")!.state).toBe("open");
   expect(db.query("SELECT once FROM events WHERE kind = 'hook.delivered' ORDER BY id").all()).toEqual([{ once: "web:d-1" }, { once: "other:d-1" }]);
   expect(await send()).toEqual({ result: "replayed" });
+});
+
+test("one GitHub webhook feeds the GitHub source and the forge's PR feed: issues to the tracker, pull_request to the forge, both verified first", async () => {
+  const pr = { number: 7, html_url: "https://github.com/acme/web/pull/7", state: "open", draft: false, merged: false, branch: "fix", head: "acme/web", base: "acme/web", main: "main", target: "main" };
+  const fake = fakeIo((a) => {
+    if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
+    if (a[2] === "repos/acme/web/issues/12") return { out: JSON.stringify(issue(12)) };
+    if (a[2] === "repos/acme/web/pulls/7") return { out: JSON.stringify(pr) };
+  });
+  const ws = watches(config(), fake.io);
+  expect(ws.map((w) => [w.adapter, w.system])).toEqual([["web", "github"], ["github.prs", "github"]]);
+  const db = memoryDb();
+  const api = hub(db, () => T0, ws, () => {});
+  const send = async (event: string, payload: object, delivery: string, sign = sha) => {
+    const body = JSON.stringify(payload);
+    const res = await api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "x-github-event": event, "x-github-delivery": delivery, "x-hub-signature-256": sign(body) }, body }));
+    return [res.status, await res.json()];
+  };
+  const opened = { action: "opened", number: 7, pull_request: { number: 7 }, repository };
+  expect(await send("pull_request", opened, "d-0", (b) => sha(b, "wrong"))).toEqual([401, expect.objectContaining({ error: "signature_invalid" })]);
+  expect(fake.cmds).toEqual([]);
+  expect(await send("issues", { action: "opened", issue: hooked(issue(12)), repository }, "d-1")).toEqual([200, { result: "applied", changed: 1 }]);
+  expect(await send("pull_request", opened, "d-2")).toEqual([200, { result: "applied", changed: 0 }]);
+  expect(await send("pull_request", opened, "d-2")).toEqual([200, { result: "replayed" }]);
+  expect(await send("pull_request_review_comment", { ...opened, action: "edited" }, "d-3")).toEqual([200, { result: "applied", changed: 0 }]);
+  expect(fake.cmds.filter((c) => c.startsWith("gh api repos/"))).toEqual([expect.stringMatching(/^gh api repos\/acme\/web\/issues\/12 /), expect.stringMatching(/^gh api repos\/acme\/web\/pulls\/7 /)]);
+  expect(findTask(db, "github:acme/web#12")!.state).toBe("open");
+  expect(db.query("SELECT url, branch FROM prs").all()).toEqual([{ url: pr.html_url, branch: "fix" }]);
+  expect(db.query("SELECT once FROM events WHERE kind = 'hook.delivered' ORDER BY id").all()).toEqual(["web:d-1", "github.prs:d-1", "web:d-2", "github.prs:d-2", "web:d-3", "github.prs:d-3"].map((once) => ({ once })));
+});
+
+test("a delivery a GitHub source applied before the PR feed existed is replayed by the feed too, with no read", async () => {
+  const fake = fakeIo((a) => (a[2] === "repos/acme/web/pulls/7" ? { code: 1, err: "gh: Bad Gateway (HTTP 502)" } : undefined));
+  const ws = watches(config(), fake.io);
+  const db = memoryDb();
+  const at = T0;
+  tx(db, () => append(db, { at, actorId: null, kind: "hook.delivered", subjectType: "identity", subjectId: adapterIdentity(db, at, "web"), payload: { delivery: "legacy", changed: 1 }, once: "web:legacy" }));
+  const api = hub(db, () => T0, ws, () => {});
+  const body = JSON.stringify({ action: "opened", number: 7, pull_request: { number: 7 }, repository });
+  const res = await api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "x-github-event": "pull_request", "x-github-delivery": "legacy", "x-hub-signature-256": sha(body) }, body }));
+  expect([res.status, await res.json(), fake.cmds]).toEqual([200, { result: "replayed" }, []]);
+});
+
+test("a GitHub delivery that fails, or a PR-only hub's comment delivery with a null body, is refused with no receipt", async () => {
+  const fake = fakeIo((a) => (a[2] === "repos/acme/web/issues/12" ? { code: 1, err: "gh: Bad Gateway (HTTP 502)" } : undefined));
+  const db = memoryDb();
+  const post = async (ws: Watch[], event: string, body: string) => (await hub(db, () => T0, ws, () => {}).fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "x-github-event": event, "x-github-delivery": "d-1", "x-hub-signature-256": sha(body) }, body }))).status;
+  expect(await post(watches(config(), fake.io), "issues", JSON.stringify({ action: "closed", issue: { number: 12 }, repository }))).toBe(500);
+  const prsOnly: Watch = { adapter: "github.prs", system: "github", tracker: githubForge.prFeed(fake.io, ["acme/web"], {}), forge: { cursorFrom: [] } };
+  expect(await post([prsOnly], "issue_comment", "null")).toBe(400);
+  expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'hook.delivered'").get()).toEqual({ n: 0 });
 });
 
 // The issue as Linear's `issue(id:)` answers it; a webhook body names it by `data.id` (Issue) or `data.issueId` (Comment).
