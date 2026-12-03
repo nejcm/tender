@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentTicket, classify, prs, type Pr } from "../src/prs";
+import type { OpenPr } from "../src/forges/forge";
+import { agentTicket, classify, prs } from "../src/prs";
 import type { Tracker } from "../src/types";
 import { config, fakeIo, fakeTracker, raw, root, src, useTempRoot, windowsOut } from "./helpers";
 import { parseConfig } from "../src/config/config";
@@ -10,7 +11,7 @@ useTempRoot();
 
 const NOW = Date.parse("2026-06-01T00:00:00Z");
 const ago = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
-const pr = (n: number, over: Partial<Pr> = {}): Pr => ({
+const pr = (n: number, over: object = {}) => ({
   number: n,
   title: `PR ${n} @bob`,
   url: `https://github.com/acme/web/pull/${n}`,
@@ -25,8 +26,9 @@ const pr = (n: number, over: Partial<Pr> = {}): Pr => ({
   updatedAt: ago(1),
   ...over,
 });
+const open = (over: Partial<OpenPr> = {}): OpenPr => ({ number: 1, title: "PR 1 @bob", url: "https://github.com/acme/web/pull/1", author: "alice", head: "feat/1", fork: false, draft: false, mergeable: "yes", mergeState: "blocked", checks: [], createdAt: ago(1), updatedAt: ago(1), ...over });
 
-function setup(list: Pr[], tracker: Parameters<typeof fakeTracker>[0] = {}, { dry = false, wins = [] as string[], over = {} as object, tr = undefined as Tracker | undefined } = {}) {
+function setup(list: ReturnType<typeof pr>[], tracker: Parameters<typeof fakeTracker>[0] = {}, { dry = false, wins = [] as string[], over = {} as object, tr = undefined as Tracker | undefined } = {}) {
   const cfg = config(over);
   const { tr: fake } = fakeTracker(tracker);
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify(list) } : a[0] === "tmux" && a[1] === "list-windows" ? windowsOut(wins) : undefined), dry);
@@ -37,24 +39,24 @@ function setup(list: Pr[], tracker: Parameters<typeof fakeTracker>[0] = {}, { dr
 const writes = (cmds: string[]) => cmds.filter((c) => /^gh (pr close|api -X|issue edit)/.test(c));
 
 test("classify: conflicting, failing, stale, draft-stale, ready", () => {
-  expect(classify(pr(1), 14, NOW)).toEqual([]);
-  expect(classify(pr(1, { mergeable: "CONFLICTING", statusCheckRollup: [{ status: "COMPLETED", conclusion: "FAILURE" }] }), 14, NOW)).toEqual(["conflicting", "failing"]);
-  expect(classify(pr(1, { updatedAt: ago(15) }), 14, NOW)).toEqual(["stale"]);
-  expect(classify(pr(1, { updatedAt: ago(15), isDraft: true }), 14, NOW)).toEqual(["draft-stale"]);
-  expect(classify(pr(1, { mergeStateStatus: "CLEAN", createdAt: ago(20) }), 14, NOW)).toEqual(["ready"]);
-  expect(classify(pr(1, { mergeStateStatus: "CLEAN", createdAt: ago(3) }), 14, NOW)).toEqual([]);
-  expect(classify(pr(1, { statusCheckRollup: [{ status: "IN_PROGRESS" }] }), 14, NOW)).toEqual([]);
+  expect(classify(open(), 14, NOW)).toEqual([]);
+  expect(classify(open({ mergeable: "no", checks: [{ name: "ci", state: "failed" }] }), 14, NOW)).toEqual(["conflicting", "failing"]);
+  expect(classify(open({ updatedAt: ago(15) }), 14, NOW)).toEqual(["stale"]);
+  expect(classify(open({ updatedAt: ago(15), draft: true }), 14, NOW)).toEqual(["draft-stale"]);
+  expect(classify(open({ mergeState: "clean", createdAt: ago(20) }), 14, NOW)).toEqual(["ready"]);
+  expect(classify(open({ mergeState: "clean", createdAt: ago(3) }), 14, NOW)).toEqual([]);
+  expect(classify(open({ checks: [{ name: "ci", state: "pending" }] }), 14, NOW)).toEqual([]);
 });
 
 test("agentTicket: a row with no branch name is no agent PR", () => {
-  for (const headRefName of [null, undefined, 7]) expect(agentTicket(pr(1, { headRefName: headRefName as any, isCrossRepository: true }))).toBeUndefined();
+  for (const head of [null, undefined, 7]) expect(agentTicket(open({ head: head as any, fork: true }))).toBeUndefined();
 });
 
 test("agentTicket: same-repo agent branches only", () => {
-  expect(agentTicket(pr(1, { headRefName: "agent/gh-3" }))).toBe("gh-3");
-  expect(agentTicket(pr(1, { headRefName: "agent/gh-3", isCrossRepository: true }))).toBeUndefined();
-  expect(agentTicket(pr(1, { headRefName: "agent/../x" }))).toBeUndefined();
-  expect(agentTicket(pr(1, { headRefName: "feat/gh-3" }))).toBeUndefined();
+  expect(agentTicket(open({ head: "agent/gh-3" }))).toBe("gh-3");
+  expect(agentTicket(open({ head: "agent/gh-3", fork: true }))).toBeUndefined();
+  expect(agentTicket(open({ head: "agent/../x" }))).toBeUndefined();
+  expect(agentTicket(open({ head: "feat/gh-3" }))).toBeUndefined();
 });
 
 test("prs: closes an orphan agent PR, records it, deletes the branch, reports the rest", async () => {

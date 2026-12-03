@@ -366,7 +366,7 @@ test("tender prs on a worker host reads a hub task without refreshing its token'
   const before = seen();
   h.clock.at += 60_000;
   const io = { fetch: ((input: RequestInfo | URL, init?: RequestInit) => h.local.api.fetch(new Request(input, init))) as typeof fetch, log: () => {} };
-  expect([await nativeEnds(io, h.local.node).closed("T-1", "acme/web", { url: PR, headRefName: "agent/T-1-old" }), await nativeEnds(io, h.local.node).closed("T-1", "acme/web", { url: PR, headRefName: head(1) })]).toEqual([undefined, "canceled"]);
+  expect([await nativeEnds(io, h.local.node).closed("T-1", "acme/web", { url: PR, head: "agent/T-1-old" }), await nativeEnds(io, h.local.node).closed("T-1", "acme/web", { url: PR, head: head(1) })]).toEqual([undefined, "canceled"]);
   expect(seen()).toEqual(before);
   await call(io, h.local.node, "GET", "/v1/feed?after=0&wait=0&presence=0");
   const fed = seen();
@@ -386,14 +386,14 @@ test("tender prs on a worker host whose hub refuses its token, cannot be reached
   let calls = 0;
   const api = ((input: RequestInfo | URL, init?: RequestInit) => (calls++, h.local.api.fetch(new Request(input, init)))) as typeof fetch;
   const refused = nativeEnds({ fetch: api, log: (m) => logs.push(m) }, { hub: h.local.node.hub, tokenFile: join(root, "bad.token") });
-  expect([await refused.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), await refused.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), calls]).toEqual([undefined, undefined, 1]);
+  expect([await refused.closed("T-1", "acme/web", { url: PR, head: head(1) }), await refused.closed("T-1", "acme/web", { url: PR, head: head(1) }), calls]).toEqual([undefined, undefined, 1]);
   const down = nativeEnds({ fetch: (() => (calls++, Promise.reject(new Error("connect refused")))) as unknown as typeof fetch, log: (m) => logs.push(m) }, h.local.node);
-  expect([await down.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), await down.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), calls]).toEqual([undefined, undefined, 2]);
+  expect([await down.closed("T-1", "acme/web", { url: PR, head: head(1) }), await down.closed("T-1", "acme/web", { url: PR, head: head(1) }), calls]).toEqual([undefined, undefined, 2]);
   const gateway = nativeEnds({ fetch: (() => (calls++, Promise.resolve(new Response("<html>", { status: 502, statusText: "Bad Gateway" })))) as unknown as typeof fetch, log: (m) => logs.push(m) }, h.local.node);
-  expect([await gateway.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), await gateway.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), calls]).toEqual([undefined, undefined, 3]);
+  expect([await gateway.closed("T-1", "acme/web", { url: PR, head: head(1) }), await gateway.closed("T-1", "acme/web", { url: PR, head: head(1) }), calls]).toEqual([undefined, undefined, 3]);
   expect(logs).toEqual(["hub tasks' PRs not checked: hub: token_invalid: token unknown or expired", "hub tasks' PRs not checked: connect refused", "hub tasks' PRs not checked: hub: 502: Bad Gateway"]);
   const stalled = nativeEnds({ fetch: ((r: Request) => (calls++, Promise.resolve(new Response(new ReadableStream({ start: (c) => (c.enqueue(new TextEncoder().encode("{")), r.signal.addEventListener("abort", () => c.error(r.signal.reason))) }))))) as unknown as typeof fetch, log: (m) => logs.push(m) }, h.local.node, 50);
-  expect([await stalled.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), await stalled.closed("T-1", "acme/web", { url: PR, headRefName: head(1) }), calls, logs.length]).toEqual([undefined, undefined, 4, 4]);
+  expect([await stalled.closed("T-1", "acme/web", { url: PR, head: head(1) }), await stalled.closed("T-1", "acme/web", { url: PR, head: head(1) }), calls, logs.length]).toEqual([undefined, undefined, 4, 4]);
 });
 
 test("tender prs on a worker host whose hub token is missing logs it once, leaves hub tasks' PRs open and still sweeps the rest", () => {

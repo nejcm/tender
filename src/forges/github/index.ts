@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BadPr, type Forge } from "../forge";
+import { BadPr, type Forge, type OpenPr, type Pr, type SincePr } from "../forge";
 import { repoToken } from "./app";
+import { checkName, checkState, toFile, toPr } from "./pr";
 import type { Io } from "../../types";
 import { agentBranch, GIT, Kept, mtime, put, quote, read, SLOW_SECS, validBranch, write } from "../../util";
 
@@ -86,56 +87,15 @@ async function label(io: Io, repo: string, n: string) {
   labelCache.add(repo);
 }
 
-export interface PrFacts {
-  state: string;
-  isDraft: boolean;
-  isCrossRepository: boolean;
-  baseRefName: string;
-  mergeable: string;
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-  /** From the REST files endpoint, fetched only when everything else would merge. */
-  files?: { filename: string; previous_filename?: string | null; status: string; additions: number; deletions: number }[];
-  /** From the diff, read once the file gates pass: why it holds back, or "" if nothing does; undefined skips the gate. */
-  hatch?: string;
-  statusCheckRollup: any[];
-  labels: { name: string }[];
-  reviewDecision?: string;
-  mergeStateStatus?: string;
-  updatedAt?: string;
-}
-
-/** What `viewPr` returns with PR_FIELDS, plus feedback's reviews and comments and the hub's headRefName and mergedAt. */
-export interface PrView extends PrFacts {
-  number: number;
-  url: string;
-  baseRefOid: string;
-  headRefOid: string;
-  reviews?: any[];
-  comments?: any[];
-  headRefName?: string;
-  mergedAt?: string;
-}
-
-// CheckRun has status + conclusion; StatusContext has state.
-export const checkState = (c: any) =>
-  c?.state !== undefined
-    ? c.state === "SUCCESS" ? "success" : ["PENDING", "EXPECTED"].includes(c.state) ? "pending" : "failed"
-    : c?.status !== "COMPLETED" ? "pending" : c.conclusion === "SUCCESS" ? "success" : ["NEUTRAL", "SKIPPED"].includes(c.conclusion) ? "neutral" : "failed";
-
-export const checkName = (c: any): string => c.name ?? c.context;
-/** The Actions run a check links to. */
-export const checkRun = (c: any) => /\/actions\/runs\/(\d+)/.exec(c.detailsUrl ?? c.targetUrl ?? "")?.[1];
-
 const PR_FIELDS = "number,url,state,isDraft,isCrossRepository,baseRefName,baseRefOid,mergeable,additions,deletions,changedFiles,statusCheckRollup,labels,headRefOid,reviewDecision,mergeStateStatus,updatedAt";
 
-const view = async (io: Io, repo: string, n: string, fields: string) => JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", repo, "--json", fields]));
-const viewPr = (io: Io, repo: string, n: string, extra: ("talk" | "branch")[] = []): Promise<PrView> => view(io, repo, n, PR_FIELDS + (extra.includes("branch") ? ",headRefName,mergedAt" : "") + (extra.includes("talk") ? ",reviews,comments" : ""));
+// Typed by the caller, which names the fields read.
+const view = async <T>(io: Io, repo: string, n: string, fields: string) => toPr(JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", repo, "--json", fields]))) as T;
+const viewPr = (io: Io, repo: string, n: string, extra: ("talk" | "branch")[] = []) => view<Pr>(io, repo, n, PR_FIELDS + (extra.includes("branch") ? ",headRefName,mergedAt" : "") + (extra.includes("talk") ? ",reviews,comments" : ""));
 
 // REST, not `gh pr view --json files`: it has a rename's old path and is not capped at 100 files.
-const prFiles = async (io: Io, repo: string, n: string): Promise<NonNullable<PrFacts["files"]>> =>
-  (await read(io, ["gh", "api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "--jq", ".[] | {filename, previous_filename, status, additions, deletions}"])).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const prFiles = async (io: Io, repo: string, n: string) =>
+  (await read(io, ["gh", "api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "--jq", ".[] | {filename, previous_filename, status, additions, deletions}"])).split("\n").filter(Boolean).map((l) => toFile(JSON.parse(l)));
 
 async function diff(io: Io, repo: string, base: string, head: string, max: number) {
   const script = 'set -o pipefail; gh api -H "Accept: application/vnd.github.diff" "$1" | head -c "$2"';
@@ -164,10 +124,11 @@ const QUEUE_NO_DELETE = /^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` 
 const merge = (io: Io, repo: string, n: string, head: string, del: boolean) => write(io, ["gh", "pr", "merge", n, "--repo", repo, "--squash", ...(del ? ["--delete-branch"] : []), "--match-head-commit", head]);
 
 const OPEN_FIELDS = "number,title,url,author,headRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,updatedAt";
-const listOpenPrs = async (io: Io, repo: string, limit: number) => JSON.parse(await read(io, ["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", String(limit), "--json", OPEN_FIELDS]));
+const list = async <T>(io: Io, argv: string[]) => (JSON.parse(await read(io, ["gh", "pr", "list", ...argv])) as any[]).map(toPr) as T[];
+const listOpenPrs = (io: Io, repo: string, limit: number) => list<OpenPr>(io, ["--repo", repo, "--state", "open", "--limit", String(limit), "--json", OPEN_FIELDS]);
 
 const STATS_FIELDS = "number,url,state,headRefName,headRefOid,isCrossRepository,createdAt,mergedAt,body,files";
-const listPrsSince = async (io: Io, repo: string, day: string, limit: number) => JSON.parse(await read(io, ["gh", "pr", "list", "--repo", repo, "--state", "all", "--search", `created:>=${day}`, "--limit", String(limit), "--json", STATS_FIELDS]));
+const listPrsSince = (io: Io, repo: string, day: string, limit: number) => list<SincePr>(io, ["--repo", repo, "--state", "all", "--search", `created:>=${day}`, "--limit", String(limit), "--json", STATS_FIELDS]);
 
 // GitHub's revert button writes this line; a hand-made revert has no such line and is not counted.
 const REVERTS = /^Reverts ([\w.-]+\/[\w.-]+)#(\d+)\b/m;
@@ -176,7 +137,7 @@ const revertOf = (body: string) => {
   return m ? { repo: m[1]!, n: Number(m[2]) } : undefined;
 };
 
-const mergedPrs = async (io: Io, repo: string, branch: string): Promise<any[]> => JSON.parse(await read(io, ["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "merged", "--json", "mergedAt"]));
+const mergedPrs = (io: Io, repo: string, branch: string) => list<Pick<Pr, "mergedAt">>(io, ["--repo", repo, "--head", branch, "--state", "merged", "--json", "mergedAt"]);
 
 const closePr = (io: Io, repo: string, n: number, comment: string, secs: number) => write(io, ["gh", "pr", "close", String(n), "--repo", repo, "--comment", comment], undefined, secs);
 

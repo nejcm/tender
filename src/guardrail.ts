@@ -118,12 +118,12 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
     }
     try {
       const pr = await forge.prHistory(io, c.repo, n);
-      if (pr.state === "OPEN") continue;
-      if (pr.state !== "MERGED" || pr.isCrossRepository || pr.headRefName !== agentBranch(c.ticket)) {
+      if (pr.state === "open") continue;
+      if (pr.state !== "merged" || pr.fork || pr.head !== agentBranch(c.ticket)) {
         decide({ skipped: "not a merged agent PR" });
         continue;
       }
-      const mergedAt = Date.parse(pr.mergedAt);
+      const mergedAt = Date.parse(pr.mergedAt!);
       if (!Number.isFinite(mergedAt)) throw new Error(`mergedAt ${clean(String(pr.mergedAt), 40)} unreadable`);
       if (mergedAt < since) {
         decide({ skipped: `merged over ${WINDOW_DAYS} days ago` });
@@ -162,7 +162,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
         io.log(`dry: guardrail ${c.repo}#${n} with ${cfg.judge!.agent} ${cfg.judge!.model}`);
         continue;
       }
-      const files = (pr.files ?? []).slice(0, MAX_FILES).map((f: any) => clean(String(f.path), 300));
+      const files = (pr.files ?? []).slice(0, MAX_FILES).map((f) => clean(String(f.filename), 300));
       const p = parseProposal(agentReply(cfg.judge!.agent, await call(cfg, io, work, tenderDir, guardrailPrompt({ repo: c.repo, pr: c.pr, files, feedback }), SPEC)));
       // Checked on the text that is filed, so an invisible character cannot hide a prose target from the guard.
       const text = p.propose ? sanitized(p.title ?? "", p.body ?? "", s.tracker) : undefined;

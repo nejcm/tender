@@ -1,6 +1,6 @@
 import { repoDir } from "./config/config";
 import { forgeOf } from "./forges";
-import { checkState } from "./forges/github";
+import type { OpenPr } from "./forges/forge";
 import { unmention } from "./review/findings";
 import { adapter } from "./trackers";
 import { handedOff, windows, winName } from "./session/launcher";
@@ -19,38 +19,23 @@ const MAX_DIGEST = 30_000;
 const TMUX_SECS = 5;
 const GH_SECS = 20;
 
-export interface Pr {
-  number: number;
-  title: string;
-  url: string;
-  author?: { login?: string };
-  headRefName: string;
-  isCrossRepository: boolean;
-  isDraft: boolean;
-  mergeable: string;
-  mergeStateStatus: string;
-  statusCheckRollup: any[] | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** Report classes of an open PR; `ready` is GitHub's CLEAN merge state, so only a human merge is missing. */
-export function classify(pr: Pr, staleDays: number, now: number) {
-  const old = (at: string) => now - Date.parse(at) > staleDays * DAY;
+/** Report classes of an open PR; `ready` is the forge's clean merge state, so only a human merge is missing. */
+export function classify(pr: Pick<OpenPr, "mergeable" | "checks" | "updatedAt" | "createdAt" | "draft" | "mergeState">, staleDays: number, now: number) {
+  const old = (at = "") => now - Date.parse(at) > staleDays * DAY;
   const c: string[] = [];
-  if (pr.mergeable === "CONFLICTING") c.push("conflicting");
-  if ((pr.statusCheckRollup ?? []).some((x) => checkState(x) === "failed")) c.push("failing");
-  if (old(pr.updatedAt)) c.push(pr.isDraft ? "draft-stale" : "stale");
-  if (!pr.isDraft && pr.mergeStateStatus === "CLEAN" && old(pr.createdAt)) c.push("ready");
+  if (pr.mergeable === "no") c.push("conflicting");
+  if ((pr.checks ?? []).some((x) => x.state === "failed")) c.push("failing");
+  if (old(pr.updatedAt)) c.push(pr.draft ? "draft-stale" : "stale");
+  if (!pr.draft && pr.mergeState === "clean" && old(pr.createdAt)) c.push("ready");
   return c;
 }
 
 const AGENT_BRANCH = new RegExp(`^${agentBranch("(.+)")}$`);
 
 /** The ticket id of a same-repo `agent/<ID>` PR, else undefined. */
-export const agentTicket = (pr: Pick<Pr, "headRefName" | "isCrossRepository">) => {
-  const id = AGENT_BRANCH.exec(pr.headRefName)?.[1];
-  return !pr.isCrossRepository && id && SAFE_ID.test(id) ? id : undefined;
+export const agentTicket = (pr: Pick<OpenPr, "head" | "fork">) => {
+  const id = AGENT_BRANCH.exec(pr.head!)?.[1];
+  return !pr.fork && id && SAFE_ID.test(id) ? id : undefined;
 };
 
 // The source that started it when its sidecar is still there; else every source that could own the id.
@@ -61,10 +46,10 @@ function owners(cfg: Config, key: string, id: string, native: boolean) {
   return all.filter((s) => adapter(s.tracker)?.ownsId(id, s));
 }
 
-type Ends = { closed: (id: string, repo: string, pr: Pick<Pr, "url" | "headRefName">) => ReturnType<Tracker["closed"]> };
+type Ends = { closed: (id: string, repo: string, pr: Pick<OpenPr, "url" | "head">) => ReturnType<Tracker["closed"]> };
 
 // Done, canceled or deleted only when every owning tracker says so; none, an open state or an error is unknown.
-async function ticketEnd(trs: Ends[], id: string, key: string, pr: Pick<Pr, "url" | "headRefName">) {
+async function ticketEnd(trs: Ends[], id: string, key: string, pr: Pick<OpenPr, "url" | "head">) {
   if (!trs.length) return;
   const ends = await Promise.all(trs.map((t) => t.closed(id, key, pr)));
   return ends.every(Boolean) ? ends[0] : undefined;
@@ -91,7 +76,7 @@ export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Conf
       const t = got?.task as { id: string; repo: string; state: string } | undefined;
       const refs = (got?.refs ?? []) as { kind: string; system: string; external_id: string }[];
       const ours = refs.some((r) => r.system === "pr" && r.external_id === forgeOf(repo).prKey(pr.url)) && !refs.some((r) => r.kind === "ticket");
-      return t && ours && pr.headRefName === agentBranch(t.id) && t.repo.toLowerCase() === repo.toLowerCase() && (t.state === "canceled" || t.state === "failed") ? "canceled" : undefined;
+      return t && ours && pr.head === agentBranch(t.id) && t.repo.toLowerCase() === repo.toLowerCase() && (t.state === "canceled" || t.state === "failed") ? "canceled" : undefined;
     },
   };
 }
@@ -108,7 +93,7 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
     const forge = forgeOf(key);
     const name = await forge.canonical(io, key);
     if (!name || !forge.sameRepo(name, key)) continue;
-    let list: Pr[];
+    let list: OpenPr[];
     try {
       list = await forge.listOpenPrs(io, key, LIMIT);
     } catch (e) {
@@ -143,7 +128,7 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
           notes.push(`orphan (ticket ${end}), ${outcome}`);
         }
       }
-      if (notes.length) lines.push(`- [${key}#${pr.number}](${pr.url}) ${notes.join(", ")}: ${literal(pr.title, 120)}${pr.author?.login ? ` (${literal(`@${pr.author.login}`, 40)})` : ""}`);
+      if (notes.length) lines.push(`- [${key}#${pr.number}](${pr.url}) ${notes.join(", ")}: ${literal(pr.title!, 120)}${pr.author ? ` (${literal(`@${pr.author}`, 40)})` : ""}`);
     }
   }
   const report = [`tender prs on ${cfg.host}, ${new Date(now).toISOString()}: ${open} open PRs, ${closed} orphans closed, stale after ${cfg.prs.staleDays} days`, "", ...(lines.length ? lines : ["Nothing to report."])].join("\n");
@@ -166,7 +151,7 @@ async function blocker(cfg: Config, io: Io, key: string, id: string) {
   if (r.code !== 1 || !NO_SESSION.test(r.err.trim())) return "sessions unknown";
 }
 
-async function close(io: Io, key: string, pr: Pr, id: string, end: string) {
+async function close(io: Io, key: string, pr: OpenPr, id: string, end: string) {
   try {
     await forgeOf(key).closePr(io, key, pr.number, `tender: closed, ticket ${id} is ${end}`, GH_SECS);
     io.event?.("pr-closed", key, id, { pr: pr.url, ticket: end }, pr.url);

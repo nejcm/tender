@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { combine, parseRepoConfig, sessionOf } from "../config/repo-config";
 import { baseBranch, forgeOf } from "../forges";
-import { checkState, type PrView } from "../forges/github";
+import type { Pr } from "../forges/forge";
 import { autoMerge } from "../hub/gate";
 import type { Worker } from "../node/worker";
 import { deliverFeedback, feedbackExtra } from "../session/feedback";
@@ -11,7 +11,7 @@ import { relaunch, scopeUnit, windows, winName } from "../session/launcher";
 import { deliverMessages, type liveStates } from "../session/question";
 import type { Config, Io, Session, Ticket, Tracker, With } from "../types";
 import { has, put, remove, step, warned } from "../util";
-import { policyBlocked, policyHoldMayBeOff, prMode, prReady } from "./merge";
+import { policyBlocked, policyHoldMayBeOff, prField, prMode, prReady } from "./merge";
 
 /** What one poll shares across its In Review tickets. */
 export type Poll = { cfg: Config; io: Io; tr: Tracker; wins: Map<string, string>; state: ReturnType<typeof liveStates>; sessions: Map<string, Promise<Session | undefined>>; room: (key: string) => boolean; tenderDir: string; worker?: Worker };
@@ -24,8 +24,8 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
   const dir = repoDir(cfg, key);
   const r = cfg.repos[key]!;
   const win = wins.get(winName(key, w.id));
-  const share: { extra: "talk"[]; pr?: PrView } | undefined = parked ? undefined : { extra: feedbackExtra(r) };
-  let pr: PrView | undefined;
+  const share: { extra: "talk"[]; pr?: Pr } | undefined = parked ? undefined : { extra: feedbackExtra(r) };
+  let pr: Pr | undefined;
   // Fetched once per repo per pass, so a policy tightened on the base branch applies to PRs already in review.
   const fresh = r.autoMerge === "off" ? undefined : sessionOf(io, sessions, r);
   const ses = await fresh?.catch((e) => void io.log(`merge ${w.id} failed: ${e.message}`));
@@ -85,22 +85,22 @@ export function readReady(f: string): ReadyMark | undefined {
 
 const writeReady = (io: Io, f: string, m: ReadyMark) => put(io, f, m.step === "moved" ? m.head : m.step === "demote" ? `${m.head} demote ${m.why}` : `${m.head} ${m.step}`);
 
-// Promoted from GitHub's view and tender's own state only.
-async function syncReady(t: Ticket, tr: With<"toReadyToMerge">, io: Io, dir: string, pr: PrView, clear: boolean | undefined, delivered: boolean, done: () => Promise<boolean>, promote: boolean) {
+// Promoted from the forge's view and tender's own state only.
+async function syncReady(t: Ticket, tr: With<"toReadyToMerge">, io: Io, dir: string, pr: Pr, clear: boolean | undefined, delivered: boolean, done: () => Promise<boolean>, promote: boolean) {
   const f = join(dir, `${t.id}.ready`);
-  if (pr.state === "MERGED") return;
+  if (pr.state === "merged") return;
   const m = readReady(f);
   if (t.readyToMerge) {
     // Moved there by hand: the head first seen counts. The listing confirms a pending move.
-    const at = !m?.head || m.step === "held" ? pr.headRefOid : m.head;
+    const at = !m?.head || m.step === "held" ? pr.headSha : m.head;
     const why =
-      pr.state !== "OPEN" ? `PR is ${pr.state}`
-      : pr.isDraft ? "PR is a draft"
-      : at !== pr.headRefOid ? "new commits"
-      : pr.mergeable === "CONFLICTING" ? "merge conflicts"
-      : pr.statusCheckRollup.some((c: any) => checkState(c) === "failed") ? "a check failed"
-      : pr.reviewDecision === "CHANGES_REQUESTED" ? "changes requested"
-      : !promote ? (pr.reviewDecision === "REVIEW_REQUIRED" ? "needs review" : "blocked by branch protection")
+      pr.state !== "open" ? `PR is ${pr.state.toUpperCase()}`
+      : pr.draft ? "PR is a draft"
+      : at !== pr.headSha ? "new commits"
+      : pr.mergeable === "no" ? "merge conflicts"
+      : prField(pr.checks, "checks").some((c) => c.state === "failed") ? "a check failed"
+      : pr.review === "changes" ? "changes requested"
+      : !promote ? (pr.review === "required" ? "needs review" : "blocked by branch protection")
       : clear === false || m?.step === "owed" ? "new feedback"
       // A failed move back after delivered feedback: this poll finds nothing left to deliver.
       : m?.step === "demote" ? m.why
@@ -117,15 +117,15 @@ async function syncReady(t: Ticket, tr: With<"toReadyToMerge">, io: Io, dir: str
     return tr.outbox ? undefined : remove(io, f);
   }
   // Tender's own move back is marked `demote` first, so `moved` here means a human moved it back.
-  if (m?.step === "held" && m.head === pr.headRefOid) return;
-  if ((m?.step === "moved" || m?.step === "owed") && m.head === pr.headRefOid) return writeReady(io, f, { head: m.head, step: "held" });
+  if (m?.step === "held" && m.head === pr.headSha) return;
+  if ((m?.step === "moved" || m?.step === "owed") && m.head === pr.headSha) return writeReady(io, f, { head: m.head, step: "held" });
   if (!promote || clear !== true || !prReady(pr) || !(await done()) || (await tr.parked(t))) return remove(io, f);
   // Before the move, so a move that lands without its comment still has a head to demote from.
-  writeReady(io, f, { head: pr.headRefOid, step: "pending" });
+  writeReady(io, f, { head: pr.headSha, step: "pending" });
   await tr.toReadyToMerge(t, `ready to merge: ${pr.url}`);
-  io.event?.("ready-to-merge", t.repo!, t.id, { pr: pr.url, head: pr.headRefOid }, tr.outbox && pr.headRefOid);
+  io.event?.("ready-to-merge", t.repo!, t.id, { pr: pr.url, head: pr.headSha }, tr.outbox && pr.headSha);
   // A queued move stays pending until the listing shows it.
-  if (!tr.outbox) writeReady(io, f, { head: pr.headRefOid, step: "moved" });
+  if (!tr.outbox) writeReady(io, f, { head: pr.headSha, step: "moved" });
 }
 
 const IDLE_SECS = 5 * 60;

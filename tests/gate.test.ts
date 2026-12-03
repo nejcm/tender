@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -286,6 +286,21 @@ test("a merge file sent again from the reporting attempt is what the gate judges
   await h.round();
   expect(h.state()).toBe("done");
   expect(() => report(h.db, T0, 1, { ...hold, outcome: "in_review", merge: critical })).toThrow("no longer holds");
+});
+
+test("checks or labels the forge left unread, or a state it does not name, never merge", async () => {
+  const unread = async (raw: object | null) => {
+    const h = setup();
+    rmSync(join(root, "acme/web/gh-1.merge"), { force: true });
+    h.gh.pr = raw as any;
+    await h.round();
+    return [h.state(), h.merges(), h.f.calls, h.logs.filter((l) => l.startsWith("gate T-1 failed")).length];
+  };
+  const { statusCheckRollup: _c, ...noChecks } = facts();
+  const { labels: _l, ...noLabels } = facts();
+  for (const raw of [facts({ statusCheckRollup: null }), noChecks, facts({ labels: null }), noLabels, null]) expect(await unread(raw)).toEqual(["in_review", [], [], 1]);
+  const { state: _s, ...noState } = facts();
+  for (const raw of [facts({ state: "open" }), facts({ state: null }), noState]) expect(await unread(raw)).toEqual(["in_review", [], [`comment gh-1 not auto-merged: PR is UNKNOWN${MARK}`], 0]);
 });
 
 test("a verifying task stays verifying while its checks are pending or its .tender/ fails to load", async () => {

@@ -26,6 +26,15 @@ test("no code-host call or URL outside the forge", () => {
   expect(hits).toEqual([]);
 });
 
+const PR_SHAPE = /\b(statusCheckRollup|mergeStateStatus|reviewDecision|isCrossRepository|headRefOid|baseRefOid|headRefName|baseRefName|isDraft|PR_FIELDS|PrView|PrFacts)\b/;
+
+test("no code-host PR field outside the forge", () => {
+  const files = ["tender.ts", ...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].filter((f) => !f.startsWith("src/forges/"));
+  const hits = files.flatMap((f) => readFileSync(join(ROOT, f), "utf8").split("\n").flatMap((l, i) => (PR_SHAPE.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
+  expect(files.length).toBeGreaterThan(20);
+  expect(hits).toEqual([]);
+});
+
 test("the forge never imports a tracker", () => {
   const files = [...new Bun.Glob("src/forges/**/*.ts").scanSync(ROOT)];
   // scanImports drops type-only imports and `import("…")` types, so those specifiers are read too.
