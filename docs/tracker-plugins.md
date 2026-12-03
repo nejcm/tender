@@ -2,6 +2,8 @@
 
 A tracker plugin connects tender to a ticket tracker it has no built-in for. It is a TypeScript or JavaScript module that default-exports an `Adapter`; tender imports it in-process when a source names it.
 
+The `tender-tracker` skill (`.agents/skills/tender-tracker/SKILL.md`) walks through writing, testing and validating one.
+
 ## Trust
 
 A plugin runs inside tender with tender's full trust: it can read every token tender holds (the hub token, `gh`'s login, every tracker key) and run anything tender can. Install only code you would run as yourself. tender checks where the code comes from, not what it does:
@@ -9,7 +11,7 @@ A plugin runs inside tender with tender's full trust: it can read every token te
 - Plugins load only from `<dir>/trackers/`, where `<dir>` holds the `tender.json` given with `--config` or the user config at `~/.config/tender/tender.json` when no `tender.json` is in the working directory. A `tender.json` picked up from the working directory never loads one (not even in `~/.config/tender/` itself), so running tender inside a checkout imports no code from it; the hooks and services generated from such a config carry `--no-plugins`. A bare `tender check` (no `--config`) loads no config, so no plugin either. `scripts/run.sh` uses the checkout's own `tender.json`, found in the working directory, so it loads no plugins: to use them, run `tender` directly with `--config`, or keep the config in `~/.config/tender/`.
 - Only a tracker some source names as `tracker` is imported; other files in `trackers/` are never read.
 - Before the import runs any of the plugin's code: the name must match `[a-z][a-z0-9-]{0,31}` (a hub ref system) and not be `pr`; the file's real path (symlinks resolved) must stay inside `trackers/` and be a regular file; every directory from `trackers/` down to it, and for a folder plugin every file and directory under its folder and under the folder its entry resolves to (`node_modules` included), must be owned by the user running tender and not group- or world-writable; and every directory above `trackers/`, along both the path given and its real path, and along every hop of any symlink chain in a folder plugin, must be owned by root or that user and not group- or world-writable, except a sticky one (such as `/tmp`) whose next component is owned by root or that user, as OpenSSH's `StrictModes` checks. So no other user can swap a checked path before the import. There is no opt-out; a shared install dir needs `chmod go-w`. Code a plugin imports from outside its own file or folder (a sibling file in `trackers/`, `../shared`, a `node_modules` further up) is not checked: keep a multi-file plugin in a folder.
-- A plugin cannot take a built-in's name (`github`, `linear`, `jira`, or `tender`, the built-in source of hub tasks with no ticket): a `trackers/github.ts` next to a source using `github` fails config load.
+- A plugin cannot take a built-in's name (`github`, `linear`, `jira`, `plane`, or `tender`, the built-in source of hub tasks with no ticket): a `trackers/github.ts` next to a source using `github` fails config load.
 
 Any refusal, a bad export, a throw while the module loads or in `parse` or `make`, or a tracker `make` returns without a required member, fails config load with the file named.
 
@@ -48,6 +50,7 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 | `fromUrl(s, url, repo)` | no | the ticket behind a URL this tracker returned, for intake and findings |
 | `issuePath` | no | a RegExp matching the path of any ticket URL on the tracker's origin: how a stored link is checked |
 | `site(s)` | no | the site a source is on, when the tracker has several |
+| `keyPrefix(s)` | no | the key prefix of every ref the source owns, e.g. its project key; config load rejects two sources of one system with the same one, since refs carry no workspace |
 | `ownLabels(s)` | no | lifecycle labels beyond the ready and needs-human ones, which intake must not set |
 | `escape(text)` | no | neutralizes text this tracker would turn into a mention or link, applied only to text sent there |
 | `repoHint` | no | another way a ticket finds its repo, told when it has none |
@@ -55,11 +58,11 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 | `refOf(id)` | no | the ref a tracker call takes for a local id it lists |
 | `user` | no | `normalize(id)` and an optional `lookup(io, login)`, for `hub link` and trust |
 
-`Tracker` (`src/types.ts`) has a required core: `globalIds`, `describe`, `restartHint`, `listReady`, `listInProgress`, `listInReview`, `closed`, `claim`, `toReview`, `done`, `park`, `parked`, `comment`, `comments`, `view`. Each optional capability group is all or none, and tender skips a feature, logging once per source, when the group is missing:
+`Tracker` (`src/types.ts`) has a required core: `globalIds`, `describe`, `restartHint`, `listReady`, `listInProgress`, `listInReview`, `closed`, `claim`, `toReview`, `done`, `park`, `parked`, `comment`, `comments`, `view`. Phases and intake require every member of their group, and tender checks each single capability independently.
 
 - phases: `createPhase`, `listPhases`, `setPhase`
-- intake: `fileTicket`, `findMarker`, `reopen`, `addLabels` (with `fromUrl` on the adapter)
-- judge: `ownComments`
+- intake: `fileTicket`, `findMarker`, `reopen`, `addLabels` (with `fromUrl` on the adapter, and, unless `repoNative`, `parseRepo` and a repo `tracker.<system>` block)
+- judge: `ownComments` and `addLabels` (with `fromUrl` on the adapter, and, unless `repoNative`, `parseRepo` and a repo `tracker.<system>` block)
 - singles: `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`
 - hub feed: `changes`, or `webhook` with `verifyWebhook`. A tracker whose `webhook` and `verifyWebhook` are not both functions or both absent, or whose `changes` is set but not a function, fails config load; so does one missing a core member or whose `globalIds` is not a boolean. `hub serve` checks the tracker it builds, with live I/O, the same way before it starts. `hub serve` refuses to start with a source whose tracker has neither `changes` nor `webhook`, since the hub would never make a task for its tickets. A source with `changes` is polled every 20 s; one with `webhook` takes `POST /v1/hooks/<system>`; one with both does both.
 

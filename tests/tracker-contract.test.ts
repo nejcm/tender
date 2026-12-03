@@ -8,14 +8,15 @@ import { adapter, makeTracker, refRouter, register, secretEnv, withoutTrackerSec
 import { loadPlugins } from "../src/trackers/plugins";
 import { github } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
+import { plane, type PlaneSource } from "../src/trackers/plane";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, LINEAR_ISSUES, linear } from "../src/trackers/linear";
 import { restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, lin, oddAdapter, raw, root, src, two, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, src, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
-const ENV = { LINEAR_API_KEY: "k", JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt", GITHUB_WEBHOOK_SECRET: "gh-secret", LINEAR_WEBHOOK_SECRET: "lin-secret" };
+const ENV = { LINEAR_API_KEY: "k", JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt", GITHUB_WEBHOOK_SECRET: "gh-secret", LINEAR_WEBHOOK_SECRET: "lin-secret", PLANE_API_KEY: "pk", PLANE_WEBHOOK_SECRET: "plane-secret" };
 let saved: Record<string, string | undefined> = {};
 beforeEach(() => {
   saved = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
@@ -137,6 +138,7 @@ function trackerContract(name: string, make: () => World) {
     expect(await good.text()).toBe(body);
     delete process.env.GITHUB_WEBHOOK_SECRET;
     delete process.env.LINEAR_WEBHOOK_SECRET;
+    delete process.env.PLANE_WEBHOOK_SECRET;
     expect(await w.tr.verifyWebhook(req(w.sign!(body)))).toBe(false);
   });
 }
@@ -247,6 +249,13 @@ test("refRouter maps allowlisted GitHub refs, configured Linear teams and config
 
 type Half = { system: string; s: Source; externalId: string; id: string; url: string; repo: string; label: string; foreign: string };
 
+const planeConfig = () => config({ sources: [src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "ENG" })] });
+trackerContract("plane", () => {
+  const w = planeWorld([{ seq: 12 }, { seq: 15 }, { seq: 13, state: "Done" }, { seq: 14, state: "Cancelled" }]);
+  const c = planeConfig();
+  return { tr: plane(c.sources[0] as PlaneSource, "box", w.io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "plane", cfg: c, sign: (b, s = ENV.PLANE_WEBHOOK_SECRET) => ({ "x-plane-signature": hmac(s, b) }), writes: w.writes };
+});
+
 function adapterContract(name: string, make: () => Half) {
   test(`${name} adapter: ticket, ownsId and fromUrl agree on one ticket, and label shows it`, async () => {
     const h = make();
@@ -273,6 +282,7 @@ function adapterContract(name: string, make: () => Half) {
 adapterContract("github", () => ({ system: "github", s: gh(), externalId: "acme/web#12", id: "gh-12", url: "https://github.com/acme/web/issues/12", repo: "acme/web", label: "#12", foreign: "ENG-12" }));
 adapterContract("linear", () => ({ system: "linear", s: lin(two(), 1), externalId: "ENG-12", id: "ENG-12", url: "https://linear.app/acme/issue/ENG-12/fix-login", repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
 adapterContract("jira", () => ({ system: "jira", s: jiraConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: "https://acme.atlassian.net/browse/ENG-12", repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
+adapterContract("plane", () => ({ system: "plane", s: planeConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: `${PLANE}/acme/browse/ENG-12/`, repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
 describe("odd", () => {
   let off = () => {};
   beforeEach(() => void (off = register(oddAdapter())));

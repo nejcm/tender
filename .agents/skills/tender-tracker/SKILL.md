@@ -1,0 +1,66 @@
+---
+name: tender-tracker
+description: Add a tracker adapter to tender, as a user plugin or a built-in, by mapping the tracker's API onto tender's Adapter contract; use when the user asks to add, connect or write a tracker adapter or plugin for a tracker tender has no built-in for.
+---
+
+# tender tracker
+
+Ask the user for the path to their tender clone, the directory that holds `tender.ts`, and to their `tender.json`. They are called `<tender>` and `<tender.json>` below. The contract is `<tender>/src/trackers/adapter.ts` (`Adapter`) and `Tracker` in `<tender>/src/types.ts`; the plugin rules are `<tender>/docs/tracker-plugins.md`. Read both before writing code.
+
+## 1. Ask: plugin or built-in
+
+- **Plugin** (the default): the user's own adapter, at `trackers/<name>.ts`, or `trackers/<name>/index.ts` for several files, in the directory of the `tender.json` passed with `--config`, or of `~/.config/tender/tender.json`. A `tender.json` found only in the working directory loads no plugin. `<name>` matches `[a-z][a-z0-9-]{0,31}`, is not `pr` and no built-in's name (`github`, `linear`, `jira`, `tender`, and any other the registry in `<tender>/src/trackers/index.ts` lists).
+- **Built-in**: a contribution to tender, in `<tender>/src/trackers/<name>/` (or `<name>.ts`), registered like `jira`: add the adapter to the registry list and export its source type in `src/trackers/index.ts`. Core code outside `src/trackers/` must not name the tracker: add its name and site to the `NAMED` pattern in `tests/boundary.test.ts`, which catches only the names it lists. A change the core needs is a contract gap: fix it in the contract, for every tracker.
+
+## 2. Map the API
+
+Research the tracker's API from its primary docs (the vendor's API reference, not blog posts), pinned to the version the user runs. Write a mapping table, one row per contract member and capability group, each naming the endpoint or field it uses:
+
+| Contract | <tracker> API |
+|---|---|
+| ids | `id`, `externalId`, `ref`; `id` must match `[A-Za-z0-9][A-Za-z0-9-]{0,63}` |
+| `listReady` / `listInProgress` / `listInReview` | the query or filter, and its paging |
+| `claim` / `toReview` / `done` | the status write; `toReview` and `park` call `go` right before it |
+| `park` / `parked` | the needs-human label |
+| `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
+| `comment` / `comments` | the comment endpoints and their author |
+| hub feed | `changes` (a cursor the API can list from), or `webhook` + `verifyWebhook` (the signature scheme) |
+| phases | `PHASES` in `src/types.ts` |
+| intake | `INTAKE` in `src/types.ts`, plus `fromUrl` on the adapter (`canFile` in `src/intake.ts`) |
+| judge | `ownComments` and `addLabels`, plus `fromUrl` (`judgeRule` in `src/judge.ts`) |
+| intake and judge routing | unless `repoNative`: `parseRepo` (and `files` with several sources), and the repo's `.tender/config.yaml` `tracker.<system>` block (`intakeSource` in `src/intake.ts`) |
+| singles | `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`, each on its own |
+
+Phases, intake and judge need every member listed; each single is checked on its own, so add every one the API backs. Leave out what the API cannot back; never fake one with a stub that pretends to work. Show the user the table and the groups left out before writing code.
+
+## 3. Write the adapter
+
+Write the default export, an `Adapter` with `apiVersion: 1` and `system` equal to `<name>`, against `adapter.ts`, with `<tender>/src/trackers/jira.ts` as the reference built-in. Read secrets from the environment and list every one, webhook secrets included, in `secretEnv`. `make` must not call the network nor throw for a missing secret; check secrets on first use.
+
+- **Built-in:** import `restJson` and `ticketRepo` from `./shared` (`../shared` from a folder). `restJson` logs and skips writes in dry runs and retries one 429 on reads.
+- **Plugin:** import only types from tender, by absolute path to the install (`import type { Adapter } from "<tender>/src/trackers/adapter"`); types are erased, so the plugin needs no tender code at runtime. Any runtime code from tender, such as `restJson` and `ticketRepo` from `src/trackers/shared.ts`, must be copied into the plugin's own folder: code imported from outside the plugin's file or folder is not trust-checked. Without `restJson`, a write still has to honour `io.dry`.
+
+## 4. Test with a fake fetch
+
+Give `make` an `io` whose `fetch` answers like the tracker's API, as the Jira fixture in `<tender>/tests/tracker-contract.test.ts` does, with tickets that are ready, done and canceled.
+
+- **Built-in:** add a `trackerContract` and an `adapterContract` call for it to `tests/tracker-contract.test.ts`, and its own test file for the rest. Run `bun run typecheck` and `bun test` from `<tender>`.
+- **Plugin:** the contract suite is not exported yet. Write a `bun test` beside the plugin that checks what the suite checks: every listed ticket has a non-empty `externalId`, unique and stable across calls (a node skips a ticket without one), and `ticket(s, externalId)` routes back to the same `id` while another source's id is refused (`refRouter` in `src/trackers/index.ts` hands a ref to the first source that takes it), every ref `changes` returns routes back and its cursor is non-empty and can be passed back in, `changes` (if any) calls ready what `listReady` lists, `closed` tells done, canceled and open apart, a hub-marked comment comes back with its marker, `toReview` and `park` write nothing when `go` throws and run it right before their write, `park` awaits an async `go` and writes nothing while it is pending or after it rejects, `linkPr` and `verifyWebhook` hold where present, and `ticket`, `ownsId`, `label` and (when set) `fromUrl` agree on one ticket.
+
+## 5. Validate
+
+For a plugin, `chmod go-w` the `trackers/` directory and the plugin's files, owned by the user running tender; `docs/tracker-plugins.md` "Trust" has the full rule. Add a source naming it to `<tender.json>`, `{ "name": "<source>", "tracker": "<name>", ...its own keys }`, then run:
+
+- `bun <tender>/tender.ts check --config <tender.json>`: prints `plugin <name>  <file>` on stderr, or fails naming the file and the refusal. Without `--config` no plugin loads.
+- `bun <tender>/tender.ts doctor --config <tender.json>`: the plugin's `secretEnv` must not reach a session.
+- `bun <tender>/tender.ts once --dry-run --config <tender.json>`: one pass that reads the tracker and writes nothing.
+
+`hub serve` refuses a source whose tracker has neither `changes` nor `webhook`. Install the plugin on every host whose config names the source, the hub host included.
+
+## 6. Document the setup
+
+For a plugin, write a `README.md` in its folder (or tell the user, for a single file); for a built-in, update `docs/config.md` (the source keys and the env table), `docs/setup.md` and `docs/hub-api.md`. Cover:
+
+- **Secrets:** each `secretEnv` name, what it holds, the scopes or the dedicated user it needs, and that it goes in `.env` on every host that runs the source.
+- **Feed:** `changes`, polled every 20 s, or the webhook at `POST /v1/hooks/<name>` on the hub, with its signing secret; say which.
+- **Rate limit:** the tracker's documented limit, and what one 20 s poll and each pass costs against it.

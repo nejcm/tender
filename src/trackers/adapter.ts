@@ -38,6 +38,8 @@ export type Adapter<S extends SourceBase = SourceBase> = {
   /** Human display, e.g. `#12`, `ENG-1`. */
   label(t: Ticket): string;
   site?(s: S): string;
+  /** The key prefix of every ref `s` owns, e.g. its project key: refs carry no workspace, so no two sources of one system may share one. */
+  keyPrefix?(s: S): string;
   /** Lifecycle labels beyond the ready and needs-human ones, which intake must not set. */
   ownLabels?(s: S): string[];
   /** Neutralizes text this tracker would turn into a mention or link. */

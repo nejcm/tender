@@ -195,6 +195,10 @@ export function parseConfig(raw: any, base: string): Config {
     const sites = new Set(on.map((s) => adapter(system)!.site!(s)).filter((x) => typeof x === "string").map((x) => (URL.canParse(x) ? new URL(x).origin : x)));
     check(sites.size <= 1, `sources: ${on.map((s) => s.name).join(", ")} are on different ${system} sites (${[...sites].join(", ")}); hub refs carry no site yet, so use one`);
   }
+  for (const system of sourceSystems().filter((x) => adapter(x)!.keyPrefix)) {
+    const by = Map.groupBy(sources.filter((s) => s.tracker === system), (s) => adapter(system)!.keyPrefix!(s));
+    for (const [key, on] of by) check(on.length === 1, `sources: ${on.map((s) => s.name).join(", ")} all own ${system} key ${key}; hub refs carry no workspace, so give each a project of its own key`);
+  }
   const intake = raw.intake;
   check(intake === undefined || (obj(intake) && Object.keys(intake).every((k) => ["enabled", "host"].includes(k))), "intake: object with enabled and host");
   if (obj(intake)) {
