@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkState, PR_FIELDS, type PrView, viewPr } from "../review/merge";
-import { recordedAgent } from "./agents";
+import { recordedAgent } from "../agents";
 import { byOperator, deliveryPane, nudge } from "./question";
 import type { State } from "./state";
 import type { Io, Repo, Ticket, TicketComment, Tracker } from "../types";

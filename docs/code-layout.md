@@ -18,7 +18,7 @@ The poll, intake and the helpers every folder shares.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): the schema, created whole in a new file, and the best-effort event recorder; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
 - `src/notify.ts`: `notify`: wraps the event recorder to run the configured command, without blocking, on `park`, `question` and `ready-to-merge`, with the event JSON on stdin, killed after 10 s; a failure is logged, never retried.
 - `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile (the stall check: one resume prompt, then the park; In Review listing, hand-off and park marking, then the round).
-- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, the per-step error logger, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`).
+- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, the per-step error logger, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`), finding the host executables tender runs (`hostExe`, `findExe`, `findBun`, `cached`).
 
 ## `src/hub/`
 
@@ -71,6 +71,19 @@ Ticket trackers.
 
 - `src/trackers/`: tracker adapters (`github.ts`, `linear.ts`, `jira.ts`: Jira Cloud over REST v2, polled only, `plane/`: self-hosted Plane over API v1, `clickup/`: ClickUp over API v2) with their webhook signature checks, each tracker's change listing since a cursor and its webhook parsing (the named issue read fresh; GitHub also reads changed same-repo PRs fresh), each tracker's adapter (`githubAdapter`, `linearAdapter`, `jiraAdapter`, `planeAdapter`, `clickupAdapter`: id and URL shapes, labels, user lookup for `hub link`, mention escaping of text sent to that tracker, issue URL paths, repo `tracker.<system>` parsing, secret names), `tender.ts`: the built-in `tender` source (`tenderAdapter` reserves `tender` and `T-<n>`; `tenderTracker` lists the hub's tasks with no ticket for a worker), `adapter.ts`: the `Adapter` contract plugins implement ([tracker-plugins.md](tracker-plugins.md)), `plugins.ts`: `loadPlugins`, which imports the plugins a config's sources name from `trackers/` beside a `--config` or user `tender.json`, after the owner, mode and path checks over the whole path (ancestors, `trackers/`, a folder plugin's whole tree), and validates their export and the tracker their `make` returns, `shared.ts`: `ticketRepo`, `plainText` (Markdown flattened for plain-text comments) and `restJson` (dry-run-aware JSON REST; a read retries one 429, a write never does), and `index.ts`: the adapter registry (`adapter`, `adapters`, `register`, `secretEnv`), `makeTracker`, `refRouter`, which maps a hub ref to a configured tracker and its ticket, `watches`, the sources the hub feeds from (refusing one with neither `changes` nor `webhook`), and `branchTicket`/`ticketRefs`, which read a ticket from a branch name and list its candidate refs through each adapter's `ownsId`. Core code asks the registry; `tests/boundary.test.ts` fails on a tracker name outside `src/trackers/`, `src/github.ts` and `src/hub/github-app.ts`.
 
+## `src/agents/`
+
+The agent CLIs tender runs, Claude Code and Codex.
+
+- `src/agents/agent.ts`: the `Agent` interface (launch env and command, config dirs and transcript files, live state, valid efforts), the session's TMPDIR and the transcript file walker.
+- `src/agents/index.ts`: the registry (`AGENTS`, `AGENT_NAMES`, `AgentName`), the session's recorded agent config, valid model names, the agent label and the node hooks settings.
+- `src/agents/claude/index.ts`: the Claude adapter (launch env and command with quoted model and effort flags), its config dirs, live state from its session records (read as untrusted files), the inbox hook and waiter, and the per-start config dir seed.
+- `src/agents/claude/auth.ts`: the host Claude login: finding the host `claude`, reading and checking the login, the refresher that keeps it fresh, nono's capture command.
+- `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME` and live state from the hook state file.
+- `src/agents/codex/login.ts`: the Codex login copy sessions get (refreshed on the host, its account record and in-place refresh of a running session's copy), the state hooks warning and the per-start `CODEX_HOME` seed.
+
+Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/` and a list of files not yet routed through them.
+
 ## `src/session/`
 
 Agent sessions: launch, live state, questions and feedback.
@@ -78,8 +91,6 @@ Agent sessions: launch, live state, questions and feedback.
 - `src/session/question.ts`: agent questions: `.tender/run/question.md` posted to the ticket, the operator's answer picked and pasted back into the session, other operator ticket comments and a worker ticket's hub task messages delivered as messages before the PR, and a restarted ticket's comment history.
 - `src/session/feedback.ts`: PR reviews, comments, failed checks and conflicts fed back into an idle In Review session.
 - `src/session/parked.ts`: the `<ID>.parked` marker: its read, clear and reason guess from the park sidecars, and one poll's guards (no rewrite after a clear, a fresh label read for an unlisted marked ticket).
-- `src/session/agents.ts`: the Claude and Codex adapters: launch env and command (with quoted model and effort flags), the session's recorded agent config, valid model names and efforts, config dirs and transcript files, live state (Claude's session records, read as untrusted files; the Codex hook state file).
-- `src/session/claude-auth.ts`: the host Claude login: finding the host `claude` and `bun`, reading and checking the login, the refresher that keeps it fresh.
 - `src/session/launcher.ts`: base clone, session clone (with a hub claim's pre-push hook), prompt and launcher script, tmux window, stop and resume.
 - `src/session/needs.ts`: `needs`: the Landlock probe, port allocation and grants, and Compose up and down from the base commit.
 - `src/session/handoff.ts`: `open`: ticket lookup, transcript copy into your own store, the command per tool.

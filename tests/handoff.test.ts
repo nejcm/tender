@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { claudeDir, codexHome } from "../src/session/agents";
+import { claudeDir } from "../src/agents/claude";
+import { codexHome } from "../src/agents/codex";
 import { handoff, labelHandoff, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
 import { relaunch, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";

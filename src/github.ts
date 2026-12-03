@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { unmention } from "./review/findings";
 import { adapterOf } from "./trackers";
-import { agentLabel, recordedAgentConfig } from "./session/agents";
+import { agentLabel, recordedAgentConfig } from "./agents";
 import type { Io, Repo, Source, Ticket } from "./types";
 import { clean, GIT, Kept, mtime, put, read, readRun, strip, validBranch, write } from "./util";
 

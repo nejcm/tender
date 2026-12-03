@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENTS, INBOX_WAITER, type Lookup, recordedAgent } from "./agents";
+import { AGENTS, type AgentName, recordedAgent } from "../agents";
+import type { Lookup } from "../agents/agent";
+import { INBOX_WAITER } from "../agents/claude";
 import { resolve, type State } from "./state";
-import type { AgentName, Io, Repo, Ticket, TicketComment, Tracker } from "../types";
+import type { Io, Repo, Ticket, TicketComment, Tracker } from "../types";
 import { INVISIBLE, mtime, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;

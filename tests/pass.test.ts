@@ -4,13 +4,15 @@ import { join } from "node:path";
 import { validRepo } from "../src/config/config";
 import { canonCache } from "../src/github";
 import { github } from "../src/trackers/github";
-import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, launcher, refreshCodexCopy, render, resume, scopeUnit, socketWarning, sweepScopes, seedClaude, seedCodex } from "../src/session/launcher";
+import { launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
+import { seedClaude } from "../src/agents/claude";
+import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
-import { recordedAgentConfig } from "../src/session/agents";
+import { type AgentName, recordedAgentConfig } from "../src/agents";
 import { endedNotice, pass, RESUME } from "../src/pass";
 import { liveStates, pickAnswer } from "../src/session/question";
 import type { State } from "../src/session/state";
-import type { AgentName, Config, Io, Ticket, TicketComment, Tracker } from "../src/types";
+import type { Config, Io, Ticket, TicketComment, Tracker } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
 import { claudeFile, config, envOf, fakeIo, repoFiles, fakeTracker, noPr, oddTicket, phase, requiredOnly, root, SECRETS, setBaseSha, src, ticket, two, useTempRoot, web, windowsOut, withOdd, worktree } from "./helpers";
 

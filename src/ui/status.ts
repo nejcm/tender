@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENTS, recordedAgent, type Lookup } from "../session/agents";
+import { AGENTS, type AgentName, recordedAgent } from "../agents";
+import type { Lookup } from "../agents/agent";
 import { repoDir } from "../config/config";
 import { PR_URL } from "../github";
 import { handedOff, windows, winName } from "../session/launcher";
@@ -13,7 +14,7 @@ import { phaseProgress, type PhaseStatus } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
 import { transcript, withFile } from "./tail";
-import type { AgentName, Config, Io } from "../types";
+import type { Config, Io } from "../types";
 import { clean, mtime } from "../util";
 
 export interface Row {

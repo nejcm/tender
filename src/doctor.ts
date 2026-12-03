@@ -2,13 +2,16 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync }
 import { join } from "node:path";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch } from "./github";
-import { claudeHome, codexHome, tmpHome } from "./session/agents";
-import { CREDENTIALS, findBun } from "./session/claude-auth";
+import type { AgentName } from "./agents";
+import { tmpHome } from "./agents/agent";
+import { claudeHome } from "./agents/claude";
+import { CREDENTIALS } from "./agents/claude/auth";
+import { codexHome } from "./agents/codex";
 import { nonoRun, sessionGrants } from "./session/launcher";
-import type { AgentName, Config, Io, Repo } from "./types";
+import type { Config, Io, Repo } from "./types";
 import { secretEnv } from "./trackers";
 import { pluginLines } from "./trackers/plugins";
-import { GIT, quote, read } from "./util";
+import { findBun, GIT, quote, read } from "./util";
 
 export interface Check {
   probe: string;

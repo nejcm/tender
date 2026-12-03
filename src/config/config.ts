@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Config, Io, Profile, Repo, Share, Source } from "../types";
 import { defaultProfile, loadProfile } from "./profile";
-import { MODEL } from "../session/agents";
+import { AGENT_NAMES, MODEL } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
 import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
 import { NATIVE } from "../trackers/tender";
@@ -209,7 +209,7 @@ export function parseConfig(raw: any, base: string): Config {
   check(raw.judge === undefined || (obj(raw.judge) && Object.keys(raw.judge).every((k) => ["agent", "model", "maxPerRun", "guardrails"].includes(k))), "judge: object with agent, model, maxPerRun and guardrails");
   if (judge) {
     check(obj(intake), "judge: needs intake, as it runs during `tender intake` on the intake host");
-    check(["claude", "codex"].includes(judge.agent), `judge.agent: "claude" | "codex"`);
+    check(AGENT_NAMES.includes(judge.agent), `judge.agent: ${AGENT_NAMES.map((n) => `"${n}"`).join(" | ")}`);
     check(typeof judge.model === "string" && MODEL.test(judge.model), "judge.model: required, the model name, e.g. sonnet");
     check(Number.isInteger(judge.maxPerRun) && judge.maxPerRun > 0 && judge.maxPerRun <= 100, "judge.maxPerRun: integer 1-100");
     check(raw.judge.guardrails === undefined || typeof raw.judge.guardrails === "boolean", "judge.guardrails: true or false");

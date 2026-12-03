@@ -1,7 +1,7 @@
-import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { dirname, join } from "node:path";
-import type { Config, Io, Ticket, Tracker, With } from "./types";
+import { basename, dirname, join } from "node:path";
+import type { Config, Io, Run, Ticket, Tracker, With } from "./types";
 
 export const COMPILED = import.meta.dir.startsWith("/$bunfs/");
 // A compiled binary lives in <checkout>/dist and reads profile/, prompts/ and nono/ from that checkout.
@@ -218,3 +218,31 @@ export const byPriority = (a: Ticket, b: Ticket) => (a.priority ?? 5) - (b.prior
 
 /** Sessions run in systemd scopes on Linux only; elsewhere the tmux window is the only handle. */
 export const SYSTEMD = process.platform === "linux";
+
+const WRAPPER = /\/mise\/(shims|command-wrappers)\//;
+const under = (p: string, dir: string) => p === dir || p.startsWith(`${dir}/`);
+export const real = (p: string) => (existsSync(p) ? realpathSync(p) : p);
+export const writableBy = (paths: string[], writable: string[]) => paths.some((p) => writable.flatMap((w) => [w, real(w)]).some((w) => under(p, w)));
+
+/** realpath of an executable tender runs on the host; throws for a mise wrapper or a path sessions can write. */
+export function hostExe(name: string, path: string | null | undefined, writable: string[]) {
+  if (!path) throw new Error(`${name}: not found`);
+  const r = realpathSync(path);
+  if ([path, r].some((p) => WRAPPER.test(p)) || writableBy([path, r], writable) || basename(r) === "mise") throw new Error(`${name}: ${path} resolves to ${r}, a mise wrapper or a path sessions can write`);
+  return r;
+}
+
+/** The real executable for `name`: `mise which` when mise exists, else PATH. */
+export async function findExe(name: string, run: Run, writable: string[], which: (cmd: string) => string | null = Bun.which) {
+  const viaMise = which("mise") ? await run(["mise", "which", name], TENDER_DIR) : undefined;
+  return hostExe(name, viaMise?.code === 0 ? viaMise.out.trim() : which(name), writable);
+}
+
+// A compiled tender is not bun: it rejects `--no-env-file -e`.
+export const findBun = (writable: string[]) => hostExe("bun", COMPILED ? Bun.which("bun") : process.execPath, writable);
+
+/** Caches `find`, resolving again once the path is gone (a Claude upgrade removes the old version dir). */
+export function cached(find: () => Promise<string>) {
+  let path: string | undefined;
+  return async () => (path && existsSync(path) ? path : (path = await find()));
+}

@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AGENTS, recordedAgent } from "./agents";
+import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import { repoDir, validRepo } from "../config/config";
 import { stopSession, windows } from "./launcher";
 import type { Worker } from "../node/worker";
@@ -8,7 +8,7 @@ import { sourceOf } from "../pass";
 import { refRouter } from "../trackers";
 import { NATIVE } from "../trackers/tender";
 import { transcript, withFile } from "../ui/tail";
-import type { AgentName, Config, Io } from "../types";
+import type { Config, Io } from "../types";
 import { diskRepos, passLocked, put, SAFE_ID } from "../util";
 
 export const TOOLS = ["claude", "codex", "t3", "editor"] as const;

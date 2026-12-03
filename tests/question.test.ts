@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { INBOX_WAITER } from "../src/session/agents";
+import { INBOX_WAITER } from "../src/agents/claude";
 import { pass } from "../src/pass";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";

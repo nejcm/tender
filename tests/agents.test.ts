@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENTS, CLAUDE_TOKEN, claudeDir, claudeSessions, codexHome, codexState, INBOX_HOOK, INBOX_WAITER, parseAgents, recordedAgent, recordedAgentConfig } from "../src/session/agents";
+import { AGENTS, recordedAgent, recordedAgentConfig } from "../src/agents";
+import { CLAUDE_TOKEN, claudeDir, claudeSessions, INBOX_HOOK, INBOX_WAITER, parseAgents } from "../src/agents/claude";
+import { codexHome, codexState } from "../src/agents/codex";
 import { root, session, useTempRoot } from "./helpers";
 
 useTempRoot();
