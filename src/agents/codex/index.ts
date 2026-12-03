@@ -1,8 +1,9 @@
 import { join } from "node:path";
-import { type Agent, jsonl, tmpHome } from "../agent";
+import { type Agent, argSummary, jsonl, textOf, tmpHome, UUID } from "../agent";
 import { claudeHome } from "../claude";
+import { codexHooksWarning, codexLogin, refreshCodexCopies, seedCodex } from "./login";
 import type { Live } from "../../session/state";
-import { quote, readRun } from "../../util";
+import { clean, quote, readRun } from "../../util";
 
 const HOOK_STATES = new Set<unknown>(["working", "waiting", "idle", "ended"]);
 const MAX_FILE = 4096;
@@ -31,4 +32,27 @@ export const codex: Agent = {
   cwd: (o) => o?.type === "session_meta" && o.payload?.cwd,
   live: async () => codexState,
   efforts: ["minimal", "low", "medium", "high", "xhigh"],
+  home: codexHome,
+  envPrefixes: ["CODEX", "OPENAI"],
+  seed: (io, wt, root, { login }) => seedCodex(io, codexHome(wt), login, root),
+  events: (o) => {
+    const p = o?.type === "response_item" ? o.payload : undefined;
+    if (p?.type === "message" && p.role === "assistant") {
+      const t = clean(textOf(p.content));
+      return t ? [["say", t]] : [];
+    }
+    return (p?.type === "function_call" || p?.type === "custom_tool_call") && typeof p.name === "string" ? [[p.name, argSummary(p.arguments ?? p.input)]] : [];
+  },
+  say: (o) => (o?.type === "response_item" && o.payload?.type === "message" && o.payload.role === "assistant" ? textOf(o.payload.content) : ""),
+  transcriptId: new RegExp(`^\\d{4}/\\d{2}/\\d{2}/rollout-[\\dT-]+-(${UUID})\\.jsonl$`),
+  resume: (session, prompt) => (session ? ["codex", "resume", session] : ["codex", prompt]),
+  login: async (io, primary) => {
+    // Only a helper in other agents' sessions, so a missing login does not stop them.
+    if (!primary) return codexLogin(io).catch(() => undefined);
+    const login = await codexLogin(io);
+    const noHooks = codexHooksWarning(io.home);
+    if (noHooks) io.log(noHooks);
+    return login;
+  },
+  passRefresh: (io, live, windows) => refreshCodexCopies(io, () => live().map((s) => ({ ...s, dir: codexHome(s.wt) })), windows),
 };

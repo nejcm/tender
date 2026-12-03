@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENTS, type AgentName, recordedAgent } from "../agents";
+import { AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { repoDir } from "../config/config";
 import { PR_URL } from "../github";
@@ -97,7 +97,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       return {
         id,
         repo: r.key,
-        agent: agent ?? "claude",
+        agent: agent ?? DEFAULT_AGENT,
         type: savedType(dir, id),
         session,
         state: live.state,

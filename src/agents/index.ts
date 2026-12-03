@@ -8,6 +8,12 @@ import type { AgentConfig } from "../types";
 export const AGENT_NAMES = ["claude", "codex"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
 export const AGENTS: Record<AgentName, Agent> = { claude, codex };
+export const DEFAULT_AGENT: AgentName = "claude";
+
+/** Host env every nono box unsets. */
+export const agentSecrets = () => Object.values(AGENTS).flatMap((a) => a.hostSecrets ?? []);
+/** Env prefixes reserved for the agents, which a repo script secret may not use. */
+export const agentPrefixes = () => Object.values(AGENTS).flatMap((a) => a.envPrefixes);
 
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\[\]\/-]{0,99}$/;
 

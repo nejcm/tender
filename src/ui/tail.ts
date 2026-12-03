@@ -57,29 +57,6 @@ export function lines(fd: number, size: number, pos: number) {
   return { text: b.toString("utf8", begin, end), next: from + end };
 }
 
-const prim = (v: unknown) => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "");
-const KEYS = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "skill", "description", "prompt"];
-
-export function argSummary(input: unknown): string {
-  if (typeof input === "string") {
-    const s = input;
-    try {
-      input = JSON.parse(s);
-    } catch {
-      return clean(s, 120);
-    }
-  }
-  if (input && typeof input === "object") {
-    const o = input as Record<string, unknown>;
-    const k = KEYS.find((k) => o[k] !== undefined);
-    const v = k ? o[k] : o;
-    return clean(typeof v === "string" ? v : Array.isArray(v) ? v.map(prim).join(" ") : JSON.stringify(v), 120);
-  }
-  return clean(String(input ?? ""), 120);
-}
-
-const textOf = (c: unknown): string => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => (typeof b?.text === "string" ? b.text : "")).join(" ") : "");
-
 export const KIND = 6;
 
 const hhmmss = (ts: unknown) => {
@@ -87,7 +64,7 @@ const hhmmss = (ts: unknown) => {
   return isNaN(d.getTime()) ? "--:--:--" : d.toTimeString().slice(0, 8);
 };
 
-/** Condensed one-line events (assistant text, tool calls, tool errors) from one Claude or Codex JSONL line; [] for anything else. */
+/** Condensed one-line events (assistant text, tool calls, tool errors) from one agent transcript JSONL line; [] for anything else. */
 export function events(line: string): string[] {
   try {
     return lineEvents(JSON.parse(line));
@@ -99,26 +76,10 @@ export function events(line: string): string[] {
 function lineEvents(o: any): string[] {
   if (!o || typeof o !== "object") return [];
   const at = hhmmss(o.timestamp);
-  const ev = (kind: string, detail: string) => `${at} ${fit(clean(kind, 24), KIND)} ${detail}`;
-  const out: string[] = [];
-  const content = o.message?.content;
-  if ((o.type === "assistant" || o.type === "user") && Array.isArray(content)) {
-    for (const b of content) {
-      if (b?.type === "text" && o.type === "assistant" && typeof b.text === "string") out.push(ev("say", clean(b.text)));
-      else if (b?.type === "tool_use" && typeof b.name === "string") out.push(ev(b.name, argSummary(b.input)));
-      else if (b?.type === "tool_result" && b.is_error === true) out.push(ev("ERROR", clean(textOf(b.content))));
-    }
-  }
-  const p = o.type === "response_item" ? o.payload : undefined;
-  if (p?.type === "message" && p.role === "assistant") {
-    const t = clean(textOf(p.content));
-    if (t) out.push(ev("say", t));
-  } else if ((p?.type === "function_call" || p?.type === "custom_tool_call") && typeof p.name === "string") out.push(ev(p.name, argSummary(p.arguments ?? p.input)));
-  return out;
+  return Object.values(AGENTS).flatMap((a) => a.events(o)).map(([kind, detail]) => `${at} ${fit(clean(kind, 24), KIND)} ${detail}`);
 }
 
-const sayText = (o: any) =>
-  o?.type === "assistant" ? textOf(o.message?.content) : o?.type === "response_item" && o.payload?.type === "message" && o.payload.role === "assistant" ? textOf(o.payload.content) : "";
+const sayText = (o: any) => Object.values(AGENTS).map((a) => a.say(o)).find(Boolean) ?? "";
 
 /** Raw, untrusted text of the last non-empty assistant message in `wt`'s newest transcript (since `since` ms). */
 export function lastSay(wt: string, agent: AgentName, since = 0) {
@@ -159,7 +120,7 @@ function fdCwd(fd: number, cwdOf: Agent["cwd"]) {
 
 const headCwd = (file: string, cwdOf: Agent["cwd"]) => withFile(file, (fd) => fdCwd(fd, cwdOf));
 
-// Claude's dir mangling collides (a-b vs a.b) and Codex keeps every cwd in one dir, so both are matched on the recorded cwd.
+// A store's dir name can collide (a-b vs a.b) or hold every cwd, so transcripts are matched on the recorded cwd.
 const ownedBy = (a: Agent, wt: string, home: string, since: number) =>
   a
     .transcripts(wt, home)

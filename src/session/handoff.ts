@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AGENTS, type AgentName, recordedAgent } from "../agents";
+import { AGENT_NAMES, AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
 import { repoDir, validRepo } from "../config/config";
 import { stopSession, windows } from "./launcher";
 import type { Worker } from "../node/worker";
@@ -11,15 +11,8 @@ import { transcript, withFile } from "../ui/tail";
 import type { Config, Io } from "../types";
 import { diskRepos, passLocked, put, SAFE_ID } from "../util";
 
-export const TOOLS = ["claude", "codex", "t3", "editor"] as const;
+export const TOOLS = [...AGENT_NAMES, "t3", "editor"] as const;
 export type Tool = (typeof TOOLS)[number];
-
-const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-// Where each agent keeps a transcript under its store, relative to it; the capture is the id its resume takes.
-const SHAPE: Record<AgentName, [sub: string, re: RegExp]> = {
-  claude: ["projects", new RegExp(`^[^/]+/(${UUID})\\.jsonl$`)],
-  codex: ["sessions", new RegExp(`^\\d{4}/\\d{2}/\\d{2}/rollout-[\\dT-]+-(${UUID})\\.jsonl$`)],
-};
 
 /** The repo and clone of `<ID>` or `<owner/repo>/<ID>`; throws unless exactly one clone exists. */
 export function ticketClone(cfg: Config, target: string) {
@@ -43,11 +36,11 @@ export function adopt(agent: AgentName, wt: string, store: string) {
   const found = withFile(p, (fd) => {
     const real = readlinkSync(`/proc/self/fd/${fd}`);
     const rel = real.startsWith(own) ? real.slice(own.length) : "";
-    const id = SHAPE[agent][1].exec(rel)?.[1];
+    const id = AGENTS[agent].transcriptId.exec(rel)?.[1];
     return id ? { rel, id, data: readFileSync(fd) } : undefined;
   });
   if (!found) return;
-  const dest = join(store, SHAPE[agent][0], found.rel);
+  const dest = join(store, sub, found.rel);
   mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   try {
     writeFileSync(dest, found.data, { flag: "wx", mode: 0o600 });
@@ -59,9 +52,8 @@ export function adopt(agent: AgentName, wt: string, store: string) {
 
 /** What to run from the clone: a resume when `session` is the tool's own, a fresh session told about the earlier work otherwise; nothing for t3. */
 export function toolArgv(tool: Tool, session: string | undefined, prompt: string, editor: string | undefined): string[] {
-  if (tool === "claude") return session ? ["claude", "--resume", session] : ["claude", prompt];
-  if (tool === "codex") return session ? ["codex", "resume", session] : ["codex", prompt];
   if (tool === "t3") return [];
+  if (tool !== "editor") return AGENTS[tool].resume(session, prompt);
   if (!editor?.trim()) throw new Error("set $VISUAL or $EDITOR");
   // Through sh, as git runs it: the value may quote a path with spaces or carry flags.
   return ["sh", "-c", `${editor} "$@"`, "sh", "."];
@@ -100,8 +92,8 @@ export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefi
 async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) {
   const { key, dir, id, wt } = ticketClone(cfg, target);
   const agent = recordedAgent(dir, id);
-  // A clone whose first launch stopped before recording its agent opens in Claude, the default agent.
-  const use = tool ?? agent ?? "claude";
+  // A clone whose first launch stopped before recording its agent opens in the default agent.
+  const use = tool ?? agent ?? DEFAULT_AGENT;
   // A missing editor fails before anything is stopped.
   if (use === "editor") toolArgv(use, undefined, "", editor);
   await park?.(key, id);

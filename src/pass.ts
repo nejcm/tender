@@ -2,9 +2,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node
 import { join } from "node:path";
 import { allowedRepo, repoDir, validRepo } from "./config/config";
 import { fileFindings } from "./review/findings";
-import { recordedAgent } from "./agents";
-import { codexHome } from "./agents/codex";
-import { authStamp, CODEX_AUTH, codexIdentity, codexLogin, codexRecorded, refreshCodexCopy } from "./agents/codex/login";
+import { AGENTS, recordedAgent } from "./agents";
+import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { BadPr, baseBranch, canonical, findPr, openPr, sameRepo } from "./github";
 import { claim, cloned, handedOff, nonoRun, relaunch, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
@@ -325,46 +324,6 @@ export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.t
 
 export { makeTracker };
 
-let codexFailed = { stamp: "", until: 0 };
-// Bun's parse errors can quote the token they choked on, so only the error's code or name is logged.
-const errTag = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).name;
-
-// A failed refresh spawns `codex app-server` each try, so the same template login waits an hour (in this process) before the next one.
-async function refreshCodexCopies(cfg: Config, io: Io, wins: Map<string, string>, now = Date.now()) {
-  try {
-    const tpl = join(io.home, CODEX_AUTH);
-    if (io.dry || !existsSync(tpl)) return;
-    const id = codexIdentity(JSON.parse(readFileSync(tpl, "utf8")));
-    if (!id) return;
-    const live = Object.values(cfg.repos).flatMap((r) => worktreeIds(repoDir(cfg, r.key)).flatMap((t) => (wins.has(winName(r.key, t)) ? [{ win: winName(r.key, t), wid: wins.get(winName(r.key, t)), dir: codexHome(join(repoDir(cfg, r.key), t)) }] : [])));
-    const bound = live.filter((s) => codexRecorded(s.dir, id));
-    if (!bound.length) return;
-    const stamp = authStamp(tpl);
-    if (stamp === codexFailed.stamp && now < codexFailed.until) return;
-    let login: string;
-    try {
-      login = await codexLogin(io, now);
-    } catch (e) {
-      codexFailed = { stamp, until: now + 3600_000 };
-      return once(io, `Codex login copies not refreshed (${errTag(e)}): the template login is missing, not a ChatGPT login or could not be refreshed; run \`CODEX_HOME=~/.codex-tender codex login\``);
-    }
-    // The refresh can take a minute: a window closed or replaced meanwhile (ids are unique per tmux server) is an ended session.
-    const still = await windows(cfg, io);
-    for (const s of bound.filter((s) => still.listed && still.get(s.win) === s.wid)) {
-      const file = join(s.dir, "auth.json");
-      try {
-        const r = refreshCodexCopy(io, s.dir, login);
-        if (r === "written") io.log(`refreshed the Codex login in ${file}`);
-        if (r === "changed") once(io, `${file} not refreshed: the session changed its login, so it is left as is`);
-      } catch (e) {
-        once(io, `${file} not refreshed (${errTag(e)}): it must be a regular file with one link under 64 KiB in a directory of this user`);
-      }
-    }
-  } catch (e) {
-    once(io, `Codex login copies not refreshed (${errTag(e)}): ${join(io.home, CODEX_AUTH)} is unreadable`);
-  }
-}
-
 function assignedElsewhere(io: Io, t: Ticket) {
   if (!t.otherAssignee) return false;
   const seen = `assigned ${t.repo}/${t.id}`;
@@ -443,7 +402,8 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
   // Every start, count and ended notice reads `wins`; an empty map from a failed listing would read as no live sessions.
   if (!wins.listed && !io.dry) return io.log("tmux windows unknown, so this pass is skipped");
   if (wins.listed) await step(io, "sweep scopes", () => sweepScopes(cfg, io));
-  await refreshCodexCopies(cfg, io, wins);
+  const live = () => Object.values(cfg.repos).flatMap((r) => worktreeIds(repoDir(cfg, r.key)).flatMap((t) => (wins.has(winName(r.key, t)) ? [{ win: winName(r.key, t), wid: wins.get(winName(r.key, t))!, wt: join(repoDir(cfg, r.key), t) }] : [])));
+  for (const a of Object.values(AGENTS)) await a.passRefresh?.(io, live, () => windows(cfg, io));
 
   const lists = new Map<string, Promise<Ticket[]>>();
   const parks = parkPoll();
@@ -518,7 +478,7 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
         // rm never follows symlinks.
         await write(x.io, ["rm", "-rf", "--one-file-system", "--", wt], undefined, SLOW_SECS);
         // After the clone, so a delete that fails keeps the transcripts too.
-        for (const ext of [".claude", ".codex", ".tmpdir"]) remove(x.io, join(dir, id + ext));
+        for (const p of [...Object.values(AGENTS).map((a) => a.home(join(dir, id))), tmpHome(join(dir, id))]) remove(x.io, p);
         for (const f of readdirSync(dir)) {
           if (f.startsWith(`${id}.`) && lstatSync(join(dir, f), { throwIfNoEntry: false })?.isFile()) remove(x.io, join(dir, f));
         }

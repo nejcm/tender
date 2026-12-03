@@ -18,7 +18,7 @@ test("no tracker-specific name outside the adapters and the code host", () => {
 
 const AGENT_NAMED = /claude|codex|anthropic|openai|chatgpt/i;
 // Not yet routed through the agent adapters; later phases shrink this list.
-const AGENT_PENDING = new Set(["tender.ts", "src/config/profile.ts", "src/config/repo-config.ts", "src/doctor.ts", "src/guardrail.ts", "src/judge.ts", "src/node/deliver.ts", "src/node/registry.ts", "src/pass.ts", "src/review/merge.ts", "src/service.ts", "src/session/handoff.ts", "src/session/launcher.ts", "src/session/question.ts", "src/trackers/index.ts", "src/ui/status.ts", "src/ui/tail.ts", "src/util.ts"]);
+const AGENT_PENDING = new Set(["tender.ts", "src/config/profile.ts", "src/doctor.ts", "src/guardrail.ts", "src/judge.ts", "src/node/deliver.ts", "src/node/registry.ts", "src/review/merge.ts", "src/service.ts"]);
 
 test("no agent CLI name outside the agent adapters", () => {
   const files = ["tender.ts", ...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].filter((f) => !f.startsWith("src/agents/") && !AGENT_PENDING.has(f));

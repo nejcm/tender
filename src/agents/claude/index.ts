@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, opendirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Agent, jsonl, pick, tmpHome } from "../agent";
+import { type Agent, argSummary, jsonl, pick, textOf, tmpHome, UUID } from "../agent";
+import { checkLogin, readLogin } from "./auth";
 import { codexHome } from "../codex";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
@@ -82,6 +83,35 @@ export const claude: Agent = {
     return (wt) => ms[wts.indexOf(wt)]?.get(wt);
   },
   efforts: ["low", "medium", "high", "xhigh", "max"],
+  home: claudeHome,
+  envPrefixes: ["CLAUDE", "ANTHROPIC"],
+  seed: (io, wt, root, { primary, nono }) => {
+    if (primary || nono) seedClaude(io, claudeHome(wt), root);
+  },
+  events: (o) => {
+    const out: [string, string][] = [];
+    const content = o?.message?.content;
+    if ((o?.type === "assistant" || o?.type === "user") && Array.isArray(content)) {
+      for (const b of content) {
+        if (b?.type === "text" && o.type === "assistant" && typeof b.text === "string") out.push(["say", clean(b.text)]);
+        else if (b?.type === "tool_use" && typeof b.name === "string") out.push([b.name, argSummary(b.input)]);
+        else if (b?.type === "tool_result" && b.is_error === true) out.push(["ERROR", clean(textOf(b.content))]);
+      }
+    }
+    return out;
+  },
+  say: (o) => (o?.type === "assistant" ? textOf(o.message?.content) : ""),
+  transcriptId: new RegExp(`^[^/]+/(${UUID})\\.jsonl$`),
+  resume: (session, prompt) => (session ? ["claude", "--resume", session] : ["claude", prompt]),
+  hostSecrets: ["CLAUDE_CODE_OAUTH_TOKEN"],
+  check: (io, nono) => {
+    const token = join(io.home, CLAUDE_TOKEN);
+    // An empty CLAUDE_CODE_OAUTH_TOKEN reads as unset, so the session would start logged out.
+    if (!nono && !(existsSync(token) && readFileSync(token, "utf8").trim())) throw new Error(`${token} is missing or empty: run \`claude setup-token\` and save the token it prints there (chmod 600)`);
+    const warn = nono ? checkLogin(readLogin(io.home), Date.now()) : undefined;
+    if (warn) io.log(warn);
+  },
+  inboxWaiter: INBOX_WAITER,
 };
 
 const TEMPLATE = ["settings.json", "CLAUDE.md", "AGENTS.md", "skills", "plugins"];
