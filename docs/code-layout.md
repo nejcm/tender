@@ -86,10 +86,10 @@ Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CL
 
 Adding an agent:
 
-1. `src/agents/<name>/` with the adapter implementing `Agent`.
+1. `src/agents/<name>/` with the adapter implementing `Agent`; the CLI binary must be named `<name>`.
 2. Its entry in `AGENTS` and `AGENT_NAMES` in `src/agents/index.ts`.
 3. `nono/tender-<name>.json`, the sandbox profile its sessions and `doctor` load by name.
-4. Its template home in `scripts/setup.sh`.
+4. Its template home in `scripts/setup.sh`, and `<name>` in its agent loop.
 
 ## `src/session/`
 
