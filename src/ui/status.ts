@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { repoDir } from "../config/config";
-import { PR_URL } from "../forges/github";
+import { forgeOf } from "../forges";
 import { handedOff, windows, winName } from "../session/launcher";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
 import { readParked } from "../session/parked";
@@ -61,7 +61,7 @@ const MAX_PR_BYTES = 512;
 
 function savedPr(dir: string, id: string) {
   const url = withFile(join(dir, `${id}.pr`), (fd, st) => (st.size <= MAX_PR_BYTES ? readFileSync(fd, "utf8").trim() : undefined));
-  return url && PR_URL.test(url) ? url : null;
+  return url && forgeOf().isPrUrl(url) ? url : null;
 }
 
 function savedType(dir: string, id: string) {

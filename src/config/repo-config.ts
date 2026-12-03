@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { AUTO_MERGE, GLOB_RULES, INTAKE_NAME, SHARES, validGlob } from "./config";
 import { agentPrefixes, DEFAULT_AGENT } from "../agents";
 import { agentConfig, defaultProfile, mergeTypes, parseTypes, repoPath } from "./profile";
-import { baseBranch } from "../forges/github";
+import { baseBranch } from "../forges";
 import { adapter, adapters, secretEnv } from "../trackers";
 import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Session, TaskType } from "../types";
 import { GIT, read, TENDER_DIR, write } from "../util";

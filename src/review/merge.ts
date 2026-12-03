@@ -1,5 +1,6 @@
 import { AUTO_MERGE } from "../config/config";
-import { checkState, diff, type PrFacts, type PrView } from "../forges/github";
+import { forgeOf } from "../forges";
+import { checkState, type PrFacts, type PrView } from "../forges/github";
 import { hatchInWorker } from "./hatch";
 import type { AutoMerge, Io, Session } from "../types";
 
@@ -133,7 +134,7 @@ export async function prHatch(io: Io, repo: string, pr: PrView, extra: string[])
   const key = `${range}\0${extra.join("\0")}`;
   const hit = hatchCache.get(`${repo}#${pr.number}`);
   if (hit?.key === key) return hit.hatch;
-  const out = await diff(io, repo, pr.baseRefOid, pr.headRefOid, MAX_DIFF_BYTES);
+  const out = await forgeOf(repo).diff(io, repo, pr.baseRefOid, pr.headRefOid, MAX_DIFF_BYTES);
   const hatch = Buffer.byteLength(out) > MAX_DIFF_BYTES ? `diff is over ${MAX_DIFF_BYTES / 1024 / 1024} MB` : await hatchInWorker(out, extra);
   hatchCache.delete(`${repo}#${pr.number}`);
   hatchCache.set(`${repo}#${pr.number}`, { key, hatch });

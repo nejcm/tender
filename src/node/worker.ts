@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { rmSync, statSync } from "node:fs";
 import { repoDir } from "../config/config";
-import { appTokenFile } from "../forges/github";
+import { forgeOf } from "../forges";
 import type { Bounds } from "../hub/areas";
 import { LAUNCH_MARGIN, LEASE, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
@@ -83,7 +83,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
 
   // When each claim's App token expires, by this clock; unknown after a restart, so refreshed at once.
   const expiry = new Map<string, number>();
-  const appFile = (r: Row) => appTokenFile(repoDir(cfg, r.repo), r.ticket);
+  const appFile = (r: Row) => forgeOf(r.repo).tokenFile(repoDir(cfg, r.repo), r.ticket);
   // A hub with no App leaves the session on the shared gh login; a refusal empties the file, so nono's capture fails instead.
   const mint = async (r: Row): Promise<string | undefined> => {
     const k = winName(r.repo, r.ticket);
@@ -277,7 +277,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       serial(async () => {
         const r = row(repo, ticket);
         if (r && r.state !== "lost") return mint(r);
-        rmSync(appTokenFile(repoDir(cfg, repo), ticket), { force: true });
+        rmSync(forgeOf(repo).tokenFile(repoDir(cfg, repo), ticket), { force: true });
       }),
     /** Mints the claim's App token again when it nears expiry; the tick does this for every live session. */
     fresh,

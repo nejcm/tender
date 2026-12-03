@@ -9,7 +9,8 @@ import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
-import { type GithubApp, repoToken } from "../forges/github/app";
+import { forgeOf } from "../forges";
+import type { GithubApp } from "../forges/github/app";
 import { adapterIdentity, linkPr, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { type Op, parkQueued, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
@@ -434,13 +435,15 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       secret: true,
       run: (c) => {
+        const repo = slug(c.task.repo_id);
+        const forge = forgeOf(repo);
         // First, so a node never empties its token file over a refusal when there is no App to fall back from.
-        if (!app) throw new HubError("not_configured", 404, "this hub has no GitHub App; use the shared gh login");
+        if (!app || !forge.repoToken) throw new HubError("not_configured", 404, "this hub has no GitHub App; use the shared gh login");
         const h = hold(c);
         const s = standing(db, c.at, c.caller.identityId, h);
         accepted(s, c.caller.identityId, h, (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
         if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(h.attemptId)) throw new HubError("forbidden", 403, "a session's claim gets no App token; use your own gh login");
-        return repoToken(db, app, c.at, slug(c.task.repo_id), c.task);
+        return forge.repoToken(db, app, c.at, repo, c.task);
       },
     },
     { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },

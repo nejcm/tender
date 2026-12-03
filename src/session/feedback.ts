@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkState, failedLog, failedLogNote, lineComments, PR_FIELDS, type PrView, viewPr } from "../forges/github";
+import { forgeOf } from "../forges";
+import { checkRun, checkState, type PrView } from "../forges/github";
 import { recordedAgent } from "../agents";
 import { byOperator, deliveryPane, nudge } from "./question";
 import type { State } from "./state";
@@ -23,7 +24,6 @@ export interface FeedbackCursor {
   capped?: boolean;
 }
 
-type FeedbackView = Pick<PrView, "state" | "baseRefName" | "headRefOid" | "mergeStateStatus" | "statusCheckRollup" | "reviews" | "comments">;
 type Item = TicketComment & { on?: string; cursorAt?: string };
 
 // A line comment's created_at is its draft time; updated_at moves on review submission (and edit), so the cursor keys on it.
@@ -40,24 +40,25 @@ const esc = (s: string) => (s.length > MAX_ITEM_CHARS ? `${s.slice(0, MAX_ITEM_C
 
 async function runLog(io: Io, repo: string, run: string) {
   try {
-    const out = (await failedLog(io, repo, run, LOG_LINES)).trimEnd();
+    const out = (await forgeOf(repo).failedLog(io, repo, run, LOG_LINES)).trimEnd();
     return out || "(log unavailable)";
   } catch (e) {
     return `(log unavailable: ${(e as Error).message})`;
   }
 }
 
-/** Fields deliverFeedback reads beyond autoMerge's view. */
-export const feedbackFields = (r: Repo) => (r.feedbackAuthors.length ? ",reviews,comments" : "");
+/** What deliverFeedback reads beyond autoMerge's view. */
+export const feedbackExtra = (r: Repo): "talk"[] => (r.feedbackAuthors.length ? ["talk"] : []);
 
 // To a live window the cursor is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys.
 // `clear`: nothing left (true), pending or just delivered (false), unchecked (undefined). `delivered`: a round was recorded, never in a dry run.
-export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share?: { fields: string; pr?: PrView }, relaunch?: (feedback: string) => Promise<void>): Promise<{ clear: boolean | undefined; delivered: boolean }> {
+export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share: { extra: "talk"[]; pr?: PrView }, relaunch?: (feedback: string) => Promise<void>): Promise<{ clear: boolean | undefined; delivered: boolean }> {
   let delivered = false;
   const out = (clear?: boolean) => ({ clear, delivered });
   const prFile = join(dir, `${t.id}.pr`);
   const url = existsSync(prFile) ? readFileSync(prFile, "utf8") : "";
-  const n = /\/pull\/(\d+)$/.exec(url)?.[1];
+  const forge = forgeOf(r.key);
+  const n = forge.numberOf(url);
   const file = join(dir, `${t.id}.feedback`);
   const saved: FeedbackCursor = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { seenAt: 0, rounds: 0 };
   if (!n || (win && !/^@\d+$/.test(win))) return out();
@@ -66,11 +67,9 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   const cur: FeedbackCursor = saved.capped ? { ...saved, rounds: 0, capped: undefined } : saved;
   const talk = r.feedbackAuthors.length > 0;
   // A view taken before the parked read is stale; the fresh one is shared back, so the Ready to merge check judges the same.
-  const pr: FeedbackView = !share
-    ? await viewPr<FeedbackView>(io, r.key, n, `state,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup${talk ? ",reviews,comments" : ""}`)
-    : share.pr?.url === url && !saved.capped ? share.pr : (share.pr = await viewPr(io, r.key, n, PR_FIELDS + share.fields));
+  const pr = share.pr?.url === url && !saved.capped ? share.pr : (share.pr = await forge.viewPr(io, r.key, n, share.extra));
   if (pr.state !== "OPEN") return out();
-  const lines = talk ? await lineComments(io, r.key, n) : [];
+  const lines = talk ? await forge.lineComments(io, r.key, n) : [];
   const ok = byOperator(r.feedbackAuthors);
   const at = (c: Item) => Date.parse(c.cursorAt ?? c.createdAt);
   const items = prItems(pr, lines)
@@ -99,13 +98,13 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   if (win && (await state()) !== "idle") return out(false);
   const pane = win ? await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit) : null;
   if (pane === undefined) return out(false);
-  const runs = [...new Set(failed.map((c) => /\/actions\/runs\/(\d+)/.exec(c.detailsUrl ?? c.targetUrl ?? "")?.[1]).filter((x): x is string => !!x))].slice(0, MAX_RUNS);
+  const runs = [...new Set(failed.map(checkRun).filter((x): x is string => !!x))].slice(0, MAX_RUNS);
   const logs = await Promise.all(runs.map((id) => runLog(io, r.key, id)));
   const text = [
     `<feedback ticket="${t.id}" pr="${attr(url)}">`,
     ...items.map((c) => `<comment from="${attr(c.author!)}"${c.on ? ` on="${attr(c.on)}"` : ""}>\n${esc(c.body)}\n</comment>`),
     ...failed.map((c) => `<failed-check name="${attr(String(c.name ?? c.context ?? "?"))}" url="${attr(String(c.detailsUrl ?? c.targetUrl ?? ""))}"/>`),
-    ...logs.map((l, i) => `<log run="${runs[i]}" lines="${failedLogNote(LOG_LINES)}">\n${esc(l)}\n</log>`),
+    ...logs.map((l, i) => `<log run="${runs[i]}" lines="${forge.failedLogNote(LOG_LINES)}">\n${esc(l)}\n</log>`),
     ...(dirty ? [`<conflict>The PR conflicts with origin/${attr(pr.baseRefName)}: rebase on it, resolve the conflicts, run the tests and push with --force-with-lease.</conflict>`] : []),
     "</feedback>\n",
   ].join("\n");

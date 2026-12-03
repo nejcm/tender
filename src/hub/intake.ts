@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
-import { prKey } from "../forges/github";
+import { forgeOf } from "../forges";
 import { branchTicket, ticketRefs } from "../trackers";
 import type { Changes, SeenPr, Tracker } from "../types";
 import { trackerAnswer } from "./asks";
@@ -60,7 +60,7 @@ const PINNED = `SELECT t.id, (SELECT json_extract(data, '$.pr') FROM events WHER
 
 /** Records `pr` in `prs`, holds a session review to it (`pinned`) and settles its branch; `repoId` limits the task writes to that repo. True when it changed a task. */
 export function linkPr(db: Database, at: number, actor: number, pr: SeenPr, log: (m: string) => void, repoId?: number) {
-  pr = { ...pr, url: prKey(pr.url) };
+  pr = { ...pr, url: forgeOf(pr.repo).prKey(pr.url) };
   type Row = { repo: string; branch: string | null; state: string; draft: number; on_base: number };
   // A merged PR never reopens, so a late observation keeps the merged row and settles from it.
   const row =

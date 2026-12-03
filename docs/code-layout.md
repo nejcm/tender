@@ -16,7 +16,7 @@ The poll, intake and the helpers every folder shares.
 - `src/stats.ts`: `stats`: merged and reverted agent PRs per trust path from GitHub, shadow, judge and recheck agreement from events in the hub's store (`hub.db`, else `tender.db`), the recommendation thresholds and the table, and with `--by type` a table per task type.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): the schema, created whole in a new file, and the best-effort event recorder; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
 - `src/notify.ts`: `notify`: wraps the event recorder to run the configured command, without blocking, on `park`, `question` and `ready-to-merge`, with the event JSON on stdin, killed after 10 s; a failure is logged, never retried.
-- `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile (the stall check: one resume prompt, then the park; In Review listing, hand-off and park marking, then the round).
+- `src/pass.ts`: one poll: cleanup, start ready tickets by priority, reconcile (the stall check: one resume prompt, then the park; In Review listing, hand-off and park marking, then the round), and `openPr`, which reads the agent's `pr.md` and adds the ticket footer (with the tracker's `closes` line) before the forge opens the PR.
 - `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, the per-step error logger, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`), finding the host executables tender runs (`hostExe`, `findExe`, `findBun`, `cached`).
 
 ## `src/hub/`
@@ -73,10 +73,26 @@ Ticket trackers.
 
 The code host.
 
-- `src/forges/github/index.ts`: every `gh` call and GitHub PR shape: canonical-repo and default-branch lookup, PR lookup and opening (`pr.md`, the `tender` label), the PR view and its fields, files, compare diff and patch-id, base-branch check failures, the squash merge, PR listings for the sweep, stats and intake, close, branch delete, the digest issue edit, repo visibility, line comments, failed CI logs, the clone, and the PR lookup line, `GH_CONFIG_DIR` and tool list sessions and the service get.
+- `src/forges/forge.ts`: the `Forge` interface core calls (optional members a forge may omit: `queueNoDelete`, `revertOf`, `repoToken`) and `BadPr`.
+- `src/forges/index.ts`: `forgeOf(repo)`, GitHub until a second forge exists, and `baseBranch`, the configured base or the forge's default branch.
+- `src/forges/github/index.ts`: `githubForge`, every `gh` call and GitHub PR shape: canonical-repo and default-branch lookup, PR lookup and opening (the `tender` label), the PR view and its fields, files, compare diff and patch-id, base-branch check failures, the squash merge, PR listings for the sweep, stats and intake, close, branch delete, the digest issue edit, repo visibility, line comments, failed CI logs, the clone, and the PR lookup line, `GH_CONFIG_DIR` and tool list sessions and the service get.
 - `src/forges/github/app.ts`: the hub's GitHub App: signs its JWT from the configured key and mints a claim's one-hour, single-repo token (`contents` and `pull_requests` write) for `POST /v1/tasks/:id/github-token`.
 
-Core code reaches GitHub through these; `tests/boundary.test.ts` fails on a `gh` call, `github.com` or `api.github` URL, or `GH_TOKEN`/`GH_CONFIG_DIR` outside `src/forges/` and `src/trackers/github.ts`.
+Core code reaches the code host through `forgeOf(repo)`; `tests/boundary.test.ts` fails on a `gh` call, `github.com` or `api.github` URL, or `GH_TOKEN`/`GH_CONFIG_DIR` outside `src/forges/` and `src/trackers/github.ts`, and on any import of `src/trackers/` from `src/forges/`.
+
+Adding a forge:
+
+- `src/forges/<name>/` implementing every non-optional `Forge` member; PR data still uses GitHub's shape (`PrView`, `checkState`, `checkName`, `checkRun` from `src/forges/github/`) until PR data is normalised.
+- A `repos[].forge` config key, or the host inferred from the clone's origin, and `forgeOf` choosing by it.
+- `prompts/protocol.md` and `prompts/header.md` text, worded for GitHub today, as `{{forge…}}` variables.
+- A nono profile per agent (`nono/tender-*.json`) with the forge's API host, git credential helper and token env.
+- The CLI checks and login in `scripts/setup.sh` and `scripts/run.sh`.
+- `repoToken` only if the hub should mint per-claim tokens for it; it takes a `GithubApp` today, so the hub's App config needs a forge-neutral shape first.
+- Route the calls that use `forgeOf()` with no repo, which all get GitHub today:
+  - by the session's repo: the launcher's `RESTART`, `CONTINUE` and `RELAUNCH` prompt fragments (built once at module load, `src/session/launcher.ts`) and the sandbox env line (`sessionEnv` in `launcher`);
+  - by the URL's host, for calls that have only a PR URL: `prKey` in `src/hub/tasks.ts` (`prOwner`, `addRef`, `report`), `sameRepo` in the gate's `foreign` and `parsePr`/`prKey` in its merge-marker `reconcile` (`src/hub/gate.ts`), and `isPrUrl` in `src/ui/dash.ts` and `src/ui/status.ts`;
+  - over every configured repo's forge: the service's tool list (`tools`, `src/service.ts`) and doctor's sandbox probe text (`sandboxProbe`, `src/doctor.ts`).
+- The hub's automatic PR feed (polling, verification and `pull_request` webhooks) still runs through the GitHub tracker (`github.prs` in `src/trackers/index.ts`, `Tracker.pr`); PRs a worker reports itself (`/v1/tasks/:id/report`) skip it. A second forge needs that feed moved to the forge first.
 
 ## `src/agents/`
 

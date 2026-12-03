@@ -2,10 +2,11 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { combine, parseRepoConfig, sessionOf } from "../config/repo-config";
-import { baseBranch, checkState, findPr, PR_FIELDS, prFiles, type PrView, viewPr } from "../forges/github";
+import { baseBranch, forgeOf } from "../forges";
+import { checkState, type PrView } from "../forges/github";
 import { autoMerge } from "../hub/gate";
 import type { Worker } from "../node/worker";
-import { deliverFeedback, feedbackFields } from "../session/feedback";
+import { deliverFeedback, feedbackExtra } from "../session/feedback";
 import { relaunch, scopeUnit, windows, winName } from "../session/launcher";
 import { deliverMessages, type liveStates } from "../session/question";
 import type { Config, Io, Session, Ticket, Tracker, With } from "../types";
@@ -19,10 +20,11 @@ export type Poll = { cfg: Config; io: Io; tr: Tracker; wins: Map<string, string>
 export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked: boolean) {
   const { cfg, io, tr, wins, state, sessions, room, tenderDir, worker } = p;
   const key = w.repo;
+  const forge = forgeOf(key);
   const dir = repoDir(cfg, key);
   const r = cfg.repos[key]!;
   const win = wins.get(winName(key, w.id));
-  const share: { fields: string; pr?: PrView } | undefined = parked ? undefined : { fields: feedbackFields(r) };
+  const share: { extra: "talk"[]; pr?: PrView } | undefined = parked ? undefined : { extra: feedbackExtra(r) };
   let pr: PrView | undefined;
   // Fetched once per repo per pass, so a policy tightened on the base branch applies to PRs already in review.
   const fresh = r.autoMerge === "off" ? undefined : sessionOf(io, sessions, r);
@@ -35,16 +37,16 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
   // autoMerge looks the PR up anyway; otherwise every poll too, so a replaced PR reaches `<ID>.pr` (and feedback).
   else
     await step(io, `pr ${w.id}`, async () => {
-      const n = /\/pull\/(\d+)$/.exec((await findPr(key, w.id, io, dir)) ?? "")?.[1];
-      if (n && share) pr = share.pr = await viewPr(io, key, n, PR_FIELDS + share.fields);
+      const n = forge.numberOf((await forge.findPr(key, w.id, io, dir)) ?? "");
+      if (n && share) pr = share.pr = await forge.viewPr(io, key, n, share.extra);
     });
   if (parked) return;
   // A view taken before an awaited comment or files call is stale; a closed PR is not found, so its recorded one is viewed.
   const prFile = join(dir, `${w.id}.pr`);
-  const n = pr ? (pr !== share!.pr ? String(pr.number) : undefined) : w.readyToMerge && existsSync(prFile) ? /\/pull\/(\d+)$/.exec(readFileSync(prFile, "utf8"))?.[1] : undefined;
+  const n = pr ? (pr !== share!.pr ? String(pr.number) : undefined) : w.readyToMerge && existsSync(prFile) ? forge.numberOf(readFileSync(prFile, "utf8")) : undefined;
   if (n) {
     pr = undefined;
-    await step(io, `pr ${w.id}`, async () => void (pr = share!.pr = await viewPr(io, key, n, PR_FIELDS + share!.fields)));
+    await step(io, `pr ${w.id}`, async () => void (pr = share!.pr = await forge.viewPr(io, key, n, share!.extra)));
   }
   let clear: boolean | undefined;
   // Loaded whatever the merge mode; an invalid config or failed fetch keeps the host's maxRounds.
@@ -53,7 +55,7 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
   const relaunchable = !win && loaded && room(key) && lstatSync(join(dir, w.id), { throwIfNoEntry: false })?.isDirectory() && lstatSync(join(dir, `${w.id}.prompt.md`), { throwIfNoEntry: false })?.isFile() && !existsSync(join(dir, `${w.id}.ended`));
   const again = relaunchable ? async (text: string) => void (await worker?.github(key, w.id), await relaunch(cfg, io, loaded, w.id, tenderDir, text), wins.set(winName(key, w.id), "new")) : undefined;
   let delivered = false;
-  await step(io, `feedback ${w.id}`, async () => void ({ clear, delivered } = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, w.id), () => state(dir, w.id), warned, share, again)));
+  await step(io, `feedback ${w.id}`, async () => void ({ clear, delivered } = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, w.id), () => state(dir, w.id), warned, share!, again)));
   // The gate's bounces and task messages, a pass behind any feedback just delivered.
   if (worker && win && clear !== false) await step(io, `message ${w.id}`, async () => void (await deliverMessages(r, w, io, dir, win, scopeUnit(cfg, key, w.id), () => state(dir, w.id), async () => [], worker.inbox(key, w.id))));
   pr &&= share!.pr;
@@ -64,7 +66,7 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
     const name = winName(key, w.id);
     return now.has(name) ? Date.now() / 1000 - now.activity.get(name)! >= IDLE_SECS : now.listed;
   };
-  if (worker && ses && merging && pr && policyHoldMayBeOff(pr, ses)) await step(io, `files ${w.id}`, async () => void (merging = prMode(ses, await prFiles(io, key, String(pr!.number))) !== "off"));
+  if (worker && ses && merging && pr && policyHoldMayBeOff(pr, ses)) await step(io, `files ${w.id}`, async () => void (merging = prMode(ses, await forge.prFiles(io, key, String(pr!.number))) !== "off"));
   // Auto-merge reports these as a hold; promoting too would post a second, contradicting verdict.
   const promote = !(merging && pr && policyBlocked(pr));
   if (pr && has(tr, "toReadyToMerge")) await step(io, `ready ${w.id}`, () => syncReady(w, tr, io, dir, pr!, clear, delivered, done, promote));

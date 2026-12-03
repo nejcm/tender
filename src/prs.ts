@@ -1,5 +1,6 @@
 import { repoDir } from "./config/config";
-import { canonical, checkState, closePr, deleteBranch, editIssueBody, listOpenPrs, prKey, sameRepo } from "./forges/github";
+import { forgeOf } from "./forges";
+import { checkState } from "./forges/github";
 import { unmention } from "./review/findings";
 import { adapter } from "./trackers";
 import { handedOff, windows, winName } from "./session/launcher";
@@ -89,7 +90,7 @@ export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Conf
       const got = await call(io, node, "GET", `/v1/tasks/${encodeURIComponent(id)}?presence=0`, undefined, bearer, AbortSignal.timeout(ms)).catch((e: Error & Wire) => (e.status === 404 ? undefined : e.status === undefined || OFF.includes(e.status) ? stop(e) : Promise.reject(e)));
       const t = got?.task as { id: string; repo: string; state: string } | undefined;
       const refs = (got?.refs ?? []) as { kind: string; system: string; external_id: string }[];
-      const ours = refs.some((r) => r.system === "pr" && r.external_id === prKey(pr.url)) && !refs.some((r) => r.kind === "ticket");
+      const ours = refs.some((r) => r.system === "pr" && r.external_id === forgeOf(repo).prKey(pr.url)) && !refs.some((r) => r.kind === "ticket");
       return t && ours && pr.headRefName === agentBranch(t.id) && t.repo.toLowerCase() === repo.toLowerCase() && (t.state === "canceled" || t.state === "failed") ? "canceled" : undefined;
     },
   };
@@ -104,11 +105,12 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
   let open = 0;
   let closed = 0;
   for (const key of Object.keys(cfg.repos)) {
-    const name = await canonical(io, key);
-    if (!name || !sameRepo(name, key)) continue;
+    const forge = forgeOf(key);
+    const name = await forge.canonical(io, key);
+    if (!name || !forge.sameRepo(name, key)) continue;
     let list: Pr[];
     try {
-      list = await listOpenPrs(io, key, LIMIT);
+      list = await forge.listOpenPrs(io, key, LIMIT);
     } catch (e) {
       io.log(`repo ${key}: pr list failed, skipped: ${(e as Error).message}`);
       lines.push(`- ${key}: PR list failed`);
@@ -166,14 +168,14 @@ async function blocker(cfg: Config, io: Io, key: string, id: string) {
 
 async function close(io: Io, key: string, pr: Pr, id: string, end: string) {
   try {
-    await closePr(io, key, pr.number, `tender: closed, ticket ${id} is ${end}`, GH_SECS);
+    await forgeOf(key).closePr(io, key, pr.number, `tender: closed, ticket ${id} is ${end}`, GH_SECS);
     io.event?.("pr-closed", key, id, { pr: pr.url, ticket: end }, pr.url);
   } catch (e) {
     io.log(`${key}#${pr.number}: close failed: ${(e as Error).message}`);
     return false;
   }
   // Through the API rather than `--delete-branch`, which would also delete a local branch in the cwd's repo.
-  await deleteBranch(io, key, agentBranch(id), GH_SECS).catch((e) => io.log(`${key}#${pr.number}: branch ${agentBranch(id)} not deleted: ${e.message}`));
+  await forgeOf(key).deleteBranch(io, key, agentBranch(id), GH_SECS).catch((e) => io.log(`${key}#${pr.number}: branch ${agentBranch(id)} not deleted: ${e.message}`));
   return true;
 }
 
@@ -181,5 +183,5 @@ async function digest(io: Io, issue: string, report: string) {
   const [repo, n] = issue.split("#") as [string, string];
   const body = report.length > MAX_DIGEST ? `${report.slice(0, MAX_DIGEST)}\n\n…cut, see the journal for the rest` : report;
   if (io.dry) return io.log(`dry: rewrite ${issue}`);
-  await editIssueBody(io, repo, n, body).catch((e) => io.log(`digest ${issue} not updated: ${e.message}`));
+  await forgeOf(repo).editIssueBody(io, repo, n, body).catch((e) => io.log(`digest ${issue} not updated: ${e.message}`));
 }
