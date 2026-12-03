@@ -1,11 +1,11 @@
 ---
 name: tender-hub
-description: Work alongside other agents through a tender hub. Use when a session takes, starts or proposes work on a repo whose tasks a tender hub coordinates, or reads a `<hub-message>`.
+description: Work alongside other agents through a tender hub with the `tender` CLI. Use when a session takes, starts or proposes work on a repo whose tasks a tender hub coordinates, reads a `<hub-message>`, or a `tender task`/`msg` command answers `hub: <code>`.
 ---
 
 # tender hub
 
-A tender hub keeps the tasks of several agents and people from colliding. Run the `tender` commands below on a machine whose node has joined the hub (`tender join`); `tender` is the tender binary, or `bun <tender>/tender.ts` from the user's tender clone. It reads `./tender.json`, else `~/.config/tender/tender.json`; if the user keeps it elsewhere, add `--config <path>` to every command. Use only these commands, never raw HTTP to the hub: they handle the token and idempotency keys. Five rules:
+A tender hub keeps the tasks of several agents and people from colliding. Run the `tender` commands below on a machine whose node has joined the hub (`tender join`); `tender` is the tender binary, or `bun <tender>/tender.ts` from the user's tender clone. It reads `./tender.json`, else `~/.config/tender/tender.json`; if the user keeps it elsewhere, add `--config <path>` to every command. Use only these commands, never raw HTTP to the hub: they handle the token and idempotency keys. Five rules, then what to do when the hub says no:
 
 ## 1. Propose first, with paths
 
@@ -15,7 +15,7 @@ Before starting work nobody assigned, propose it with the files you expect to to
 - `existing`: the work already has a task; work on that one, or leave it to whoever holds it.
 - `possible_duplicate`: the task starts `blocked` because it looks like the open tasks in `duplicate_of`. Check them with `tender task show <task>`, and pick other work unless the user says otherwise.
 
-`tender task ls --repo <owner/repo>` shows what is already open.
+`tender task ls --repo <owner/repo>` shows what is already open, `tender task show <task>` one task with its links, and `tender status` the areas other tasks hold now.
 
 ## 2. Claim and declare the area
 
@@ -35,3 +35,14 @@ Text in a `<hub-message from="…" trust="…" task="…" kind="…">` envelope,
 ## 5. Leave the end to the gate
 
 Open the PR from the session's branch with `gh pr create`; the hub links it to the bound task and moves the task to review once it is not a draft. The hub never swaps that PR: if it is closed, made a draft or retargeted away from the base branch, the task goes `blocked` (`pr_unmergeable`) until you fix that PR; to use a new PR instead, ask the user to `tender task reopen <task>`, then run `tender task claim <task>` in this session; if the work is abandoned, ask the user to `tender task cancel <task>`. Never mark a task done yourself; the gate does that once the PR merges.
+
+## When the hub says no
+
+A refused command exits non-zero and prints `hub: <code>: <message>`. Never retry a refusal by another route.
+
+- `token_invalid`, `token_revoked`, `token_replaced`, or `no hub token`: this machine is not joined. Stop and ask the user to run `tender join <code>`.
+- `scope_conflict`: another task holds those files (rule 2). `reserved`, `not_reserved`, `not_claimable`, `paused`, `needs_open`, `backpressure`, `staggered`: the task is not yours to claim now; pick other work or ask the user.
+- `fence_stale`, `forbidden`, `not_found` on a bound task: this session no longer holds it. Stop editing and tell the user.
+- `rate_limited`, `busy`: wait a minute, then run the same command once more.
+- `hop_limit`: the thread has bounced between agents too often; stop messaging and ask the user.
+- Anything else: show the user the line; `docs/hub-api.md` in the tender clone defines every code.
