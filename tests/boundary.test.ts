@@ -28,9 +28,9 @@ test("no code-host call or URL outside the forge", () => {
 
 test("the forge never imports a tracker", () => {
   const files = [...new Bun.Glob("src/forges/**/*.ts").scanSync(ROOT)];
-  // scanImports drops type-only imports, so `from` specifiers are read too.
+  // scanImports drops type-only imports and `import("…")` types, so those specifiers are read too.
   const scan = new Bun.Transpiler({ loader: "ts" });
-  const specifiers = (src: string) => [...scan.scanImports(src).map((i) => i.path), ...[...src.matchAll(/\bfrom\s*["']([^"']+)["']/g)].map((m) => m[1])];
+  const specifiers = (src: string) => [...scan.scanImports(src).map((i) => i.path), ...[...src.matchAll(/\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1])];
   const hits = files.flatMap((f) => specifiers(readFileSync(join(ROOT, f), "utf8")).map((p) => relative(ROOT, resolve(ROOT, dirname(f), p))).filter((p) => /^src\/trackers(\/|\.ts$|$)/.test(p)).map((p) => `${f}: ${p}`));
   expect(files.length).toBeGreaterThan(2);
   expect(hits).toEqual([]);

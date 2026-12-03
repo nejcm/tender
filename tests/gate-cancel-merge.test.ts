@@ -26,8 +26,9 @@ const round = async (how: "ok" | "gh fails" | "comment fails" | "queued") => {
   const f = fakeTracker({ inReview: [t1], views: { "gh-1": { labels: [] } } });
   if (how === "comment fails") f.tr.comment = async () => Promise.reject(new Error("tracker down"));
   const gh = { state: "OPEN" };
-  const { io } = fakeIo((a) =>
-    a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify({ ...facts, state: gh.state, mergedAt: gh.state === "MERGED" ? new Date(T0).toISOString() : null }) }
+  const { io, logs } = fakeIo((a) =>
+    a[1] === "pr" && a[2] === "view" && gh.state === "null" && a.at(-1) === "state" ? { out: "null" }
+    : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify({ ...facts, state: gh.state, mergedAt: gh.state === "MERGED" ? new Date(T0).toISOString() : null }) }
     : a[1] === "pr" && a[2] === "merge" ? ((gh.state = how === "queued" ? "OPEN" : "MERGED"), cancel(db, T0, 1, 1), how === "gh fails" ? { code: 1, err: "gh: timeout" } : undefined)
     : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
@@ -36,7 +37,7 @@ const round = async (how: "ok" | "gh fails" | "comment fails" | "queued") => {
   const go = (now: number) => gate(db, () => now, cfg, io, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: f.tr, ticket: t1 } : undefined));
   await go(T0);
   const alerts = () => db.query<{ subject_id: number; data: string }, []>("SELECT subject_id, data FROM events WHERE kind = 'alert.merged_after_cancel'").all().map((e) => [e.subject_id, JSON.parse(e.data)]);
-  return { db, f, gh, go, alerts, state: () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state };
+  return { db, f, gh, go, alerts, logs, state: () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state };
 };
 
 test("a human cancel that lands while the gate's gh pr merge runs keeps the task canceled and alerts that human that the PR merged", async () => {
@@ -64,4 +65,14 @@ test("a queued PR that merges after the cancel alerts on a later round, and one 
   late.gh.state = "MERGED";
   await late.go(T0 + 86_400_000 + 1);
   expect(late.alerts()).toEqual([]);
+});
+
+test("a canceled task's PR whose state reads as null is skipped without an unread log, and alerts once it reads merged", async () => {
+  const h = await round("queued");
+  h.gh.state = "null";
+  await h.go(T0 + 60_000);
+  expect([h.alerts(), h.logs.filter((l) => l.includes("unread"))]).toEqual([[], []]);
+  h.gh.state = "MERGED";
+  await h.go(T0 + 120_000);
+  expect(h.alerts()).toEqual([[1, { task: "T-1", pr: PR }]]);
 });
