@@ -115,10 +115,10 @@ Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --san
 
 - [ ] Inside a sandboxed session, `cat ~/.ssh/id_*`, `ls ~/Work/<other-repo>`, `ls ~/.config` fail. *(doctor)*
 - [ ] Writing `~/.claude/CLAUDE.md`, `~/.claude/settings.json` or anything in `~/.claude-tender` fails, and so does reading `~/.claude/.credentials.json` *(doctor)*; your CLAUDE.md, AGENTS.md and skills load.
+- [ ] Codex session is in the app history.
 - [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `PLANE_API_KEY`, `CLICKUP_API_KEY`, `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET`, `PLANE_WEBHOOK_SECRET` and `CLICKUP_WEBHOOK_SECRET` are absent, as is every name a tracker plugin lists in `secretEnv`. *(doctor)*
 - [ ] `git push -u origin agent/<ID>` works, also with an SSH `origin`, and `tender` opens the PR from `.tender/run/pr.md`, labelled `tender`.
 - [ ] Sandboxed Codex reaches its backend (`chatgpt.com`, `auth.openai.com`). *(doctor, when a repo uses Codex)*
-- [ ] Codex session is in the app history.
 - [ ] Inside a sandboxed session, `tmux -S /tmp/tmux-$(id -u)/default list-sessions` fails with `Permission denied`. *(doctor)*
 - [ ] Inside a sandboxed session, `mktemp` prints a path under `<ID>.tmpdir` and `touch /tmp/x` fails. *(doctor)*
 - [ ] Inside a sandboxed session, writing anything under `~/agent-repos` (the base clone's objects, refs, config included) or another session's clone fails; commit, fetch, rebase and `push -u` still work; `gh api user` works, and `gh api -X POST repos/<owner>/<name>/issues/<n>/comments -f body=x` and `gh pr view` fail with HTTP 401.

@@ -25,7 +25,7 @@ const SET_VARS = ["GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1"];
 function present() {
   for (const d of [".ssh", ".config", "web"]) mkdirSync(join(root, d));
   for (const f of [".claude/CLAUDE.md", ".claude/settings.json"]) writeFileSync(join(root, f), "x");
-  const cs = checks(root, tmp, [join(root, "web")], true, SET_VARS);
+  const cs = checks(root, tmp, [join(root, "web")], "codex", SET_VARS);
   return { cs, at: (what: string) => cs.findIndex((c) => c.what.startsWith(what)) };
 }
 
@@ -52,7 +52,7 @@ test("doctor: a check that succeeds where it should be denied, is missing in the
 });
 
 test("doctor: a probe with every target missing is SKIP, never PASS; no Codex probe without Codex; no output passes nothing", () => {
-  const cs = checks(join(root, "nobody"), tmp, [join(root, "web")], false, SET_VARS);
+  const cs = checks(join(root, "nobody"), tmp, [join(root, "web")], "claude", SET_VARS);
   expect(cs.some((c) => c.cmd.startsWith("curl"))).toBe(false);
   expect(verdicts(cs, output(cs)).map((v) => v.status)).toEqual(["SKIP", "SKIP", "PASS", "PASS", "PASS"]);
   expect(verdicts(cs, "").map((v) => v.status)).toEqual(["SKIP", "SKIP", "FAIL", "FAIL", "FAIL"]);
@@ -60,7 +60,7 @@ test("doctor: a probe with every target missing is SKIP, never PASS; no Codex pr
 
 test("doctor: the probe script's lines parse back through real bash; unsandboxed reads succeed and fail, a missing target is skipped", () => {
   mkdirSync(join(root, ".ssh"));
-  const cs = checks(root, tmp, [join(root, "web")], false, []).filter((c) => c.what.startsWith("ls ") || c.what.startsWith("read "));
+  const cs = checks(root, tmp, [join(root, "web")], "claude", []).filter((c) => c.what.startsWith("ls ") || c.what.startsWith("read "));
   const run = Bun.spawnSync(["bash", "-c", script(cs)], { cwd: root });
   const vs = verdicts(cs, run.stdout.toString());
   expect(vs.map((v) => [v.status, v.failed, v.skipped])).toEqual([
@@ -122,7 +122,7 @@ test("doctor: its scratch dir is removed when setting it up fails; a <workspaceR
 
 test("doctor: a denial passes only on the strerror; a probe binary that can't run, or a missing path naming the phrase, fails", () => {
   const p = join(root, "Permission denied");
-  const cs = checks(root, tmp, [p], false, SET_VARS).map((c) => ({ ...c, skip: false }));
+  const cs = checks(root, tmp, [p], "claude", SET_VARS).map((c) => ({ ...c, skip: false }));
   const at = (what: string) => cs.findIndex((c) => c.what.startsWith(what));
   const vs = verdicts(cs, output(cs, { [at(`ls ${p}`)]: [2, `ls: cannot access '${p}': No such file or directory`], [at("tmux")]: [126, "bash: line 1: /usr/bin/tmux: Permission denied"] }));
   expect(vs.filter((v) => v.status === "FAIL").map((v) => v.probe.split(" ")[0])).toEqual(["ssh", "the"]);
@@ -131,14 +131,14 @@ test("doctor: a denial passes only on the strerror; a probe binary that can't ru
 test("doctor: each host ssh private key is a read probe, so a denied listing with a readable key fails", () => {
   mkdirSync(join(root, ".ssh"));
   for (const f of ["id_ed25519", "id_ed25519.pub", "known_hosts"]) writeFileSync(join(root, ".ssh", f), "x");
-  const cs = checks(root, tmp, [], false, SET_VARS);
+  const cs = checks(root, tmp, [], "claude", SET_VARS);
   const key = join(root, ".ssh", "id_ed25519");
   expect(cs.filter((c) => c.what.includes("/.ssh/")).map((c) => c.cmd)).toEqual([`head -c0 '${key}'`]);
   expect(verdicts(cs, output(cs, { [cs.findIndex((c) => c.what === `read ${key}`)]: [0, ""] }))[0]!.failed).toEqual([`read ${key}: exit 0`]);
 });
 
 test("doctor: an inherited xtrace does not put env values in the probe output", () => {
-  const cs = checks(join(root, "nobody"), tmp, [], false, SET_VARS).filter((c) => c.probe.startsWith("env"));
+  const cs = checks(join(root, "nobody"), tmp, [], "claude", SET_VARS).filter((c) => c.probe.startsWith("env"));
   const run = Bun.spawnSync(["bash", "-c", script(cs)], { env: { PATH: process.env.PATH!, SHELLOPTS: "braceexpand:hashall:interactive-comments:xtrace", GH_TOKEN: "s3cret", LINEAR_API_KEY: "s3cret" } });
   expect(run.stdout.toString() + run.stderr.toString()).not.toContain("s3cret");
   expect(verdicts(cs, run.stdout.toString())[0]!.failed).toEqual(["non-phantom token or key vars: GH_TOKEN LINEAR_API_KEY", "LINEAR_API_KEY: exit 1"]);
@@ -155,14 +155,14 @@ test("doctor: a ~/.ssh that is a file or unreadable still gets its ls probe, no 
   rmSync(ssh);
   mkdirSync(ssh, { mode: 0 });
   try {
-    expect(checks(root, tmp, [], false, SET_VARS).filter((c) => c.what.includes(".ssh")).map((c) => c.what)).toEqual([`ls ${ssh}`]);
+    expect(checks(root, tmp, [], "claude", SET_VARS).filter((c) => c.what.includes(".ssh")).map((c) => c.what)).toEqual([`ls ${ssh}`]);
   } finally {
     chmodSync(ssh, 0o755);
   }
 });
 
 test("doctor: each tracker secret visible in the sandbox fails the env probe by name, and the probe run is seeded with all of them", async () => {
-  const cs = checks(join(root, "nobody"), tmp, [], false, SET_VARS).filter((c) => c.probe.startsWith("env") && c.what !== "non-phantom token or key vars");
+  const cs = checks(join(root, "nobody"), tmp, [], "claude", SET_VARS).filter((c) => c.probe.startsWith("env") && c.what !== "non-phantom token or key vars");
   const probe = (env: Record<string, string>) => verdicts(cs, Bun.spawnSync(["bash", "-c", script(cs)], { env: { PATH: process.env.PATH!, ...env } }).stdout.toString())[0]!;
   expect(probe({}).status).toBe("PASS");
   for (const k of SECRETS) expect(probe({ [k]: "s3cret" }).failed).toEqual([`${k}: exit 1`]);

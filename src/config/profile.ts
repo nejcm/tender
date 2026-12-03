@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { AGENT_NAMES, AGENTS, type AgentName, MODEL } from "../agents";
+import { AGENT_NAMES, AGENTS, type AgentName, DEFAULT_AGENT, MODEL } from "../agents";
 import type { AgentConfig, Check, Needs, Profile, TaskType } from "../types";
 import { hasLabel, TENDER_DIR } from "../util";
 
@@ -11,7 +11,7 @@ const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "objec
 
 export function agentConfig(a: unknown, at: string, check: Check): AgentConfig {
   if (typeof a === "string") return (check(AGENT_NAMES.includes(a as AgentName), `${at}: ${NAMES} or { name, model, effort }`), { name: a as AgentName });
-  if (!obj(a)) return (check(false, `${at}: ${NAMES} or { name, model, effort }`), { name: "claude" });
+  if (!obj(a)) return (check(false, `${at}: ${NAMES} or { name, model, effort }`), { name: DEFAULT_AGENT });
   check(Object.keys(a).every((k) => ["name", "model", "effort"].includes(k)), `${at}: mapping with name, model and effort`);
   const known = AGENT_NAMES.includes(a.name);
   check(known, `${at}.name: ${NAMES}`);

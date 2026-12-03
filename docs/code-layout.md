@@ -10,7 +10,7 @@ The poll, intake and the helpers every folder shares.
 - `src/types.ts`: shared types (`Config`, `Repo`, `Source`, `Ticket`, `Tracker`, `Io`); `Tracker` is a required core plus optional capability groups (`PHASES`, `INTAKE`, `ownComments`, `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`, the hub feed), which callers check before use: mostly with `can` in `src/util.ts` (logs the skip once per source and feature), elsewhere with `has` or a direct member test.
 - `src/github.ts`: canonical-repo and PR lookup.
 - `src/intake.ts`: `intake`: the script protocol, the sandboxed run in a fresh clone, dedupe, filing, a hub task per filed ticket through `propose`, open-ticket updates and recheck.
-- `src/judge.ts`: the intake judge: ticket selection, the prompt, the sandboxed headless Claude or Codex call, verdict validation, the comment and the labelling decision.
+- `src/judge.ts`: the intake judge: ticket selection, the prompt, the sandboxed headless agent call (its argv, env and reply from the agent adapter), verdict validation, the comment and the labelling decision.
 - `src/guardrail.ts`: guardrail proposals: merged agent PRs with feedback from events, the operator's comments from GitHub, the judge call with its own schema, the kind and prose-file guards and the filing.
 - `src/prs.ts`: `prs`: open-PR listing, classes, the orphan check and close, the report and digest issue.
 - `src/doctor.ts`: `doctor`: the automatable first-run checklist probes, run in a throwaway `.doctor-XXXXXX/` sandbox per nono profile in use with a session's grants, their PASS, FAIL or SKIP verdicts, and the manual checks.
@@ -51,7 +51,7 @@ The hub's clients on other machines.
 
 - `src/node/cli.ts`: `join`, `task`, `msg` (`say`, and `thread` for `msg ls`) and `feed` (`--task` for one task), with the token-refusal exit codes: calls to the hub at `node.hub` with the token from `node.token`, and the saved session token.
 - `src/node/client.ts`: `node`: `node.db` with its own schema and the feed cursor, and the feed client that delivers in order, saves and acks after delivery, and reconnects with backoff and a dead-connection timeout, and `forward`, the `Io.event` of a host with `node`, which sends each event to the hub with the task it holds.
-- `src/node/deliver.ts`: the last hop from a feed event to a session: the `<hub-message>` envelope, the delivery policy (mid-turn, turn boundary, held), and the native Claude socket and `codex queue` deliverers, with the hook pull as fallback, and a task message queued for a held worker ticket's next prompt.
+- `src/node/deliver.ts`: the last hop from a feed event to a session: the `<hub-message>` envelope, the delivery policy (mid-turn, turn boundary, held), and each agent adapter's native deliverer, with the hook pull as fallback, and a task message queued for a held worker ticket's next prompt.
 - `src/node/worker.ts`: worker mode of `run`: the hub claim before a ticket starts, kept in `node.db`, the 60-second renew and its local lease deadline, proof of exit and the PR report (one the hub took while its answer was lost is found again), the stop of a session whose claim the hub refused or that went a lease unrenewed, the pickup of requeued tasks, and each held ticket's queued task messages.
 - `src/node/observe.ts`: observed areas: each live registered session's and held worker clone's changed paths (a worker clone read under the `tender-check` nono profile), with the session's ref and task, sent to the hub every minute by `tender node`.
 - `src/node/link.ts`: `tend`, run by the node every minute: renews each session's claim, releases it when the session ends, goes private or leaves the ticket's branch, and links a shared session's ticket-named branch to its task (create, reserve, claim, or link only), its requests keyed so a lost answer replays; `bindClaim` binds a `task claim` made inside a session, releasing its previous claim; `repoShare` reads a repo's `share`.
@@ -75,14 +75,21 @@ Ticket trackers.
 
 The agent CLIs tender runs, Claude Code and Codex.
 
-- `src/agents/agent.ts`: the `Agent` interface (launch env and command, config dirs and transcript files, live state, valid efforts, start checks, login and seed, transcript events and resume, per-pass refresh), the session's TMPDIR, the transcript file walker and the tail event text helpers.
-- `src/agents/index.ts`: the registry (`AGENTS`, `AGENT_NAMES`, `AgentName`, `DEFAULT_AGENT`), the host secrets a nono box unsets and the env prefixes reserved for the agents, the session's recorded agent config, valid model names, the agent label and the node hooks settings.
-- `src/agents/claude/index.ts`: the Claude adapter (launch env and command with quoted model and effort flags), its config dirs, live state from its session records (read as untrusted files), the inbox hook and waiter, and the per-start config dir seed.
+- `src/agents/agent.ts`: the `Agent` interface (launch env and command, config dirs and transcript files, live state, valid efforts, start checks, login and seed, transcript events and resume, per-pass refresh, the person's own config dir, node hooks and deliverer, the judge call, doctor probes and manual checks, host login refresh), the session's TMPDIR, the node hooks settings, the transcript file walker and the tail event text helpers.
+- `src/agents/index.ts`: the registry (`AGENTS`, `AGENT_NAMES`, `AgentName`, `DEFAULT_AGENT`), the host secrets a nono box unsets and the env prefixes reserved for the agents, the session's recorded agent config, valid model names and the agent label.
+- `src/agents/claude/index.ts`: the Claude adapter (launch env and command with quoted model and effort flags), its config dirs, live state from its session records (read as untrusted files), the inbox hook and waiter, the per-start config dir seed, the judge call, its node hooks and the cross-session socket deliverer, its doctor probes and the host login refresh it runs for nono repos.
 - `src/agents/claude/auth.ts`: the host Claude login: finding the host `claude`, reading and checking the login, the refresher that keeps it fresh, nono's capture command.
-- `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME` and live state from the hook state file.
+- `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
 - `src/agents/codex/login.ts`: the Codex login copy sessions get (refreshed on the host, its account record and in-place refresh of a running session's copy, once per pass), the state hooks warning and the per-start `CODEX_HOME` seed.
 
-Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/` and a list of files not yet routed through them.
+Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/`, `src/guardrail.ts` and `src/review/merge.ts` (those two name instruction files a repo may hold).
+
+Adding an agent:
+
+1. `src/agents/<name>/` with the adapter implementing `Agent`.
+2. Its entry in `AGENTS` and `AGENT_NAMES` in `src/agents/index.ts`.
+3. `nono/tender-<name>.json`, the sandbox profile its sessions and `doctor` load by name.
+4. Its template home in `scripts/setup.sh`.
 
 ## `src/session/`
 

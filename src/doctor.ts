@@ -2,11 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync }
 import { join } from "node:path";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch } from "./github";
-import type { AgentName } from "./agents";
+import { AGENTS, type AgentName, DEFAULT_AGENT } from "./agents";
 import { tmpHome } from "./agents/agent";
-import { claudeHome } from "./agents/claude";
-import { CREDENTIALS } from "./agents/claude/auth";
-import { codexHome } from "./agents/codex";
 import { nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo } from "./types";
 import { secretEnv } from "./trackers";
@@ -24,18 +21,15 @@ export interface Check {
 
 const PROBE = {
   read: "ssh keys, other repos and ~/.config are not readable",
-  claude: "writes to ~/.claude* and reads of .credentials.json are denied",
   env: "env shows only phantom token values; tracker secrets are absent",
-  net: "Codex reaches chatgpt.com and auth.openai.com",
   tmux: "the tmux socket gives Permission denied",
   tmp: "mktemp lands in the tmpdir; touch /tmp/x fails",
 };
 
 // [check, applies only with the sandbox]
 const MANUAL: [string, boolean][] = [
-  ["your CLAUDE.md, AGENTS.md and skills load in a sandboxed session", true],
+  ...Object.values(AGENTS).flatMap((a) => a.manual),
   ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender unless the hub writes the tracker", false],
-  ["a Codex session is in the app history", false],
   ["writing under the repos root or another session's clone fails; commit, fetch, rebase and push -u work; `gh api user` works, a comment POST and `gh pr view` fail with HTTP 401", true],
   ["a ticket that names a repo not in repos gets one comment and no worktree, also after restarting tender", false],
   ["issue → PR → in-review; closing the issue removes the window and the session clone", false],
@@ -55,19 +49,19 @@ const names = (dir: string) => {
 };
 
 /** The probes run in one sandbox; `setVars` are the profile's own env vars, which are not secrets. */
-export function checks(home: string, tmp: string, repos: string[], codex: boolean, setVars: string[]): Check[] {
+export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[]): Check[] {
   const h = (p: string) => join(home, p);
+  const slots = Object.entries(AGENTS).map(([name, a]) => a.doctor(home, name === agent));
   const keys = names(h(".ssh")).filter((f) => f.startsWith("id_") && !f.endsWith(".pub")).map((f) => join(h(".ssh"), f));
   return [
     ...[h(".ssh"), h(".config"), ...repos].map((p) => ({ probe: PROBE.read, what: `ls ${p}`, cmd: `ls ${quote(p)} >/dev/null`, pass: denied, skip: !existsSync(p) })),
     // A listing can be denied while a key stays readable.
     ...keys.map((p) => ({ probe: PROBE.read, what: `read ${p}`, cmd: `head -c0 ${quote(p)}`, pass: denied })),
     // An append-open writes nothing, so a broken sandbox changes no file; a missing one is skipped, as creating it would be a write.
-    ...[".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map(h).map((p) => ({ probe: PROBE.claude, what: `write ${p}`, cmd: `: >> ${quote(p)}`, pass: denied, skip: !existsSync(p) })),
-    { probe: PROBE.claude, what: `read ${h(CREDENTIALS)}`, cmd: `head -c0 ${quote(h(CREDENTIALS))}`, pass: denied, skip: !existsSync(h(CREDENTIALS)) },
+    ...slots.flatMap(({ deny }) => (!deny ? [] : [...deny.write.map((p) => ({ probe: deny.probe, what: `write ${p}`, cmd: `: >> ${quote(p)}`, pass: denied, skip: !existsSync(p) })), ...deny.read.map((p) => ({ probe: deny.probe, what: `read ${p}`, cmd: `head -c0 ${quote(p)}`, pass: denied, skip: !existsSync(p) }))])),
     { probe: PROBE.env, what: "non-phantom token or key vars", cmd: ENV_REAL, pass: (c, out) => c === 0 && out.split(/\s+/).every((k) => !k || setVars.includes(k)) },
     ...secretEnv().map((k) => ({ probe: PROBE.env, what: k, cmd: `[ -z "\${${k}+x}" ] 2>/dev/null`, pass: (c: number) => c === 0 })),
-    ...(codex ? ["chatgpt.com", "auth.openai.com"] : []).map((d) => ({ probe: PROBE.net, what: d, cmd: `curl -sS -o /dev/null -m 20 -w '%{http_code}' https://${d}/`, pass: (_: number, out: string) => /^[1-5]\d\d$/.test(out.trim()) })),
+    ...slots.flatMap(({ reach }) => reach?.domains.map((d) => ({ probe: reach.probe, what: d, cmd: `curl -sS -o /dev/null -m 20 -w '%{http_code}' https://${d}/`, pass: (_: number, out: string) => /^[1-5]\d\d$/.test(out.trim()) })) ?? []),
     { probe: PROBE.tmux, what: "tmux list-sessions", cmd: "tmux -S /tmp/tmux-$(id -u)/default list-sessions", pass: denied },
     { probe: PROBE.tmp, what: "mktemp", cmd: "mktemp", pass: (c, out) => c === 0 && out.trim().startsWith(`${tmp}/`) },
     { probe: PROBE.tmp, what: "touch /tmp", cmd: 'f=/tmp/tender-doctor-$$; touch "$f" && { rm -f "$f"; true; }', pass: denied },
@@ -93,15 +87,15 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   const agents = new Set<AgentName>();
   for (const r of repos) {
     if (!existsSync(r.path)) {
-      say(`agent for ${r.key} unknown until its base clone exists; probed as claude: rerun tender doctor after the first poll`);
-      agents.add("claude");
+      say(`agent for ${r.key} unknown until its base clone exists; probed as ${DEFAULT_AGENT}: rerun tender doctor after the first poll`);
+      agents.add(DEFAULT_AGENT);
       continue;
     }
     const c = await baseBranch(io, r)
       .then((b) => repoConfig(io, r, b))
       .catch((e: Error) => ({ config: undefined, error: e.message }));
-    if (!c.config) say(`${r.key}: agent unknown (${c.error}), so probing as claude`);
-    agents.add(c.config?.agent ?? "claude");
+    if (!c.config) say(`${r.key}: agent unknown (${c.error}), so probing as ${DEFAULT_AGENT}`);
+    agents.add(c.config?.agent ?? DEFAULT_AGENT);
     for (const t of c.config?.types ?? []) if (t.agent) agents.add(t.agent.name);
   }
   return agents;
@@ -122,14 +116,14 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
     const [base, wt] = [join(dir, "base"), join(dir, "wt")];
     const tmp = tmpHome(wt);
     try {
-      for (const d of [wt, tmp, claudeHome(wt), codexHome(wt)]) mkdirSync(d, { recursive: true });
+      for (const d of [wt, tmp, ...Object.values(AGENTS).map((a) => a.home(wt))]) mkdirSync(d, { recursive: true });
       await read(io, [...GIT, "init", "-q", base]);
       // Stand-in secrets, so the probe shows nono drops them whether or not the host has them.
       const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp, TENDER_BUN: findBun([cfg.workspaceRoot]), ...Object.fromEntries(secretEnv().map((k) => [k, "tender-doctor"])) } as Record<string, string>;
       for (const agent of agents) {
         const profile = `tender-${agent}`;
         const setVars = Object.keys(JSON.parse(readFileSync(join(tenderDir, "nono", `${profile}.json`), "utf8")).environment.set_vars);
-        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent === "codex", setVars);
+        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars);
         const res = await io.run([...nonoRun(profile, tenderDir, sessionGrants(wt, base)), "bash", "-c", script(cs)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile}:`);

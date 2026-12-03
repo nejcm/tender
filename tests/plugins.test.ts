@@ -320,7 +320,7 @@ test("a plugin's secretEnv is reserved for intake rules, unset in session launch
   expect(() => parseRepoConfig([{ name: "config.yaml", regular: true, size: text.length, text }])).toThrow("intake[0] (errs).secrets: env var names");
   const script = launcher({ agent: "claude", sandbox: "none", path: "/r", model: undefined, effort: undefined } as any, "/ws/w", "/ws/w.prompt.md", "u.scope", "/tender", "/b/bun");
   expect(script).toMatch(/\nunset [^\n]* FIXTURE_TOKEN\n/);
-  expect(checks(root, "/tmp/x", [], false, []).map((c) => c.what)).toContain("FIXTURE_TOKEN");
+  expect(checks(root, "/tmp/x", [], "claude", []).map((c) => c.what)).toContain("FIXTURE_TOKEN");
   await loadPlugins(undefined, []);
   expect(secretEnv()).not.toContain("FIXTURE_TOKEN");
 });

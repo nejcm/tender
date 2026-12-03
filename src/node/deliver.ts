@@ -1,10 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { createConnection } from "node:net";
 import { tx } from "../db";
 import type { FeedEvent } from "../hub/feed";
 import type { Config, Io } from "../types";
-import { withoutTrackerSecrets } from "../trackers";
 import { call } from "./cli";
 import { DEAD_MS, fatal } from "./client";
 import { type Cli, enqueue, type Session, sessions } from "./registry";
@@ -17,8 +15,6 @@ export type Deliverers = Partial<Record<Cli, Deliverer>>;
 /** Keeps a held message for its owner to release; without one it stays in `node.db`. */
 export type Holder = (s: Session, m: Message, text: string, event?: number) => Promise<unknown>;
 
-const SOCKET_MS = 5000;
-const QUEUE_SECS = 30;
 const ENTITY: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
 const TRACKER_TRUST: Record<string, Trust> = { owner: "owner", allowlisted: "allowlisted-human" };
 // The hub sets trust against the message's own task's owner, who need not own a task it was routed to.
@@ -117,26 +113,3 @@ export const hubHolder =
   (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Holder =>
   (s, m, text, event) =>
     call(io, node, "POST", "/v1/asks", { task: m.task, kind: "hold", question: text, session: `${s.cli}:${s.id}` }, undefined, AbortSignal.timeout(DEAD_MS), `hold:${createHash("sha256").update(`${s.cli}:${s.id}\n${event ?? ""}\n${text}`).digest("hex")}`);
-
-const post = (path: string, line: string) =>
-  new Promise<void>((done, fail) => {
-    const sock = createConnection(path, () => sock.end(line, (e?: Error | null) => (e ? fail(e) : done())));
-    // A wall-clock limit: an idle timeout never fires while a write to a peer that does not read is stalled.
-    const timer = setTimeout(() => sock.destroy(new Error(`no answer from ${path} in ${SOCKET_MS / 1000}s`)), SOCKET_MS);
-    sock.on("close", () => clearTimeout(timer));
-    sock.on("error", fail);
-  });
-
-// shortcut: unverified line format (the docs name only the auth line); confirm against a live session in the P0b harness.
-const socketLine = (s: Session, text: string) => post(s.address!, `${JSON.stringify({ type: "message", text })}\n`);
-/** Claude Code's cross-session socket: a message mid-turn is read between tool calls, and one to an idle session starts a turn. */
-export const claudeSocket: Deliverer = { inject: socketLine, wake: socketLine };
-
-/** Codex's `codex queue`; `--resume` loads an idle thread. */
-export const codexQueue = (io: Pick<Io, "run">): Deliverer => {
-  const queue = async (s: Session, text: string, extra: string[]) => {
-    const r = await io.run(["codex", "queue", "--thread", s.id, "--message", text, ...extra], undefined, QUEUE_SECS, { env: withoutTrackerSecrets() });
-    if (r.code) throw new Error(r.err.trim() || `codex queue exited ${r.code}`);
-  };
-  return { inject: (s, text) => queue(s, text, []), wake: (s, text) => queue(s, text, ["--resume"]) };
-};

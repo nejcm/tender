@@ -2,11 +2,11 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { sanitized, unmention } from "./review/findings";
-import { codexLogin } from "./agents/codex/login";
+import { AGENTS, type AgentName } from "./agents";
 import { nonoRun } from "./session/launcher";
 import { securityFact } from "./config/repo-config";
 import type { Config, IntakeRule, Io, Session, Source, Ticket, Tracker } from "./types";
-import { can, clean, findBun, findExe, hasLabel } from "./util";
+import { can, clean, findExe, hasLabel } from "./util";
 import { defang, readyLabels, ticketAt } from "./intake";
 import { fromHub } from "./hub/outbox";
 import { adapter } from "./trackers";
@@ -63,13 +63,8 @@ export function parseVerdict(raw: unknown, candidates: string[]): Verdict {
   return { worth: o.worth as number, fixable: o.fixable as number, size: o.size as Verdict["size"], ...(dup && { duplicateOf: dup }), reason: o.reason as string };
 }
 
-/** The agent's stdout as the verdict object: Claude's `--output-format json` envelope, or Codex's last message. */
-export function agentReply(agent: "claude" | "codex", out: string): unknown {
-  const o = JSON.parse(out);
-  if (agent === "codex") return o;
-  if (o?.is_error) throw new Error(`claude: ${clean(String(o.result ?? o.subtype), 200)}`);
-  return o?.structured_output;
-}
+/** The judge agent's stdout as the verdict object. */
+export const agentReply = (agent: AgentName, out: string): unknown => AGENTS[agent].judge.reply(out);
 
 /** One prompt per ticket; the ticket is JSON between nonce-tagged lines, so its text can neither close the block nor read as instructions. */
 export function judgePrompt(t: { title: string; body: string }, facts: object, candidates: { ref: string; key: string; facts: object }[], nonce = crypto.randomUUID()) {
@@ -79,13 +74,7 @@ export function judgePrompt(t: { title: string; body: string }, facts: object, c
 }
 
 // No MCP, settings, hooks, skills or session files, and tools off; the reply is schema-checked by the CLI and again by tender.
-export function judgeArgv(agent: "claude" | "codex", exe: string, model: string, prompt: string, dir: string, spec = VERDICT) {
-  if (agent === "claude")
-    return [exe, "-p", prompt, "--model", model, "--system-prompt", spec.system, "--tools", "", "--strict-mcp-config", "--safe-mode", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(spec.schema)];
-  // shortcut: Codex has no all-tools switch; this denylist matches codex 0.169, extend it when `codex features list` grows.
-  const off = ["shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot", "apps", "plugins", "multi_agent", "image_generation", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "computer_use", "in_app_browser", "view_image", "hooks", "goals", "sleep_tool", "tool_suggest", "skill_search"];
-  return [exe, "--no-daemon", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-C", join(dir, "cwd"), "-m", model, "--output-schema", join(dir, "home", "schema.json"), "-c", 'web_search="disabled"', ...off.flatMap((f) => ["--disable", f]), "--", prompt];
-}
+export const judgeArgv = (agent: AgentName, exe: string, model: string, prompt: string, dir: string, spec = VERDICT) => AGENTS[agent].judge.argv(exe, model, prompt, dir, spec);
 
 /** Runs the judge agent under nono in a fresh dir with no repo, only its provider's network, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, work: string, tenderDir: string, prompt: string, spec = VERDICT) {
@@ -97,15 +86,8 @@ export async function callJudge(cfg: Config, io: Io, work: string, tenderDir: st
     const exe = await findExe(agent, io.run, [cfg.workspaceRoot]);
     const profile = JSON.parse(readFileSync(join(tenderDir, "nono", "tender-judge.json"), "utf8"));
     const home = join(dir, "home");
-    let env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp") };
-    if (agent === "claude") env = { ...env, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_TMPDIR: join(dir, "tmp"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", TENDER_BUN: findBun([cfg.workspaceRoot]) };
-    else {
-      profile.network = { allow_domain: ["chatgpt.com"] };
-      delete profile.credential_capture;
-      writeFileSync(join(home, "auth.json"), await codexLogin(io), { mode: 0o600 });
-      writeFileSync(join(home, "schema.json"), JSON.stringify(spec.schema));
-      env = { ...env, CODEX_HOME: home };
-    }
+    const base = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp") };
+    const env = await AGENTS[agent].judge.env(cfg, io, base, home, dir, profile, spec);
     writeFileSync(join(dir, "nono", "tender-judge.json"), JSON.stringify(profile));
     const box = nonoRun("tender-judge", dir, [["--allow", home], ["--allow", join(dir, "tmp")], ["--allow", join(dir, "cwd")], ["--read", dirname(exe)]]);
     const res = await io.run([...box, ...judgeArgv(agent, exe, model, prompt, dir, spec)], join(dir, "cwd"), SECS, { env, max: 1024 * 1024 });

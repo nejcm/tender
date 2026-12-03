@@ -8,7 +8,9 @@ import { ownerToken } from "../src/hub/auth";
 import { position } from "../src/hub/feed";
 import { propose } from "../src/hub/tasks";
 import { follow, NODE_DB, openNodeDb } from "../src/node/client";
-import { claudeSocket, codexQueue, deliver, type Deliverer, deliverEvent, envelope, type Message, policy } from "../src/node/deliver";
+import { claudeSocket } from "../src/agents/claude";
+import { codexQueue } from "../src/agents/codex";
+import { deliver, type Deliverer, deliverEvent, envelope, type Message, policy } from "../src/node/deliver";
 import { hook, register, type Session, sessions } from "../src/node/registry";
 import { envOf, fakeIo, root, SECRETS, useTempRoot } from "./helpers";
 
