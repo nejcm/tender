@@ -83,7 +83,8 @@ test("each skill in .agents/skills has a .claude/skills symlink to it", () => {
 });
 
 test("test files live in tests/", () => {
-  expect(scan("**/*{.,_}{test,spec}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").filter((f) => !f.startsWith("tests/"))).toEqual([]);
+  const ours = new Set(Bun.spawnSync(["git", "-C", ROOT, "ls-files", "-co", "--exclude-standard", "-z"]).stdout.toString().split("\0"));
+  expect(scan("**/*{.,_}{test,spec}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").filter((f) => ours.has(f) && !f.startsWith("tests/"))).toEqual([]);
 });
 
 test("src/ has no direct fetch( or globalThis.fetch call outside comments", () => {
