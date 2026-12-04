@@ -1,0 +1,12 @@
+name: pr-title
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+jobs:
+  conventional:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$TITLE" | grep -qE '^(feat|fix|refactor|perf|docs|test|chore)(\(.+\))?!?: ' || { echo "PR title is not a Conventional Commit: $TITLE"; exit 1; }

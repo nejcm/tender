@@ -9,7 +9,7 @@ import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Sessi
 import { GIT, read, TENDER_DIR, write } from "../util";
 
 const MAX_FILE = 64 * 1024;
-const KEYS = ["agent", "autoMerge", "feedback", "criticalPaths", "testPaths", "trust", "escapeHatches", "types", "tracker", "intake", "scopes", "share"];
+export const REPO_CONFIG_KEYS = ["agent", "autoMerge", "feedback", "criticalPaths", "testPaths", "trust", "escapeHatches", "types", "tracker", "intake", "scopes", "share"];
 const AREA_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const MAX_HATCHES = 20;
 const MAX_HATCH_CHARS = 200;
@@ -46,7 +46,7 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
   }
   check(obj(raw), "config.yaml: must be a mapping");
   raw = obj(raw) ? raw : {};
-  for (const k of Object.keys(raw)) check(KEYS.includes(k), `${k}: unknown key`);
+  for (const k of Object.keys(raw)) check(REPO_CONFIG_KEYS.includes(k), `${k}: unknown key`);
   const agent = agentConfig(raw.agent === undefined ? DEFAULT_AGENT : raw.agent, "agent", check);
   const fb = raw.feedback;
   check(fb === undefined || (obj(fb) && Object.keys(fb).every((k) => k === "maxRounds")), "feedback: mapping with maxRounds");
@@ -92,7 +92,7 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
   return c;
 }
 
-const INTAKE_KEYS = ["name", "run", "args", "every", "maxPerRun", "secrets", "network", "autoLabel", "labels", "recheck", "recheckAfter", "private", "loopback", "judge"];
+export const INTAKE_KEYS = ["name", "run", "args", "every", "maxPerRun", "secrets", "network", "autoLabel", "labels", "recheck", "recheckAfter", "private", "loopback", "judge"];
 export const DURATION = /^([1-9]\d{0,3})([mhd])$/;
 /** A `categories` fact listing SECURITY, as splinter's lints do: such a finding never gets the ready label. */
 export const securityFact = (v: unknown) => typeof v === "string" && v.toUpperCase().split(",").some((c) => c.trim() === "SECURITY");

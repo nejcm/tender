@@ -5,7 +5,7 @@ import type { AgentConfig, Check, Needs, Profile, TaskType } from "../types";
 import { hasLabel, TENDER_DIR } from "../util";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const KEYS = ["name", "match", "instructions", "agent", "needs", "output", "ends"];
+export const TYPE_KEYS = ["name", "match", "instructions", "agent", "needs", "output", "ends"];
 const NAMES = AGENT_NAMES.map((n) => `"${n}"`).join(" | ");
 const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -50,7 +50,7 @@ export function parseTypes(raw: unknown, at: string, dir: string, check: Check):
     const where = `${at}[${i}]${obj(t) && typeof t.name === "string" ? ` (${t.name})` : ""}`;
     check(obj(t), `${where}: mapping`);
     const o: Record<string, any> = obj(t) ? t : {};
-    for (const k of Object.keys(o)) check(KEYS.includes(k), `${where}.${k}: unknown key`);
+    for (const k of Object.keys(o)) check(TYPE_KEYS.includes(k), `${where}.${k}: unknown key`);
     check(typeof o.name === "string" && NAME.test(o.name), `${where}.name: required, [a-z0-9-]`);
     const m = o.match;
     if (o.name === "default") check(m === undefined, `${where}.match: default takes every ticket no other type matches, so it has no match`);

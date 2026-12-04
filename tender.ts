@@ -170,7 +170,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   hook install ${AGENT_NAMES.join(" | ")}
   service run | intake | prs | hub | node | backup [--print]`;
 const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
-const CMD_FLAGS: Record<string, string[]> = {
+export const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
   once: ["--dry-run"],
   status: ["--json"],
@@ -206,7 +206,7 @@ const CMD_FLAGS: Record<string, string[]> = {
   service: ["--print"],
 };
 const TASK = ["<task>"];
-const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
+export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, park: TASK, unpark: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
@@ -214,6 +214,7 @@ const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
   service: { run: [], intake: [], prs: [], hub: [], node: [], backup: [] },
 };
+export const flagsFor = (cmd: string, sub?: string) => CMD_FLAGS[`${cmd} ${sub}`] ?? CMD_FLAGS[cmd];
 const FLAGS = ["--config", "--no-plugins", ...Object.values(CMD_FLAGS).flat()];
 const TARGETED: Record<string, string> = { tail: "an <ID>", open: "an <ID>", resume: "an <ID>", join: "a <code>" };
 const TRUSTS = ["owner", "allowlisted", "other"];
@@ -278,7 +279,7 @@ export function parseArgs(argv: string[]) {
   // A bare `asks` lists them.
   const subs = cmd === "asks" && id === undefined ? undefined : SUBCOMMANDS[cmd];
   const want = subs && id !== undefined && Object.hasOwn(subs, id) ? subs[id]! : undefined;
-  const allowed = CMD_FLAGS[`${cmd} ${id}`] ?? CMD_FLAGS[cmd];
+  const allowed = flagsFor(cmd, id)!;
   const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config" && f !== "--no-plugins");
   if (wrong) return fail(`${want || CMD_FLAGS[`${cmd} ${id}`] ? `${cmd} ${id}` : cmd} does not take ${wrong}`);
   if (TARGETED[cmd] && id === undefined) return fail(`${cmd} needs ${TARGETED[cmd]}`);
