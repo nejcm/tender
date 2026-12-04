@@ -35,7 +35,7 @@ import { makeTracker, pass } from "./src/pass";
 import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/trackers/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
-import { hubLines, hubStatus, inbox } from "./src/ui/hub";
+import { hubLines, hubStatus, inbox, team, teamLines } from "./src/ui/hub";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { linkUser, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
@@ -164,6 +164,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
   asks [answer <id> <answer> | release <id>]
   inbox [--after <n>]
+  team [--json]
   node
   private | share
   hook ${AGENT_NAMES.join(" | ")} [--print]
@@ -196,6 +197,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   feed: ["--after", "--task", "--no-follow"],
   asks: [],
   inbox: ["--after"],
+  team: ["--json"],
   msg: ["--reply-to", "--mention"],
   "msg ls": [],
   node: [],
@@ -458,7 +460,7 @@ async function main(argv: string[]) {
     }
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
-  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "msg" || cmd === "private" || cmd === "share") {
+  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "private" || cmd === "share") {
     const local = runsLocal(cfg) && (cmd === "task" || cmd === "asks" || cmd === "msg");
     if (local && !holdLock(`${hubDb}.admin.lock`, true)) {
       console.error(`hub restore is replacing ${hubDb}; run this again after it`);
@@ -505,6 +507,12 @@ async function main(argv: string[]) {
       }
       if (cmd === "inbox") {
         const out = await inbox({ fetch }, node, Number(opts["--after"] ?? 0));
+        return out && console.log(out);
+      }
+      if (cmd === "team") {
+        const t = await team({ fetch }, node);
+        if ("error" in t) throw new Error(teamLines(t)[0]);
+        const out = argv.includes("--json") ? JSON.stringify(t, null, 2) : teamLines(t).join("\n");
         return out && console.log(out);
       }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));

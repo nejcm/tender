@@ -142,7 +142,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 `status`, `watch` and `tail`.
 
 - `src/ui/status.ts`: per-worktree status rows, the live-state snapshot and the table.
-- `src/ui/hub.ts`: with `node`, the hub's status for `status` (one line per node, area, open ask and overlap), `inbox` (one line per inbox item) and the dashboard's hub chip; an unreachable hub is one line, not a failure.
+- `src/ui/hub.ts`: with `node`, the hub's status for `status` (one line per node, area, open ask and overlap), `inbox` (one line per inbox item), `team` (one line per session, then per live claim) and the dashboard's hub chip; for `status` an unreachable hub is one line, not a failure.
 - `src/ui/dash.ts`: the `watch` dashboard (OpenTUI): keys, selection, attach/open and the renderer wiring.
 - `src/ui/dash-view.ts`: the dashboard's pure view: palette, layout, cards, progress bars, detail and transcript rows, every screen line as styled spans.
 - `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout, spatial selection and tree/detail rows using the dashboard's spans, drawn for a given animation frame.
