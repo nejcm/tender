@@ -664,3 +664,27 @@ test("a lost claim answer is still replayed when a hook sees the origin return b
   expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
   expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
 });
+
+test("an older node's pending key, spent on the old origin's proposal, is dropped and the branch proposed again under the new origin", async () => {
+  const h = setup();
+  const fetch = h.io.fetch;
+  let drop = true;
+  h.io.fetch = (async (req: Request) => {
+    const res = await fetch(req);
+    if (req.url.endsWith("/propose") && drop) {
+      drop = false;
+      throw new Error("socket hang up");
+    }
+    return res;
+  }) as typeof fetch;
+  await h.run();
+  const { link } = h.d.query<{ link: string }, []>("SELECT link FROM sessions").get()!;
+  const { repo: _, ...legacy } = JSON.parse(link);
+  h.d.run("UPDATE sessions SET link = ?", [JSON.stringify(legacy)]);
+  register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: null, mode: "default", cwd: h.project }, self);
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
+  await h.run();
+  expect(h.row().task).toBeNull();
+  await h.run();
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
+});
