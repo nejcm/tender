@@ -61,9 +61,9 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "
       const [where, origin] = s.cwd ? await Promise.all([head(io, s.cwd).catch((e) => void io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`)), read(io, [...GIT, "-C", s.cwd, "remote", "get-url", "origin"]).then((u) => forgeOf().remoteRepo(u.trim(), cfg), () => undefined)]) : [];
       const repo = validRepo(origin) ? origin! : s.repo;
       // Only onto the checkout it was read from: a re-registration meanwhile may have moved the session. An origin moved to another repo takes the branch with it, and an unbound branch's skip is the old repo's.
-      const kept = db.run("UPDATE sessions SET head = ?, branch = iif(task IS NULL AND repo IS NOT ?2, NULL, branch), link = iif(task IS NULL AND repo IS NOT ?2, NULL, link), repo = ?2 WHERE cli = ? AND id = ? AND cwd IS ? AND repo IS ?", [where?.branch ?? null, repo, s.cli, s.id, s.cwd, s.repo]).changes > 0;
+      const kept = db.run("UPDATE sessions SET head = ?, branch = iif(task IS NULL AND repo IS NOT ?2, NULL, branch), link = iif(task IS NULL AND repo IS NOT NULL AND repo IS NOT ?2, NULL, link), repo = ?2 WHERE cli = ? AND id = ? AND cwd IS ? AND repo IS ?", [where?.branch ?? null, repo, s.cli, s.id, s.cwd, s.repo]).changes > 0;
       if (kept && repo === origin) {
-        if (s.task === null && s.repo !== repo) s.branch = s.link = null;
+        if (s.task === null && s.repo !== repo) [s.branch, s.link] = [null, s.repo === null ? s.link : null];
         s.repo = repo;
         verified.add(`${s.cli}:${s.id} ${repo}`);
       }

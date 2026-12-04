@@ -609,7 +609,7 @@ test("a lost claim answer saved by an older node, with no repo in its pending li
   expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
 });
 
-test("a hook that cannot read the origin of the same checkout keeps the pending link, so a lost claim answer is still replayed", async () => {
+test("a hook that cannot read the origin keeps the pending link, so a lost claim answer is replayed once the origin is back", async () => {
   const h = setup();
   const fetch = h.io.fetch;
   let drop = true;
@@ -624,6 +624,21 @@ test("a hook that cannot read the origin of the same checkout keeps the pending 
   await h.run();
   register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: null, mode: "default", cwd: h.project }, self);
   await h.run();
+  expect(h.row().task).toBeNull();
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/web.git");
+  await h.run();
   expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
   expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
+});
+
+test("a session whose hook finds no origin proposes nothing and reports no paths until an origin names its repo again", async () => {
+  const h = setup();
+  writeFileSync(join(h.project, "src", "x.ts"), "b\n");
+  register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: null, mode: "default", cwd: h.project }, self);
+  await h.run();
+  expect(h.row().task).toBeNull();
+  expect(await observe(config(), h.io, h.d)).toEqual([]);
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/web.git");
+  await h.run();
+  expect(h.row().task).toBe("T-1");
 });
