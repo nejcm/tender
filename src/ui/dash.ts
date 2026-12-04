@@ -142,7 +142,7 @@ export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show:
   let epoch = 0;
   let ctl: AbortController | undefined;
   let busy = false;
-  const fetch = async () => {
+  const load = async () => {
     if (!ctl || busy) return;
     const mine = ++epoch;
     busy = true;
@@ -158,7 +158,7 @@ export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show:
     ctl = open ? new AbortController() : undefined;
     show(undefined);
   };
-  return { open: () => (reset(true), fetch()), close: () => reset(false), tick: fetch };
+  return { open: () => (reset(true), load()), close: () => reset(false), tick: load };
 }
 
 /** Whether the tree's frame clock runs: tree shown, help closed, terminal focused, motion on and the ticket live. */
