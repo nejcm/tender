@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { REPO_KEYS, TOP_KEYS } from "../src/config/config";
 import { TYPE_KEYS } from "../src/config/profile";
 import { INTAKE_KEYS, REPO_CONFIG_KEYS } from "../src/config/repo-config";
-import { CMD_FLAGS } from "../tender";
+import { CMD_FLAGS, flagsFor, SUBCOMMANDS } from "../tender";
 
 const ROOT = join(import.meta.dir, "..");
 const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
@@ -12,32 +12,57 @@ const scan = (glob: string, followSymlinks = false) => [...new Bun.Glob(glob).sc
 const SKILLS = scan(".agents/skills/*/SKILL.md");
 const DOCS = ["README.md", "AGENTS.md", ...scan("docs/**/*.md"), ...SKILLS];
 
-test("every config key is documented in docs/config.md", () => {
-  const doc = read("docs/config.md");
-  const keys = [...TOP_KEYS, ...REPO_KEYS, ...REPO_CONFIG_KEYS, ...INTAKE_KEYS, ...TYPE_KEYS];
-  expect(keys.filter((k) => !doc.includes(`\`${k}\``) && !doc.includes(`.${k}\``))).toEqual([]);
+const CONFIG_DOC = read("docs/config.md");
+const section = (heading: string) => {
+  const body = CONFIG_DOC.slice(CONFIG_DOC.indexOf(`\n${heading}\n`) + 1);
+  const end = body.slice(1).search(new RegExp(`\\n#{1,${heading.indexOf(" ")}} `));
+  return end < 0 ? body : body.slice(0, end + 1);
+};
+
+test("each config section of docs/config.md names every top-level key the parser accepts there", () => {
+  const sections: [string, string[]][] = [
+    ["### Top level", TOP_KEYS],
+    ["### `repos` and `defaults`", REPO_KEYS],
+    ["## Repo config", REPO_CONFIG_KEYS],
+    ["### Intake rules", INTAKE_KEYS],
+    ["## Profile", TYPE_KEYS],
+  ];
+  const missing = sections.flatMap(([h, keys]) => {
+    const s = section(h);
+    return keys.filter((k) => ![`\`${k}\``, `\`${k}.`, `.${k}\``].some((form) => s.includes(form))).map((k) => `${h}: ${k}`);
+  });
+  expect(missing).toEqual([]);
 });
 
 const GLOBAL_FLAGS = ["--config", "--no-plugins", "--help"];
 // Prose that reads like a command but names a ticket title or a log prefix.
-const NOT_COMMANDS = new Set(["tender contract", "tender hook:"]);
+const NOT_COMMANDS = new Set(["contract", "hook:"]);
+const examples = (f: string) => {
+  let fenced = false;
+  const inFences = read(f).split("\n").flatMap((l) => {
+    if (/^\s*```/.test(l)) fenced = !fenced;
+    const m = fenced && l.match(/^\s*(?:\w+=\S+\s+)*(?:bun \S*tender\.ts|tender) (.+)$/);
+    return m ? [m[1]!] : [];
+  });
+  return [...[...read(f).matchAll(/`(?:bun \S*tender\.ts|tender) ([^`]+)`/g)].map((m) => m[1]!), ...inFences];
+};
 
-test("every tender command and flag the docs and skills show exists", () => {
-  const top = new Set(Object.keys(CMD_FLAGS).filter((k) => !k.includes(" ")));
+test("every tender command, subcommand and flag the docs and skills show exists", () => {
   const bad = DOCS.flatMap((f) =>
-    [...read(f).matchAll(/`(?:bun \S*tender\.ts|tender) ([^`]+)`/g)].flatMap((m) => {
-      const words = m[1]!.split(/\s+/);
-      const [cmd, sub] = words;
-      if (NOT_COMMANDS.has(`tender ${cmd}`)) return [];
-      if (!top.has(cmd!)) return [`${f}: unknown command in ${m[0]}`];
-      const ok = new Set([...GLOBAL_FLAGS, ...CMD_FLAGS[cmd!]!, ...(CMD_FLAGS[`${cmd} ${sub}`] ?? [])]);
-      return words.filter((w) => /^--?[a-z]/.test(w) && !ok.has(w.split("=")[0]!)).map((w) => `${f}: unknown flag ${w} in ${m[0]}`);
+    examples(f).flatMap((ex) => {
+      const [cmd, sub] = ex.split(/\s+/);
+      if (NOT_COMMANDS.has(cmd!) || cmd!.startsWith("<")) return [];
+      if (!Object.hasOwn(CMD_FLAGS, cmd!)) return [`${f}: unknown command in ${ex}`];
+      const subs = SUBCOMMANDS[cmd!];
+      if (subs && sub && /^[a-z]/.test(sub) && !Object.hasOwn(subs, sub)) return [`${f}: unknown subcommand in ${ex}`];
+      const ok = [...GLOBAL_FLAGS, ...flagsFor(cmd!, sub)!];
+      return (ex.match(/(?<=^|[\s[|(])--?[a-z][a-z-]*/g) ?? []).filter((w) => !ok.includes(w)).map((w) => `${f}: unknown flag ${w} in ${ex}`);
     }),
   );
   expect(bad).toEqual([]);
 });
 
-test("relative links in the docs and skills resolve", () => {
+test("relative inline links in the docs and skills point at existing files", () => {
   const bad = DOCS.flatMap((f) =>
     [...read(f).matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)]
       .map((m) => m[1]!)
@@ -58,10 +83,10 @@ test("each skill in .agents/skills has a .claude/skills symlink to it", () => {
 });
 
 test("test files live in tests/", () => {
-  expect(scan("**/*.test.ts").filter((f) => !f.startsWith("tests/"))).toEqual([]);
+  expect(scan("**/*{.,_}{test,spec}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").filter((f) => !f.startsWith("tests/"))).toEqual([]);
 });
 
-test("src/ reaches the network only through an injected io.fetch", () => {
-  const hits = scan("src/**/*.ts").flatMap((f) => read(f).split("\n").flatMap((l, i) => (/(^|[^.\w])fetch\s*\(|globalThis\.fetch/.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
+test("src/ has no direct fetch( or globalThis.fetch call outside comments", () => {
+  const hits = scan("src/**/*.ts").flatMap((f) => read(f).split("\n").flatMap((l, i) => (!/^\s*(\/\/|\/?\*)/.test(l) && /(^|[^.\w])fetch\s*\(|globalThis\.fetch/.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
   expect(hits).toEqual([]);
 });
