@@ -1,0 +1,315 @@
+{
+ "r5d9a6887": {
+  "task": "t1",
+  "cond": "A",
+  "rep": 1,
+  "skills_loaded": [
+   "tender-hub",
+   "tender-maintain",
+   "tender-setup",
+   "tender-tracker"
+  ],
+  "skill_calls": [],
+  "opened": [
+   "README.md",
+   "docs/code-layout.md",
+   "docs/config.md"
+  ],
+  "cost": 0.23673449999999996,
+  "turns": 16,
+  "end": "success",
+  "tokens_in": 740120,
+  "tokens_out": 5342
+ },
+ "rc1e55274": {
+  "task": "t1",
+  "cond": "A",
+  "rep": 2,
+  "skills_loaded": [
+   "tender-hub",
+   "tender-maintain",
+   "tender-setup",
+   "tender-tracker"
+  ],
+  "skill_calls": [],
+  "opened": [
+   "README.md",
+   "docs/config.md"
+  ],
+  "cost": 0.17094899999999996,
+  "turns": 10,
+  "end": "success",
+  "tokens_in": 424409,
+  "tokens_out": 3617
+ },
+ "r8dbc5cd5": {
+  "task": "t1",
+  "cond": "A",
+  "rep": 3,
+  "skills_loaded": [
+   "tender-hub",
+   "tender-maintain",
+   "tender-setup",
+   "tender-tracker"
+  ],
+  "skill_calls": [],
+  "opened": [
+   "README.md",
+   "docs/config.md"
+  ],
+  "cost": 0.18434350000000002,
+  "turns": 12,
+  "end": "success",
+  "tokens_in": 513763,
+  "tokens_out": 3951
+ },
+ "r4dc424cb": {
+  "task": "t1",
+  "cond": "B",
+  "rep": 1,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "README.md",
+   "docs/config.md"
+  ],
+  "cost": 0.15009820000000001,
+  "turns": 11,
+  "end": "success",
+  "tokens_in": 443483,
+  "tokens_out": 3049
+ },
+ "rd548194e": {
+  "task": "t1",
+  "cond": "B",
+  "rep": 2,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "README.md",
+   "docs/config.md"
+  ],
+  "cost": 0.3441683,
+  "turns": 1,
+  "end": "success",
+  "tokens_in": 61682,
+  "tokens_out": 91
+ },
+ "r61cbbfca": {
+  "task": "t1",
+  "cond": "B",
+  "rep": 3,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "README.md",
+   "docs/code-layout.md",
+   "docs/config.md"
+  ],
+  "cost": 0.2051397,
+  "turns": 13,
+  "end": "success",
+  "tokens_in": 581412,
+  "tokens_out": 4369
+ },
+ "rad4a02b8": {
+  "task": "t1",
+  "cond": "C",
+  "rep": 1,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "docs/config.md"
+  ],
+  "cost": 0.1685748,
+  "turns": 10,
+  "end": "success",
+  "tokens_in": 440129,
+  "tokens_out": 2849
+ },
+ "rcf04eb59": {
+  "task": "t1",
+  "cond": "C",
+  "rep": 2,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "README.md",
+   "docs/config.md"
+  ],
+  "cost": 0.2415816,
+  "turns": 4,
+  "end": "success",
+  "tokens_in": 202861,
+  "tokens_out": 1190
+ },
+ "rf0e9c57a": {
+  "task": "t1",
+  "cond": "C",
+  "rep": 3,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "README.md",
+   "docs/config.md"
+  ],
+  "cost": 0.17441060000000003,
+  "turns": 11,
+  "end": "success",
+  "tokens_in": 465369,
+  "tokens_out": 3646
+ },
+ "r78b11064": {
+  "task": "t2",
+  "cond": "A",
+  "rep": 1,
+  "skills_loaded": [
+   "tender-hub",
+   "tender-maintain",
+   "tender-setup",
+   "tender-tracker"
+  ],
+  "skill_calls": [],
+  "opened": [
+   "docs/hub-api.md"
+  ],
+  "cost": 0.2431004,
+  "turns": 12,
+  "end": "success",
+  "tokens_in": 570346,
+  "tokens_out": 4511
+ },
+ "rdbb5373b": {
+  "task": "t2",
+  "cond": "A",
+  "rep": 2,
+  "skills_loaded": [
+   "tender-hub",
+   "tender-maintain",
+   "tender-setup",
+   "tender-tracker"
+  ],
+  "skill_calls": [],
+  "opened": [
+   "docs/auth.md",
+   "docs/hub-api.md"
+  ],
+  "cost": 0.280898,
+  "turns": 3,
+  "end": "success",
+  "tokens_in": 188025,
+  "tokens_out": 850
+ },
+ "re9e58dbe": {
+  "task": "t2",
+  "cond": "A",
+  "rep": 3,
+  "skills_loaded": [
+   "tender-hub",
+   "tender-maintain",
+   "tender-setup",
+   "tender-tracker"
+  ],
+  "skill_calls": [],
+  "opened": [
+   "docs/hub-api.md"
+  ],
+  "cost": 0.23572250000000003,
+  "turns": 18,
+  "end": "success",
+  "tokens_in": 841003,
+  "tokens_out": 4258
+ },
+ "rec4ff200": {
+  "task": "t2",
+  "cond": "B",
+  "rep": 1,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "docs/hub-api.md"
+  ],
+  "cost": 0.26966370000000006,
+  "turns": 18,
+  "end": "success",
+  "tokens_in": 856715,
+  "tokens_out": 4718
+ },
+ "r62a6eb5b": {
+  "task": "t2",
+  "cond": "B",
+  "rep": 2,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "docs/hub-api.md"
+  ],
+  "cost": 0.24612150000000002,
+  "turns": 16,
+  "end": "success",
+  "tokens_in": 769060,
+  "tokens_out": 5039
+ },
+ "rb9de520a": {
+  "task": "t2",
+  "cond": "B",
+  "rep": 3,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "docs/auth.md",
+   "docs/hub-api.md"
+  ],
+  "cost": 0.4418477,
+  "turns": 3,
+  "end": "success",
+  "tokens_in": 211691,
+  "tokens_out": 1002
+ },
+ "r17caf51b": {
+  "task": "t2",
+  "cond": "C",
+  "rep": 1,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "CLAUDE.md",
+   "docs/hub-api.md"
+  ],
+  "cost": 0.2815662,
+  "turns": 19,
+  "end": "success",
+  "tokens_in": 887072,
+  "tokens_out": 5304
+ },
+ "r823c3b1f": {
+  "task": "t2",
+  "cond": "C",
+  "rep": 2,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "docs/hub-api.md"
+  ],
+  "cost": 0.2497947,
+  "turns": 18,
+  "end": "success",
+  "tokens_in": 828705,
+  "tokens_out": 4813
+ },
+ "r83cceea8": {
+  "task": "t2",
+  "cond": "C",
+  "rep": 3,
+  "skills_loaded": [],
+  "skill_calls": [],
+  "opened": [
+   "docs/hub-api.md"
+  ],
+  "cost": 0.26581289999999996,
+  "turns": 20,
+  "end": "success",
+  "tokens_in": 949410,
+  "tokens_out": 5395
+ }
+}

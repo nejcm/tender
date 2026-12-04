@@ -68,7 +68,6 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 - [Hub API](docs/hub-api.md): the coordination hub's HTTP routes, auth, idempotency, limits and feed
 - [Deploying a hub](docs/deploying.md): running the hub on an always-on host, provider-agnostic: network, install, headless logins, backups, verification
 - [Trust signals](docs/stats.md): `tender stats`, per-path merge, revert and shadow numbers and recommendations
-- [Code layout](docs/code-layout.md)
 - Design notes: [agent questions](docs/agent-questions.md)
 - [ADR 0001: company collaboration hub](docs/adr/0001-company-collaboration-hub.md): developers' local agents on the hub, what is shared, what was rejected, and the rollout
 

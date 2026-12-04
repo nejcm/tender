@@ -14,7 +14,7 @@ User docs (README, docs/*.md other than code-layout.md) are product and identica
 
 - t1: configurable notify timeout (t1.prompt.txt). t2: `GET /v1/asks/:id` (t2.prompt.txt).
 - 3 replicates per condition per task, model claude-sonnet-5-5, `claude -p` with `--setting-sources project --strict-mcp-config`, cwd in a fresh worktree.
-- Probe pass rate: probe-t1/probe-t2 tests (written before runs, checked against a reference) plus `tsc` and the full `bun test`, each counted as one probe.
+- Probe pass rate: probe-t1.ts and probe-t2.ts (copied into tests/ as *.test.ts after a run) (written before runs, checked against a reference) plus `tsc` and the full `bun test`, each counted as one probe.
 - Rubric score 0-10 by a blinded judge (claude-opus-5-5, separate process) on the shuffled diff only, without condition labels:
   - t1: validation incl. bounds, integer and key-naming error (2); Config field and parse (2); notifying + CLI use (2); tests added for validation and the timeout (2); docs/config.md updated, stale "10 s" text fixed (1); minimal idiomatic diff (1).
   - t2: route and same shape as the list item (2); asks:read and repo scope 403 (2); all 404 cases incl. visibility (2); tests added and the route table in tests/hub-api.test.ts updated (2); docs/hub-api.md row (1); minimal idiomatic diff (1).

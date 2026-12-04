@@ -1,6 +1,6 @@
 # Agent Instructions
 
-tender starts sandboxed Claude Code or Codex sessions for ready tracker tickets and coordinates agents through a hub. Bun + TypeScript, no build step. Docs index: [README.md](README.md#docs); module map: [docs/code-layout.md](docs/code-layout.md).
+tender starts sandboxed Claude Code or Codex sessions for ready tracker tickets and coordinates agents through a hub. Bun + TypeScript, no build step. Docs index: [README.md](README.md#docs).
 
 - Never start `tender run`, `node` or `hub serve` against a real tracker or hub to try a change; tests fake both.
 - A new module gets its own `tests/<area>-<name>.test.ts`; shared fakes go in `tests/helpers.ts`.
