@@ -266,6 +266,7 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
         k("q", "quit"),
         k("t", "tree"),
         k("i", "intake"),
+        k("w", "team"),
       ];
   const flat = keys.flat();
   return msg ? clip([s(P, "warn", ` ${msg} `, { b: true }), s(P, "faint", "│"), ...flat], n) : clip(flat, n);
@@ -281,6 +282,7 @@ const HELP: [string, string][] = [
   ["r", "refresh now"],
   ["i", "intake rules and timer"],
   ["→ ←", "intake: open error / back"],
+  ["w", "team: sessions and claims"],
   ["?  esc", "close this help"],
   ["q  ctrl-c", "quit"],
 ];

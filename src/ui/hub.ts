@@ -2,7 +2,7 @@ import type { HubStatus } from "../hub/status";
 import { call, token, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean } from "../util";
-import { type Line, type Palette, s } from "./dash-view";
+import { clip, GLYPH, type Line, type Look, type Palette, s, scroll, type Span, TONE } from "./dash-view";
 import { dur } from "./status";
 
 export type HubView = HubStatus | { error: string };
@@ -25,9 +25,9 @@ const PAGE = 500;
 const OLD_HUB = "hub: its answer lacks the sessions' more or the tasks' holder; upgrade the hub for tender team";
 
 /** `tender team`: the sessions and live claims in the token's repos, from `GET /v1/presence` and every page of `GET /v1/tasks?held=1`; a failure is `{error}`. */
-export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Promise<Team | { error: string }> {
+export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, cancel?: AbortSignal): Promise<Team | { error: string }> {
   try {
-    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    const signal = cancel ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), cancel]) : AbortSignal.timeout(TIMEOUT_MS);
     const bearer = token(node);
     const get = (path: string) => call(io, node, "GET", path, undefined, bearer, signal);
     // A hub from before held=1 ignores it and lists every task, so a row without `holder` refuses the answer.
@@ -35,6 +35,7 @@ export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node
       const { tasks } = await get(`/v1/tasks?held=1${after && `&after=${after}`}`);
       if (!Array.isArray(tasks) || tasks.some((t) => t?.holder === undefined)) throw new Error(OLD_HUB);
       got.push(...tasks);
+      signal.throwIfAborted();
       return tasks.length < PAGE ? got : claims(tasks.at(-1).id, got);
     };
     const [p, held] = await Promise.all([get("/v1/presence"), claims()]);
@@ -56,6 +57,38 @@ export function teamLines(t: Team | { error: string }, now = Date.now()) {
     ...t.claims.map((c) => `claim ${field(c.id, 32)}  ${c.state === "blocked" ? "awaiting human" : field(c.state, 16)}  ${field(c.repo)}  ${c.holder === null ? "-" : who(c.holder, c.holder_owner)}  ${field(c.title, 120)}`),
     ...(t.more ? ["more sessions not shown"] : []),
   ];
+}
+
+const LOOK: Record<string, Look> = { working: "working", idle: "idle", stale: "orphan", offline: "ended" };
+
+/** The dashboard's team view: `teamLines` with a state glyph each, the row `sel` kept in view; `t` undefined is still loading. */
+export function teamScreen(t: Team | { error: string } | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette): Line[] {
+  if (h <= 0) return [];
+  const bg = { bg: P.head };
+  const mark: Span = P.mono ? { t: " team ", b: true, r: true } : { t: " team ", fg: P.ink, bg: P.accent, b: true };
+  const bodyH = Math.max(0, h - 2);
+  let body: Line[];
+  if (!t) body = [[s(P, "dim", " loading")]];
+  else if ("error" in t) body = [[s(P, "bad", ` ${teamLines(t)[0]}`)]];
+  else {
+    const looks: (Look | undefined)[] = [...t.sessions.map((p) => LOOK[p.state] ?? "unknown"), ...t.claims.map((): Look => "working")];
+    const rows = teamLines(t, now);
+    sel = Math.max(0, Math.min(sel, rows.length - 1));
+    const start = scroll(sel, rows.length, bodyH);
+    body = rows.length
+      ? rows.slice(start, start + bodyH).map((l, i) => {
+          const look = looks[start + i];
+          const st = start + i === sel ? { bg: P.sel, r: P.mono ? true : undefined } : {};
+          return clip([s(P, look ? TONE[look] : "dim", ` ${look ? GLYPH[look] : " "} `, st), s(P, look ? "fg" : "dim", l, st)], n, st);
+        })
+      : [[s(P, "dim", " no sessions or claims")]];
+  }
+  const top: Line = [mark, s(P, "dim", t && !("error" in t) ? ` ${plural(t.sessions.length, "session")} · ${plural(t.claims.length, "claim")} ` : " ", bg)];
+  const footer = msg ? [s(P, "warn", ` ${clean(msg, 300)} `, { b: true })] : [s(P, "dim", " j/k select  w/esc back  r refresh  ? help  q quit")];
+  const lines = [clip(top, n, bg), ...body.slice(0, bodyH).map((l) => clip(l, n))];
+  while (lines.length < h - 1) lines.push(clip([], n));
+  if (h >= 2) lines.push(clip(footer, n));
+  return lines.slice(0, h);
 }
 
 /** `status`'s hub lines: a summary, then each node, area, open ask and overlap. */
