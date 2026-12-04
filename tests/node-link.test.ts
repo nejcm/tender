@@ -524,3 +524,143 @@ test("a bare key both a Linear and a Jira source take is proposed as the ref of 
     expect(h.hubDb.query("SELECT system, external_id FROM external_refs").all()).toEqual([{ system, external_id: "ENG-7" }]);
   }
 });
+
+test("a session that moves checkout while its branch is read never reports the old branch under its new repo", async () => {
+  const h = setup();
+  const other = join(h.project, "..", "api");
+  mkdirSync(other);
+  git(other, "init", "-q", "-b", "main");
+  const io = { ...h.io, run: (async (cmd: string[], o?: object) => (cmd.includes(h.project) && cmd.includes("rev-parse") && register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: "acme/api", mode: "default", cwd: other }, self), spawnRun(cmd, o as never))) as typeof spawnRun };
+  await tend(io, h.node, h.d);
+  expect(presence(h.d, true)).toEqual([expect.not.objectContaining({ branch: expect.anything() })]);
+  expect(presence(h.d, true)[0]).toMatchObject({ repo: "acme/api" });
+});
+
+test("tend verifies a session's repo against its origin as it reads the branch, following an origin moved to another repo", async () => {
+  const h = setup();
+  const sample = async (url: string, cfg = {}) => (git(h.project, "remote", "set-url", "origin", url), presence(h.d, true, await tend(h.io, h.node, h.d, cfg))[0]);
+  expect(presence(h.d, true, await tend(h.io, h.node, h.d))[0]).not.toHaveProperty("verified");
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/web.git");
+  expect(await sample("git@github.com:acme/web.git")).toMatchObject({ repo: "acme/web", branch: "eng-123-foo", verified: true });
+  expect(await sample("https://github.com/acme/api")).toMatchObject({ repo: "acme/api", branch: "eng-123-foo", verified: true });
+  expect(await sample("github.com/acme/web.git")).toEqual(expect.not.objectContaining({ verified: true }));
+  expect(await sample("git@github-work:acme/web.git")).toEqual(expect.not.objectContaining({ verified: true }));
+  expect(await sample("git@github-work:acme/web.git", { sshAliases: ["github-work"] })).toMatchObject({ repo: "acme/web", branch: "eng-123-foo", verified: true });
+});
+
+test("a branch refused in one repo is proposed again once its origin moves to another", async () => {
+  const h = setup();
+  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", false, true, ["acme/api"])).token);
+  await h.run();
+  expect(h.row()).toMatchObject({ task: null });
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
+  await h.run();
+  expect(h.row().task).not.toBeNull();
+});
+
+test("a proposal whose answer was lost is not replayed under its key once the origin moves to another repo", async () => {
+  const h = setup();
+  let lose = true;
+  const io = { ...h.io, fetch: (async (r: Request) => {
+    const res = await h.io.fetch(r);
+    if (lose && new URL(r.url).pathname === "/v1/tasks/propose") {
+      lose = false;
+      throw new Error("connection reset");
+    }
+    return res;
+  }) as typeof fetch };
+  await tend(io, h.node, h.d);
+  expect(h.row()).toMatchObject({ task: null });
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
+  await tend(io, h.node, h.d);
+  expect(h.row().task).not.toBeNull();
+  expect(h.logs.filter((l) => l.includes("links no task"))).toEqual([]);
+});
+
+test("a hook that re-registers the session under its new origin's repo between ticks drops the old repo's refusal", async () => {
+  const h = setup();
+  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", false, true, ["acme/api"])).token);
+  await h.run();
+  expect(h.row()).toMatchObject({ task: null });
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
+  register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: "acme/api", mode: "default", cwd: h.project }, self);
+  await h.run();
+  expect(h.row().task).not.toBeNull();
+});
+
+test("a lost claim answer saved by an older node, with no repo in its pending link, is still replayed by its key", async () => {
+  const h = setup();
+  const fetch = h.io.fetch;
+  let drop = true;
+  h.io.fetch = (async (req: Request) => {
+    const res = await fetch(req);
+    if (req.url.endsWith("/claim") && drop) {
+      drop = false;
+      throw new Error("socket hang up");
+    }
+    return res;
+  }) as typeof fetch;
+  await h.run();
+  const { link } = h.d.query<{ link: string }, []>("SELECT link FROM sessions").get()!;
+  const { repo: _, ...legacy } = JSON.parse(link);
+  h.d.run("UPDATE sessions SET link = ?", [JSON.stringify(legacy)]);
+  await h.run();
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
+  expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
+});
+
+test("a hook that cannot read the origin keeps the pending link, so a lost claim answer is replayed once the origin is back", async () => {
+  const h = setup();
+  const fetch = h.io.fetch;
+  let drop = true;
+  h.io.fetch = (async (req: Request) => {
+    const res = await fetch(req);
+    if (req.url.endsWith("/claim") && drop) {
+      drop = false;
+      throw new Error("socket hang up");
+    }
+    return res;
+  }) as typeof fetch;
+  await h.run();
+  register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: null, mode: "default", cwd: h.project }, self);
+  await h.run();
+  expect(h.row().task).toBeNull();
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/web.git");
+  await h.run();
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
+  expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
+});
+
+test("a session whose hook finds no origin proposes nothing and reports no paths until an origin names its repo again", async () => {
+  const h = setup();
+  writeFileSync(join(h.project, "src", "x.ts"), "b\n");
+  register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: null, mode: "default", cwd: h.project }, self);
+  await h.run();
+  expect(h.row().task).toBeNull();
+  expect(await observe(config(), h.io, h.d)).toEqual([]);
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/web.git");
+  await h.run();
+  expect(h.row().task).toBe("T-1");
+});
+
+test("a lost claim answer is still replayed when a hook sees the origin return before the node does", async () => {
+  const h = setup();
+  const fetch = h.io.fetch;
+  let drop = true;
+  h.io.fetch = (async (req: Request) => {
+    const res = await fetch(req);
+    if (req.url.endsWith("/claim") && drop) {
+      drop = false;
+      throw new Error("socket hang up");
+    }
+    return res;
+  }) as typeof fetch;
+  await h.run();
+  const hookSees = (repo: string | null) => register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo, mode: "default", cwd: h.project }, self);
+  hookSees(null);
+  hookSees("acme/web");
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/web.git");
+  await h.run();
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
+  expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
+});

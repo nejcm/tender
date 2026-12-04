@@ -5,11 +5,12 @@ import type { Config, EventKind, Io } from "./types";
 
 export const DB_FILE = "tender.db";
 
-/** The store's tables, created whole in an empty file; any change bumps `version`, and a store at another version must be deleted. */
+/** The store's tables, created whole in an empty file; any change bumps `version` and adds an `upgrade` step from the old one, else a store at another version must be deleted. */
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 2,
+  version: 3,
+  upgrade: { 2: "ALTER TABLE presence ADD COLUMN verified INTEGER NOT NULL DEFAULT 0" },
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
     "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT)",
@@ -29,13 +30,13 @@ export const SCHEMA: Schema = {
     "CREATE TABLE areas (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, holder_type TEXT NOT NULL CHECK (holder_type IN ('attempt', 'session')), holder_id INTEGER NOT NULL, task_id INTEGER, paths TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('exclusive', 'shared')), source TEXT NOT NULL CHECK (source IN ('declared', 'observed')), fence INTEGER, expires_at INTEGER, released_at INTEGER, session_ref TEXT, observed_task INTEGER, truncated INTEGER, observed_attempt INTEGER); CREATE INDEX areas_active ON areas (repo_id) WHERE released_at IS NULL; CREATE INDEX areas_task ON areas (task_id)",
     "CREATE TABLE messages (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, reply_to INTEGER, author_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('question', 'finding', 'handoff', 'status', 'system', 'tracker')), body TEXT NOT NULL, trust TEXT NOT NULL CHECK (trust IN ('owner', 'allowlisted-human', 'local-agent', 'cloud-agent', 'external')), payload_hash TEXT NOT NULL, hops INTEGER NOT NULL, created_at INTEGER NOT NULL, UNIQUE (task_id, payload_hash)); CREATE INDEX messages_author ON messages (task_id, author_id, created_at); CREATE TABLE mentions (message_id INTEGER NOT NULL, identity_id INTEGER NOT NULL, PRIMARY KEY (message_id, identity_id))",
     "CREATE TABLE artifacts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('plan', 'finding', 'contract', 'result', 'verdict')), body TEXT NOT NULL, author_id INTEGER NOT NULL, attempt_id INTEGER, fence INTEGER, created_at INTEGER NOT NULL); CREATE INDEX artifacts_task ON artifacts (task_id)",
-    "CREATE TABLE presence (identity_id INTEGER NOT NULL, session_ref TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('working', 'idle')), last_seen_at INTEGER NOT NULL, task_id INTEGER, branch TEXT, repo TEXT, attempt_id INTEGER, PRIMARY KEY (identity_id, session_ref))",
+    "CREATE TABLE presence (identity_id INTEGER NOT NULL, session_ref TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('working', 'idle')), last_seen_at INTEGER NOT NULL, task_id INTEGER, branch TEXT, repo TEXT, attempt_id INTEGER, verified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (identity_id, session_ref))",
     "CREATE TABLE asks (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('question', 'hold')), from_id INTEGER NOT NULL, to_owner_id INTEGER NOT NULL, attempt_id INTEGER, session TEXT, question TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'dismissed')), from_state TEXT, answer TEXT, answered_by INTEGER, answered_at INTEGER, created_at INTEGER NOT NULL); CREATE INDEX asks_task ON asks (task_id, state); CREATE INDEX asks_owner ON asks (to_owner_id, state)",
     "CREATE TABLE prs (url TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT, state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')), draft INTEGER NOT NULL DEFAULT 0, on_base INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL); CREATE INDEX prs_branch ON prs (branch)",
   ],
 };
 /** A kind of tender database: `id` is its SQLite `application_id`, `version` its `user_version`. */
-export type Schema = { name: string; id: number; version: number; sql: string[] };
+export type Schema = { name: string; id: number; version: number; sql: string[]; upgrade?: Record<number, string> };
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
 const BUSY_MS = 250;
@@ -75,8 +76,13 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
   const db = new Database(file, { create: true });
   try {
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
-    // There is no upgrade path: a file this tender did not make is refused, before WAL mode rewrites its header.
+    // A file this tender did not make, or cannot upgrade, is refused before WAL mode rewrites its header.
     const hint = "; delete it and its -wal and -shm to start fresh";
+    if (retryBusy(() => upgradable(db, schema))) {
+      db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
+      db.transaction(() => upgrade(db, schema)).immediate();
+      db.run(`PRAGMA busy_timeout = ${busyMs}`);
+    }
     const ours = retryBusy(() => isStore(db, schema, file, hint));
     retryBusy(() => walMode(db));
     if (ours) return db;
@@ -88,6 +94,21 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
   } catch (e) {
     db.close();
     throw e;
+  }
+}
+
+const stamp = (db: Database) => db.query<{ id: number; version: number }, []>("SELECT (SELECT application_id FROM temp.pragma_application_id()) AS id, (SELECT user_version FROM temp.pragma_user_version()) AS version").get()!;
+/** Whether `db` is a `schema` store at an older version that `upgrade` can bring to the current one. */
+export const upgradable = (db: Database, schema: Schema = SCHEMA) => {
+  const { id, version } = stamp(db);
+  return id === schema.id && version !== schema.version && schema.upgrade?.[version] !== undefined;
+};
+
+/** Runs `schema`'s upgrade steps on an older store, inside the caller's transaction, which rereads the stamp so a second process does not repeat a step; a store at the current version is left as is. */
+export function upgrade(db: Database, schema: Schema = SCHEMA) {
+  for (let { id, version } = stamp(db); id === schema.id && schema.upgrade?.[version] !== undefined; version++) {
+    db.run(schema.upgrade[version]!);
+    db.run(`PRAGMA user_version = ${version + 1}`);
   }
 }
 

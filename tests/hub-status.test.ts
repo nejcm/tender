@@ -9,7 +9,8 @@ import { report } from "../src/hub/presence";
 import { status } from "../src/hub/status";
 import { claim, propose } from "../src/hub/tasks";
 import { palette } from "../src/ui/dash-view";
-import { hubChip, hubLines, hubStatus } from "../src/ui/hub";
+import { teamPane } from "../src/ui/dash";
+import { hubChip, hubLines, hubStatus, team, teamLines, teamScreen } from "../src/ui/hub";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -87,4 +88,162 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   expect(hubLines(node.hub, down)).toEqual(["hub http://hub.test  connection refused"]);
   expect(hubChip(down, palette({ NO_COLOR: "1" })).map((x) => x.t)).toEqual([" hub ✕ "]);
   expect(hubChip(undefined, palette({}))).toEqual([]);
+});
+
+test("team lists another owner's in-scope session and a worker's claim on its task as separate rows, telling same-named agents apart by owner", async () => {
+  const db = memoryDb();
+  const nejc = ownerToken(db, T0, "nejc");
+  const other = ownerToken(db, T0, "other");
+  const worker = join(db, T0, newAgent(db, T0, "worker", "nejc")).agentId;
+  const mine = join(db, T0, newAgent(db, T0, "claude", "nejc")).agentId;
+  const theirs = join(db, T0, newAgent(db, T0, "claude", "other")).agentId;
+  const login = propose(db, T0, worker, { repo: "acme/web", title: "Fix login" }).task.id;
+  const asked = propose(db, T0, worker, { repo: "acme/web", title: "Ask first" }).task.id;
+  claim(db, T0, worker, login, false);
+  const c = claim(db, T0, worker, asked, false);
+  ask(db, T0, worker, { taskId: asked, attemptId: c.attemptId, fence: c.fence, question: "Which DB?" });
+  report(db, T0, theirs, [{ ref: "claude:a", state: "working", taskId: login, branch: "fix-login", repo: "acme/web", verified: true }]);
+  report(db, T0, mine, [{ ref: "claude:b", state: "idle" }]);
+  const api = hub(db, () => T0 + 2 * MIN);
+  const io = { fetch: ((r: Request) => api.fetch(r)) as typeof fetch };
+  const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
+  const claims = ["claim T-1  claimed  acme/web  worker via nejc  Fix login", "claim T-2  awaiting human  acme/web  worker via nejc  Ask first"];
+
+  await Bun.write(node.tokenFile, `${nejc}\n`);
+  const t = await team(io, node);
+  expect(t).toMatchObject({ sessions: [{ identity_id: theirs, session_ref: "claude:a" }, { identity_id: mine, session_ref: "claude:b" }], more: false });
+  expect(teamLines(t, T0 + 2 * MIN)).toEqual(["session claude via other  working  acme/web  T-1  fix-login  seen 2m ago", "session claude via nejc  idle  -  -  -  seen 2m ago", ...claims]);
+
+  await Bun.write(node.tokenFile, `${other}\n`);
+  expect(teamLines(await team(io, node), T0 + 2 * MIN)).toEqual(["session claude via other  working  acme/web  T-1  fix-login  seen 2m ago", ...claims]);
+
+  const down = await team({ fetch: (async () => Promise.reject(new Error("connection refused"))) as unknown as typeof fetch }, node);
+  expect(down).toEqual({ error: "connection refused" });
+  expect(teamLines(down)).toEqual(["connection refused"]);
+});
+
+test("team pages through every held claim and says when sessions were left out", async () => {
+  const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
+  await Bun.write(node.tokenFile, "t\n");
+  const seen: string[] = [];
+  const task = (n: number) => ({ id: `T-${n}`, state: "working", repo: "acme/web", holder: null, holder_owner: null, title: `t${n}` });
+  const fetch = (async (r: Request) => {
+    const u = new URL(r.url);
+    seen.push(u.pathname + u.search);
+    if (u.pathname === "/v1/presence") return Response.json({ sessions: [], more: true });
+    return Response.json({ tasks: u.searchParams.get("after") ? [task(501)] : Array.from({ length: 500 }, (_, i) => task(i + 1)) });
+  }) as typeof globalThis.fetch;
+  const t = await team({ fetch }, node);
+  expect(seen.sort()).toEqual(["/v1/presence", "/v1/tasks?held=1", "/v1/tasks?held=1&after=T-500"]);
+  if ("error" in t) throw new Error(t.error);
+  expect(t.claims).toHaveLength(501);
+  expect(teamLines(t).slice(-2)).toEqual(["claim T-501  working  acme/web  -  t501", "more sessions not shown"]);
+});
+
+test("team refuses a hub from before held=1, and teamLines keeps long owner names apart and cleans every field", async () => {
+  const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
+  await Bun.write(node.tokenFile, "t\n");
+  const old = (tasks: object[], presence: object) => (async (r: Request) => Response.json(new URL(r.url).pathname === "/v1/presence" ? presence : { tasks })) as unknown as typeof fetch;
+  const upgrade = { error: expect.stringContaining("upgrade the hub") };
+  expect(await team({ fetch: old([{ id: "T-1", state: "open" }], { sessions: [], more: false }) }, node)).toEqual(upgrade);
+  expect(await team({ fetch: old([], { sessions: [] }) }, node)).toEqual(upgrade);
+  expect(await team({ fetch: old([], {}) }, node)).toEqual(upgrade);
+
+  const a = "a".repeat(64);
+  const session = (owner: string) => ({ identity: a, owner, state: "idle\x1b[2J", repo: null, task: "T-1\nx", branch: null, last_seen_at: 0 });
+  const lines = teamLines({ sessions: [session(`${"o".repeat(62)}x1`), session(`${"o".repeat(62)}x2`)], claims: [{ id: "T-\x071", state: "working\x1b]", repo: "acme/web", holder: a, holder_owner: `${"o".repeat(62)}x1`, title: "t" }], more: false }, 0);
+  expect(lines[0]).toEndWith(`${"o".repeat(62)}x1  idle  -  T-1 x  -  seen 0s ago`);
+  expect(lines[1]).toContain(`via ${"o".repeat(62)}x2  `);
+  expect(lines[2]).toBe(`claim T- 1  working  acme/web  ${a} via ${"o".repeat(62)}x1  t`);
+});
+
+test("the dashboard's team pane reads only while open, once on entry, and shows only the current opening's result", async () => {
+  const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
+  await Bun.write(node.tokenFile, "t\n");
+  const seen: string[] = [];
+  const gates: (() => void)[] = [];
+  const fetch = (async (r: Request) => {
+    const u = new URL(r.url);
+    seen.push(u.pathname);
+    await new Promise<void>((ok) => gates.push(ok));
+    r.signal.throwIfAborted();
+    if (u.pathname === "/v1/presence") return Response.json({ sessions: [{ identity: `s${seen.length}`, owner: null, state: "idle", last_seen_at: T0 }], more: false });
+    return Response.json({ tasks: [] });
+  }) as typeof globalThis.fetch;
+  const shown: unknown[] = [];
+  const cancels: AbortSignal[] = [];
+  const pane = teamPane((cancel) => (cancels.push(cancel), team({ fetch }, node, cancel)), (t) => shown.push(t));
+  const settle = async () => {
+    while (gates.length) gates.shift()!();
+    await Bun.sleep(5);
+  };
+  await pane.tick();
+  expect(seen).toEqual([]);
+  const first = pane.open();
+  void pane.tick();
+  expect(seen.sort()).toEqual(["/v1/presence", "/v1/tasks"]);
+  pane.close();
+  const second = pane.open();
+  await settle();
+  await Promise.all([first, second]);
+  expect(seen).toHaveLength(4);
+  const results = shown.filter(Boolean) as { sessions: { identity: string }[] }[];
+  expect(results).toHaveLength(1);
+  expect(["s3", "s4"]).toContain(results[0]!.sessions[0]!.identity);
+  pane.close();
+  seen.length = 0;
+  shown.length = 0;
+  await pane.tick();
+  await settle();
+  expect([seen, shown]).toEqual([[], []]);
+  const third = pane.open();
+  pane.close();
+  expect(cancels.at(-1)!.aborted).toBe(true);
+  await settle();
+  await third;
+  expect(shown).toStrictEqual([undefined, undefined]);
+});
+
+test("teamScreen fills the terminal exactly, with a glyph per row, at every size", () => {
+  const W = (l: { t: string }[]) => Bun.stringWidth(l.map((x) => x.t).join(""));
+  const text = (l: { t: string }[]) => l.map((x) => x.t).join("");
+  const sessions = ["working", "idle", "stale", "offline"].map((state, i) => ({ identity: `a${i}`, owner: "nejc", state, repo: "acme/web", task: null, branch: null, last_seen_at: T0 }));
+  const t = { sessions, claims: [{ id: "T-1", state: "blocked", repo: "acme/web", holder: "w", holder_owner: null, title: "Fix 漢字" }], more: true };
+  for (const P of [palette({}), palette({ NO_COLOR: "1" })])
+    for (const [w, h] of [[120, 30], [80, 4], [40, 10], [20, 5], [1, 1], [5, 2], [80, 0]])
+      for (const x of [t, { error: "hub: down" }, undefined, { sessions: [], claims: [], more: false }])
+        for (const sel of [0, 5, 99]) {
+          const ls = teamScreen(x, sel, sel === 5 ? "hello" : "", T0, w!, h!, P);
+          expect(ls).toHaveLength(h!);
+          for (const l of ls) expect(W(l)).toBe(w!);
+        }
+  const ls = teamScreen(t, 0, "", T0, 120, 10, palette({})).map(text);
+  expect(ls[0]).toMatch(/^ team  4 sessions · 1 claim /);
+  expect(ls.slice(1, 7).map((l) => l.slice(0, 3))).toEqual([" ● ", " ○ ", " ◌ ", " ✕ ", " ● ", "   "]);
+  expect(ls[5]).toContain("claim T-1  awaiting human");
+  expect(ls.at(-1)).toMatch(/^ j\/k select  w\/esc back/);
+  expect(teamScreen({ error: "hub: down" }, 0, "", T0, 40, 3, palette({})).map(text)[1]).toMatch(/^ hub: down/);
+});
+
+test("closing the team view stops paging claims", async () => {
+  const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
+  await Bun.write(node.tokenFile, "t\n");
+  const seen: string[] = [];
+  let release = () => {};
+  const full = new Promise<void>((ok) => (release = ok));
+  const task = (n: number) => ({ id: `T-${n}`, state: "working", repo: "acme/web", holder: null, holder_owner: null, title: `t${n}` });
+  const fetch = (async (r: Request) => {
+    const u = new URL(r.url);
+    seen.push(u.pathname + u.search);
+    if (u.pathname === "/v1/presence") return Response.json({ sessions: [], more: false });
+    await full;
+    return Response.json({ tasks: u.searchParams.get("after") ? [] : Array.from({ length: 500 }, (_, i) => task(i + 1)) });
+  }) as typeof globalThis.fetch;
+  const pane = new AbortController();
+  const read = team({ fetch }, node, pane.signal);
+  await Bun.sleep(0);
+  pane.abort();
+  release();
+  expect("error" in (await read)).toBe(true);
+  expect(seen.sort()).toEqual(["/v1/presence", "/v1/tasks?held=1"]);
 });

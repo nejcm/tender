@@ -72,6 +72,10 @@ test("task park and unpark pause a task with no ticket for an owner's token, ls 
   await run("new", ["acme/web", "Native"]);
   expect(parseArgs(["task", "park", "T-1"])).toMatchObject({ cmd: "task", id: "park", args: ["T-1"] });
   expect(parseArgs(["task", "unpark"])).toEqual({ error: "usage: task unpark <task>" });
+  expect(parseArgs(["team"])).toMatchObject({ cmd: "team", id: undefined, opts: {} });
+  expect(parseArgs(["team", "--json"])).toMatchObject({ cmd: "team", opts: { "--json": "" } });
+  expect(parseArgs(["team", "x"])).toEqual({ error: "unexpected argument x" });
+  expect(parseArgs(["team", "--after", "1"])).toEqual({ error: "team does not take --after" });
   expect(await run("park", ["T-1"])).toEqual({ ok: true });
   expect(await run("ls", [])).toBe("T-1\topen paused\tacme/web\tNative");
   const agent = { hub: "http://hub.test", tokenFile: join(root, "agent.token") };

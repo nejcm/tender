@@ -65,8 +65,9 @@ const alive = ({ pid, start }: Proc) => {
 export const sessions = (db: Database) => db.query<Session, []>("SELECT * FROM sessions ORDER BY registered_at, cli, id").all();
 
 export function register(db: Database, now: number, s: Pick<Session, "cli" | "id" | "address" | "repo" | "mode"> & { cwd?: string | null }, proc?: Proc) {
+  // A pending link lives until a hook reports another repo than its own; its key replays only once `tend` reads that repo again.
   db.run(
-    "INSERT INTO sessions (cli, id, address, repo, mode, pid, proc_start, registered_at, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET address = excluded.address, repo = excluded.repo, mode = excluded.mode, pid = excluded.pid, proc_start = excluded.proc_start, cwd = excluded.cwd, dead_at = NULL",
+    "INSERT INTO sessions (cli, id, address, repo, mode, pid, proc_start, registered_at, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET head = iif(cwd IS excluded.cwd AND repo IS excluded.repo, head, NULL), branch = iif(task IS NULL AND repo IS NOT excluded.repo, NULL, branch), link = iif(task IS NULL AND excluded.repo IS NOT NULL AND coalesce(link ->> '$.repo', repo) IS NOT excluded.repo, NULL, link), address = excluded.address, repo = excluded.repo, mode = excluded.mode, pid = excluded.pid, proc_start = excluded.proc_start, cwd = excluded.cwd, dead_at = NULL",
     [s.cli, s.id, s.address, s.repo, s.mode, proc?.pid ?? null, proc?.start ?? null, now, s.cwd ?? null],
   );
 }
@@ -98,15 +99,15 @@ export function reap(db: Database, now: number, isAlive = alive) {
     if (!isAlive({ pid: s.pid!, start: s.proc_start ?? "" })) db.run("UPDATE sessions SET dead_at = ? WHERE cli = ? AND id = ? AND pid = ? AND proc_start IS ? AND dead_at IS NULL", [now, s.cli, s.id, s.pid, s.proc_start]);
 }
 
-/** This node's live sessions that are not private, for `POST /v1/presence`: working mid-turn, else idle, with the task each is bound or linked to and, with `full`, the claim's attempt and the branch `tend` last read, with the session's repo. */
-export const presence = (db: Database, full = false) =>
+/** This node's live sessions that are not private, for `POST /v1/presence`: working mid-turn, else idle, with the task each is bound or linked to and, with `full`, the claim's attempt, the branch `tend` last read, the session's repo and whether `tend` found the origin on it (`verified`). */
+export const presence = (db: Database, full = false, verified = new Set<string>()) =>
   db
     .query<{ session_ref: string; state: string; task: string | null; attempt_id: number | null; head: string | null; repo: string | null }, []>("SELECT cli || ':' || id AS session_ref, iif(busy, 'working', 'idle') AS state, task, attempt_id, head, repo FROM sessions WHERE dead_at IS NULL AND share IS NOT 'private' ORDER BY registered_at, cli, id")
     .all()
-    .map(({ task, attempt_id, head, repo, ...s }) => ({ ...s, ...(task && { task }), ...(full && task && attempt_id !== null && { attempt_id }), ...(full && head && { branch: head, ...(repo && { repo }) }) }));
+    .map(({ task, attempt_id, head, repo, ...s }) => ({ ...s, ...(task && { task }), ...(full && task && attempt_id !== null && { attempt_id }), ...(full && head && { branch: head }), ...(full && repo && { repo }), ...(full && verified.has(`${s.session_ref} ${repo}`) && { verified: true }) }));
 
 /** Sends the hub this node's sessions, replacing its last report; `tender node` sends one every minute. */
-export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database) => call(io, node, "POST", "/v1/presence", { sessions: presence(db, true) }, undefined, AbortSignal.timeout(DEAD_MS));
+export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database, verified?: Set<string>) => call(io, node, "POST", "/v1/presence", { sessions: presence(db, true, verified) }, undefined, AbortSignal.timeout(DEAD_MS));
 
 /** The task messages queued for a worker ticket's session, oldest first, less those queued for an earlier attempt, and their removal once delivered. */
 export const ticketInbox = (db: Database, repo: string, ticket: string) => ({

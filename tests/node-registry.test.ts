@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { originRepo } from "../src/config/config";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { OBSERVED_MS } from "../src/hub/areas";
@@ -8,7 +9,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
-import { bind, enqueue, hook, installHooks, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
+import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
@@ -40,6 +41,21 @@ test("a session registers with CLI, id, native address, repo and mode, and Sessi
   expect(sessions(d).map((s) => s.cli)).toEqual(["codex"]);
   for (const bad of [{}, null, event("SessionStart", { session_id: "../x" }), event("SessionStart", { session_id: 7 })]) expect(hook(d, NOW, "claude", bad, self, {}, repoOf)).toBe("");
   expect(sessions(d)).toHaveLength(1);
+});
+
+test("the presence payload carries a session's repo without a branch, as on a detached HEAD", () => {
+  const d = db();
+  register(d, NOW, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: null });
+  register(d, NOW, { cli: "claude", id: "s2", address: null, repo: "acme/web", mode: null });
+  d.run("UPDATE sessions SET head = 'feat/x' WHERE id = 's2'");
+  expect(presence(d, true)).toEqual([
+    { session_ref: "claude:s1", state: "idle", repo: "acme/web" },
+    { session_ref: "claude:s2", state: "idle", branch: "feat/x", repo: "acme/web" },
+  ]);
+  expect(presence(d)).toEqual([
+    { session_ref: "claude:s1", state: "idle" },
+    { session_ref: "claude:s2", state: "idle" },
+  ]);
 });
 
 test("a claim made from inside a session binds its task to that live session only", () => {
@@ -332,4 +348,36 @@ test("the ps start key does not change with the caller's timezone", () => {
     if (tz === undefined) delete process.env.TZ;
     else process.env.TZ = tz;
   }
+});
+
+test("a checkout's repo is its origin's only on the code host, so a same-named repo elsewhere is no repo", () => {
+  const d = db();
+  const at = (id: string, url: string) => {
+    const dir = join(root, id);
+    mkdirSync(dir);
+    expect(Bun.spawnSync([...GIT, "-C", dir, "init", "-q"]).exitCode).toBe(0);
+    expect(Bun.spawnSync([...GIT, "-C", dir, "remote", "add", "origin", url]).exitCode).toBe(0);
+    hook(d, NOW, "claude", { ...event("SessionStart"), session_id: id, cwd: dir }, self, {}, (dir) => originRepo(dir, { sshAliases: ["github-work"] }));
+  };
+  at("gh-ssh", "git@github.com:acme/web.git");
+  at("gh-https", "https://github.com/acme/web");
+  at("lab", "ssh://git@git.personal.example/acme/web.git");
+  at("lab-scp", "git@gitlab.com:acme/web.git");
+  at("lookalike", "https://github.com.evil.example/acme/web.git");
+  at("relative", "github.com/acme/web.git");
+  at("alias", "git@github-work:acme/web.git");
+  at("alias-unknown", "git@github-home:acme/web.git");
+  at("alias-lookalike", "ssh://git@github-work.evil.example/acme/web.git");
+  expect(sessions(d).map((s) => [s.id, s.repo])).toEqual([["alias", "acme/web"], ["alias-lookalike", null], ["alias-unknown", null], ["gh-https", "acme/web"], ["gh-ssh", "acme/web"], ["lab", null], ["lab-scp", null], ["lookalike", null], ["relative", null]]);
+});
+
+test("re-registering a session in another checkout forgets the branch read from the old one", () => {
+  const d = db();
+  const at = (cwd: string, repo: string) => register(d, NOW, { cli: "claude", id: SID, address: null, repo, mode: "default", cwd }, self);
+  at("/w/web", "acme/web");
+  d.run("UPDATE sessions SET head = 'eng-1-x'");
+  at("/w/web", "acme/web");
+  expect(presence(d, true)).toEqual([{ session_ref: `claude:${SID}`, state: "idle", branch: "eng-1-x", repo: "acme/web" }]);
+  at("/w/api", "acme/api");
+  expect(presence(d, true)).toEqual([{ session_ref: `claude:${SID}`, state: "idle", repo: "acme/api" }]);
 });

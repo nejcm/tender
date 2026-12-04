@@ -42,6 +42,19 @@ test("a store at schema 1, from before the pause flag, is refused", () => {
   expect(() => openDb(file())).toThrow(`(application_id ${SCHEMA.id}, schema 1); delete it`);
 });
 
+test("a store at schema 2 gains presence.verified in place and keeps its rows", () => {
+  const db = openDb(file());
+  db.run("ALTER TABLE presence DROP COLUMN verified");
+  db.run("INSERT INTO presence (identity_id, session_ref, state, last_seen_at) VALUES (1, 's', 'idle', 0)");
+  db.run("PRAGMA user_version = 2");
+  db.close();
+  const again = openDb(file());
+  expect(version(again)).toBe(SCHEMA.version);
+  expect(again.query("SELECT session_ref, verified FROM presence").all()).toEqual([{ session_ref: "s", verified: 0 }]);
+  again.close();
+  openDb(file()).close();
+});
+
 test("a hub store and a node store refuse to open as each other", () => {
   const node = join(root, NODE_DB);
   openNodeDb(node).close();

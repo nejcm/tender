@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type { KeyEvent } from "@opentui/core";
 import { repoDir } from "../config/config";
 import { helpOverlay, type Line, type Pane, palette, screen, sortRows } from "./dash-view";
-import { hubChip, hubStatus, type HubView } from "./hub";
+import { hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "./intake";
 import { forgeOf } from "../forges";
 import { type Row, reviewLimit, snapshot } from "./status";
@@ -13,7 +13,7 @@ import { clean } from "../util";
 import { ticketTree, treeFit, treeLive, treeMove, treeScreen, type TreeSelection } from "./tree";
 import type { Config, Io } from "../types";
 
-export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "attach" | "open" | "refresh" | "help" | "quit" | "tree" | "intake";
+export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "attach" | "open" | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
 export interface View {
   sel: number;
   pane: Pane;
@@ -24,6 +24,8 @@ export interface View {
   tree?: TreeSelection;
   /** The selected rule while the intake view is open; `detail` scrolls the full error of rule `of`. */
   intake?: { sel: number; detail?: number; of?: string };
+  /** The selected row while the team view is open. */
+  team?: { sel: number };
 }
 
 const KEYS = new Map<string, Action>([
@@ -35,6 +37,7 @@ const KEYS = new Map<string, Action>([
   ["right", "right"],
   ["t", "tree"],
   ["i", "intake"],
+  ["w", "team"],
   ["return", "focus"],
   ["linefeed", "focus"],
   ["tab", "tab"],
@@ -57,12 +60,24 @@ export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?
 /** `v` without an intake detail that no longer matches `errored`, the selected rule's id while it has an error. */
 export const settled = (v: View, errored?: string): View => (v.intake?.detail !== undefined && v.intake.of !== errored ? { ...v, intake: { sel: v.intake.sel } } : v);
 
-/** Applies `a` on `n` tickets, laid-out `cards`, `rules` intake rows (`errored`: see settled), or transcript scroll bounded by `maxBack`. */
+/** Applies `a` on `n` tickets, laid-out `cards`, `rules` intake or team rows (`errored`: see settled), or transcript scroll bounded by `maxBack`. */
 export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards: ReturnType<typeof treeFit>["cards"] = [], rules = 0, errored?: string): View {
   v = settled(v, errored);
   const last = Math.max(0, n - 1);
-  if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, tree: undefined };
-  if (a === "tree") return { ...v, tree: v.tree ? undefined : { sel: 0, detail: false }, intake: undefined, pane: "list", max: false, back: 0 };
+  if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, tree: undefined, team: undefined };
+  if (a === "team") return { ...v, team: v.team ? undefined : { sel: 0 }, tree: undefined, intake: undefined };
+  if (a === "tree") return { ...v, tree: v.tree ? undefined : { sel: 0, detail: false }, intake: undefined, team: undefined, pane: "list", max: false, back: 0 };
+  if (v.team) {
+    const pick = (sel: number) => ({ ...v, team: { sel: Math.max(0, Math.min(rules - 1, sel)) } });
+    const cur = Math.min(v.team.sel, rules - 1);
+    if (a === "down") return pick(cur + 1);
+    if (a === "up") return pick(cur - 1);
+    if (a === "first") return pick(0);
+    if (a === "last") return pick(rules - 1);
+    if (a === "back" || a === "left") return v.help ? { ...v, help: false } : { ...v, team: undefined };
+    if (a === "help") return { ...v, help: !v.help };
+    return v;
+  }
   if (v.intake?.detail !== undefined) {
     const d = v.intake.detail;
     const to = (x: number) => ({ ...v, intake: { ...v.intake!, detail: Math.max(0, Math.min(maxBack, x)) } });
@@ -115,6 +130,35 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
   if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list" } : v;
   if (a === "help") return { ...v, help: !v.help };
   return v;
+}
+
+/** Keys that act on the selected ticket, which the team view hides. */
+export const inert = (v: View, a: Action) => !!v.team && (a === "attach" || a === "open");
+
+type TeamView = Team | { error: string };
+
+/** The team view's reads: one on opening, then one per `tick` while open and none is in flight; only the current opening's result reaches `show`. */
+export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show: (t: TeamView | undefined) => void) {
+  let epoch = 0;
+  let ctl: AbortController | undefined;
+  let busy = false;
+  const load = async () => {
+    if (!ctl || busy) return;
+    const mine = ++epoch;
+    busy = true;
+    const t = await read(ctl.signal);
+    if (mine !== epoch) return;
+    busy = false;
+    show(t);
+  };
+  const reset = (open: boolean) => {
+    epoch++;
+    busy = false;
+    ctl?.abort();
+    ctl = open ? new AbortController() : undefined;
+    show(undefined);
+  };
+  return { open: () => (reset(true), load()), close: () => reset(false), tick: load };
 }
 
 /** Whether the tree's frame clock runs: tree shown, help closed, terminal focused, motion on and the ticket live. */
@@ -234,6 +278,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
   let note: string | undefined;
   let info: IntakeInfo | undefined;
   let hub: HubView | undefined;
+  let crew: TeamView | undefined;
   let tail: { path: string | null; lines: string[] } = { path: null, lines: [] };
   const read = follower();
   const P = palette();
@@ -300,8 +345,11 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     const { width, height } = r;
     const sel = rs[view.sel];
     const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" }, frame: motion ? frame : undefined };
-    const out = view.intake
-      ? ((o) => ({ ...o, lines: view.help ? helpOverlay(o.lines, width, P) : o.lines }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
+    const overlay = (lines: Line[]) => (view.help ? helpOverlay(lines, width, P) : lines);
+    const out = view.team
+      ? { lines: overlay(teamScreen(crew, view.team.sel, msg, Date.now(), width, height, P)), maxBack: 0 }
+      : view.intake
+      ? ((o) => ({ ...o, lines: overlay(o.lines) }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
       : view.tree
         ? treeScreen(model, width, height, P, view.tree)
         : screen(model, width, height, P, memo);
@@ -324,7 +372,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     animate();
   }
 
-  const refresh = exclusive(async () => {
+  const local = exclusive(async () => {
     try {
       const next = await snapshot(cfg, io);
       ({ rs, view } = refreshed(view, rs, next));
@@ -338,6 +386,12 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     }
     paint();
   });
+  // The team read has its own guards, so a slow or failed local refresh never holds it back.
+  const refresh = () => (void crewPane.tick(), local());
+  const crewPane = teamPane(
+    (cancel) => (cfg.node ? team(io, cfg.node, cancel) : Promise.resolve({ error: "no node in tender.json" })),
+    (t) => ((crew = t), paint()),
+  );
   const startTimer = () => (timer = setInterval(refresh, interval * 1000));
 
   async function attach() {
@@ -388,14 +442,19 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     const a = action(k);
     if (!a) return;
     if (a === "quit") return void exit(0);
+    if (inert(view, a)) return say("a and o act on tickets; leave the team view first");
     if (a === "attach") return void attach();
     if (a === "open") return open();
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
     const row = rs[view.sel];
     const cards = view.tree && row ? treeFit(ticketTree(row), r.width).cards : [];
     const wasTree = !!view.tree;
-    view = reduce(view, a, rs.length, maxBack, cards, info?.rules.length ?? 0, errorOf(info, view.intake?.sel ?? 0));
+    const wasTeam = !!view.team;
+    const rows = view.team ? (crew && !("error" in crew) ? teamLines(crew).length : 0) : info?.rules.length ?? 0;
+    view = reduce(view, a, rs.length, maxBack, cards, rows, errorOf(info, view.intake?.sel ?? 0));
     if (wasTree && !view.tree) ({ rs, view } = refreshed(view, rs, rs));
+    if (view.team && !wasTeam) void crewPane.open();
+    if (wasTeam && !view.team) crewPane.close();
     paint();
   });
   r.on("resize", paint);

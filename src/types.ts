@@ -137,6 +137,8 @@ export interface Config {
   node?: { hub: string; tokenFile: string; share?: Record<string, Share>; trackerWrites?: "hub" };
   /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
   notify?: string[];
+  /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
+  sshAliases?: string[];
 }
 
 export interface Ticket {

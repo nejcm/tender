@@ -71,7 +71,7 @@ export function endAttempt(db: Database, at: number, attemptId: number | null, r
   db.run("UPDATE asks SET state = 'dismissed' WHERE task_id = (SELECT task_id FROM attempts WHERE id = ?1) AND attempt_id = ?1 AND kind = 'question' AND state = 'open'", [attemptId]);
 }
 // Blocked on its holder's open question to the owner: the claim and its lease still hold.
-const AWAITING = "state = 'blocked' AND EXISTS (SELECT 1 FROM asks a WHERE a.task_id = tasks.id AND a.attempt_id = tasks.attempt_id AND a.kind = 'question' AND a.state = 'open')";
+export const AWAITING = "state = 'blocked' AND EXISTS (SELECT 1 FROM asks a WHERE a.task_id = tasks.id AND a.attempt_id = tasks.attempt_id AND a.kind = 'question' AND a.state = 'open')";
 /** Whether the task is `blocked: awaiting_human`. */
 export const awaiting = (db: Database, t: Task) => t.state === "blocked" && db.query(`SELECT 1 FROM tasks WHERE id = ? AND ${AWAITING}`).get(t.id) !== null;
 

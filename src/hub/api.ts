@@ -19,7 +19,7 @@ import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, STATES, type Standing, standing, type Task, unpark } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, STATES, type Standing, standing, type Task, unpark } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -171,7 +171,8 @@ const reported = (v: unknown): Omit<Reported, "taskId"> & { task?: string } => {
   if (s.branch !== undefined && s.branch !== null && !(typeof s.branch === "string" && BRANCH.test(s.branch))) throw bad("branch must be 1-255 characters with no space or control character");
   if (s.attempt_id !== undefined && s.attempt_id !== null && !Number.isSafeInteger(s.attempt_id)) throw bad("attempt_id must be an integer");
   if (s.repo !== undefined && s.repo !== null && !validRepo(s.repo)) throw bad("repo must be owner/name");
-  return { ref, state, task: (s.task ?? undefined) as string | undefined, attemptId: (s.attempt_id ?? undefined) as number | undefined, branch: (s.branch ?? undefined) as string | undefined, repo: (s.repo ?? undefined) as string | undefined };
+  if (s.verified !== undefined && s.verified !== null && typeof s.verified !== "boolean") throw bad("verified must be a boolean");
+  return { ref, state, task: (s.task ?? undefined) as string | undefined, attemptId: (s.attempt_id ?? undefined) as number | undefined, branch: (s.branch ?? undefined) as string | undefined, repo: (s.repo ?? undefined) as string | undefined, verified: s.verified === true };
 };
 const changedPaths = (v: unknown) => {
   const s = obj(v, "a session");
@@ -372,14 +373,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (ticket !== null && ticket !== "none") throw bad("ticket must be none");
         const after = c.query.get("after");
         const from = after === null ? 0 : taskId(after);
+        const held = c.query.get("held");
+        if (held !== null && held !== "1") throw bad("held must be 1");
         const states = c.query.get("state")?.split(",") ?? null;
         const unknown = states?.find((x) => !(STATES as readonly string[]).includes(x));
         if (unknown !== undefined) throw bad(`state ${JSON.stringify(unknown)} is not one of ${STATES.join(", ")}`);
         const rows = db
-          .query<Task & { needs_met: number }, [string | null, string | null, number, string, number | null, number, number]>(
-            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
+          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number]>(
+            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
           )
-          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from);
+          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at);
         return { tasks: rows.map(wire) };
       },
     },
@@ -511,19 +514,24 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const seen = list(c.body, "sessions");
         if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
-        const sessions = seen.map(reported).map(({ task, ...r }) => {
+        const sent = seen.map(reported);
+        const sessions = sent.map(({ task, ...r }) => {
           const t = task === undefined ? undefined : findTask(db, task);
-          return t && grants(c.caller.scopes.repos, slug(t.repo_id)) ? { ...r, taskId: t.id } : r;
+          // Stored in the token's own spelling, so team reads see only a granted repo; settle below takes the sent one.
+          const repo = r.repo === undefined || grants(c.caller.scopes.repos, r.repo) ? r.repo : c.caller.scopes.repos.find((g) => g.toLowerCase() === r.repo!.toLowerCase());
+          const s = r.repo === undefined || repo ? { ...r, repo } : { ...r, branch: undefined, repo: undefined };
+          return t && grants(c.caller.scopes.repos, slug(t.repo_id)) ? { ...s, taskId: t.id } : s;
         });
         const known = new Set(db.query<{ a: number }, [number, number]>("SELECT attempt_id AS a FROM presence WHERE identity_id = ? AND attempt_id IS NOT NULL AND last_seen_at > ?").all(c.caller.identityId, c.at - STALE_MS).map((r) => r.a));
         reportPresence(db, c.at, c.caller.identityId, sessions);
         // A session newly holding a claim takes over its area's overlaps, so those are told now, not at the repo's next report.
         notice(db, c.at, sessions.flatMap((s) => ("taskId" in s && s.attemptId !== undefined && !known.has(s.attemptId) ? [findTask(db, `T-${s.taskId}`)!.repo_id] : [])));
         // Only the authorized task's own repo, so a checkout elsewhere links nothing outside the token's scope.
-        for (const s of sessions) {
+        for (const [i, s] of sessions.entries()) {
           const taskId = "taskId" in s ? s.taskId : undefined;
           const repoId = taskId === undefined ? undefined : findTask(db, `T-${taskId}`)!.repo_id;
-          if (repoId !== undefined && s.attemptId !== undefined && s.branch && s.repo?.toLowerCase() === slug(repoId).toLowerCase()) settle(db, c.at, c.caller.identityId, s.repo, s.branch, log, repoId, undefined, recheck(repoId, taskId));
+          const repo = s.repo && sent[i]!.repo;
+          if (repoId !== undefined && s.attemptId !== undefined && s.branch && repo?.toLowerCase() === slug(repoId).toLowerCase()) settle(db, c.at, c.caller.identityId, repo, s.branch, log, repoId, undefined, recheck(repoId, taskId));
         }
       },
     },
@@ -531,7 +539,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "GET",
       path: "/v1/presence",
       action: "presence:read",
-      run: (c) => ({ sessions: presence(db, c.at, c.caller.identityId).map((p) => (p.task && !grants(c.caller.scopes.repos, slug(findTask(db, p.task)!.repo_id)) ? { ...p, task: null, branch: null } : p)) }),
+      run: (c) => {
+        const { sessions, more } = presence(db, c.at, c.caller.identityId, c.caller.scopes.repos);
+        const granted = (repo: string | null) => repo !== null && grants(c.caller.scopes.repos, repo);
+        return { sessions: sessions.map(({ task_repo, ...p }) => ({ ...p, task: granted(task_repo) ? p.task : null, ...(!granted(p.repo) && { branch: null, repo: null }) })), more };
+      },
     },
     {
       method: "GET",

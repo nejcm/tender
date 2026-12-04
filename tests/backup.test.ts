@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { openDb, openHubDb } from "../src/db";
+import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { hub } from "../src/hub/api";
 import { openNodeDb } from "../src/node/client";
 import { ownerToken } from "../src/hub/auth";
@@ -152,4 +152,24 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
   const done = await tender("restore", `${store}.bak`);
   expect(done.code).toBe(0);
   expect(Number(/event (\d+) marks the restore/.exec(done.err)?.[1])).toBeGreaterThanOrEqual(before + ID_GAP);
+});
+
+test("a schema 2 store backs up as is and restores upgraded, the backup left untouched and old presence rows unverified", () => {
+  const old = join(root, "v2.db");
+  const db = openDb(old);
+  db.run("ALTER TABLE presence DROP COLUMN verified");
+  db.run("INSERT INTO presence (identity_id, session_ref, state, last_seen_at) VALUES (1, 's', 'idle', 0)");
+  db.run("PRAGMA user_version = 2");
+  db.close();
+  const copy = backup(old, join(root, "v2.bak"));
+  const saved = readFileSync(copy);
+  restore(copy, file());
+  expect(readFileSync(copy).equals(saved)).toBe(true);
+  const kept = new Database(copy, { readonly: true });
+  expect(kept.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  kept.close();
+  const live = openHubDb(file());
+  expect(live.query("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA.version });
+  expect(live.query("SELECT session_ref, verified FROM presence").all()).toEqual([{ session_ref: "s", verified: 0 }]);
+  live.close();
 });

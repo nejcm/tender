@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { SHARES, validGlob } from "../config/config";
+import { SHARES, validGlob, validRepo } from "../config/config";
+import { forgeOf } from "../forges";
 import { CLOSED } from "../hub/tasks";
 import { branchTicket, ticketRefs } from "../trackers";
 import type { Config, Io, Share } from "../types";
@@ -16,7 +17,7 @@ type Row = Session & { cwd: string | null; attempt_id: number | null; fence: num
 type Hold = { attempt_id: number; fence: number };
 // A link in flight: its requests reuse `key`, so a lost answer replays rather than repeats.
 // `mine`: the attempt this session last held, so a relink to it is no news to its holder.
-type Pending = { branch: string; key: string; paths: string[]; mine?: number };
+type Pending = { branch: string; repo?: string; key: string; paths: string[]; mine?: number };
 
 // The refusals that mean the claim is no longer this session's, as for a worker.
 const LOST = ["fence_stale", "forbidden", "not_found"];
@@ -39,8 +40,9 @@ export function repoShare(top: string): Share {
 const post = (io: Pick<Io, "fetch">, node: Node, path: string, body: object, key?: string) => call(io, node, "POST", path, body, undefined, AbortSignal.timeout(DEAD_MS), key);
 const at = (task: string, what: string) => `/v1/tasks/${encodeURIComponent(task)}/${what}`;
 
-/** Keeps each registered session's claim and its branch's ticket link; `tender node` runs it every minute. */
-export async function tend(io: Io, node: Node, db: Database) {
+/** Keeps each registered session's claim and its branch's ticket link; `tender node` runs it every minute. Returns the sessions (`<cli>:<id> <repo>`) whose origin it found on that repo. */
+export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "sshAliases"> = {}) {
+  const verified = new Set<string>();
   const unbind = (s: Row, link: Partial<Pending> | null = null) => db.run("UPDATE sessions SET task = NULL, attempt_id = NULL, fence = NULL, ticket = NULL, branch = NULL, link = ? WHERE cli = ? AND id = ? AND task IS ? AND attempt_id IS ?", [link && JSON.stringify(link), s.cli, s.id, s.task, s.attempt_id]);
   const release = async (s: Row, reason: string) => {
     if (s.attempt_id !== null)
@@ -56,8 +58,15 @@ export async function tend(io: Io, node: Node, db: Database) {
         unbind(s);
         continue;
       }
-      const where = s.cwd ? await head(io, s.cwd).catch((e) => void io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`)) : undefined;
-      db.run("UPDATE sessions SET head = ? WHERE cli = ? AND id = ?", [where?.branch ?? null, s.cli, s.id]);
+      const [where, origin] = s.cwd ? await Promise.all([head(io, s.cwd).catch((e) => void io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`)), read(io, [...GIT, "-C", s.cwd, "remote", "get-url", "origin"]).then((u) => forgeOf().remoteRepo(u.trim(), cfg), () => undefined)]) : [];
+      const repo = validRepo(origin) ? origin! : s.repo;
+      // Only onto the checkout it was read from: a re-registration meanwhile may have moved the session. An origin moved to another repo takes the branch with it, and an unbound branch's skip is the old repo's.
+      const kept = db.run("UPDATE sessions SET head = ?, branch = iif(task IS NULL AND repo IS NOT ?2, NULL, branch), link = iif(task IS NULL AND repo IS NOT NULL AND repo IS NOT ?2, NULL, link), repo = ?2 WHERE cli = ? AND id = ? AND cwd IS ? AND repo IS ?", [where?.branch ?? null, repo, s.cli, s.id, s.cwd, s.repo]).changes > 0;
+      if (kept && repo === origin) {
+        if (s.task === null && s.repo !== repo) [s.branch, s.link] = [null, s.repo === null ? s.link : null];
+        s.repo = repo;
+        verified.add(`${s.cli}:${s.id} ${repo}`);
+      }
       // A detached HEAD (a rebase, a bisect) names no branch, so it neither releases nor links.
       const ticket = where?.branch ? branchTicket(where.branch) : undefined;
       if (s.ticket !== null && where?.branch && ticket !== s.ticket) {
@@ -81,6 +90,7 @@ export async function tend(io: Io, node: Node, db: Database) {
       io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`);
     }
   }
+  return verified;
 }
 
 /** Binds a claim `tender task claim` made to the session this process runs under, releasing the claim that session held before; a task its branch's ticket names is released, as a linked one is, when the branch leaves it. False when there is no session. */
@@ -114,7 +124,7 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
   const record = (task: string | null, hold?: Hold) =>
     db.run("UPDATE sessions SET task = ?, attempt_id = ?, fence = ?, ticket = ?, branch = ?, link = NULL WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'", [task, hold?.attempt_id ?? null, hold?.fence ?? null, task && ticket, branch, s.cli, s.id]).changes > 0;
   const prior = s.link ? (JSON.parse(s.link) as Partial<Pending>) : undefined;
-  const p: Pending = prior?.branch === branch ? (prior as Pending) : { branch, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true).catch(() => [])).filter(validGlob) : [] };
+  const p: Pending = prior?.branch === branch && (prior.repo ?? repo) === repo ? (prior as Pending) : { branch, repo, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true).catch(() => [])).filter(validGlob) : [] };
   if (!free()) return;
   if (p !== prior) db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify(p), s.cli, s.id]);
   const send = (path: string, body: object, what: string) => post(io, node, path, body, `${p.key}:${what}`);

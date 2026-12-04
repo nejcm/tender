@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { action, reduce, refreshed, type View } from "../src/ui/dash";
+import { action, inert, reduce, refreshed, type View } from "../src/ui/dash";
 import type { Row } from "../src/ui/status";
 
 const v: View = { sel: 0, pane: "list", max: false, help: false, back: 0 };
@@ -45,4 +45,37 @@ test("leaving the tree re-sorts the kept order", () => {
   const row = (id: string, state: string) => ({ id, repo: "acme/web", state, session: "running" }) as unknown as Row;
   const kept = [row("A", "unknown"), row("B", "waiting")];
   expect(refreshed(v, kept, kept).rs.map((r) => r.id)).toEqual(["B", "A"]);
+});
+
+test("w switches to the team view and back, exclusive with the tree and intake", () => {
+  expect(action({ name: "w" })).toBe("team");
+  const w = reduce(v, "team", 3);
+  expect(w.team).toEqual({ sel: 0 });
+  expect(reduce(w, "team", 3).team).toBeUndefined();
+  expect(reduce(w, "back", 3).team).toBeUndefined();
+  expect(reduce(w, "left", 3).team).toBeUndefined();
+  expect(reduce({ ...w, help: true }, "back", 3)).toEqual(w);
+  for (const [k, other] of [["tree", "tree"], ["intake", "intake"]] as const) {
+    const o = reduce(w, k, 3);
+    expect([o.team, !!o[other]]).toEqual([undefined, true]);
+    const back = reduce(o, "team", 3);
+    expect([back.team, back[other]]).toEqual([{ sel: 0 }, undefined]);
+    const out = reduce(reduce(o, "back", 3), "back", 3);
+    expect([out.team, out.tree, out.intake, out.pane]).toEqual([undefined, undefined, undefined, "list"]);
+  }
+});
+
+test("in the team view j/k move within the rows and a/o are inert", () => {
+  const w = { ...v, team: { sel: 0 } };
+  expect(reduce(w, "down", 9, 0, [], 2).team).toEqual({ sel: 1 });
+  expect(reduce(w, "last", 9, 0, [], 4).team).toEqual({ sel: 3 });
+  expect(reduce(w, "up", 9, 0, [], 4).team).toEqual({ sel: 0 });
+  expect(reduce({ ...v, team: { sel: 5 } }, "up", 9, 0, [], 3).team).toEqual({ sel: 1 });
+  expect(reduce(w, "down", 9, 0, [], 0).team).toEqual({ sel: 0 });
+  expect(reduce(w, "down", 9, 0, [], 2).sel).toBe(0);
+  for (const a of ["attach", "open"] as const) {
+    expect(inert(w, a)).toBe(true);
+    expect(inert(v, a)).toBe(false);
+    expect(reduce(w, a, 9)).toEqual(w);
+  }
 });

@@ -1,12 +1,13 @@
 import type { HubStatus } from "../hub/status";
-import { call, type Wire } from "../node/cli";
+import { call, token, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean } from "../util";
-import { type Line, type Palette, s } from "./dash-view";
+import { clip, GLYPH, type Line, type Look, type Palette, s, scroll, type Span, TONE } from "./dash-view";
 import { dur } from "./status";
 
 export type HubView = HubStatus | { error: string };
 type Inbox = { items: Wire[]; next: number | null };
+export type Team = { sessions: Wire[]; claims: Wire[]; more: boolean };
 
 const TIMEOUT_MS = 5000;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -18,6 +19,77 @@ export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"
     (r) => r as HubStatus,
     (e) => ({ error: (e as Error).message }),
   );
+
+const PAGE = 500;
+
+const OLD_HUB = "hub: its answer lacks the sessions' more or the tasks' holder; upgrade the hub for tender team";
+
+/** `tender team`: the sessions and live claims in the token's repos, from `GET /v1/presence` and every page of `GET /v1/tasks?held=1`; a failure is `{error}`. */
+export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, cancel?: AbortSignal): Promise<Team | { error: string }> {
+  try {
+    const signal = cancel ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), cancel]) : AbortSignal.timeout(TIMEOUT_MS);
+    const bearer = token(node);
+    const get = (path: string) => call(io, node, "GET", path, undefined, bearer, signal);
+    // A hub from before held=1 ignores it and lists every task, so a row without `holder` refuses the answer.
+    const claims = async (after = "", got: Wire[] = []): Promise<Wire[]> => {
+      const { tasks } = await get(`/v1/tasks?held=1${after && `&after=${after}`}`);
+      if (!Array.isArray(tasks) || tasks.some((t) => t?.holder === undefined)) throw new Error(OLD_HUB);
+      got.push(...tasks);
+      signal.throwIfAborted();
+      return tasks.length < PAGE ? got : claims(tasks.at(-1).id, got);
+    };
+    const [p, held] = await Promise.all([get("/v1/presence"), claims()]);
+    if (!Array.isArray(p.sessions) || typeof p.more !== "boolean") throw new Error(OLD_HUB);
+    return { sessions: p.sessions, claims: held, more: p.more };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+}
+
+const field = (x: unknown, max = 80) => clean(String(x ?? "-"), max);
+const who = (name: unknown, owner: unknown) => (owner === null ? field(name, 64) : `${field(name, 64)} via ${field(owner, 64)}`);
+
+/** `tender team`'s lines: each session, then each claim, never merged, since a session can be linked to a task someone else holds. */
+export function teamLines(t: Team | { error: string }, now = Date.now()) {
+  if ("error" in t) return [clean(t.error, 200)];
+  return [
+    ...t.sessions.map((p) => `session ${who(p.identity, p.owner)}  ${field(p.state, 16)}  ${field(p.repo)}  ${field(p.task, 32)}  ${field(p.branch, 160)}  seen ${dur(Math.max(0, now - p.last_seen_at))} ago`),
+    ...t.claims.map((c) => `claim ${field(c.id, 32)}  ${c.state === "blocked" ? "awaiting human" : field(c.state, 16)}  ${field(c.repo)}  ${c.holder === null ? "-" : who(c.holder, c.holder_owner)}  ${field(c.title, 120)}`),
+    ...(t.more ? ["more sessions not shown"] : []),
+  ];
+}
+
+const LOOK: Record<string, Look> = { working: "working", idle: "idle", stale: "orphan", offline: "ended" };
+
+/** The dashboard's team view: `teamLines` with a state glyph each, the row `sel` kept in view; `t` undefined is still loading. */
+export function teamScreen(t: Team | { error: string } | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette): Line[] {
+  if (h <= 0) return [];
+  const bg = { bg: P.head };
+  const mark: Span = P.mono ? { t: " team ", b: true, r: true } : { t: " team ", fg: P.ink, bg: P.accent, b: true };
+  const bodyH = Math.max(0, h - 2);
+  let body: Line[];
+  if (!t) body = [[s(P, "dim", " loading")]];
+  else if ("error" in t) body = [[s(P, "bad", ` ${teamLines(t)[0]}`)]];
+  else {
+    const looks: (Look | undefined)[] = [...t.sessions.map((p) => LOOK[p.state] ?? "unknown"), ...t.claims.map((): Look => "working")];
+    const rows = teamLines(t, now);
+    sel = Math.max(0, Math.min(sel, rows.length - 1));
+    const start = scroll(sel, rows.length, bodyH);
+    body = rows.length
+      ? rows.slice(start, start + bodyH).map((l, i) => {
+          const look = looks[start + i];
+          const st = start + i === sel ? { bg: P.sel, r: P.mono ? true : undefined } : {};
+          return clip([s(P, look ? TONE[look] : "dim", ` ${look ? GLYPH[look] : " "} `, st), s(P, look ? "fg" : "dim", l, st)], n, st);
+        })
+      : [[s(P, "dim", " no sessions or claims")]];
+  }
+  const top: Line = [mark, s(P, "dim", t && !("error" in t) ? ` ${plural(t.sessions.length, "session")} · ${plural(t.claims.length, "claim")} ` : " ", bg)];
+  const footer = msg ? [s(P, "warn", ` ${clean(msg, 300)} `, { b: true })] : [s(P, "dim", " j/k select  w/esc back  r refresh  ? help  q quit")];
+  const lines = [clip(top, n, bg), ...body.slice(0, bodyH).map((l) => clip(l, n))];
+  while (lines.length < h - 1) lines.push(clip([], n));
+  if (h >= 2) lines.push(clip(footer, n));
+  return lines.slice(0, h);
+}
 
 /** `status`'s hub lines: a summary, then each node, area, open ask and overlap. */
 export function hubLines(url: string, h: HubView, now = Date.now()) {

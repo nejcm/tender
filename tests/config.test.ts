@@ -198,3 +198,9 @@ test("config: a local hub's host names its agent, so it must be a valid agent na
   expect(config({ host: "Box.1_a", sources: [] }).host).toBe("Box.1_a");
   expect(config({ host: "_x" }).host).toBe("_x");
 });
+
+test("config: sshAliases lists host names, kept as given", () => {
+  expect(config({ sshAliases: ["github-work", "gh.home"] }).sshAliases).toEqual(["github-work", "gh.home"]);
+  expect(config({}).sshAliases).toBeUndefined();
+  for (const v of ["github-work", [""], ["git@github-work"], ["a b"], [1]]) expect(() => config({ sshAliases: v })).toThrow("sshAliases: array of SSH host aliases");
+});
