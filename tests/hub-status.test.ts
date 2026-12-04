@@ -247,3 +247,23 @@ test("closing the team view stops paging claims", async () => {
   expect("error" in (await read)).toBe(true);
   expect(seen.sort()).toEqual(["/v1/presence", "/v1/tasks?held=1"]);
 });
+
+test("a failed presence read stops paging claims", async () => {
+  const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
+  await Bun.write(node.tokenFile, "t\n");
+  const seen: string[] = [];
+  let release = () => {};
+  const full = new Promise<void>((ok) => (release = ok));
+  const task = (n: number) => ({ id: `T-${n}`, state: "working", repo: "acme/web", holder: null, holder_owner: null, title: `t${n}` });
+  const fetch = (async (r: Request) => {
+    const u = new URL(r.url);
+    seen.push(u.pathname + u.search);
+    if (u.pathname === "/v1/presence") return Response.json({ error: "unauthorized", message: "no" }, { status: 401 });
+    await full;
+    return Response.json({ tasks: u.searchParams.get("after") ? [] : Array.from({ length: 500 }, (_, i) => task(i + 1)) });
+  }) as typeof globalThis.fetch;
+  expect("error" in (await team({ fetch }, node))).toBe(true);
+  release();
+  await Bun.sleep(5);
+  expect(seen.sort()).toEqual(["/v1/presence", "/v1/tasks?held=1"]);
+});

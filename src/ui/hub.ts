@@ -27,7 +27,8 @@ const OLD_HUB = "hub: its answer lacks the sessions' more or the tasks' holder; 
 /** `tender team`: the sessions and live claims in the token's repos, from `GET /v1/presence` and every page of `GET /v1/tasks?held=1`; a failure is `{error}`. */
 export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, cancel?: AbortSignal): Promise<Team | { error: string }> {
   try {
-    const signal = cancel ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), cancel]) : AbortSignal.timeout(TIMEOUT_MS);
+    const sibling = new AbortController();
+    const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), sibling.signal, ...(cancel ? [cancel] : [])]);
     const bearer = token(node);
     const get = (path: string) => call(io, node, "GET", path, undefined, bearer, signal);
     // A hub from before held=1 ignores it and lists every task, so a row without `holder` refuses the answer.
@@ -38,7 +39,7 @@ export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node
       signal.throwIfAborted();
       return tasks.length < PAGE ? got : claims(tasks.at(-1).id, got);
     };
-    const [p, held] = await Promise.all([get("/v1/presence"), claims()]);
+    const [p, held] = await Promise.all([get("/v1/presence"), claims()]).finally(() => sibling.abort());
     if (!Array.isArray(p.sessions) || typeof p.more !== "boolean") throw new Error(OLD_HUB);
     return { sessions: p.sessions, claims: held, more: p.more };
   } catch (e) {

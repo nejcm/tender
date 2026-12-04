@@ -454,7 +454,11 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     view = reduce(view, a, rs.length, maxBack, cards, rows, errorOf(info, view.intake?.sel ?? 0));
     if (wasTree && !view.tree) ({ rs, view } = refreshed(view, rs, rs));
     if (view.team && !wasTeam) void crewPane.open();
-    if (wasTeam && !view.team) crewPane.close();
+    if (wasTeam && !view.team) {
+      crewPane.close();
+      clearTimeout(msgTimer);
+      msg = "";
+    }
     paint();
   });
   r.on("resize", paint);

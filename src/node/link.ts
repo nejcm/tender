@@ -128,11 +128,14 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
   if (!free()) return;
   if (p !== prior) db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify(p), s.cli, s.id]);
   const send = (path: string, body: object, what: string) => post(io, node, path, body, `${p.key}:${what}`);
+  const rekey = () => db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify({ mine: p.mine }), s.cli, s.id]);
   let r: Wire;
   try {
     r = await send("/v1/tasks/propose", { repo, title: branch, ticket, for: "me", ...(p.paths.length && { paths: p.paths }) }, "propose");
   } catch (e) {
     if (!fatal(e)) throw e;
+    // A pending key from an older node may have been spent on another repo's proposal.
+    if ((e as { code?: string }).code === "idempotency_conflict") return void (rekey(), io.log(`${who}: branch ${branch} is proposed again with a fresh key`));
     io.log(`${who}: branch ${branch} links no task: ${(e as Error).message}`);
     return record(null);
   }
@@ -145,7 +148,7 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
   if (CLOSED.includes(t.state)) return void record(null);
   // Left unlinked with a fresh key, so a later pass proposes and claims anew once a human unparks it.
   const paused = () => {
-    db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify({ mine: p.mine }), s.cli, s.id]);
+    rekey();
     io.log(`${who}: ${t.id} is paused; claimed once a human unparks it`);
   };
   if (t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1)) {
