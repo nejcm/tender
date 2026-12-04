@@ -71,6 +71,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 - [Code layout](docs/code-layout.md)
 - Design notes: [agent questions](docs/agent-questions.md)
 - [ADR 0001: company collaboration hub](docs/adr/0001-company-collaboration-hub.md): developers' local agents on the hub, what is shared, what was rejected, and the rollout
+- [ADR 0002: hub, runner and developer roles](docs/adr/0002-roles-split.md): pull dispatch, runner death, joining, agent logins, and the rollout
 
 ## Status
 

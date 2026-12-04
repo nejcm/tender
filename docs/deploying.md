@@ -92,6 +92,10 @@ Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) a
 - Restore: stop `tender-hub` and, on the hub host, `tender run` (with its sessions), intake and `prs`; `tender hub restore <file>` refuses while the hub, a run, an intake, a `prs`, an `open` or `resume`, or a `hub owner-token`, `agent new` or `hub link` holds its lock, and those three refuse while a restore runs. Then start them again. Work after the backup is lost. A node that saw newer events gets `cursor_unknown`, logs it, clears its cursor and resumes from its token's read position in the backup, passing over the events it already delivered. The restore marker lands past the newest id of the backup, of the store it replaces and of the clock (in milliseconds), so restoring the same backup twice never reuses an id.
 - Run one restore drill on the real host before you rely on it.
 
+## Availability
+
+The hub is a single instance on a local SQLite file: no failover, and recovery is a restore from the last backup. Runners ride out a short outage (renewals retry; a lease is 5 minutes), but a hub down longer than a lease orphans every claim at its first sweep after it starts. Planned: a remote database option and a quick restore of the service on another host.
+
 ## Verify a deployment
 
 1. `tender status` on each machine lists every node, with `last_seen_at` recent.
