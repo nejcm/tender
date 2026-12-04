@@ -61,9 +61,9 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "
       const [where, origin] = s.cwd ? await Promise.all([head(io, s.cwd).catch((e) => void io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`)), read(io, [...GIT, "-C", s.cwd, "remote", "get-url", "origin"]).then((u) => forgeOf().remoteRepo(u.trim(), cfg), () => undefined)]) : [];
       const repo = validRepo(origin) ? origin! : s.repo;
       // Only onto the checkout it was read from: a re-registration meanwhile may have moved the session. An origin moved to another repo takes the branch with it, and an unbound branch's skip is the old repo's.
-      const kept = db.run("UPDATE sessions SET head = ?, branch = iif(task IS NULL AND repo IS NOT ?2, NULL, branch), repo = ?2 WHERE cli = ? AND id = ? AND cwd IS ? AND repo IS ?", [where?.branch ?? null, repo, s.cli, s.id, s.cwd, s.repo]).changes > 0;
+      const kept = db.run("UPDATE sessions SET head = ?, branch = iif(task IS NULL AND repo IS NOT ?2, NULL, branch), link = iif(task IS NULL AND repo IS NOT ?2, NULL, link), repo = ?2 WHERE cli = ? AND id = ? AND cwd IS ? AND repo IS ?", [where?.branch ?? null, repo, s.cli, s.id, s.cwd, s.repo]).changes > 0;
       if (kept && repo === origin) {
-        if (s.task === null && s.repo !== repo) s.branch = null;
+        if (s.task === null && s.repo !== repo) s.branch = s.link = null;
         s.repo = repo;
         verified.add(`${s.cli}:${s.id} ${repo}`);
       }
@@ -124,7 +124,7 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
   const record = (task: string | null, hold?: Hold) =>
     db.run("UPDATE sessions SET task = ?, attempt_id = ?, fence = ?, ticket = ?, branch = ?, link = NULL WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'", [task, hold?.attempt_id ?? null, hold?.fence ?? null, task && ticket, branch, s.cli, s.id]).changes > 0;
   const prior = s.link ? (JSON.parse(s.link) as Partial<Pending>) : undefined;
-  const p: Pending = prior?.branch === branch && prior.repo === repo ? (prior as Pending) : { branch, repo, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true).catch(() => [])).filter(validGlob) : [] };
+  const p: Pending = prior?.branch === branch && (prior.repo ?? repo) === repo ? (prior as Pending) : { branch, repo, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true).catch(() => [])).filter(validGlob) : [] };
   if (!free()) return;
   if (p !== prior) db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify(p), s.cli, s.id]);
   const send = (path: string, body: object, what: string) => post(io, node, path, body, `${p.key}:${what}`);
