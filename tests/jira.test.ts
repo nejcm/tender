@@ -222,3 +222,19 @@ test.skipIf(process.env.TENDER_LIVE !== "jira")("jira live smoke: lists ready ti
   expect(first.tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual(ready.map((t) => t.externalId!));
   if (ready[0]) expect((await tr.view(ready[0])).open).toBe(true);
 });
+
+test("jira changes: an empty first poll starts the cursor at the poll, so the next poll reads comments", async () => {
+  const issues: Issue[] = [];
+  const notes: Record<string, Note[]> = {};
+  const w = world(issues, notes);
+  const tr = jira(source(), "box", w.io, false, ["acme/web"]);
+  const before = new Date().toISOString();
+  const first = await tr.changes!();
+  expect(first.cursor >= before).toBe(true);
+  const now = new Date(Date.now() + 1000).toISOString();
+  issues.push({ key: "ENG-1", updated: now });
+  notes["ENG-1"] = [{ id: "900", body: "hi", created: now, author: { accountId: "acc-nejc", displayName: "Nejc" } }];
+  const second = await tr.changes!(first.cursor);
+  expect(w.jql().at(-1)).toMatch(/^project = ENG AND updated >= -\d+m ORDER BY updated ASC$/);
+  expect(second.comments.map((c) => c.id)).toEqual(["900"]);
+});
