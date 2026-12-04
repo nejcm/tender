@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REPO_KEYS, TOP_KEYS } from "../src/config/config";
 import { TYPE_KEYS } from "../src/config/profile";
@@ -8,7 +8,7 @@ import { CMD_FLAGS } from "../tender";
 
 const ROOT = join(import.meta.dir, "..");
 const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
-const scan = (glob: string) => [...new Bun.Glob(glob).scanSync({ cwd: ROOT, dot: true })].filter((f) => !f.includes("node_modules/"));
+const scan = (glob: string, followSymlinks = false) => [...new Bun.Glob(glob).scanSync({ cwd: ROOT, dot: true, followSymlinks })].filter((f) => !f.includes("node_modules/"));
 const SKILLS = scan(".agents/skills/*/SKILL.md");
 const DOCS = ["README.md", "AGENTS.md", ...scan("docs/**/*.md"), ...SKILLS];
 
@@ -48,9 +48,9 @@ test("relative links in the docs and skills resolve", () => {
 });
 
 test("each skill in .agents/skills has a .claude/skills symlink to it", () => {
-  const skills = readdirSync(join(ROOT, ".agents/skills")).sort();
-  const links = readdirSync(join(ROOT, ".claude/skills")).sort();
-  expect(links).toEqual(skills);
+  const names = (glob: string) => scan(glob, true).map((f) => f.split("/")[2]!).sort();
+  const links = names(".claude/skills/*/SKILL.md");
+  expect(links).toEqual(names(".agents/skills/*/SKILL.md"));
   for (const s of links) {
     expect(lstatSync(join(ROOT, ".claude/skills", s)).isSymbolicLink()).toBe(true);
     expect(realpathSync(join(ROOT, ".claude/skills", s))).toBe(realpathSync(join(ROOT, ".agents/skills", s)));
