@@ -171,7 +171,8 @@ test("the dashboard's team pane reads only while open, once on entry, and shows 
     return Response.json({ tasks: [] });
   }) as typeof globalThis.fetch;
   const shown: unknown[] = [];
-  const pane = teamPane((cancel) => team({ fetch }, node, cancel), (t) => shown.push(t));
+  const cancels: AbortSignal[] = [];
+  const pane = teamPane((cancel) => (cancels.push(cancel), team({ fetch }, node, cancel)), (t) => shown.push(t));
   const settle = async () => {
     while (gates.length) gates.shift()!();
     await Bun.sleep(5);
@@ -197,9 +198,10 @@ test("the dashboard's team pane reads only while open, once on entry, and shows 
   expect([seen, shown]).toEqual([[], []]);
   const third = pane.open();
   pane.close();
+  expect(cancels.at(-1)!.aborted).toBe(true);
   await settle();
   await third;
-  expect(shown).toEqual([undefined, undefined]);
+  expect(shown).toStrictEqual([undefined, undefined]);
 });
 
 test("teamScreen fills the terminal exactly, with a glyph per row, at every size", () => {
