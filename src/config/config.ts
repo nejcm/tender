@@ -9,6 +9,7 @@ import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins
 import { NATIVE } from "../trackers/tender";
 import { validBranch } from "../util";
 import { DB_FILE } from "../db";
+import { forgeOf } from "../forges";
 import { NAME as AGENT_NAME } from "../hub/auth";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -20,10 +21,10 @@ export const validRepo = (s: unknown) => typeof s === "string" && REPO.test(s) &
 /** Canonical allowlist key for an untrusted repo string, or undefined. */
 export const allowedRepo = (cfg: Config, raw: unknown) => (validRepo(raw) ? Object.keys(cfg.repos).find((k) => k.toLowerCase() === (raw as string).toLowerCase()) : undefined);
 
-/** `owner/name` from the `origin` remote of the clone at `dir`, if any. */
+/** `owner/name` from the `origin` remote of the clone at `dir`, if it is on the code host. */
 export const originRepo = (dir: string) => {
   try {
-    return /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(Bun.spawnSync(["git", "-C", dir, "remote", "get-url", "origin"], { stderr: "ignore" }).stdout.toString().trim())?.[1];
+    return forgeOf().remoteRepo(Bun.spawnSync(["git", "-C", dir, "remote", "get-url", "origin"], { stderr: "ignore" }).stdout.toString().trim());
   } catch {}
 };
 /** The profile a check of the clone at `dir` validates against: its repo entry's, found by `origin`, else the top-level one. */

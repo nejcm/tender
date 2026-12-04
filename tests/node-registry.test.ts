@@ -348,3 +348,31 @@ test("the ps start key does not change with the caller's timezone", () => {
     else process.env.TZ = tz;
   }
 });
+
+test("a checkout's repo is its origin's only on the code host, so a same-named repo elsewhere is no repo", () => {
+  const d = db();
+  const at = (id: string, url: string) => {
+    const dir = join(root, id);
+    mkdirSync(dir);
+    expect(Bun.spawnSync([...GIT, "-C", dir, "init", "-q"]).exitCode).toBe(0);
+    expect(Bun.spawnSync([...GIT, "-C", dir, "remote", "add", "origin", url]).exitCode).toBe(0);
+    hook(d, NOW, "claude", { ...event("SessionStart"), session_id: id, cwd: dir }, self, {});
+  };
+  at("gh-ssh", "git@github.com:acme/web.git");
+  at("gh-https", "https://github.com/acme/web");
+  at("lab", "ssh://git@git.personal.example/acme/web.git");
+  at("lab-scp", "git@gitlab.com:acme/web.git");
+  at("lookalike", "https://github.com.evil.example/acme/web.git");
+  expect(sessions(d).map((s) => [s.id, s.repo])).toEqual([["gh-https", "acme/web"], ["gh-ssh", "acme/web"], ["lab", null], ["lab-scp", null], ["lookalike", null]]);
+});
+
+test("re-registering a session in another checkout forgets the branch read from the old one", () => {
+  const d = db();
+  const at = (cwd: string, repo: string) => register(d, NOW, { cli: "claude", id: SID, address: null, repo, mode: "default", cwd }, self);
+  at("/w/web", "acme/web");
+  d.run("UPDATE sessions SET head = 'eng-1-x'");
+  at("/w/web", "acme/web");
+  expect(presence(d, true)).toEqual([{ session_ref: `claude:${SID}`, state: "idle", branch: "eng-1-x", repo: "acme/web" }]);
+  at("/w/api", "acme/api");
+  expect(presence(d, true)).toEqual([{ session_ref: `claude:${SID}`, state: "idle", repo: "acme/api" }]);
+});

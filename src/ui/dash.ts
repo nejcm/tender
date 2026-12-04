@@ -372,7 +372,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     animate();
   }
 
-  const refresh = exclusive(async () => {
+  const local = exclusive(async () => {
     try {
       const next = await snapshot(cfg, io);
       ({ rs, view } = refreshed(view, rs, next));
@@ -380,13 +380,14 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
       note = reviewLimit(cfg);
       info = await intakeInfo(cfg, io);
       if (cfg.node) hub = await hubStatus(io, cfg.node);
-      void crewPane.tick();
       view = settled(view, errorOf(info, view.intake?.sel ?? 0));
     } catch (e) {
       say(`refresh failed: ${(e as Error).message}`);
     }
     paint();
   });
+  // The team read has its own guards, so a slow or failed local refresh never holds it back.
+  const refresh = () => (void crewPane.tick(), local());
   const crewPane = teamPane(
     (cancel) => (cfg.node ? team(io, cfg.node, cancel) : Promise.resolve({ error: "no node in tender.json" })),
     (t) => ((crew = t), paint()),

@@ -68,6 +68,8 @@ export interface Forge {
   canonical(io: Io, key: string, fresh?: boolean): Promise<string | undefined>;
   /** Whether two repo names (or PR URLs) name the same thing on this host. */
   sameRepo(a: string, b: string): boolean;
+  /** `owner/name` of a git remote URL on this host; undefined for any other host. */
+  remoteRepo(url: string): string | undefined;
   /** The remote's default branch, cached with the repo's name. */
   defaultBranch(io: Io, key: string): Promise<string | undefined>;
   clone(io: Io, repo: string, dest: string): Promise<string>;

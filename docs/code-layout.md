@@ -92,6 +92,7 @@ Adding a forge:
 - Route the calls that use `forgeOf()` with no repo, which all get GitHub today:
   - by the session's repo: the launcher's `RESTART`, `CONTINUE` and `RELAUNCH` prompt fragments (built once at module load, `src/session/launcher.ts`) and the sandbox env line (`sessionEnv` in `launcher`);
   - by the URL's host, for calls that have only a PR URL: `prKey` in `src/hub/tasks.ts` (`prOwner`, `addRef`, `report`), `sameRepo` in the gate's `foreign` and `parsePr`/`prKey` in its merge-marker `reconcile` (`src/hub/gate.ts`), and `isPrUrl` in `src/ui/dash.ts` and `src/ui/status.ts`;
+  - by the remote's host: `remoteRepo` in `originRepo` (`src/config/config.ts`), which names a session's repo and `check`'s profile;
   - over every configured repo's forge: the service's tool list (`tools`, `src/service.ts`) and doctor's sandbox probe text (`sandboxProbe`, `src/doctor.ts`).
 - `prFeed`: the hub's PR intake for its repos, the watch `<name>.prs` on the route `/v1/hooks/<name>`; PRs a worker reports itself (`/v1/tasks/:id/report`) skip it. `watches` adds it only when no GitHub source carries the PRs, so a second forge also needs `watches` to add its feed beside a GitHub source.
 

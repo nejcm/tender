@@ -31,6 +31,8 @@ export async function canonical(io: Io, key: string, fresh = false): Promise<str
 const defaultBranch = async (io: Io, key: string) => ((await canonical(io, key)) && canonCache.get(key)?.branch) || undefined;
 
 export const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+// scp-like `git@github.com:o/r.git`, or a URL with any scheme, user and port; `ssh.github.com` is GitHub's SSH-over-443 host.
+const remoteRepo = (url: string) => /^(?:[a-z][\w+.-]*:\/\/)?(?:[^@/]+@)?(?:ssh\.)?github\.com(?::\d+)?[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/i.exec(url)?.[1];
 // `https://github.com/<owner>/<repo>/pull/<n>`: GitHub ignores owner and repo case, and a page suffix, query or fragment names the same PR.
 const prKey = (url: string) => url.replace(/^https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/s, (_, o: string, r: string, n: string) => `https://github.com/${o.toLowerCase()}/${r.toLowerCase()}/pull/${n}`);
 
@@ -279,6 +281,7 @@ export const githubForge: Forge = {
   name: "github",
   canonical,
   sameRepo,
+  remoteRepo,
   defaultBranch,
   clone,
   findPr,

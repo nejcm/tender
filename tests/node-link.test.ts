@@ -524,3 +524,14 @@ test("a bare key both a Linear and a Jira source take is proposed as the ref of 
     expect(h.hubDb.query("SELECT system, external_id FROM external_refs").all()).toEqual([{ system, external_id: "ENG-7" }]);
   }
 });
+
+test("a session that moves checkout while its branch is read never reports the old branch under its new repo", async () => {
+  const h = setup();
+  const other = join(h.project, "..", "api");
+  mkdirSync(other);
+  git(other, "init", "-q", "-b", "main");
+  const io = { ...h.io, run: (async (cmd: string[], o?: object) => (cmd.includes(h.project) && cmd.includes("rev-parse") && register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: "acme/api", mode: "default", cwd: other }, self), spawnRun(cmd, o as never))) as typeof spawnRun };
+  await tend(io, h.node, h.d);
+  expect(presence(h.d, true)).toEqual([expect.not.objectContaining({ branch: expect.anything() })]);
+  expect(presence(h.d, true)[0]).toMatchObject({ repo: "acme/api" });
+});
