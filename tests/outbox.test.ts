@@ -254,3 +254,105 @@ test("to_ready on a tracker with no Ready to merge status sends nothing and keep
   expect(s.f.calls).toEqual([]);
   expect(s.rows()[0]).toMatchObject({ attempts: 1, done_at: null, error: "github has no Ready to merge status here" });
 });
+
+// A code host whose PR views answer with `pr` and the comments posted so far; `lose` posts the first comment but loses its answer.
+const prHost = (pr: object, lose = false) => {
+  const posted: string[] = [];
+  const f = fakeIo((argv) => {
+    if (argv[1] === "pr" && argv[2] === "view") return { out: JSON.stringify({ state: "OPEN", isCrossRepository: false, headRefName: "agent/T-1", ...pr, reviews: [], comments: posted.map((body, i) => ({ id: `c${i}`, body, createdAt: new Date(T0).toISOString(), author: { login: "nejc" } })) }) };
+    if (argv[1] === "pr" && argv[2] === "comment") {
+      posted.push(argv.at(-1)!);
+      if (lose && posted.length === 1) return { code: 1, err: "connection reset" };
+    }
+  });
+  return { ...f, posted, comments: () => f.cmds.filter((c) => c.startsWith("gh pr comment")) };
+};
+
+const noTicket = () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const { agentId } = join(db, T0, newAgent(db, T0, "claude"));
+  const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "No ticket" });
+  const c = claim(db, T0, agentId, task.id);
+  const hold = { taskId: task.id, attemptId: c.attemptId, fence: c.fence };
+  const raise = (cause: string, once: string, payload: object = {}) => tx(db, () => alert(db, T0, agentId, task.id, cause, payload, once));
+  return { db, owner, agentId, taskId: task.id, hold, raise };
+};
+
+test("with no ticket, an owner alert goes once on the PR its attempt reported when it was raised; before a PR it goes nowhere", async () => {
+  const s = noTicket();
+  s.raise("stall", "early", { quiet_minutes: 30 });
+  expect(notifyOwners(s.db, T0)).toBe(0);
+  report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/5" });
+  for (const once of ["g", "g"]) s.raise("gate_failed", once, { pr: "https://github.com/acme/web/pull/5", reason: "@team red" });
+  // A later attempt (here with no PR of its own) does not move an alert raised on the earlier one.
+  s.db.run("UPDATE tasks SET attempt_id = attempt_id + 1");
+  s.raise("stall", "late", { quiet_minutes: 30 });
+  expect(notifyOwners(s.db, T0, { github: "@nejc" })).toBe(1);
+  const h = prHost({ url: "https://github.com/acme/web/pull/5" });
+  expect(await drain(s.db, () => T0, () => undefined, () => {}, h.io)).toBe(1);
+  const id = s.db.query<{ id: number }, []>("SELECT id FROM events WHERE kind = 'alert.gate_failed'").get()!.id;
+  expect(h.comments()).toEqual([`gh pr comment 5 --repo acme/web --body tender: @nejc T-1: the gate refused https://github.com/acme/web/pull/5: @​team red\n\n${hubMarker(1, `alert:${id}`)}`]);
+  expect(s.db.query("SELECT outcome, done_at FROM outbox").get()).toEqual({ outcome: null, done_at: T0 });
+});
+
+test("a PR alert whose post landed though its answer was lost is not posted again on the retry", async () => {
+  const s = noTicket();
+  report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/5" });
+  s.raise("stall", "x", { quiet_minutes: 30 });
+  notifyOwners(s.db, T0);
+  const h = prHost({ url: "https://github.com/acme/web/pull/5" }, true);
+  await drain(s.db, () => T0, () => undefined, () => {}, h.io);
+  expect(s.db.query("SELECT done_at FROM outbox").get()).toEqual({ done_at: null });
+  await drain(s.db, () => T0 + BACKOFF, () => undefined, () => {}, h.io);
+  expect(h.comments()).toHaveLength(1);
+  expect(s.db.query("SELECT outcome, done_at FROM outbox").get()).toEqual({ outcome: null, done_at: T0 + BACKOFF });
+});
+
+test("a PR-bound alert stays on its PR when a ticket is linked before it is queued, with no tracker write", async () => {
+  const s = noTicket();
+  report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/5" });
+  s.raise("stall", "x", { quiet_minutes: 30 });
+  const res = await hub(s.db, () => T0).fetch(new Request("http://hub/v1/tasks/T-1/refs", { method: "POST", headers: { authorization: `Bearer ${s.owner}`, "idempotency-key": "link" }, body: JSON.stringify({ system: "github", external_id: "acme/web#12", kind: "ticket" }) }));
+  expect([res.status, await res.json()]).toEqual([200, expect.anything()]);
+  expect(s.db.query("SELECT kind FROM external_refs WHERE task_id = 1 AND system = 'github'").get()).toEqual({ kind: "ticket" });
+  expect(notifyOwners(s.db, T0)).toBe(1);
+  const f = fakeTracker({});
+  const h = prHost({ url: "https://github.com/acme/web/pull/5" });
+  await drain(s.db, () => T0, () => ({ tracker: f.tr, ticket: { id: "gh-12", repo: "acme/web" } as Ticket }), () => {}, h.io);
+  expect(h.comments()).toHaveLength(1);
+  expect(f.calls).toEqual([]);
+});
+
+test("a PR alert goes only on the task's own PR: its agent branch or the branch the hub linked, in its repo, never a fork", async () => {
+  const run = async (pr: object, branch?: string) => {
+    const s = noTicket();
+    report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/5" });
+    if (branch) s.db.run("UPDATE events SET data = json_set(data, '$.branch', ?) WHERE kind = 'task.in_review'", [branch]);
+    s.raise("stall", "x", { quiet_minutes: 30 });
+    notifyOwners(s.db, T0);
+    const h = prHost({ url: "https://github.com/acme/web/pull/5", ...pr });
+    const logs: string[] = [];
+    await drain(s.db, () => T0, () => undefined, (m) => logs.push(m), h.io);
+    return { posted: h.comments().length, outcome: s.db.query<{ outcome: string | null }, []>("SELECT outcome FROM outbox").get()!.outcome, logs };
+  };
+  expect(await run({})).toMatchObject({ posted: 1, outcome: null });
+  expect(await run({ headRefName: "nejc/fix" }, "nejc/fix")).toMatchObject({ posted: 1, outcome: null });
+  expect(await run({ headRefName: "someone/else" }, "nejc/fix")).toMatchObject({ posted: 0, outcome: "superseded" });
+  expect(await run({ headRefName: "someone/else" })).toEqual({ posted: 0, outcome: "superseded", logs: ["outbox 1 (T-1 comment) dropped: https://github.com/acme/web/pull/5 is not T-1's own PR"] });
+  expect(await run({ isCrossRepository: true })).toMatchObject({ posted: 0, outcome: "superseded" });
+  expect(await run({ url: "https://github.com/acme/api/pull/5" })).toMatchObject({ posted: 0, outcome: "superseded" });
+});
+
+test("a pr ref given as a task's ticket routes as no tracker, never to the PR sender", async () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const { agentId } = join(db, T0, newAgent(db, T0, "claude"));
+  const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Odd", refs: [{ system: "pr", externalId: "https://github.com/acme/web/pull/5", kind: "ticket" }] });
+  const c = claim(db, T0, agentId, task.id);
+  trackerWrite(db, T0, agentId, { taskId: task.id, attemptId: c.attemptId, fence: c.fence, op: "comment", body: "hi" });
+  const h = prHost({ url: "https://github.com/acme/web/pull/5" });
+  await drain(db, () => T0, refRouter(config(), h.io), () => {}, h.io);
+  expect(h.cmds).toEqual([]);
+  expect(db.query<{ error: string }, []>("SELECT error FROM outbox").get()!.error).toStartWith("no configured tracker for pr:");
+});

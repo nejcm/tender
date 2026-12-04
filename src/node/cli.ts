@@ -84,13 +84,24 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, c
   }
 }
 
+const bodyOf = (opts: Opts) => {
+  const file = opts["--body-file"];
+  if (file === undefined) return opts["--body"];
+  if (opts["--body"] !== undefined) throw new Error("pass --body or --body-file, not both");
+  try {
+    return readFileSync(file, "utf8");
+  } catch (e) {
+    throw new Error(`--body-file ${file}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+  }
+};
+
 /** Runs `tender task <sub> <args>` against the hub and returns what to print; a granted claim's task id and hold go to `claimed`. */
 export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts, claimed?: (task: string, hold: { attempt_id: number; fence: number }) => unknown) {
   const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
   const [id = "", arg] = args;
   const area = { areas: opts["--areas"]?.split(","), paths: opts["--paths"]?.split(",") };
   if (sub === "new" && opts["--ticket"] !== undefined && !ticketRefs(id, ticketArg(opts["--ticket"])).length) throw new Error("--ticket must be an issue number of the repo (12) or a ticket key a tracker this config loads takes (ENG-12)");
-  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: opts["--body"], ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }));
+  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }));
   if (sub === "ls") {
     const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"] }).filter((e): e is [string, string] => e[1] !== undefined));
     const r = await call(io, node, "GET", `/v1/tasks?${q}`);

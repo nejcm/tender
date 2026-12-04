@@ -69,7 +69,7 @@ export function localHub(cfg: Config, log: (m: string) => void, { node = false, 
   const start = (io: Io) => {
     const hio = { ...io, event: hubEvents(db, cfg.host, log) };
     const none = () => undefined;
-    const stop = loops(db, api, log, none, [], () => gate(db, now, cfg, hio, none), cfg.pollIntervalMs, {}, now);
+    const stop = loops(db, api, log, none, [], () => gate(db, now, cfg, hio, none), cfg.pollIntervalMs, cfg.hub?.mention ?? {}, now, io);
     const ndb = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
     void follow({ fetch: io.fetch, log }, self, ndb, (e) => deliverEvent(ndb, {}, e, log)).catch((e) => log(`feed stopped: ${(e as Error).message}`));
     return stop;
