@@ -608,3 +608,22 @@ test("a lost claim answer saved by an older node, with no repo in its pending li
   expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
   expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
 });
+
+test("a hook that cannot read the origin of the same checkout keeps the pending link, so a lost claim answer is still replayed", async () => {
+  const h = setup();
+  const fetch = h.io.fetch;
+  let drop = true;
+  h.io.fetch = (async (req: Request) => {
+    const res = await fetch(req);
+    if (req.url.endsWith("/claim") && drop) {
+      drop = false;
+      throw new Error("socket hang up");
+    }
+    return res;
+  }) as typeof fetch;
+  await h.run();
+  register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo: null, mode: "default", cwd: h.project }, self);
+  await h.run();
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
+  expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
+});
