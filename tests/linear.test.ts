@@ -615,3 +615,23 @@ test("linearUserId resolves an email to exactly one user id", () =>
     await expect(linearUserId(io, "dup@acme.test")).rejects.toThrow("2 found");
     expect(asked).toEqual(["Nejc@acme.test", "nobody@acme.test", "dup@acme.test"]);
   }));
+
+test("linear changes: an empty first poll starts the cursor at the poll, so the next poll reads comments", async () => {
+  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const { io } = fakeIo();
+  const filters: any[] = [];
+  const said = { id: "c1", body: "hi", createdAt: new Date(Date.now() + 1000).toISOString(), user: { id: "u1", email: "a@x.test" }, issue: { identifier: "ENG-1" } };
+  io.fetch = (async (_url: string, init: any) => {
+    const { query, variables } = JSON.parse(init.body);
+    filters.push(variables.f);
+    return Response.json({ data: query.includes("comments(") ? { comments: { nodes: [said] } } : { issues: { nodes: [] } } });
+  }) as any;
+  const tr = linear(l, "box", io, true);
+  const before = new Date().toISOString();
+  const first = await withLinearKey(() => tr.changes!());
+  expect(first.cursor >= before).toBe(true);
+  const second = await withLinearKey(() => tr.changes!(first.cursor));
+  expect(filters[1].updatedAt).toBeTruthy();
+  expect(second.comments.map((c) => c.id)).toEqual(["c1"]);
+  expect(second.cursor).toBe(said.createdAt);
+});

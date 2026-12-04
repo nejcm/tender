@@ -327,6 +327,7 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     },
     async changes(cursor) {
       const team = { key: { eq: l.team } };
+      const start = new Date().toISOString();
       const from = cursor && new Date(Date.parse(cursor) - OVERLAP).toISOString();
       try {
         // The first poll lists open tickets only; comments start with the second.
@@ -337,7 +338,7 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
         // Issues come oldest change first, so a listing cut short resumes after its last one; comments come newest first.
         const comments = notes.all.filter((c) => IDENTIFIER.test(c.issue?.identifier ?? "")).map((c) => note(c.issue.identifier, c)).reverse();
         const last = [...issues.all.map((i) => String(i.updatedAt ?? "")), ...(issues.more ? [] : notes.all.map((c) => String(c.createdAt ?? "")))].sort().at(-1);
-        return { tickets, comments, cursor: last && !(cursor! >= last) ? last : (cursor ?? "") };
+        return { tickets, comments, cursor: last && !(cursor! >= last) ? last : cursor || start };
       } catch (e) {
         io.log(`linear ${l.team}: changes skipped: ${(e as Error).message}`);
         return { tickets: [], comments: [], cursor: cursor ?? "" };

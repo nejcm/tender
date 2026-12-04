@@ -217,6 +217,7 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     // A remote link with the same global id is updated, not added again.
     linkPr: async (t, u) => void (await api("POST", `${issue(t.ref)}/remotelink`, { globalId: u, object: { url: u, title: "Pull request" } })),
     async changes(cursor) {
+      const start = new Date().toISOString();
       const from = cursor ? Date.parse(cursor) - OVERLAP : undefined;
       try {
         // The first poll lists open tickets only; comments start with the second.
@@ -229,7 +230,7 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
         if (more) io.log(`jira ${l.project}: ${issues.length} changed issues listed, the rest next poll`);
         // Issues come oldest change first, so a listing cut short resumes after its last one.
         const last = issues.map((i) => iso(i.fields?.updated)).sort().at(-1);
-        return { tickets, comments: notes, cursor: last && !(cursor! >= last) ? last : (cursor ?? "") };
+        return { tickets, comments: notes, cursor: last && !(cursor! >= last) ? last : cursor || start };
       } catch (e) {
         io.log(`jira ${l.project}: changes skipped: ${(e as Error).message}`);
         return { tickets: [], comments: [], cursor: cursor ?? "" };
