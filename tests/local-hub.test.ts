@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { hubFile } from "../src/db";
+import { hubFile, tx } from "../src/db";
 import { authenticate, join as redeem, newAgent, SESSION_LIFE } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
-import { claim, LEASE, propose, sweep } from "../src/hub/tasks";
+import { alert, claim, LEASE, propose, sweep } from "../src/hub/tasks";
 import { localHub } from "../src/local";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
@@ -251,6 +251,24 @@ const inReview = async (h: ReturnType<typeof single>) => {
   await h.once();
   expect(h.row().state).toBe("in_review");
 };
+
+test("the embedded hub posts an alert of a task with no ticket on its PR, with the configured mention", async () => {
+  const h = single();
+  h.cfg.hub = { hostname: "127.0.0.1", port: 0, db: join(h.ws, "unused.db"), mention: { github: "@nejc" } };
+  await inReview(h);
+  tx(h.local.db, () => alert(h.local.db, h.clock.at, 2, 1, "stall", { quiet_minutes: 30 }, "x"));
+  const stop = h.local.start({ ...h.hubIo.io, fetch: h.local.route(h.hubIo.io.fetch) });
+  try {
+    for (let i = 0; !h.hubIo.cmds.some((c) => c.startsWith("gh pr comment")); i++) {
+      if (i > 200) throw new Error("no PR comment");
+      await Bun.sleep(10);
+    }
+  } finally {
+    stop();
+  }
+  expect(h.hubIo.cmds.find((c) => c.startsWith("gh pr comment"))).toStartWith("gh pr comment 1 --repo acme/web --body tender: @nejc T-1: its session had no activity for 30 minutes");
+});
+
 
 test("tender open on a local hub pauses the task, so the embedded gate holds the handed-off PR", async () => {
   const h = single(Date.now());

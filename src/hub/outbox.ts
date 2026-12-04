@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
+import { foreignPr, forgeOf, prThread } from "../forges";
 import { unmention } from "../review/findings";
-import type { Source, Ticket, Tracker } from "../types";
-import { clean, hasMarker } from "../util";
+import type { Io, Source, Ticket, Tracker } from "../types";
+import { clean, landed } from "../util";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, pause, pinBlocked, type Standing, standing } from "./tasks";
 
@@ -12,12 +13,15 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string } | { op: "link_pr"; url: string };
+export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string } | { op: "link_pr"; url: string };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` is the needs-human label of the source the ref routes to. */
 export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined) & { sources?: Source[] };
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null };
+
+// Not a ref system (those are `[a-z][a-z0-9_-]*`), so no ticket ref ever reaches the PR sender.
+const PR_THREAD = "@pr";
 
 /** The line that marks a tracker comment as the hub's own write for `key`. */
 export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskId} ${key}`;
@@ -36,9 +40,8 @@ export const routed = (db: Database, route: Route, taskId: number) => {
   return ref && { ref, hit: route(ref.system, ref.external_id) };
 };
 
-/** Queues `op` for the task's tracker ticket inside the caller's transaction, as attempt `by`'s when set; a key queued before, or the same write `by` still has queued, is a no-op. Returns the row id. */
-export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold) {
-  const ref = ticketRef(db, taskId);
+/** Queues `op` for the task's tracker ticket (or `ref`) inside the caller's transaction, as attempt `by`'s when set; a key queued before, or the same write `by` still has queued, is a no-op. Returns the row id. */
+export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold, ref = ticketRef(db, taskId)) {
   if (!ref) throw new HubError("no_tracker", 409, `T-${taskId} has no tracker ticket`);
   const { op: name, ...args } = op;
   const payload = JSON.stringify({ external_id: ref.external_id, ...args });
@@ -87,8 +90,22 @@ export const parkQueued = (db: Database, taskId: number) =>
 class Superseded extends Error {}
 const dropped = (r: Row) => `outbox ${r.id} (T-${r.task_id} ${r.op}) dropped: attempt ${r.attempt_id} no longer holds the task`;
 
-async function send(db: Database, now: () => number, r: Row, route: Route) {
+// An owner alert on a task with no ticket, posted on its bound PR only while that PR is still the task's own.
+async function onPr(db: Database, r: Row, p: { external_id: string; body: string; branch?: string }, io?: Io) {
+  if (!io) throw new Error("no code host to comment on a PR here");
+  const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)!.slug;
+  const forge = forgeOf(repo);
+  const n = forge.prNumber(repo, p.external_id);
+  if (!n || foreignPr(await forge.prOwner(io, repo, n), p.external_id, `T-${r.task_id}`, p.branch)) throw new Superseded(`outbox ${r.id} (T-${r.task_id} comment) dropped: ${p.external_id} is not T-${r.task_id}'s own PR`);
+  const thread = prThread(io, repo, n);
+  const marker = hubMarker(r.task_id, r.idempotency_key);
+  if (r.attempts > 0 && (await landed(thread, undefined, r.created_at - SKEW, marker))) return;
+  await thread.comment(undefined, `${defang(p.body)}\n\n${marker}`);
+}
+
+async function send(db: Database, now: () => number, r: Row, route: Route, io?: Io) {
   const p = JSON.parse(r.payload);
+  if (r.adapter_id === PR_THREAD) return onPr(db, r, p, io);
   const hit = route(r.adapter_id, p.external_id);
   if (!hit) throw new Error(`no configured tracker for ${r.adapter_id}:${p.external_id}`);
   const { tracker: tr, ticket: t } = hit;
@@ -97,7 +114,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route) {
   const marker = hubMarker(r.task_id, r.idempotency_key);
   const note: string | undefined = r.op === "comment" ? p.body : r.op === "to_review" || r.op === "to_ready" ? p.note : r.op === "link_pr" && !tr.linkPr ? `PR: ${p.url}` : undefined;
   // A try that may have landed (the hub died or the answer was lost) left its marker, which stops a second comment.
-  if (note !== undefined && r.attempts > 0 && (await tr.comments(t, r.created_at - SKEW)).some((c) => hasMarker(c.body, marker))) return;
+  if (note !== undefined && r.attempts > 0 && (await landed(tr, t, r.created_at - SKEW, marker))) return;
   const text = `${defang(note ?? "")}\n\n${marker}`;
   // Checked again after every read, the adapter's own lookups too; what is left is the mutation already sent.
   const go = () => {
@@ -125,7 +142,7 @@ function failed(db: Database, at: number, r: Row, error: string) {
   });
 }
 
-type Alert = { task: string; [k: string]: unknown };
+type Alert = { task: string; thread?: { pr: string; branch?: string }; [k: string]: unknown };
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
@@ -139,7 +156,7 @@ const ALERTS: Record<string, (p: Alert) => string> = {
 // Identity 0 is the hub itself: its read position is the last event `notifyOwners` looked at.
 const NOTIFIER = 0;
 
-/** Queues one comment on its task's ticket for each owner alert (`alert.*`) appended since the last call, starting with `mention[tracker]` when set; returns how many. */
+/** Queues one comment on its task's ticket, or with none on the PR the alert was bound to when raised, for each owner alert (`alert.*`) appended since the last call, starting with `mention[tracker]` when set; returns how many. */
 export function notifyOwners(db: Database, at: number, mention: Record<string, string> = {}) {
   return tx(db, () => {
     const from = db.query<{ event_id: number }, [number]>("SELECT event_id FROM read_positions WHERE identity_id = ? AND scope = 'alerts'").get(NOTIFIER)?.event_id ?? 0;
@@ -148,10 +165,13 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
     for (const e of alerts) {
       const p = JSON.parse(e.data) as Alert;
       const taskId = Number(/^T-(\d+)$/.exec(p.task)?.[1]);
-      const ref = ticketRef(db, taskId);
+      // Bound only for a task with no ticket when raised: a ticket linked later never redirects it.
+      const ticket = p.thread ? undefined : ticketRef(db, taskId);
+      const ref = ticket ?? (p.thread && { system: PR_THREAD, external_id: p.thread.pr });
       if (!ref) continue;
+      const system = ticket ? ref.system : forgeOf().name;
       const say = clean(ALERTS[e.kind.slice("alert.".length)]?.(p) ?? e.kind, 600);
-      enqueue(db, at, null, taskId, { op: "comment", body: `${mention[ref.system] ? `${mention[ref.system]} ` : ""}${p.task}: ${unmention(say, ref.system)}` }, `alert:${e.id}`);
+      enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);
       queued++;
     }
     const head = db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
@@ -160,8 +180,8 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
   });
 }
 
-/** Sends every due outbox row once (a superseded holder write is dropped), backing off after each try and alerting the owner on the 5th failure; returns the rows tried. */
-export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void) {
+/** Sends every due outbox row once (a superseded holder write, or an alert's PR no longer the task's own, is dropped) through `route`, or `io`'s code host for a PR, backing off after each try and alerting the owner on the 5th failure; returns the rows tried. */
+export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void, io?: Io) {
   for (let tried = 0; ; tried++) {
     const at = now();
     // The try is recorded before the send, so a hub that dies mid-send retries after the backoff, never at once.
@@ -181,7 +201,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     if (!r) return tried;
     let outcome: string | null = null;
     try {
-      await send(db, now, r, route);
+      await send(db, now, r, route, io);
     } catch (e) {
       if (!(e instanceof Superseded)) {
         log(`outbox ${r.id} (T-${r.task_id} ${r.op}) failed, try ${r.attempts + 1}: ${(e as Error).message}`);
@@ -189,7 +209,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
         continue;
       }
       outcome = "superseded";
-      log(dropped(r));
+      log(e.message || dropped(r));
     }
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);

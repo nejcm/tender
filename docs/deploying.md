@@ -41,6 +41,8 @@ On the hub host:
 3. `tender hub owner-token <you>` prints your owner token; keep it in a password manager.
 4. `tender hub link <you> github <login> owner` so your ticket comments carry owner trust.
 
+The hub's service `gh` login posts the owner alerts of tasks with no ticket as PR comments, also with `githubApp` set, whose tokens cover only worker pushes and PR creation: give that login PR comment permission on the hub's repos.
+
 On each other machine:
 
 1. Install as in [Setup](setup.md), set `node.hub` to the hub's URL and `node.token` to `file:~/.config/tender/node.token`.

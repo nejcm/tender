@@ -152,7 +152,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>]
   join <code> [--hub <url>]
-  task new <owner/repo> <title> [--body <text>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
+  task new <owner/repo> <title> [--body <text> | --body-file <path>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me]
   task show | cancel | reopen | park | unpark <T-12 | system:id>
   task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
@@ -169,7 +169,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   hook ${AGENT_NAMES.join(" | ")} [--print]
   hook install ${AGENT_NAMES.join(" | ")}
   service run | intake | prs | hub | node | backup [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
 const CMD_FLAGS: Record<string, string[]> = {
   run: ["--dry-run"],
   once: ["--dry-run"],
@@ -187,7 +187,7 @@ const CMD_FLAGS: Record<string, string[]> = {
   agent: ["--owner", "--force", "--interactive", "--repos"],
   join: ["--hub"],
   task: [],
-  "task new": ["--body", "--ticket", "--ref", "--for", "--areas", "--paths"],
+  "task new": ["--body", "--body-file", "--ticket", "--ref", "--for", "--areas", "--paths"],
   "task claim": ["--areas", "--paths"],
   "task ls": ["--state", "--repo", "--for"],
   "task renew": ["--attempt", "--fence"],
@@ -419,7 +419,7 @@ async function main(argv: string[]) {
     }
     const route = refRouter(cfg, io);
     const { areasOf, pace, app } = hubPolicy(cfg, io);
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, pace, app).url}, store ${hubDb}`);
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, pace, app, io).url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {

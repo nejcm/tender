@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
-import { baseBranch, forgeOf } from "../forges";
+import { baseBranch, foreignPr, forgeOf } from "../forges";
 import type { Pr, PrFile } from "../forges/forge";
 import { type Assessment, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prField, prHatch, prMode, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
-import { agentBranch, put, readRun, remove } from "../util";
+import { put, readRun, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { hubMarker, parkQueued, routed, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
@@ -30,9 +30,7 @@ const NEXT = {
 const NO_TRACKER = { view: async () => ({ title: "", body: "", labels: [], open: true }), parked: async () => false, comment: async () => {}, done: async () => {} } as Partial<Tracker> as Tracker;
 const hubOnly = (id: number, repo: string) => ({ tracker: NO_TRACKER, ticket: { id: `T-${id}`, ref: `T-${id}`, title: "", body: "", url: "", repo } satisfies Ticket });
 
-// The URL is the agent's claim, like findPr's filter: only the ticket's own branch, or the branch the hub linked the PR by.
 type Owner = Pick<Pr, "url" | "state" | "fork" | "head">;
-const foreign = (pr: Omit<Owner, "state">, url: string, id: string, branch?: string | null) => !forgeOf().sameRepo(pr.url, url) || pr.fork || (pr.head !== agentBranch(id) && (branch == null || pr.head !== branch));
 
 // Pinned to the viewed base and head, like prHatch; a rebase that changes no line of the PR keeps it.
 const prPatchId = (io: Io, repo: string, pr: Pr) => forgeOf(repo).patchId(io, repo, pr.baseSha, pr.headSha);
@@ -69,7 +67,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   };
   const pr = await forge.viewPr(io, r.key, n, [...(hub ? ["branch" as const] : []), ...(share?.extra ?? [])]);
   // Merged only after the attempt started.
-  if (hub && (foreign(pr, hub.url, t.id, hub.branch) || (pr.state === "merged" && !(Date.parse(pr.mergedAt ?? "") >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
+  if (hub && (foreignPr(pr, hub.url, t.id, hub.branch) || (pr.state === "merged" && !(Date.parse(pr.mergedAt ?? "") >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
   const f = join(dir, `${t.id}.merge`);
   // Head SHA (on the hub, then its patch-id), then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
   const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
@@ -286,7 +284,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     if (!n || !t.hit || !r || r.autoMerge === "off") continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
-    const own = async (pr: Owner) => (pr.state === "open" && !foreign(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
+    const own = async (pr: Owner) => (pr.state === "open" && !foreignPr(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
     t.files = await forge.prOwner(io, t.slug, n).then(own).catch((e) => void io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`));
   }
   let steps = overlap(db, now(), open);

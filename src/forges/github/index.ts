@@ -141,6 +141,8 @@ const mergedPrs = (io: Io, repo: string, branch: string) => list<Pick<Pr, "merge
 
 const closePr = (io: Io, repo: string, n: number, comment: string, secs: number) => write(io, ["gh", "pr", "close", String(n), "--repo", repo, "--comment", comment], undefined, secs);
 
+const comment = (io: Io, repo: string, n: string, body: string) => write(io, ["gh", "pr", "comment", n, "--repo", repo, "--body", body]);
+
 const deleteBranch = (io: Io, repo: string, branch: string, secs: number) => write(io, ["gh", "api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${branch}`], undefined, secs);
 
 const editIssueBody = (io: Io, repo: string, n: string, body: string) => read(io, ["gh", "issue", "edit", n, "--repo", repo, "--body", body]);
@@ -297,6 +299,7 @@ export const githubForge: Forge = {
   listPrsSince,
   mergedPrs,
   closePr,
+  comment,
   deleteBranch,
   editIssueBody,
   visibility,

@@ -165,11 +165,21 @@ function mustHuman(db: Database, actor: number, what: string) {
 
 const told = (db: Database, kind: string, once: string) => db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once) !== null;
 
-/** Appends `alert.<cause>` about the task for the owner of `who` (or `who` itself, with no owner), once per `once` key. */
+// With no ticket, the PR the current attempt reported (and the branch the hub linked it by) when the alert is raised: where it is told.
+const thread = (db: Database, taskId: number) =>
+  db
+    .query<{ pr: string; branch: string | null }, [number]>(
+      "SELECT json_extract(e.data, '$.pr') AS pr, json_extract(e.data, '$.branch') AS branch FROM events e JOIN tasks t ON t.id = e.subject_id WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.in_review' AND json_extract(e.data, '$.attempt_id') = t.attempt_id AND json_extract(e.data, '$.pr') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket') ORDER BY e.id DESC LIMIT 1",
+    )
+    .get(taskId);
+
+/** Appends `alert.<cause>` about the task for the owner of `who` (or `who` itself, with no owner), once per `once` key; a task with no ticket binds `thread`, its current attempt's reported PR, if any. */
 export function alert(db: Database, at: number, who: number | null, taskId: number, cause: string, payload: object, once: string) {
   const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(who)?.id;
   const kind = `alert.${cause}`;
-  if (owner !== undefined && !told(db, kind, once)) append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { task: `T-${taskId}`, ...payload }, once });
+  if (owner === undefined || told(db, kind, once)) return;
+  const on = thread(db, taskId);
+  append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { task: `T-${taskId}`, ...payload, ...(on && { thread: { pr: on.pr, ...(on.branch !== null && { branch: on.branch }) } }) }, once });
 }
 
 // False when this orphaning is the MAX_ORPHANED-th: the task is blocked and the holder's owner alerted.

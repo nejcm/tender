@@ -103,6 +103,8 @@ export interface Forge {
   listPrsSince(io: Io, repo: string, day: string, limit: number): Promise<SincePr[]>;
   mergedPrs(io: Io, repo: string, branch: string): Promise<Pick<Pr, "mergedAt">[]>;
   closePr(io: Io, repo: string, n: number, comment: string, secs: number): Promise<string>;
+  /** Comments `body` on PR `n`. */
+  comment(io: Io, repo: string, n: string, body: string): Promise<string>;
   deleteBranch(io: Io, repo: string, branch: string, secs: number): Promise<string>;
   editIssueBody(io: Io, repo: string, n: string, body: string): Promise<string>;
   /** `PRIVATE`, `INTERNAL` or `PUBLIC`. */

@@ -1,9 +1,13 @@
-import type { Io, Repo } from "../types";
-import type { Forge } from "./forge";
+import type { Io, Repo, Ticket, TicketComment } from "../types";
+import { agentBranch } from "../util";
+import type { Forge, Pr } from "./forge";
 import { githubForge } from "./github";
 
 /** The forge hosting `repo`; GitHub until a second forge exists. */
 export const forgeOf = (_repo?: string): Forge => githubForge;
+
+/** Whether `pr` is not the PR at the reported `url` of ticket `id`: the URL is the agent's claim, so only the ticket's own branch, or the `branch` the hub linked the PR by, in the same repo and no fork, counts. */
+export const foreignPr = (pr: Pick<Pr, "url" | "fork" | "head">, url: string, id: string, branch?: string | null) => !forgeOf().sameRepo(pr.url, url) || pr.fork || (pr.head !== agentBranch(id) && (branch == null || pr.head !== branch));
 
 /** `baseBranch` from tender.json, else the remote's default branch (cached with the repo's name). */
 export async function baseBranch(io: Io, r: Repo) {
@@ -12,3 +16,9 @@ export async function baseBranch(io: Io, r: Repo) {
   if (!branch) throw new Error(`${r.key}: default branch unknown`);
   return branch;
 }
+
+/** PR `n` of `repo` as a ticket's comment thread, for a task with no ticket: `tender: `-prefixed comments, so feedback never reads them as a human's. */
+export const prThread = (io: Io, repo: string, n: string) => ({
+  comment: async (_t: Ticket | undefined, body: string) => void (await forgeOf(repo).comment(io, repo, n, `tender: ${body}`)),
+  comments: async (_t: Ticket | undefined, since: number): Promise<TicketComment[]> => ((await forgeOf(repo).viewPr(io, repo, n, ["talk"])).talk ?? []).filter((c) => Date.parse(c.createdAt) >= since),
+});

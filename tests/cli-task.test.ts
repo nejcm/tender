@@ -57,6 +57,16 @@ test("each task subcommand round-trips against an in-process hub", async () => {
   expect(await run("ls", [], { "--state": "canceled" })).toBe("T-2\tcanceled\tacme/api\tOther");
 });
 
+test("task new --body-file reads the body from a file, never with --body, and names a file it cannot read", async () => {
+  const { run } = setup();
+  const file = join(root, "body.md");
+  writeFileSync(file, "line one\nline two\n");
+  expect((await run("new", ["acme/web", "From file"], { "--body-file": file })).task.body).toBe("line one\nline two\n");
+  await expect(run("new", ["acme/web", "Both"], { "--body": "b", "--body-file": file })).rejects.toThrow("pass --body or --body-file, not both");
+  await expect(run("new", ["acme/web", "Missing"], { "--body-file": join(root, "nope.md") })).rejects.toThrow(`--body-file ${join(root, "nope.md")}: ENOENT`);
+  expect(parseArgs(["task", "new", "acme/web", "T", "--body-file", "b.md"])).toMatchObject({ opts: { "--body-file": "b.md" } });
+});
+
 test("task park and unpark pause a task with no ticket for an owner's token, ls marks it, and an agent's token is told how to run them", async () => {
   const { db, io, run } = setup();
   await run("new", ["acme/web", "Native"]);
