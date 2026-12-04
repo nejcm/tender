@@ -65,9 +65,9 @@ const alive = ({ pid, start }: Proc) => {
 export const sessions = (db: Database) => db.query<Session, []>("SELECT * FROM sessions ORDER BY registered_at, cli, id").all();
 
 export function register(db: Database, now: number, s: Pick<Session, "cli" | "id" | "address" | "repo" | "mode"> & { cwd?: string | null }, proc?: Proc) {
-  // A pending link survives an origin the hook could not read: its key replays only once `tend` reads that repo again.
+  // A pending link lives until a hook reports another repo than its own; its key replays only once `tend` reads that repo again.
   db.run(
-    "INSERT INTO sessions (cli, id, address, repo, mode, pid, proc_start, registered_at, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET head = iif(cwd IS excluded.cwd AND repo IS excluded.repo, head, NULL), branch = iif(task IS NULL AND repo IS NOT excluded.repo, NULL, branch), link = iif(task IS NULL AND excluded.repo IS NOT NULL AND repo IS NOT excluded.repo, NULL, link), address = excluded.address, repo = excluded.repo, mode = excluded.mode, pid = excluded.pid, proc_start = excluded.proc_start, cwd = excluded.cwd, dead_at = NULL",
+    "INSERT INTO sessions (cli, id, address, repo, mode, pid, proc_start, registered_at, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET head = iif(cwd IS excluded.cwd AND repo IS excluded.repo, head, NULL), branch = iif(task IS NULL AND repo IS NOT excluded.repo, NULL, branch), link = iif(task IS NULL AND excluded.repo IS NOT NULL AND coalesce(link ->> '$.repo', repo) IS NOT excluded.repo, NULL, link), address = excluded.address, repo = excluded.repo, mode = excluded.mode, pid = excluded.pid, proc_start = excluded.proc_start, cwd = excluded.cwd, dead_at = NULL",
     [s.cli, s.id, s.address, s.repo, s.mode, proc?.pid ?? null, proc?.start ?? null, now, s.cwd ?? null],
   );
 }

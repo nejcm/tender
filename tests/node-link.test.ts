@@ -642,3 +642,25 @@ test("a session whose hook finds no origin proposes nothing and reports no paths
   await h.run();
   expect(h.row().task).toBe("T-1");
 });
+
+test("a lost claim answer is still replayed when a hook sees the origin return before the node does", async () => {
+  const h = setup();
+  const fetch = h.io.fetch;
+  let drop = true;
+  h.io.fetch = (async (req: Request) => {
+    const res = await fetch(req);
+    if (req.url.endsWith("/claim") && drop) {
+      drop = false;
+      throw new Error("socket hang up");
+    }
+    return res;
+  }) as typeof fetch;
+  await h.run();
+  const hookSees = (repo: string | null) => register(h.d, h.now(), { cli: "claude", id: "s", address: null, repo, mode: "default", cwd: h.project }, self);
+  hookSees(null);
+  hookSees("acme/web");
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/web.git");
+  await h.run();
+  expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
+  expect(h.hubDb.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
+});
