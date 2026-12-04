@@ -102,7 +102,7 @@ test("team lists another owner's in-scope session and a worker's claim on its ta
   claim(db, T0, worker, login, false);
   const c = claim(db, T0, worker, asked, false);
   ask(db, T0, worker, { taskId: asked, attemptId: c.attemptId, fence: c.fence, question: "Which DB?" });
-  report(db, T0, theirs, [{ ref: "claude:a", state: "working", taskId: login, branch: "fix-login", repo: "acme/web" }]);
+  report(db, T0, theirs, [{ ref: "claude:a", state: "working", taskId: login, branch: "fix-login", repo: "acme/web", verified: true }]);
   report(db, T0, mine, [{ ref: "claude:b", state: "idle" }]);
   const api = hub(db, () => T0 + 2 * MIN);
   const io = { fetch: ((r: Request) => api.fetch(r)) as typeof fetch };

@@ -98,15 +98,15 @@ export function reap(db: Database, now: number, isAlive = alive) {
     if (!isAlive({ pid: s.pid!, start: s.proc_start ?? "" })) db.run("UPDATE sessions SET dead_at = ? WHERE cli = ? AND id = ? AND pid = ? AND proc_start IS ? AND dead_at IS NULL", [now, s.cli, s.id, s.pid, s.proc_start]);
 }
 
-/** This node's live sessions that are not private, for `POST /v1/presence`: working mid-turn, else idle, with the task each is bound or linked to and, with `full`, the claim's attempt, the branch `tend` last read and the session's repo. */
-export const presence = (db: Database, full = false) =>
+/** This node's live sessions that are not private, for `POST /v1/presence`: working mid-turn, else idle, with the task each is bound or linked to and, with `full`, the claim's attempt, the branch `tend` last read, the session's repo and whether `tend` found the origin on it (`verified`). */
+export const presence = (db: Database, full = false, verified = new Set<string>()) =>
   db
     .query<{ session_ref: string; state: string; task: string | null; attempt_id: number | null; head: string | null; repo: string | null }, []>("SELECT cli || ':' || id AS session_ref, iif(busy, 'working', 'idle') AS state, task, attempt_id, head, repo FROM sessions WHERE dead_at IS NULL AND share IS NOT 'private' ORDER BY registered_at, cli, id")
     .all()
-    .map(({ task, attempt_id, head, repo, ...s }) => ({ ...s, ...(task && { task }), ...(full && task && attempt_id !== null && { attempt_id }), ...(full && head && { branch: head }), ...(full && repo && { repo }) }));
+    .map(({ task, attempt_id, head, repo, ...s }) => ({ ...s, ...(task && { task }), ...(full && task && attempt_id !== null && { attempt_id }), ...(full && head && { branch: head }), ...(full && repo && { repo }), ...(full && verified.has(`${s.session_ref} ${repo}`) && { verified: true }) }));
 
 /** Sends the hub this node's sessions, replacing its last report; `tender node` sends one every minute. */
-export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database) => call(io, node, "POST", "/v1/presence", { sessions: presence(db, true) }, undefined, AbortSignal.timeout(DEAD_MS));
+export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database, verified?: Set<string>) => call(io, node, "POST", "/v1/presence", { sessions: presence(db, true, verified) }, undefined, AbortSignal.timeout(DEAD_MS));
 
 /** The task messages queued for a worker ticket's session, oldest first, less those queued for an earlier attempt, and their removal once delivered. */
 export const ticketInbox = (db: Database, repo: string, ticket: string) => ({

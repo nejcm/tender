@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { originRepo } from "../src/config/config";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { OBSERVED_MS } from "../src/hub/areas";
@@ -356,14 +357,18 @@ test("a checkout's repo is its origin's only on the code host, so a same-named r
     mkdirSync(dir);
     expect(Bun.spawnSync([...GIT, "-C", dir, "init", "-q"]).exitCode).toBe(0);
     expect(Bun.spawnSync([...GIT, "-C", dir, "remote", "add", "origin", url]).exitCode).toBe(0);
-    hook(d, NOW, "claude", { ...event("SessionStart"), session_id: id, cwd: dir }, self, {});
+    hook(d, NOW, "claude", { ...event("SessionStart"), session_id: id, cwd: dir }, self, {}, (dir) => originRepo(dir, { sshAliases: ["github-work"] }));
   };
   at("gh-ssh", "git@github.com:acme/web.git");
   at("gh-https", "https://github.com/acme/web");
   at("lab", "ssh://git@git.personal.example/acme/web.git");
   at("lab-scp", "git@gitlab.com:acme/web.git");
   at("lookalike", "https://github.com.evil.example/acme/web.git");
-  expect(sessions(d).map((s) => [s.id, s.repo])).toEqual([["gh-https", "acme/web"], ["gh-ssh", "acme/web"], ["lab", null], ["lab-scp", null], ["lookalike", null]]);
+  at("relative", "github.com/acme/web.git");
+  at("alias", "git@github-work:acme/web.git");
+  at("alias-unknown", "git@github-home:acme/web.git");
+  at("alias-lookalike", "ssh://git@github-work.evil.example/acme/web.git");
+  expect(sessions(d).map((s) => [s.id, s.repo])).toEqual([["alias", "acme/web"], ["alias-lookalike", null], ["alias-unknown", null], ["gh-https", "acme/web"], ["gh-ssh", "acme/web"], ["lab", null], ["lab-scp", null], ["lookalike", null], ["relative", null]]);
 });
 
 test("re-registering a session in another checkout forgets the branch read from the old one", () => {

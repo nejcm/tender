@@ -97,15 +97,15 @@ test("GET /v1/presence shows another owner's session whose task or known checkou
   const h = team();
   await h.call(h.box, "POST", {
     sessions: [
-      { session_ref: "c:xy", state: "working", task: "T-1", branch: "x-on-y", repo: Y },
-      { session_ref: "c:yx", state: "idle", task: "T-2", branch: "y-on-x", repo: X },
-      { session_ref: "c:z", state: "idle", branch: "z", repo: "acme/z" },
+      { session_ref: "c:xy", state: "working", task: "T-1", branch: "x-on-y", repo: Y, verified: true },
+      { session_ref: "c:yx", state: "idle", task: "T-2", branch: "y-on-x", repo: X, verified: true },
+      { session_ref: "c:z", state: "idle", branch: "z", repo: "acme/z", verified: true },
     ],
   });
   await h.call(h.laptop, "POST", {
     sessions: [
-      { session_ref: "c:me", state: "idle", branch: "mine", repo: "nejc/dotfiles" },
-      { session_ref: "c:head", state: "idle", repo: X },
+      { session_ref: "c:me", state: "idle", branch: "mine", repo: "nejc/dotfiles", verified: true },
+      { session_ref: "c:head", state: "idle", repo: X, verified: true },
       { session_ref: "c:none", state: "idle" },
     ],
   });
@@ -128,6 +128,15 @@ test("GET /v1/presence shows another owner's session whose task or known checkou
   h.db.run("UPDATE identities SET disabled_at = ? WHERE name = 'box2'", [T0]);
   expect((await h.rows(h.owner)).filter((r) => r.startsWith("box2"))).toEqual([]);
   expect((await h.rows(h.rx)).filter((r) => r.startsWith("box2"))).toEqual([]);
+});
+
+test("a checkout the node did not verify shows only to its owner", async () => {
+  const h = team();
+  await h.call(h.box, "POST", { sessions: [{ session_ref: "c:old", state: "idle", branch: "old", repo: X }, { session_ref: "c:new", state: "idle", branch: "new", repo: X, verified: true }] });
+  expect(h.db.query("SELECT session_ref, verified FROM presence ORDER BY session_ref").all()).toEqual([{ session_ref: "c:new", verified: 1 }, { session_ref: "c:old", verified: 0 }]);
+  expect(await h.rows(h.all)).toEqual(["box2/nejc c:new idle null acme/x new"]);
+  expect(await h.rows(h.owner)).toEqual(["box2/nejc c:new idle null acme/x new", "box2/nejc c:old idle null acme/x old"]);
+  expect((await h.call(h.box, "POST", { sessions: [{ session_ref: "c:1", state: "idle", verified: "yes" }] })).status).toBe(400);
 });
 
 test("a session seen through its task shows another owner's reader no checkout the hub does not know exactly, whatever the reader's repos", async () => {
@@ -157,7 +166,7 @@ test("a narrow token reading its own sessions sees each task and checkout only i
 
 test("another identity's session leaves the reader's view from OFFLINE_MS; the caller's own stays, offline", async () => {
   const h = team();
-  await h.call(h.box, "POST", { sessions: [{ session_ref: "c:1", state: "working", repo: X }] });
+  await h.call(h.box, "POST", { sessions: [{ session_ref: "c:1", state: "working", repo: X, verified: true }] });
   const at = async (ms: number) => {
     h.step(ms);
     return [await h.rows(h.rx), await h.rows(h.box)];

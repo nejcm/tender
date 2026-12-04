@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { checkProfile, feedbackWarnings, loadConfig, parseConfig, validRepo } from "./src/config/config";
+import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { doctor } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
@@ -385,7 +385,7 @@ async function main(argv: string[]) {
       mkdirSync(cfg.workspaceRoot, { recursive: true });
       const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
       try {
-        return void process.stdout.write(hook(db, Date.now(), cli, JSON.parse(await Bun.stdin.text())));
+        return void process.stdout.write(hook(db, Date.now(), cli, JSON.parse(await Bun.stdin.text()), undefined, undefined, (dir) => originRepo(dir, cfg)));
       } finally {
         db.close();
       }
@@ -493,9 +493,9 @@ async function main(argv: string[]) {
           Promise.all([
             reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, db).catch((e) => console.error(`observed areas not sent: ${(e as Error).message}`)),
             // Presence after tend, so it carries the branch and claim this tick read.
-            tend({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, node, db)
-              .catch((e) => console.error(`sessions not tended: ${(e as Error).message}`))
-              .then(() => reportPresence({ fetch }, node, db).catch((e) => console.error(`presence not sent: ${(e as Error).message}`))),
+            tend({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, node, db, cfg)
+              .catch((e) => void console.error(`sessions not tended: ${(e as Error).message}`))
+              .then((verified) => reportPresence({ fetch }, node, db, verified).catch((e) => console.error(`presence not sent: ${(e as Error).message}`))),
           ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
         const native = Object.fromEntries(Object.entries(AGENTS).map(([n, a]) => [n, a.deliverer({ run: spawnRun })]));

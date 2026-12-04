@@ -171,7 +171,8 @@ const reported = (v: unknown): Omit<Reported, "taskId"> & { task?: string } => {
   if (s.branch !== undefined && s.branch !== null && !(typeof s.branch === "string" && BRANCH.test(s.branch))) throw bad("branch must be 1-255 characters with no space or control character");
   if (s.attempt_id !== undefined && s.attempt_id !== null && !Number.isSafeInteger(s.attempt_id)) throw bad("attempt_id must be an integer");
   if (s.repo !== undefined && s.repo !== null && !validRepo(s.repo)) throw bad("repo must be owner/name");
-  return { ref, state, task: (s.task ?? undefined) as string | undefined, attemptId: (s.attempt_id ?? undefined) as number | undefined, branch: (s.branch ?? undefined) as string | undefined, repo: (s.repo ?? undefined) as string | undefined };
+  if (s.verified !== undefined && s.verified !== null && typeof s.verified !== "boolean") throw bad("verified must be a boolean");
+  return { ref, state, task: (s.task ?? undefined) as string | undefined, attemptId: (s.attempt_id ?? undefined) as number | undefined, branch: (s.branch ?? undefined) as string | undefined, repo: (s.repo ?? undefined) as string | undefined, verified: s.verified === true };
 };
 const changedPaths = (v: unknown) => {
   const s = obj(v, "a session");

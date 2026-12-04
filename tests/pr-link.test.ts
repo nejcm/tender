@@ -75,9 +75,9 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
     const res = await api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": o.delivery ?? `d-${++d}`, "x-hub-signature-256": sha(body) }, body }));
     return res.json();
   };
-  // The laptop node's presence report over HTTP: one session on `branch`, bound to `task` on attempt `attempt`.
-  const here = async (task: number | null, branch: string, attempt?: number, repo = "acme/web") => {
-    const s = { session_ref: "claude:s", state: "working", ...(task && { task: `T-${task}` }), ...(attempt && { attempt_id: attempt }), branch, repo };
+  // The laptop node's presence report over HTTP: one session on `branch`, bound to `task` on attempt `attempt`; unverified unless `verified`.
+  const here = async (task: number | null, branch: string, attempt?: number, repo = "acme/web", verified = false) => {
+    const s = { session_ref: "claude:s", state: "working", ...(task && { task: `T-${task}` }), ...(attempt && { attempt_id: attempt }), branch, repo, verified };
     const res = await api.fetch(new Request("http://hub/v1/presence", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sessions: [s] }) }));
     expect(res.status).toBe(200);
     for (const x of ws) await serial(x, async () => {});
@@ -124,7 +124,7 @@ test("a session whose checkout spells its scoped repo in another case still link
     const t = h.task("Login loops");
     const c = h.sessionClaim(t);
     if (prFirst) h.prs.set(7, pr(7, "fix-login")), await h.send("opened", 7);
-    await h.here(t, "fix-login", c.attemptId, "Acme/Web");
+    await h.here(t, "fix-login", c.attemptId, "Acme/Web", true);
     if (!prFirst) h.prs.set(7, pr(7, "fix-login")), await h.send("opened", 7);
     expect([prFirst, h.state(t)]).toEqual([prFirst, "in_review"]);
     const seen = async (token: string) => ((await (await h.api.fetch(new Request("http://hub/v1/presence", { headers: { authorization: `Bearer ${token}` } }))).json()) as { sessions: { repo: string; branch: string }[] }).sessions.map((s) => `${s.repo} ${s.branch}`);

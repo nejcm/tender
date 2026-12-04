@@ -447,3 +447,10 @@ test("a git remote names a repo only on GitHub", () => {
   const urls = ["git@github.com:acme/web.git", "https://x-access-token:t@github.com/acme/web", "ssh://git@ssh.github.com:443/acme/web.git", "git://GitHub.com/acme/web/", "git@gitlab.com:acme/web.git", "https://git.example/acme/web.git", "https://github.com.evil.example/acme/web", "https://evilgithub.com/acme/web", "/srv/github.com/acme/web"];
   expect(urls.map(githubForge.remoteRepo)).toEqual(["acme/web", "acme/web", "acme/web", "acme/web", undefined, undefined, undefined, undefined, undefined]);
 });
+
+test("a scheme-less remote is a local path, and an SSH alias names GitHub only when listed exactly", () => {
+  const cfg = { sshAliases: ["github-work"] };
+  const urls = ["github.com/acme/web.git", "github.com:acme/web", "ftp://github.com/acme/web", "git@github-work:acme/web.git", "ssh://git@github-work:22/acme/web", "git+ssh://github-work/acme/web", "https://github-work/acme/web", "git@github-home:acme/web", "git@github-work.evil.example:acme/web", "git@x-github-work:acme/web"];
+  expect(urls.map((u) => githubForge.remoteRepo(u, cfg))).toEqual([undefined, "acme/web", undefined, "acme/web", "acme/web", "acme/web", undefined, undefined, undefined, undefined]);
+  expect(githubForge.remoteRepo("git@github-work:acme/web")).toBeUndefined();
+});

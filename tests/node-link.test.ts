@@ -535,3 +535,15 @@ test("a session that moves checkout while its branch is read never reports the o
   expect(presence(h.d, true)).toEqual([expect.not.objectContaining({ branch: expect.anything() })]);
   expect(presence(h.d, true)[0]).toMatchObject({ repo: "acme/api" });
 });
+
+test("tend verifies a session's repo against its origin as it reads the branch, following an origin moved to another repo", async () => {
+  const h = setup();
+  const sample = async (url: string, cfg = {}) => (git(h.project, "remote", "set-url", "origin", url), presence(h.d, true, await tend(h.io, h.node, h.d, cfg))[0]);
+  expect(presence(h.d, true, await tend(h.io, h.node, h.d))[0]).not.toHaveProperty("verified");
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/web.git");
+  expect(await sample("git@github.com:acme/web.git")).toMatchObject({ repo: "acme/web", branch: "eng-123-foo", verified: true });
+  expect(await sample("https://github.com/acme/api")).toMatchObject({ repo: "acme/api", branch: "eng-123-foo", verified: true });
+  expect(await sample("github.com/acme/web.git")).toEqual(expect.not.objectContaining({ verified: true }));
+  expect(await sample("git@github-work:acme/web.git")).toEqual(expect.not.objectContaining({ verified: true }));
+  expect(await sample("git@github-work:acme/web.git", { sshAliases: ["github-work"] })).toMatchObject({ repo: "acme/web", branch: "eng-123-foo", verified: true });
+});
