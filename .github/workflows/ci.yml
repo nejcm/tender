@@ -7,6 +7,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
+      - if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: echo "$TITLE" | grep -qE '^(feat|fix|refactor|perf|docs|test|chore)(\(.+\))?!?: ' || { echo "PR title is not a Conventional Commit: $TITLE"; exit 1; }
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
