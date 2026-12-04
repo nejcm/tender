@@ -4,4 +4,6 @@ tender starts sandboxed Claude Code or Codex sessions for ready tracker tickets 
 
 - Never start `tender run`, `node` or `hub serve` against a real tracker or hub to try a change; tests fake both.
 - A new module gets its own `tests/<area>-<name>.test.ts`; shared fakes go in `tests/helpers.ts`.
+- Tests fake network calls through `io.fetch`; `tests/preload.ts` keeps them off the developer's tmux server.
 - A change to behaviour updates the docs and `.agents/skills/` that describe it in the same change; tests check only keys, routes, commands, flags and links.
+- Commits follow Conventional Commits (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`); CI checks only the PR title.
