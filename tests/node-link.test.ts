@@ -547,3 +547,32 @@ test("tend verifies a session's repo against its origin as it reads the branch, 
   expect(await sample("git@github-work:acme/web.git")).toEqual(expect.not.objectContaining({ verified: true }));
   expect(await sample("git@github-work:acme/web.git", { sshAliases: ["github-work"] })).toMatchObject({ repo: "acme/web", branch: "eng-123-foo", verified: true });
 });
+
+test("a branch refused in one repo is proposed again once its origin moves to another", async () => {
+  const h = setup();
+  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", false, true, ["acme/api"])).token);
+  await h.run();
+  expect(h.row()).toMatchObject({ task: null });
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
+  await h.run();
+  expect(h.row().task).not.toBeNull();
+});
+
+test("a proposal whose answer was lost is not replayed under its key once the origin moves to another repo", async () => {
+  const h = setup();
+  let lose = true;
+  const io = { ...h.io, fetch: (async (r: Request) => {
+    const res = await h.io.fetch(r);
+    if (lose && new URL(r.url).pathname === "/v1/tasks/propose") {
+      lose = false;
+      throw new Error("connection reset");
+    }
+    return res;
+  }) as typeof fetch };
+  await tend(io, h.node, h.d);
+  expect(h.row()).toMatchObject({ task: null });
+  git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
+  await tend(io, h.node, h.d);
+  expect(h.row().task).not.toBeNull();
+  expect(h.logs.filter((l) => l.includes("links no task"))).toEqual([]);
+});

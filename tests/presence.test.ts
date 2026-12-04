@@ -144,8 +144,8 @@ test("a session seen through its task shows another owner's reader no checkout t
   const wide = redeem(h.db, T0, newAgent(h.db, T0, "wide", "eve", false, false, [X, "nejc/dotfiles", "Acme/X"])).token;
   await h.call(h.laptop, "POST", {
     sessions: [
-      { session_ref: "c:mix", state: "idle", task: "T-1", branch: "mine", repo: "nejc/dotfiles" },
-      { session_ref: "c:case", state: "idle", task: "T-1", branch: "cased", repo: "Acme/X" },
+      { session_ref: "c:mix", state: "idle", task: "T-1", branch: "mine", repo: "nejc/dotfiles", verified: true },
+      { session_ref: "c:case", state: "idle", task: "T-1", branch: "cased", repo: "Acme/X", verified: true },
     ],
   });
   const hidden = ["laptop/nejc c:case idle T-1 null null", "laptop/nejc c:mix idle T-1 null null"];

@@ -98,13 +98,14 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
 }
 
 const stamp = (db: Database) => db.query<{ id: number; version: number }, []>("SELECT (SELECT application_id FROM temp.pragma_application_id()) AS id, (SELECT user_version FROM temp.pragma_user_version()) AS version").get()!;
-const upgradable = (db: Database, schema: Schema) => {
+/** Whether `db` is a `schema` store at an older version that `upgrade` can bring to the current one. */
+export const upgradable = (db: Database, schema: Schema = SCHEMA) => {
   const { id, version } = stamp(db);
   return id === schema.id && version !== schema.version && schema.upgrade?.[version] !== undefined;
 };
 
-// Inside the caller's transaction, which rereads the stamp so a second process does not repeat a step.
-function upgrade(db: Database, schema: Schema) {
+/** Runs `schema`'s upgrade steps on an older store, inside the caller's transaction, which rereads the stamp so a second process does not repeat a step; a store at the current version is left as is. */
+export function upgrade(db: Database, schema: Schema = SCHEMA) {
   for (let { id, version } = stamp(db); id === schema.id && schema.upgrade?.[version] !== undefined; version++) {
     db.run(schema.upgrade[version]!);
     db.run(`PRAGMA user_version = ${version + 1}`);
