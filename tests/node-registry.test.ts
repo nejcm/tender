@@ -8,7 +8,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
-import { bind, enqueue, hook, installHooks, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
+import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
@@ -40,6 +40,21 @@ test("a session registers with CLI, id, native address, repo and mode, and Sessi
   expect(sessions(d).map((s) => s.cli)).toEqual(["codex"]);
   for (const bad of [{}, null, event("SessionStart", { session_id: "../x" }), event("SessionStart", { session_id: 7 })]) expect(hook(d, NOW, "claude", bad, self, {}, repoOf)).toBe("");
   expect(sessions(d)).toHaveLength(1);
+});
+
+test("the presence payload carries a session's repo without a branch, as on a detached HEAD", () => {
+  const d = db();
+  register(d, NOW, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: null });
+  register(d, NOW, { cli: "claude", id: "s2", address: null, repo: "acme/web", mode: null });
+  d.run("UPDATE sessions SET head = 'feat/x' WHERE id = 's2'");
+  expect(presence(d, true)).toEqual([
+    { session_ref: "claude:s1", state: "idle", repo: "acme/web" },
+    { session_ref: "claude:s2", state: "idle", branch: "feat/x", repo: "acme/web" },
+  ]);
+  expect(presence(d)).toEqual([
+    { session_ref: "claude:s1", state: "idle" },
+    { session_ref: "claude:s2", state: "idle" },
+  ]);
 });
 
 test("a claim made from inside a session binds its task to that live session only", () => {

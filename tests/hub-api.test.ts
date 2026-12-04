@@ -237,6 +237,39 @@ test("park and unpark take a human's token; GET /v1/tasks lists tasks with no ti
   expect([past[0], past.length]).toEqual(["T-4", 499]);
 });
 
+test("GET /v1/tasks names each task's holder and its owner; held=1 lists live claims and awaiting_human tasks, by server time, paged with after", async () => {
+  const h = setup();
+  for (let i = 1; i <= 4; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `t${i}` });
+  const claims = await Promise.all([1, 2, 3].map(async (n) => (await h.call(h.agent, "POST", `/v1/tasks/T-${n}/claim`, {})).body));
+  expect((await h.call(h.agent, "POST", "/v1/asks", { task: "T-3", question: "Which DB?", attempt_id: claims[2].attempt_id, fence: claims[2].fence })).status).toBe(200);
+  const rows = async (q: string) => ((await h.call(h.owner, "GET", `/v1/tasks?${q}`)).body.tasks as { id: string; state: string; holder: string | null; holder_owner: string | null }[]).map((t) => `${t.id} ${t.state} ${t.holder} ${t.holder_owner}`);
+  expect(await rows("")).toEqual(["T-1 claimed claude nejc", "T-2 claimed claude nejc", "T-3 blocked claude nejc", "T-4 open null null"]);
+  expect(await rows("held=1")).toEqual(["T-1 claimed claude nejc", "T-2 claimed claude nejc", "T-3 blocked claude nejc"]);
+  h.step(LEASE - 1);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-2/renew", { attempt_id: claims[1].attempt_id, fence: claims[1].fence })).status).toBe(200);
+  h.step(1);
+  expect((await rows("state=claimed"))[0]).toBe("T-1 claimed claude nejc");
+  expect(await rows("held=1")).toEqual(["T-2 claimed claude nejc", "T-3 blocked claude nejc"]);
+  expect(await rows("held=1&after=T-2")).toEqual(["T-3 blocked claude nejc"]);
+  expect((await h.call(h.owner, "GET", "/v1/tasks?held=0")).status).toBe(400);
+});
+
+test("held=1 lists working claims and human holders, not a block without an open question, and only in the reader's repos", async () => {
+  const h = setup();
+  for (const repo of ["acme/web", "acme/web", "acme/web", "acme/api"]) propose(h.db, T0, 1, { repo, title: repo });
+  const c1 = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/report", { attempt_id: c1.attempt_id, fence: c1.fence, outcome: "working" })).status).toBe(200);
+  expect((await h.call(h.owner, "POST", "/v1/tasks/T-2/claim", {})).status).toBe(200);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-3/claim", {})).status).toBe(200);
+  h.db.run("UPDATE tasks SET state = 'blocked' WHERE id = 3");
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-4/claim", {})).status).toBe(200);
+  const rows = async (token: string) => ((await h.call(token, "GET", "/v1/tasks?held=1")).body.tasks as { id: string; state: string; holder: string | null; holder_owner: string | null }[]).map((t) => `${t.id} ${t.state} ${t.holder} ${t.holder_owner}`);
+  expect(await rows(h.owner)).toEqual(["T-1 working claude nejc", "T-2 claimed nejc null", "T-4 claimed claude nejc"]);
+  const narrow = ownerToken(h.db, T0, "nejc");
+  h.scoped(narrow, { repos: ["acme/web"], actions: ["*"] });
+  expect(await rows(narrow)).toEqual(["T-1 working claude nejc", "T-2 claimed nejc null"]);
+});
+
 test("T-<n>, tender:T-<n> and a propose with ticket T-<n> name the same task; a ref shaped T-<n> or of system tender is refused, before any existing task answers", async () => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Native" });

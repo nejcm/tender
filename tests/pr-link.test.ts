@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { linkPr, poll, serial, type Watch } from "../src/hub/intake";
 import { report as reportPresence, STALE_MS } from "../src/hub/presence";
@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 // A hub with human nejc, its interactive laptop agent and a worker, and a gh serving `prs` by number (`broken` ones fail) and `listed` rows since `since`.
-function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: boolean } = {}) {
+function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: boolean; watched?: string } = {}) {
   const prs = new Map<number, Pr>();
   const broken = new Set<number>();
   const listed: object[] = [];
@@ -53,11 +53,11 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
       const since = new URL(`https://x/${a[3]}`).searchParams.get("since") ?? "";
       return { out: a[3]!.includes("/comments?") ? "" : listed.filter((x: any) => x.updated_at >= since && (!a[3]!.includes("state=open") || x.state === "open")).map((x) => JSON.stringify(x)).join("\n") };
     }
-    const n = a[1] === "api" ? Number(/^repos\/acme\/web\/pulls\/(\d+)$/.exec(a[2]!)?.[1]) : NaN;
+    const n = a[1] === "api" ? Number(/^repos\/acme\/web\/pulls\/(\d+)$/i.exec(a[2]!)?.[1]) : NaN;
     if (broken.has(n)) return { code: 1, err: "gh: Server Error (HTTP 502)" };
     if (n) return prs.has(n) ? { out: `${JSON.stringify(prs.get(n))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: o.prsOnly ? prFeed(fake.io, ["acme/web"], o.bases) : github(gh(), "box", fake.io, true, ["acme/web"], o.bases), forge: true });
+  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: o.prsOnly ? prFeed(fake.io, [o.watched ?? "acme/web"], o.bases) : github(gh(), "box", fake.io, true, [o.watched ?? "acme/web"], o.bases), forge: true });
   // `twice`: a second GitHub source over the same repo, as two configured sources are.
   const ws = o.twice ? [source("web"), source("web2")] : [source("web")];
   const w = ws[0]!;
@@ -110,6 +110,38 @@ test("a PR on the branch a holding session reports moves its session claim to in
   expect(h.state(t)).toBe("in_review");
   expect(h.reviews()).toEqual([{ attempt_id: c.attemptId, fence: c.fence, pr: url(7), branch: "fix-login" }]);
   expect(h.refs(t)).toEqual([url(7)]);
+});
+
+test("a session whose checkout spells its scoped repo in another case still links its PR, before or after the report, and shows only in its token's repo", async () => {
+  for (const prFirst of [true, false]) {
+    const h = world();
+    const scope = (token: string, repo: string) => h.db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: [repo], actions: ["*"] }), authenticate(h.db, T0, token).tokenId]);
+    scope(h.token, "acme/web");
+    propose(h.db, T0, 1, { repo: "Acme/Web", title: "other" });
+    const [lower, upper] = [ownerToken(h.db, T0, "eve"), ownerToken(h.db, T0, "ann")];
+    scope(lower, "acme/web");
+    scope(upper, "Acme/Web");
+    const t = h.task("Login loops");
+    const c = h.sessionClaim(t);
+    if (prFirst) h.prs.set(7, pr(7, "fix-login")), await h.send("opened", 7);
+    await h.here(t, "fix-login", c.attemptId, "Acme/Web");
+    if (!prFirst) h.prs.set(7, pr(7, "fix-login")), await h.send("opened", 7);
+    expect([prFirst, h.state(t)]).toEqual([prFirst, "in_review"]);
+    const seen = async (token: string) => ((await (await h.api.fetch(new Request("http://hub/v1/presence", { headers: { authorization: `Bearer ${token}` } }))).json()) as { sessions: { repo: string; branch: string }[] }).sessions.map((s) => `${s.repo} ${s.branch}`);
+    expect([await seen(lower), await seen(upper)]).toEqual([["acme/web fix-login"], []]);
+  }
+});
+
+test("a numbered branch's claim reaches review when its checkout spells the scoped repo in another case and another task holds that ticket's exact ref", async () => {
+  const h = world({ watched: "Acme/Web" });
+  h.db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["acme/web"], actions: ["*"] }), authenticate(h.db, T0, h.token).tokenId]);
+  const t = h.task("Login loops");
+  h.task("Ticket 12", 12);
+  const c = h.sessionClaim(t);
+  h.prs.set(7, pr(7, "12-fix"));
+  await h.send("opened", 7, { repo: { full_name: "Acme/Web" } });
+  await h.here(t, "12-fix", c.attemptId, "Acme/Web");
+  expect(h.state(t)).toBe("in_review");
 });
 
 test("a ticket-only match is a ref; the holder's session reporting that branch later moves its claim to review", async () => {

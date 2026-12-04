@@ -2,11 +2,9 @@ import type { Database } from "bun:sqlite";
 import { asks } from "./asks";
 import type { Caller } from "./auth";
 import { overlapsOf } from "./overlap";
-import { STALE_MS } from "./presence";
+import { IN_SCOPE, STALE_MS, scoped } from "./presence";
 
-type Scope = readonly [number, string];
-const IN_SCOPE = "(?1 OR r.slug IN (SELECT value FROM json_each(?2)))";
-const scoped = (repos: string[]): Scope => [repos.includes("*") ? 1 : 0, JSON.stringify(repos)];
+type Scope = ReturnType<typeof scoped>;
 
 function current(db: Database, at: number, scope: Scope, holders: number[]) {
   const repoIds = db
