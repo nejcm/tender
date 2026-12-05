@@ -367,3 +367,19 @@ test("a park landing between claimNext's scan and its claim, or between claim's 
     expect(findTask(db, `T-${id}`)).toMatchObject({ state: "open", paused: 1, attempt_id: null });
   }
 });
+
+test("claimNext takes priority 1 before an older unprioritised task, then oldest first; a runner passes over a task its ticket holds, a human may claim it", () => {
+  const { db, owner, agent } = hub();
+  const plain = task(db, owner, "Plain");
+  const low = propose(db, T0, owner, { repo: "acme/web", title: "Low", priority: 4 }).task.id;
+  const urgent = propose(db, T0, owner, { repo: "acme/web", title: "Urgent", priority: 1, labels: ["agent"] }).task.id;
+  expect(findTask(db, `T-${urgent}`)).toMatchObject({ priority: 1, labels: '["agent"]', blocked: null });
+  const clear = propose(db, T0, owner, { repo: "acme/web", title: "Urgent too", priority: 1 }).task.id;
+  db.run("UPDATE tasks SET blocked = 'blocked by acme/web#9' WHERE id = ?", [urgent]);
+  expect(refusal(() => claim(db, T0, agent, urgent))).toBe("409 needs_open");
+  expect(claimNext(db, T0, agent, { repos: ["*"] })!.task.id).toBe(clear);
+  expect(claimNext(db, T0, agent, { repos: ["*"] })!.task.id).toBe(low);
+  expect(claimNext(db, T0, agent, { repos: ["*"] })!.task.id).toBe(plain);
+  expect(claimNext(db, T0, agent, { repos: ["*"] })).toBeUndefined();
+  expect(claim(db, T0, owner, urgent).task.id).toBe(urgent);
+});

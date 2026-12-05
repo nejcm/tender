@@ -2,18 +2,20 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryDb, openDb, openHubDb, tx } from "../src/db";
-import { createIdentity, HubError, linkHuman } from "../src/hub/auth";
-import { apply, poll, unlinked, type Watch } from "../src/hub/intake";
+import { hub as hubApi } from "../src/hub/api";
+import { createIdentity, HubError, join as redeem, linkHuman, newAgent, ownerToken } from "../src/hub/auth";
+import { apply, POLL_MS, poll, readBlockers, serial, unlinked, type Watch } from "../src/hub/intake";
+import type { Route } from "../src/hub/outbox";
 import { hubMarker } from "../src/hub/outbox";
-import { serve } from "../src/hub/serve";
+import { loops, serve } from "../src/hub/serve";
 import { webhook } from "../src/hub/webhook";
-import { cancel, claim, findTask, propose, renew } from "../src/hub/tasks";
+import { cancel, claim, exited, findTask, follow, linkRef, propose, release, renew, reopen, UNREAD, unread } from "../src/hub/tasks";
 import { intake } from "../src/intake";
-import { watches } from "../src/trackers";
+import { refRouter, watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, src, ticket, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -26,11 +28,20 @@ type Comment = { id: number; body: string; created_at: string; updated_at: strin
 const issue = (n: number, o: Partial<Issue> = {}): Issue => ({ number: n, title: `Fix ${n}`, body: "It breaks.", html_url: `https://github.com/acme/web/issues/${n}`, state: "open", updated_at: iso(0), labels: ["agent"], assignees: [], ...o });
 const note = (id: number, n: number, body: string, min: number): Comment => ({ id, body, created_at: iso(min), updated_at: iso(min), issue_url: `https://api.github.com/repos/acme/web/issues/${n}`, user: "nejc" });
 
-function world(issues: Issue[], comments: Comment[] = []) {
+// `blockedBy` answers `gh issue view <n> --json blockedBy`: none when unset, a failed read when null.
+function world(issues: Issue[], comments: Comment[] = [], blockedBy: Record<string, object[] | null> = {}) {
   const paths: string[] = [];
   const lines = (xs: { updated_at: string }[], since?: string) => ({ out: xs.filter((x) => !since || x.updated_at >= since).map((x) => JSON.stringify(x)).join("\n") });
   const fake = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
+    if (a[1] === "issue" && a[2] === "view" && a[7] === "title,body,labels,state") {
+      const i = issues.find((x) => String(x.number) === a[3])!;
+      return { out: JSON.stringify({ title: i.title, body: i.body, labels: i.labels.map((name) => ({ name })), state: i.state.toUpperCase() }) };
+    }
+    if (a[1] === "issue" && a[2] === "view") {
+      const nodes = blockedBy[a[3]!];
+      return nodes === null ? { code: 1, err: "gh: API rate limit exceeded" } : { out: JSON.stringify({ blockedBy: { nodes: nodes ?? [], totalCount: nodes?.length ?? 0 } }) };
+    }
     if (a[1] !== "api" || a[2] !== "--paginate") return;
     paths.push(a[3]!);
     const url = new URL(`https://api.github.com/${a[3]}`);
@@ -40,7 +51,7 @@ function world(issues: Issue[], comments: Comment[] = []) {
     return { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
   const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
-  return { w, paths, logs: fake.logs };
+  return { w, paths, logs: fake.logs, io: fake.io, cmds: fake.cmds };
 }
 
 const hub = (db: Database = memoryDb()) => {
@@ -58,6 +69,20 @@ const refusal = (f: () => unknown) => {
     throw e;
   }
 };
+// Claims T-<id> over the API as a runner agent, or as the owner, answering "granted" or the refusal's code; `call` posts anything else.
+const claimer = (db: Database, route: Route) => {
+  const api = hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, route);
+  const tokens = { agent: redeem(db, T0, newAgent(db, T0, "runner")).token, human: ownerToken(db, T0, "nejc") };
+  const call = async (path: string, body: object = {}, as: keyof typeof tokens = "agent") => {
+    const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${tokens[as]}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+    return { ok: res.ok, body: (await res.json()) as { error?: string; task: { id: string; blocked: string | null } } };
+  };
+  const claim = async (id: number, as: keyof typeof tokens = "agent") => {
+    const r = await call(`/v1/tasks/T-${id}/claim`, {}, as);
+    return r.ok ? "granted" : r.body.error;
+  };
+  return Object.assign(claim, { call, token: tokens.agent });
+};
 
 test("one poll over a ready ticket creates one task with an origin ref, and ten more create none", async () => {
   const { db } = hub();
@@ -74,6 +99,431 @@ test("one poll over a ready ticket creates one task with an origin ref, and ten 
   expect(paths[0]).toBe("repos/acme/web/issues?state=open&sort=updated&direction=asc&per_page=100");
   // The first poll set the cursor; every later one asks for changes since it, a minute back.
   expect(paths.slice(1, 3)).toEqual([`repos/acme/web/issues?state=all&since=${iso(-1)}&sort=updated&direction=asc&per_page=100`, `repos/acme/web/issues/comments?since=${iso(-1)}&sort=updated&direction=asc&per_page=100`]);
+});
+
+test("a ticket's labels and priority reach its task and follow later polls, and never touch its pause", async () => {
+  const { db } = hub();
+  const twelve = issue(12, { labels: ["agent", "priority:low"] });
+  const { w } = world([twelve]);
+  await tick(db, w);
+  const id = findTask(db, "github:acme/web#12")!.id;
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent","priority:low"]', priority: 4, paused: 0 });
+  Object.assign(twelve, { labels: ["agent", "priority:urgent", "needs-human"], updated_at: iso(2) });
+  await tick(db, w, 2);
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent","priority:urgent","needs-human"]', priority: 1, paused: 0, state: "open" });
+  Object.assign(twelve, { labels: ["agent"], updated_at: iso(3) });
+  await tick(db, w, 3);
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent"]', priority: null, paused: 0 });
+  expect(kinds(db)).toEqual(["task.created"]);
+});
+
+test("only a task's own ticket sets its labels and priority; a priority without labels still lands, and a seen URL fills the ref", () => {
+  const { db, agent } = hub();
+  const w = { adapter: "github", system: "github" };
+  const seen = (n: number, o: object) => ({ id: `gh-${n}`, ref: `${n}`, repo: "acme/web", externalId: `acme/web#${n}`, title: `Fix ${n}`, body: "", url: "", state: "ready" as const, ...o });
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", labels: ["agent"], priority: 4, refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  linkRef(db, T0, agent, id, { system: "github", externalId: "acme/web#2", kind: "ticket" });
+  tx(db, () => apply(db, T0, w, { tickets: [seen(2, { labels: ["needs-human"], priority: 2 })], comments: [] }, () => {}));
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent"]', priority: 4 });
+  tx(db, () => apply(db, T0, w, { tickets: [seen(1, { priority: 1, url: "https://github.com/acme/web/issues/1" })], comments: [] }, () => {}));
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent"]', priority: 1 });
+  expect(db.query("SELECT url FROM external_refs WHERE external_id = 'acme/web#1'").get()).toEqual({ url: "https://github.com/acme/web/issues/1" });
+});
+
+test("a ticket intake makes a task of waits unread until the blocker pass reads it; each pass reads unchanged tickets again, so a closed blocker clears; a failed read holds it as unknown, logged", async () => {
+  const { db } = hub();
+  const nine = [{ state: "OPEN", url: "https://github.com/acme/web/issues/9" }];
+  const blockedBy: Record<string, object[] | null> = { "12": nine };
+  const listed = [issue(12)];
+  const { io } = world(listed, [], blockedBy);
+  const [w] = watches(config(), io);
+  const route = refRouter(config(), io);
+  const as = claimer(db, route);
+  await tick(db, w!);
+  listed.length = 0;
+  const id = findTask(db, "github:acme/web#12")!.id;
+  const held = () => findTask(db, `T-${id}`)!.blocked;
+  expect(held()).toBe(UNREAD);
+  expect(await as(id)).toBe("needs_open");
+  const logs: string[] = [];
+  const pass = (min: number) => readBlockers(db, () => T0 + min * 60_000, route, (m) => void logs.push(m));
+  await pass(1);
+  expect(held()).toBe("blocked by https://github.com/acme/web/issues/9");
+  blockedBy["12"] = null;
+  await pass(2);
+  expect([held(), logs]).toEqual(["blockers unknown: gh issue view: gh: API rate limit exceeded", ["github: a blocker read failed (blockers unknown: gh issue view: gh: API rate limit exceeded); its tasks wait"]]);
+  blockedBy["12"] = [{ ...nine[0], state: "CLOSED" }];
+  await pass(3);
+  expect(held()).toBeNull();
+  expect(await as(id)).toBe("granted");
+});
+
+test("a blocker pass reads at most BLOCKER_READS tickets per tracker, then the rest next pass", async () => {
+  const { db, agent } = hub();
+  const f = fakeTracker({});
+  const route = (_s: string, x: string) => ({ tracker: f.tr, ticket: { ...ticket(Number(x.split("#")[1])), externalId: x } });
+  const ids = [1, 2, 3, 4, 5, 6, 7].map((n) => propose(db, T0, agent, { repo: "acme/web", title: `Fix ${n}`, refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }] }).task.id);
+  db.run(`UPDATE tasks SET blocked = ? WHERE id IN (${ids.join()})`, [UNREAD]);
+  await readBlockers(db, () => T0 + 1, route, () => {});
+  expect(f.asked).toEqual(["gh-1", "gh-2", "gh-3", "gh-4", "gh-5"]);
+  await readBlockers(db, () => T0 + 2, route, () => {});
+  expect(f.asked.slice(5)).toEqual(["gh-6", "gh-7", "gh-1", "gh-2", "gh-3"]);
+});
+
+test("a blocker read that rejects with an unprintable value, or answers anything but a list of ids, even at once, holds only its own task as unknown", async () => {
+  const { db } = hub();
+  const f = fakeTracker({ blocked: { "gh-1": [] } });
+  const answers: Record<string, () => Promise<string[]>> = { "acme/web#1": () => f.tr.blockers!(ticket(1)), "P-2": () => Promise.reject(Object.create(null)), "P-3": async () => ({ error: "lookup failed" }) as never, "P-4": async () => [7] as never, "P-5": async () => new Array(1), "P-6": () => undefined as never };
+  const tracker = { ...f.tr, blockers: (t: { externalId?: string }) => answers[t.externalId!]!() };
+  const route = (_s: string, x: string) => ({ tracker, ticket: { ...ticket(1), externalId: x } });
+  const ids = Object.keys(answers).map((externalId) => propose(db, T0, 1, { repo: "acme/web", title: externalId, refs: [{ system: "github", externalId, kind: "ticket" }] }).task.id);
+  db.run("UPDATE tasks SET blocked = ?", [UNREAD]);
+  for (const at of [T0 + 1, T0 + 2]) await readBlockers(db, () => at, route, () => {});
+  expect(ids.map((id) => findTask(db, `T-${id}`)!.blocked)).toEqual([null, "blockers unknown: unprintable error", "blockers unknown: not a list of blocker ids", "blockers unknown: not a list of blocker ids", "blockers unknown: not a list of blocker ids", "blockers unknown: not a list of blocker ids"]);
+});
+
+test("the needs-human label of the source a ticket routes to holds runner claims, not a human's, however the task was made, reassigned or reopened, and never sets its pause", async () => {
+  const { db } = hub();
+  const twelve = issue(12, { labels: ["ready-b", "pause-a"] });
+  const thirteen = issue(13, { labels: ["ready-b"] });
+  const { io } = world([twelve, thirteen]);
+  const cfg = config({ sources: [src({ name: "a", readyLabel: "ready-a", needsHumanLabel: "pause-a" }), src({ name: "b", readyLabel: "ready-b", needsHumanLabel: "pause-b" })] });
+  const b = watches(cfg, io)[1]!;
+  const route = refRouter(cfg, io);
+  const as = claimer(db, route);
+  const step = async (min: number) => {
+    await tick(db, b, min);
+    await readBlockers(db, () => T0 + min * 60_000, route, () => {});
+  };
+  await step(1);
+  const [made, reopened] = [12, 13].map((n) => findTask(db, `github:acme/web#${n}`)!.id) as [number, number];
+  expect(await as(made)).toBe("paused");
+  Object.assign(twelve, { assignees: ["alice"], updated_at: iso(2) });
+  await step(3);
+  Object.assign(twelve, { assignees: [], updated_at: iso(4) });
+  await step(5);
+  Object.assign(thirteen, { state: "closed", updated_at: iso(4) });
+  await step(5);
+  Object.assign(thirteen, { state: "open", labels: ["ready-b", "pause-a"], updated_at: iso(6) });
+  await step(7);
+  expect([made, reopened].map((id) => findTask(db, `T-${id}`))).toMatchObject([{ state: "open", paused: 0 }, { state: "open", paused: 0 }]);
+  expect([await as(made), await as(reopened)]).toEqual(["paused", "paused"]);
+  expect(await as(made, "human")).toBe("granted");
+});
+
+test("a task back to claimable from blocked, closed, released or a dead session waits for a new blocker read, so a blocker added meanwhile holds it", async () => {
+  const { db, owner, agent } = hub();
+  const twelve = issue(12);
+  const blockedBy: Record<string, object[] | null> = {};
+  const { io } = world([twelve], [], blockedBy);
+  const [w] = watches(config(), io);
+  const route = refRouter(config(), io);
+  const as = claimer(db, route);
+  await tick(db, w!);
+  const id = findTask(db, "github:acme/web#12")!.id;
+  await readBlockers(db, () => T0 + 60_000, route, () => {});
+  Object.assign(twelve, { state: "closed", updated_at: iso(2) });
+  await tick(db, w!, 3);
+  blockedBy["12"] = [{ state: "OPEN", url: "https://github.com/acme/web/issues/9" }];
+  Object.assign(twelve, { state: "open", updated_at: iso(4) });
+  await tick(db, w!, 5);
+  expect(findTask(db, `T-${id}`)).toMatchObject({ state: "open", blocked: UNREAD });
+  expect(await as(id)).toBe("needs_open");
+  await readBlockers(db, () => T0 + 5 * 60_000, route, () => {});
+  expect(await as(id)).toBe("needs_open");
+  const held = propose(db, T0, agent, { repo: "acme/web", title: "Fix 2", untilReady: true, refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] }).task.id;
+  const bare = propose(db, T0, agent, { repo: "acme/web", title: "Fix 3", untilReady: true }).task.id;
+  for (const t of [held, bare]) reopen(db, T0, owner, t);
+  expect([held, bare].map((t) => findTask(db, `T-${t}`)!.blocked)).toEqual([UNREAD, null]);
+  db.run("UPDATE tasks SET blocked = NULL WHERE id = ?", [held]);
+  const c = claim(db, T0, agent, held);
+  release(db, T0, agent, { taskId: held, attemptId: c.attemptId, fence: c.fence, reason: "later" });
+  expect(findTask(db, `T-${held}`)).toMatchObject({ state: "open", blocked: UNREAD });
+  expect(await as(held)).toBe("needs_open");
+  db.run("UPDATE tasks SET blocked = NULL WHERE id = ?", [held]);
+  const d = claim(db, T0, agent, held);
+  exited(db, T0, agent, { taskId: held, attemptId: d.attemptId, fence: d.fence });
+  expect(findTask(db, `T-${held}`)).toMatchObject({ state: "orphaned", requeue_ok: 1, blocked: UNREAD });
+});
+
+test("a blocker read a reopen overtakes in the same millisecond leaves the reopened task's new mark for the next pass", async () => {
+  const { db, agent } = hub();
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  unread(db, id);
+  const tracker = { ...fakeTracker({}).tr, blockers: async () => {
+    follow(db, T0, agent, id, "taken");
+    follow(db, T0, agent, id, "ready");
+    return [];
+  } };
+  await readBlockers(db, () => T0, () => ({ tracker, ticket: ticket(1) }), () => {});
+  expect(findTask(db, `T-${id}`)).toMatchObject({ state: "open", blocked: UNREAD });
+});
+
+test("a ticket proposed or linked over the API holds runners until the hub reads its labels, so a parked ticket intake never lists again stays held; a ticketless proposal holds nothing", async () => {
+  const { db } = hub();
+  const { io } = world([issue(1, { labels: ["agent", "needs-human"] }), issue(2, { labels: ["needs-human"] })]);
+  const route = refRouter(config(), io);
+  const as = claimer(db, route);
+  const made = (await as.call("/v1/tasks/propose", { repo: "acme/web", title: "Fix 1", ticket: "#1" })).body.task;
+  const bare = (await as.call("/v1/tasks/propose", { repo: "acme/web", title: "Fix 2" })).body.task;
+  expect(bare.blocked).toBeNull();
+  await as.call(`/v1/tasks/${bare.id}/refs`, { system: "github", external_id: "acme/web#2", kind: "ticket" });
+  const ids = [made.id, bare.id].map((t) => Number(t.slice(2)));
+  expect(ids.map((id) => findTask(db, `T-${id}`)!.labels)).toEqual([null, null]);
+  for (const id of ids) expect(await as(id)).toBe("needs_open");
+  await readBlockers(db, () => T0, route, () => {});
+  expect(ids.map((id) => findTask(db, `T-${id}`))).toMatchObject([{ labels: '["agent","needs-human"]', blocked: null }, { labels: '["needs-human"]', blocked: null }]);
+  for (const id of ids) expect(await as(id)).toBe("paused");
+});
+
+test("a routed ticket whose labels the hub has not read holds runners even where its tracker reads no blockers, until the pass reads them", async () => {
+  const { db, agent } = hub();
+  const tracker = { ...fakeTracker({ views: { "gh-1": { labels: ["needs-human"] } } }).tr, blockers: undefined };
+  const route = () => ({ tracker, ticket: ticket(1), label: "needs-human" });
+  const as = claimer(db, route);
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  unread(db, id, true);
+  expect(await as(id)).toBe("needs_open");
+  await readBlockers(db, () => T0, route, () => {});
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["needs-human"]', blocked: null });
+  expect(await as(id)).toBe("paused");
+});
+
+test("a label read older than a listing that reached the task meanwhile never overwrites that listing's labels", async () => {
+  const { db, agent } = hub();
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  unread(db, id, true);
+  const listed = { id: "gh-1", ref: "1", repo: "acme/web", externalId: "acme/web#1", title: "Fix 1", body: "", url: "", state: "ready" as const, labels: ["agent", "needs-human"] };
+  const tracker = { ...fakeTracker({}).tr, view: async () => {
+    tx(db, () => apply(db, T0, { adapter: "github", system: "github" }, { tickets: [listed], comments: [] }, () => {}));
+    return { title: "Fix 1", body: "", labels: ["agent"], open: true };
+  } };
+  await readBlockers(db, () => T0, () => ({ tracker, ticket: ticket(1) }), () => {});
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent","needs-human"]', blocked: null });
+});
+
+test("serial runs the reads of one tracker system one at a time, whichever source starts them, and another system's alongside", async () => {
+  const seen: string[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const first = serial({ system: "s1" }, async () => {
+    seen.push("a");
+    await gate;
+    seen.push("a done");
+  });
+  const second = serial({ system: "s1" }, async () => void seen.push("b"));
+  await serial({ system: "s2" }, async () => void seen.push("c"));
+  expect(seen).toEqual(["a", "c"]);
+  open();
+  await Promise.all([first, second]);
+  expect(seen).toEqual(["a", "c", "a done", "b"]);
+});
+
+test("a blocker read that rejects with anything holds only its own task as unknown; the other reads of the pass are kept", async () => {
+  const { db } = hub();
+  const f = fakeTracker({ blocked: { "gh-1": [] } });
+  const rejecting = { ...f.tr, blockers: () => Promise.reject(null) };
+  const route = (s: string, x: string) => ({ tracker: s === "plug" ? rejecting : f.tr, ticket: { ...ticket(s === "plug" ? 2 : 1), externalId: x } });
+  const ids = [["github", "acme/web#1"], ["plug", "P-2"]].map(([system, externalId]) => propose(db, T0, 1, { repo: "acme/web", title: externalId!, refs: [{ system: system!, externalId: externalId!, kind: "ticket" }] }).task.id);
+  db.run("UPDATE tasks SET blocked = ?", [UNREAD]);
+  await readBlockers(db, () => T0, route, () => {});
+  expect(ids.map((id) => findTask(db, `T-${id}`)!.blocked)).toEqual([null, "blockers unknown: null"]);
+});
+
+test("a blocker pass reads never-read tickets first, by when their tasks were made, but always gives the least recently attempted re-read a slot", async () => {
+  const { db, agent } = hub();
+  const blocked: Record<string, string[]> = { "gh-1": ["gh-99"] };
+  const f = fakeTracker({ blocked });
+  const route = (_s: string, x: string) => ({ tracker: f.tr, ticket: { ...ticket(Number(x.split("#")[1])), externalId: x } });
+  const make = (n: number, at: number) => unread(db, propose(db, at, agent, { repo: "acme/web", title: `Fix ${n}`, refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }] }).task.id);
+  for (const n of [1, 2, 3]) make(n, T0);
+  await readBlockers(db, () => T0 + 1, route, () => {});
+  const first = findTask(db, "github:acme/web#1")!.id;
+  blocked["gh-1"] = [];
+  for (const n of [4, 5, 6, 7, 8, 9]) make(n, T0 + 2);
+  const pass = async (at: number) => {
+    const from = f.asked.length;
+    await readBlockers(db, () => at, route, () => {});
+    return f.asked.slice(from);
+  };
+  expect(await pass(T0 + 2)).toEqual(["gh-1", "gh-4", "gh-5", "gh-6", "gh-7"]);
+  expect(findTask(db, `T-${first}`)!.blocked).toBeNull();
+  expect(await pass(T0 + 3)).toEqual(["gh-2", "gh-3", "gh-1", "gh-8", "gh-9"]);
+  expect(await pass(T0 + 4)).toEqual(["gh-4", "gh-5", "gh-6", "gh-7", "gh-1"]);
+  expect(claim(db, T0 + 4, agent, first).task.id).toBe(first);
+});
+
+test("a blocker read that never settles holds only its own task, as unknown once its time is up; a healthy read is saved as soon as it settles", async () => {
+  const { db, agent } = hub();
+  const f = fakeTracker({ blocked: { "gh-1": ["H-9"] } });
+  const stuck = { ...f.tr, blockers: () => new Promise<string[]>(() => {}) };
+  const route = (s: string, x: string) => ({ tracker: s === "stuck" ? stuck : f.tr, ticket: { ...ticket(1), externalId: x } });
+  const [healthy, slow] = [["github", "acme/web#1"], ["stuck", "S-2"]].map(([system, externalId]) => propose(db, T0, agent, { repo: "acme/web", title: externalId!, refs: [{ system: system!, externalId: externalId!, kind: "ticket" }] }).task.id) as [number, number];
+  db.run("UPDATE tasks SET blocked = ?", [UNREAD]);
+  const logs: string[] = [];
+  const pass = readBlockers(db, () => T0, route, (m) => void logs.push(m), 200);
+  try {
+    for (let i = 0; findTask(db, `T-${healthy}`)!.blocked === UNREAD && i < 30; i++) await Bun.sleep(5);
+    expect([findTask(db, `T-${healthy}`)!.blocked, findTask(db, `T-${slow}`)!.blocked]).toEqual(["blocked by H-9", UNREAD]);
+  } finally {
+    await pass;
+  }
+  expect([findTask(db, `T-${slow}`)!.blocked, logs]).toEqual(["blockers unknown: no answer in 200 ms", ["stuck: a blocker read failed (blockers unknown: no answer in 200 ms); its tasks wait"]]);
+});
+
+test("a blocker pass whose save fails holds off the next pass until its other reads have settled and saved", async () => {
+  const { db, agent } = hub();
+  const asked: string[] = [];
+  let answer = (_b: string[]) => {};
+  const tr = {
+    ...fakeTracker({}).tr,
+    blockers: (t: { externalId?: string }) => {
+      asked.push(t.externalId ?? "");
+      if (t.externalId === "acme/web#1") return Promise.resolve([]);
+      return asked.length === 2 ? new Promise<string[]>((r) => (answer = r)) : Promise.resolve(["H-9"]);
+    },
+  };
+  const [one, two] = [1, 2].map((n) => propose(db, T0, agent, { repo: "acme/web", title: `Fix ${n}`, refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }] }).task.id);
+  db.run(`CREATE TEMP TRIGGER fail BEFORE UPDATE OF blocked ON tasks WHEN NEW.id = ${one} BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+  const real = globalThis.setInterval;
+  let poll = () => {};
+  globalThis.setInterval = ((fn: () => void, ms: number) => ((ms === POLL_MS && (poll = fn)), real(fn, ms))) as typeof setInterval;
+  const logs: string[] = [];
+  const api = hubApi(db, () => T0);
+  api.reconcile = () => {};
+  const stop = loops(db, api, (m) => void logs.push(m), (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), [], async () => 0, 60_000, {}, () => T0);
+  try {
+    await Bun.sleep(20);
+    await poll();
+    expect([asked, logs]).toEqual([["acme/web#1", "acme/web#2"], []]);
+    answer([]);
+    for (let i = 0; !logs.length && i < 100; i++) await Bun.sleep(5);
+    expect([findTask(db, `T-${two}`)!.blocked, logs]).toEqual([null, ["blocker reads failed: disk full"]]);
+    db.run("DROP TRIGGER fail");
+    await poll();
+    for (let i = 0; findTask(db, `T-${two}`)!.blocked === null && i < 100; i++) await Bun.sleep(5);
+    expect([findTask(db, `T-${one}`)!.blocked, findTask(db, `T-${two}`)!.blocked, asked.length]).toEqual([null, "blocked by H-9", 4]);
+  } finally {
+    answer([]);
+    for (let i = 0; !logs.length && i < 100; i++) await Bun.sleep(5);
+    stop();
+    globalThis.setInterval = real;
+  }
+});
+
+test("a blocker pass whose setup fails is logged by its message once the reads already started have saved", async () => {
+  const { db, agent } = hub();
+  let answer = (_b: string[]) => {};
+  const tr = { ...fakeTracker({}).tr, blockers: () => new Promise<string[]>((r) => (answer = r)) };
+  const [one, two] = [1, 2].map((n) => propose(db, T0, agent, { repo: "acme/web", title: `Fix ${n}`, refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }] }).task.id);
+  unread(db, two!);
+  db.run(`CREATE TEMP TRIGGER fail BEFORE UPDATE OF blocked ON tasks WHEN NEW.id = ${two} BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+  const route = (_s: string, x: string) => (x === "acme/web#2" ? undefined : { tracker: tr, ticket: { ...ticket(1), externalId: x } });
+  const logs: string[] = [];
+  const api = hubApi(db, () => T0);
+  api.reconcile = () => {};
+  const stop = loops(db, api, (m) => void logs.push(m), route, [], async () => 0, 60_000, {}, () => T0);
+  try {
+    await Bun.sleep(20);
+    expect(logs).toEqual([]);
+    answer(["H-9"]);
+    for (let i = 0; !logs.length && i < 100; i++) await Bun.sleep(5);
+    expect([findTask(db, `T-${one}`)!.blocked, logs]).toEqual(["blocked by H-9", ["blocker reads failed: disk full"]]);
+  } finally {
+    answer([]);
+    for (let i = 0; !logs.length && i < 100; i++) await Bun.sleep(5);
+    stop();
+  }
+});
+
+test("a ticket route that throws holds only its own task as unknown; the pass goes on to read and clear the tickets after it", async () => {
+  const { db, agent } = hub();
+  const f = fakeTracker({ blocked: { "gh-2": [] } });
+  const make = (system: string, externalId: string, at: number) => unread(db, propose(db, at, agent, { repo: "acme/web", title: externalId, refs: [{ system, externalId, kind: "ticket" }] }).task.id);
+  make("plugin", "P-1", T0);
+  make("github", "acme/web#2", T0 + 1);
+  const [broken, healthy] = [findTask(db, "plugin:P-1")!.id, findTask(db, "github:acme/web#2")!.id];
+  const route = (s: string, x: string) => {
+    if (s === "plugin") throw new Error("plugin ticket() failed");
+    return { tracker: f.tr, ticket: { ...ticket(2), externalId: x } };
+  };
+  const logs: string[] = [];
+  await readBlockers(db, () => T0 + 2, route, (m) => void logs.push(m));
+  const next = await claimer(db, route).call("/v1/claim-next");
+  expect([findTask(db, `T-${broken}`)!.blocked, findTask(db, `T-${broken}`)!.blocked_at, findTask(db, `T-${healthy}`)!.blocked, f.asked, logs, next.body.task.id]).toEqual(["blockers unknown: plugin ticket() failed", T0 + 2, null, ["gh-2"], ["plugin: a blocker read failed (blockers unknown: plugin ticket() failed); its tasks wait"], `T-${healthy}`]);
+});
+
+test("a fenced task GET answers how its attempt stands when the ticket route throws, with no park target", async () => {
+  const { db, agent } = hub();
+  const f = fakeTracker({});
+  let broken = false;
+  const route = (_s: string, x: string) => {
+    if (broken) throw new Error("plugin ticket() failed");
+    return { tracker: f.tr, ticket: { ...ticket(1), externalId: x }, label: "needs-human" };
+  };
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "plugin", externalId: "P-1", kind: "ticket" }] }).task.id;
+  const c = claimer(db, route);
+  const got = (await c.call(`/v1/tasks/T-${id}/claim`)).body as unknown as { attempt_id: number; fence: number };
+  broken = true;
+  const res = await hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, route).fetch(new Request(`http://hub/v1/tasks/T-${id}?attempt_id=${got.attempt_id}&fence=${got.fence}`, { headers: { authorization: `Bearer ${c.token}` } }));
+  const body = (await res.json()) as { holds: boolean; park: unknown };
+  expect([res.status, body.holds, body.park]).toEqual([200, true, null]);
+});
+
+test("a ticket route that throws leaves the task list readable with no ticket id and holds only that task from runners", async () => {
+  const { db, agent } = hub();
+  const broken = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", priority: 1, refs: [{ system: "plugin", externalId: "P-1", kind: "ticket" }] }).task.id;
+  const healthy = propose(db, T0, agent, { repo: "acme/web", title: "Fix 2" }).task.id;
+  const api = hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, () => {
+    throw new Error("plugin ticket() failed");
+  });
+  const token = redeem(db, T0, newAgent(db, T0, "runner")).token;
+  const call = async (method: string, path: string) => {
+    const res = await api.fetch(new Request(`http://hub${path}`, { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: method === "POST" ? "{}" : undefined }));
+    return { status: res.status, body: (await res.json()) as { error?: string; task: { id: string; ticket: { id: string | null } | null }; tasks: { id: string; ticket: { id: string | null } | null }[] } };
+  };
+  const list = await call("GET", "/v1/tasks");
+  const one = await call("GET", `/v1/tasks/T-${broken}`);
+  const held = await call("POST", `/v1/tasks/T-${broken}/claim`);
+  const next = await call("POST", "/v1/claim-next");
+  expect([list.status, list.body.tasks.find((t) => t.id === `T-${broken}`)?.ticket?.id, one.status, one.body.task.ticket?.id, held.status, held.body.error, next.status, next.body.task.id]).toEqual([200, null, 200, null, 409, "needs_open", 200, `T-${healthy}`]);
+});
+
+test("the hub's timers keep polling and reconciling while a blocker read hangs", async () => {
+  const { db } = hub();
+  const f = fakeTracker({});
+  let answer = (_b: string[]) => {};
+  const stuck = { ...f.tr, blockers: () => new Promise<string[]>((r) => (answer = r)) };
+  const id = propose(db, T0, 1, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  let polls = 0;
+  let reconciled = 0;
+  const w: Watch = { adapter: "a", system: "github", tracker: { verifyWebhook: async () => true, changes: async () => (polls++, { tickets: [], comments: [], cursor: "c" }) } };
+  const api = hubApi(db, () => T0);
+  api.reconcile = () => void reconciled++;
+  const stop = loops(db, api, () => {}, () => ({ tracker: stuck, ticket: ticket(1) }), [w], async () => 0, 60_000, {}, () => T0);
+  try {
+    for (let i = 0; !reconciled && i < 100; i++) await Bun.sleep(5);
+    expect([polls, reconciled]).toEqual([1, 1]);
+  } finally {
+    stop();
+    answer([]);
+    for (let i = 0; findTask(db, `T-${id}`)!.blocked_at === null && i < 100; i++) await Bun.sleep(5);
+  }
+});
+
+test("the hub's timers read blockers through its route, with no polled source", async () => {
+  const { db } = hub();
+  const f = fakeTracker({ blocked: { "gh-1": [] } });
+  const id = propose(db, T0, 1, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  db.run("UPDATE tasks SET blocked = ? WHERE id = ?", [UNREAD, id]);
+  const s = serve(db, "127.0.0.1", 0, () => {}, () => ({ tracker: f.tr, ticket: ticket(1) }));
+  try {
+    const until = Date.now() + 5000;
+    while (findTask(db, `T-${id}`)!.blocked !== null && Date.now() < until) await Bun.sleep(10);
+    expect([findTask(db, `T-${id}`)!.blocked, f.asked]).toEqual([null, ["gh-1"]]);
+  } finally {
+    await s.stop();
+  }
 });
 
 test("closed cancels, reassigned away releases and blocks, reopened and handed back reopen", async () => {
@@ -224,6 +674,17 @@ test("intake: a finding yields one task with dedupe_key rule:key however often t
   }
 });
 
+test("intake: a task a rule makes waits for its ticket's first blocker and label read", async () => {
+  const file = join(root, "hub", "hub.db");
+  await rule(finding("a", 500), { hub: { db: file } }).go(0);
+  const db = openHubDb(file);
+  try {
+    expect(findTask(db, "T-1")).toMatchObject({ blocked: UNREAD, labels: null });
+  } finally {
+    db.close();
+  }
+});
+
 test("intake: a rule whose key names the period creates one task per period across a hub restart", async () => {
   const file = join(root, "hub", "hub.db");
   let week = "deps:2026-W48";
@@ -322,6 +783,7 @@ function linWorld(issues: LinIssue[], comments: LinComment[] = [], page = 100) {
       return Response.json({ data: { comments: conn(comments.filter((c) => c.createdAt > gt!).reverse()) } });
     }
     if (query.includes("viewer")) return Response.json({ data: { viewer: { id: "me" } } });
+    if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ errors: [{ message: `unexpected query ${query.slice(0, 60)}` }] });
   }) as any;
   const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), "box", fake.io, true, ["acme/web", "acme/api"]) as Watch["tracker"] };

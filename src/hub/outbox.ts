@@ -32,7 +32,7 @@ const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_
 
 /** The task's tracker ticket: its origin ref, else the first linked ticket. */
 export const ticketRef = (db: Database, taskId: number) =>
-  db.query<{ system: string; external_id: string }, [number]>("SELECT system, external_id FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
+  db.query<{ system: string; external_id: string; url: string | null }, [number]>("SELECT system, external_id, url FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
 
 /** The task's ticket ref and where `route` sends it: the one ticket the gate reads and parks the task on. */
 export const routed = (db: Database, route: Route, taskId: number) => {
@@ -40,8 +40,19 @@ export const routed = (db: Database, route: Route, taskId: number) => {
   return ref && { ref, hit: route(ref.system, ref.external_id) };
 };
 
+/** `routed`, with what the route throws (as a plugin's `ticket()`) as `error` in place of a hit. */
+export const safeRouted = (db: Database, route: Route, taskId: number) => {
+  const ref = ticketRef(db, taskId);
+  if (!ref) return undefined;
+  try {
+    return { ref, hit: route(ref.system, ref.external_id) };
+  } catch (error) {
+    return { ref, hit: undefined, error };
+  }
+};
+
 /** Queues `op` for the task's tracker ticket (or `ref`) inside the caller's transaction, as attempt `by`'s when set; a key queued before, or the same write `by` still has queued, is a no-op. Returns the row id. */
-export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold, ref = ticketRef(db, taskId)) {
+export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold, ref: { system: string; external_id: string } | null = ticketRef(db, taskId)) {
   if (!ref) throw new HubError("no_tracker", 409, `T-${taskId} has no tracker ticket`);
   const { op: name, ...args } = op;
   const payload = JSON.stringify({ external_id: ref.external_id, ...args });

@@ -49,6 +49,7 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
   const listed: object[] = [];
   const fake = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
+    if (a[1] === "issue" && a[2] === "view") return { out: JSON.stringify({ blockedBy: { nodes: [], totalCount: 0 } }) };
     if (a[1] === "api" && a[2] === "--paginate") {
       const since = new URL(`https://x/${a[3]}`).searchParams.get("since") ?? "";
       return { out: a[3]!.includes("/comments?") ? "" : listed.filter((x: any) => x.updated_at >= since && (!a[3]!.includes("state=open") || x.state === "open")).map((x) => JSON.stringify(x)).join("\n") };

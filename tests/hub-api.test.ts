@@ -5,16 +5,18 @@ import { memoryDb } from "../src/db";
 import { hub, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
 import { hold } from "../src/hub/asks";
 import { authenticate, join, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
-import { LEASE, propose, sweep } from "../src/hub/tasks";
+import type { Route } from "../src/hub/outbox";
+import { LEASE, propose, sweep, UNREAD } from "../src/hub/tasks";
+import { fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 
-const setup = () => {
+const setup = (route?: Route) => {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => clock);
+  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route);
   let n = 0;
   const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`) => {
     const headers: Record<string, string> = {};
@@ -286,4 +288,53 @@ test("T-<n>, tender:T-<n> and a propose with ticket T-<n> name the same task; a 
   await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Keyed", dedupe_key: "k" });
   for (const short of [{ dedupe_key: "k" }, { ticket: "T-1" }]) expect(await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", refs: [{ system: "linear", external_id: "T-12", kind: "ticket" }], ...short })).toMatchObject({ status: 400, body: { error: "bad_request" } });
   expect(h.count("tasks")).toBe(2);
+});
+
+test("a task answers its labels, priority, ticket and blockers; a runner's claim of a task its ticket holds is refused needs_open, and claim-next skips it", async () => {
+  const f = fakeTracker({});
+  const h = setup((system, id) => (system === "github" && id === "acme/web#1" ? { tracker: f.tr, ticket: { ...ticket(1), externalId: id } } : undefined));
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 1", labels: ["agent", "priority:high"], priority: 2, refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket", url: "https://github.com/acme/web/issues/1" }] });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 2" });
+  h.db.run("UPDATE tasks SET blocked = 'blocked by acme/web#9' WHERE id = 1");
+  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", id: "gh-1" } };
+  expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).body.task).toMatchObject(facts);
+  expect((await h.call(h.agent, "GET", "/v1/tasks")).body.tasks.map((t: { labels: string[]; ticket: object | null }) => [t.labels, t.ticket])).toEqual([[facts.labels, facts.ticket], [[], null]]);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim")).body).toMatchObject({ error: "needs_open", message: "T-1 waits on its ticket: blocked by acme/web#9" });
+  expect((await h.call(h.agent, "POST", "/v1/claim-next")).body.task.id).toBe("T-2");
+  expect((await h.call(h.agent, "POST", "/v1/claim-next")).status).toBe(204);
+  h.db.run("UPDATE tasks SET blocked = NULL WHERE id = 1");
+  expect((await h.call(h.agent, "POST", "/v1/claim-next")).body.task.id).toBe("T-1");
+  expect(f.calls).toEqual([]);
+});
+
+test("linking a ticket again or a second one keeps a task's blocker and label read", async () => {
+  const f = fakeTracker({});
+  const h = setup((system, id) => (system === "github" ? { tracker: f.tr, ticket: { ...ticket(1), externalId: id } } : undefined));
+  const one = { system: "github", external_id: "acme/web#1", kind: "ticket" };
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix 1", refs: [one] });
+  h.db.run("UPDATE tasks SET blocked = NULL, blocked_at = 1, labels = '[]'");
+  await h.call(h.owner, "POST", "/v1/tasks/T-1/refs", one);
+  await h.call(h.owner, "POST", "/v1/tasks/T-1/refs", { ...one, external_id: "acme/web#3" });
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim")).status).toBe(200);
+});
+
+test("a possible duplicate proposed through the API with a ticket waits for its first blocker read too", async () => {
+  const f = fakeTracker({});
+  const h = setup((system, id) => (system === "github" ? { tracker: f.tr, ticket: { ...ticket(2), externalId: id } } : undefined));
+  const same = { repo: "acme/web", title: "fix the login redirect loop", paths: ["src/auth/session.ts"] };
+  await h.call(h.owner, "POST", "/v1/tasks/propose", same);
+  expect((await h.call(h.owner, "POST", "/v1/tasks/propose", { ...same, refs: [{ system: "github", external_id: "acme/web#2", kind: "ticket" }] })).body).toMatchObject({ result: "possible_duplicate", task: { blocked: UNREAD } });
+});
+
+test("a task proposed or linked through the API to a ticket whose tracker reads blockers waits for the first read before a runner may claim it", async () => {
+  const f = fakeTracker({});
+  const h = setup((system, id) => (system === "github" ? { tracker: f.tr, ticket: { ...ticket(1), externalId: id } } : undefined));
+  const one = { system: "github", external_id: "acme/web#1", kind: "ticket" };
+  expect((await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix 1", refs: [one] })).body.task.blocked).toBe(UNREAD);
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix 2" });
+  await h.call(h.owner, "POST", "/v1/tasks/T-2/refs", { ...one, external_id: "acme/web#2" });
+  for (const t of ["T-1", "T-2"]) expect((await h.call(h.agent, "POST", `/v1/tasks/${t}/claim`)).body).toMatchObject({ error: "needs_open", message: `${t} waits on its ticket: ${UNREAD}` });
+  expect((await h.call(h.agent, "POST", "/v1/claim-next")).status).toBe(204);
+  expect((await h.call(h.owner, "POST", "/v1/tasks/T-1/claim")).status).toBe(200);
+  expect(f.calls).toEqual([]);
 });

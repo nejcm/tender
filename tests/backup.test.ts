@@ -154,22 +154,10 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
   expect(Number(/event (\d+) marks the restore/.exec(done.err)?.[1])).toBeGreaterThanOrEqual(before + ID_GAP);
 });
 
-test("a schema 2 store backs up as is and restores upgraded, the backup left untouched and old presence rows unverified", () => {
-  const old = join(root, "v2.db");
+test("hub backup refuses a schema 3 store, which this tender cannot upgrade", () => {
+  const old = join(root, "v3.db");
   const db = openDb(old);
-  db.run("ALTER TABLE presence DROP COLUMN verified");
-  db.run("INSERT INTO presence (identity_id, session_ref, state, last_seen_at) VALUES (1, 's', 'idle', 0)");
-  db.run("PRAGMA user_version = 2");
+  db.run("PRAGMA user_version = 3");
   db.close();
-  const copy = backup(old, join(root, "v2.bak"));
-  const saved = readFileSync(copy);
-  restore(copy, file());
-  expect(readFileSync(copy).equals(saved)).toBe(true);
-  const kept = new Database(copy, { readonly: true });
-  expect(kept.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
-  kept.close();
-  const live = openHubDb(file());
-  expect(live.query("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA.version });
-  expect(live.query("SELECT session_ref, verified FROM presence").all()).toEqual([{ session_ref: "s", verified: 0 }]);
-  live.close();
+  expect(() => backup(old, join(root, "v3.bak"))).toThrow(`(application_id ${SCHEMA.id}, schema 3)`);
 });

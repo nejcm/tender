@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
+import { readBlockers } from "../src/hub/intake";
 import { cancel, LAUNCH_MARGIN, LEASE, propose, release } from "../src/hub/tasks";
 import { handoff, labelHandoff, nodePark } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
@@ -200,7 +201,9 @@ test("a stale node gets no park target once another attempt claimed the task; th
   const aId = a.rows()[0]!;
   const actor = h.db.query<{ claimed_by: number }, []>("SELECT claimed_by FROM tasks WHERE id = 1").get()!.claimed_by;
   release(h.db, h.now(), actor, { taskId: 1, attemptId: aId.attempt_id, fence: aId.fence, reason: "test" });
+  await readBlockers(h.db, h.now, route, () => {});
   await h.node("b").run(fakeTracker({ ready: [t1()] }).tr);
+  expect(h.state()).toBe("claimed");
   a.cmds.length = 0;
   await expect(handoff(a.cfg, a.io, "gh-1", undefined, stores(), undefined, labelHandoff(a.cfg, a.io, a.w.parkTarget))).rejects.toThrow("not handed off");
   expect([a.cmds.filter((c) => c.includes("--add-label")), existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"))]).toEqual([[], false]);

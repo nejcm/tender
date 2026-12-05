@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { hub, MAX_WAIT } from "./api";
-import { poll, POLL_MS, type Watch } from "./intake";
+import { poll, POLL_MS, printable, readBlockers, type Watch } from "./intake";
 import type { Io } from "../types";
 import { drain, notifyOwners, type Route } from "./outbox";
 import { sweep } from "./tasks";
@@ -23,7 +23,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
   };
 }
 
-/** The hub's timers: every `SWEEP_MS` it sweeps expired leases, queues owner alerts as ticket comments starting with `mention[tracker]` (or PR comments, sent with `io`, for a task with no ticket) and sends due outbox rows through `route`, every `POLL_MS` it polls `watches`, every `gateMs` it runs a `gate` round, and it wakes `api`'s feed waiters on a change. Returns a stop. */
+/** The hub's timers: every `SWEEP_MS` it sweeps expired leases, queues owner alerts as ticket comments starting with `mention[tracker]` (or PR comments, sent with `io`, for a task with no ticket) and sends due outbox rows through `route`, every `POLL_MS` it polls `watches` and then starts a blocker pass unless one is still running, every `gateMs` it runs a `gate` round, and it wakes `api`'s feed waiters on a change. Returns a stop. */
 export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string) => void, route: Route, watches: Watch[], gate: () => Promise<number>, gateMs: number, mention: Record<string, string> = {}, now = Date.now, io?: Io) {
   let draining = false;
   const tick = () => {
@@ -45,11 +45,20 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
         .finally(() => (draining = false));
     }
   };
+  let reading = false;
+  const readAll = () => {
+    if (reading) return;
+    reading = true;
+    readBlockers(db, now, route, log)
+      .catch((e) => log(`blocker reads failed: ${printable(e)}`))
+      .finally(() => (reading = false));
+  };
   let polling = false;
   const pollAll = async () => {
     if (polling) return;
     polling = true;
     for (const w of watches) if (w.tracker.changes) await poll(db, now, w, log).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
+    readAll();
     try {
       api.reconcile();
     } catch (e) {

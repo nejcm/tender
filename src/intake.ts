@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { forgeOf } from "./forges";
 import { hubFile, memoryDb, openHubDb, tx } from "./db";
 import { adapterIdentity } from "./hub/intake";
-import { propose } from "./hub/tasks";
+import { propose, unread } from "./hub/tasks";
 import { sanitized, unmention } from "./review/findings";
 import { nonoRun } from "./session/launcher";
 import { judgeRule } from "./judge";
@@ -410,7 +410,10 @@ async function collect(cfg: Config, io: Io, db: Database, hub: Database, save: S
 function toTask(io: Io, hub: Database, now: number, s: Source, t: Ticket, dedupeKey: string, title: string, body: string, ready: boolean) {
   try {
     const refs = [{ system: s.tracker, externalId: t.externalId!, kind: "ticket" as const, url: t.url }];
-    tx(hub, () => propose(hub, now, adapterIdentity(hub, now, s.name), { repo: t.repo!, title, body, dedupeKey, refs, ...(!ready && { untilReady: true as const }) }));
+    tx(hub, () => {
+      const p = propose(hub, now, adapterIdentity(hub, now, s.name), { repo: t.repo!, title, body, dedupeKey, refs, ...(!ready && { untilReady: true as const }) });
+      if (p.result !== "existing") unread(hub, p.task.id, true);
+    });
   } catch (e) {
     io.log(`intake: task for ${dedupeKey} not proposed: ${(e as Error).message}`);
   }

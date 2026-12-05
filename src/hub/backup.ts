@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HUB_BUSY_MS, isStore, SCHEMA, tx, upgrade } from "../db";
+import { HUB_BUSY_MS, isStore, SCHEMA, tx } from "../db";
 import { TASK_HEAD } from "./tasks";
 
 // More events than a hub writes between two backups: ids handed out after the backup are never given out again.
@@ -40,11 +40,10 @@ const rmSidecars = (file: string) => {
 
 const rolledBack = new Error("rolled back");
 
-// Restore's own work on a staged copy, inside the caller's transaction: upgrade an older store, check it is a tender store at this version and append `hub.restored`; returns that event's id.
+// Restore's own work on a staged copy, inside the caller's transaction: check it is a tender store at this version and append `hub.restored`; returns that event's id.
 function prepare(db: Database, from: string, live: { events: number; tasks: number }, now: number) {
   const ok = db.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
   if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
-  upgrade(db);
   if (!isStore(db, SCHEMA, from)) throw new Error(`${from}: not a tender store: it is empty`);
   try {
     const head = headOf(db);

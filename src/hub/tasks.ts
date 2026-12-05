@@ -38,10 +38,18 @@ export type Task = {
   paused: number;
   /** The PR the gate sent a merge for, until it is seen closed or the task is done or canceled. */
   merging: string | null;
+  /** Its ticket's labels as a JSON array, followed by intake; null until the hub has seen its ticket's. */
+  labels: string | null;
+  /** Its ticket's priority, 1 (urgent) to 4 (low); null = none, claimed last. */
+  priority: number | null;
+  /** Why its ticket holds it from runners (`blocked by …`, `blockers unknown: …`, `UNREAD`); null = clear. */
+  blocked: string | null;
+  /** When the hub last tried to read its ticket's blockers. */
+  blocked_at: number | null;
 };
 export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
-/** `paths`: the globs the task expects to touch; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it; `parentId`: the planner task it is a child of. */
-export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; paths?: string[]; untilReady?: true; reservedFor?: number; parentId?: number };
+/** `paths`: the globs the task expects to touch; `labels` and `priority`: its ticket's; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it; `parentId`: the planner task it is a child of. */
+export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; paths?: string[]; labels?: string[]; priority?: number; untilReady?: true; reservedFor?: number; parentId?: number };
 export type Hold = { taskId: number; attemptId: number; fence: number };
 /** A repo's claim pacing: no claims while `maxInReview` of its agent PRs are in review, and a planner's children start at least `staggerMs` apart. */
 export type Pace = { maxInReview?: number; staggerMs?: number };
@@ -49,6 +57,10 @@ export type Pace = { maxInReview?: number; staggerMs?: number };
 export const HOLDING: State[] = ["claimed", "working"];
 export const REVIEWING: State[] = ["in_review", "verifying"];
 export const CLOSED: State[] = ["done", "failed", "canceled"];
+export const UNREAD = "blockers not read yet";
+/** Holds a task that just got its first ticket from runners until `readBlockers` reads it (and, when `unseen`, its labels), where its tracker can (see `claim`'s `ticketHold`); the `tasks_unread` trigger does the same when it comes back to claimable. */
+export const unread = (db: Database, taskId: number, unseen = false) =>
+  db.run("UPDATE tasks SET blocked = ?, blocked_at = NULL, labels = iif(?, NULL, labels) WHERE id = ? AND EXISTS (SELECT 1 FROM external_refs WHERE task_id = tasks.id AND kind = 'ticket')", [UNREAD, unseen, taskId]);
 const WORKABLE: State[] = ["open", ...HOLDING, "orphaned"];
 // An agent's report never reaches `done`: only the gate moves a task there.
 export const OUTCOMES = { working: null, in_review: "completed", failed: "failed" } as const;
@@ -236,7 +248,7 @@ export function propose(db: Database, at: number, actor: number, p: Proposal) {
     const like = p.paths?.length && repoId !== undefined ? lookalikes(db, repoId, p.title, p.paths, p.parentId) : [];
     const repo = repoId ?? Number(db.run("INSERT INTO repos (slug) VALUES (?)", [p.repo]).lastInsertRowid);
     const id = Number(
-      db.run(`INSERT INTO tasks (id, repo_id, title, body, kind, state, parent_id, dedupe_key, reserved_for, created_by, created_at, updated_at, paths) VALUES (${TASK_HEAD} + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady || like.length ? "blocked" : "open", p.parentId ?? null, p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at, p.paths?.length ? JSON.stringify(p.paths) : null]).lastInsertRowid,
+      db.run(`INSERT INTO tasks (id, repo_id, title, body, kind, state, parent_id, dedupe_key, reserved_for, created_by, created_at, updated_at, paths, labels, priority) VALUES (${TASK_HEAD} + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady || like.length ? "blocked" : "open", p.parentId ?? null, p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at, p.paths?.length ? JSON.stringify(p.paths) : null, JSON.stringify(p.labels ?? []), p.priority ?? null]).lastInsertRowid,
     );
     for (const r of p.refs ?? []) addRef(db, at, id, r, "origin");
     for (const n of p.needs ?? []) db.run("INSERT OR IGNORE INTO task_needs VALUES (?, ?)", [id, n]);
@@ -256,7 +268,7 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
 }
 
 /** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, an unreserved task is also reserved for the caller's owner (as `reserve` checks), only if the claim is granted. */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false) {
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false, ticketHold?: (t: Task) => HubError | undefined) {
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
@@ -269,6 +281,10 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   const reservedFor = reserving ? who!.owner : seen.reserved_for;
   if (reservedFor === null && reservedOnly) throw new HubError("not_reserved", 409, `T-${taskId} is not reserved; this token claims only tasks reserved for its owner`);
   if (reservedFor !== null && (who?.owner !== reservedFor || (who.kind !== "human" && !reservedOnly))) throw new HubError("reserved", 409, `T-${taskId} is reserved for ${who?.owner === reservedFor ? "its owner's interactive sessions" : "another owner"}`);
+  const runner = who?.kind !== "human" && !reservedOnly;
+  if (runner && seen.blocked && seen.blocked !== UNREAD) throw new HubError("needs_open", 409, `T-${taskId} waits on its ticket: ${seen.blocked}`);
+  const held = runner && ticketHold?.(seen);
+  if (held) throw held;
   const out = db.transaction(() => {
     const won = db
       .query<{ fence: number }, [number, number, number, number]>(
@@ -317,18 +333,18 @@ function paced(db: Database, at: number, t: Task, pace: Pace) {
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
 }
 
-/** Claims the first task `claim` grants the caller, oldest first, in `repo` (else any of `repos`) and of one of `kinds`; undefined when none. */
-export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace }) {
+/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `repo` (else any of `repos`) and of one of `kinds`; undefined when none. */
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined }) {
   const rows = db
     .query<{ id: number; slug: string }, [string | null, number, string, string | null, number]>(
-      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND ${NEEDS_MET("t.id")} ORDER BY t.id`,
+      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
     .all(o.repo ?? null, o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), o.kinds ? JSON.stringify(o.kinds) : null, o.reservedOnly ? 1 : 0);
   const full = new Set<string>();
   for (const r of rows) {
     if (full.has(r.slug)) continue;
     try {
-      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug));
+      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold);
     } catch (e) {
       if (!(e instanceof HubError) || e.status !== 409) throw e;
       if (e.code === "backpressure") full.add(r.slug);

@@ -5,21 +5,22 @@ import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind } from "../types";
+import { hasLabel } from "../util";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
-import { adapterIdentity, linkPr, serial, settle, unlinked, type Watch } from "./intake";
+import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
-import { type Op, parkQueued, routed, type Route as TicketRoute, trackerWrite } from "./outbox";
+import { type Op, parkQueued, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, STATES, type Standing, standing, type Task, unpark } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -106,7 +107,7 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const s = standing(db, at, actor, h);
   const holds = holding(s);
   const reviewing = s.as === "review" && s.of === "work" && s.mine && pr !== null;
-  const r = (holds || reviewing) && routed(db, route, t.id);
+  const r = (holds || reviewing) && safeRouted(db, route, t.id);
   const park = r && r.hit?.label ? { system: r.ref.system, external_id: r.ref.external_id, label: r.hit.label, site: r.hit.site } : null;
   const { task: _, ...wire } = s;
   return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park, park_queued: (holds || reviewing) && parkQueued(db, t.id), standing: { ...wire, pr: undefined } };
@@ -237,7 +238,18 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
-  const wire = (t: Task) => ({ ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}` });
+  const wire = (t: Task) => {
+    const r = safeRouted(db, route, t.id);
+    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null } : null };
+  };
+  // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
+  const ticketHold = (t: Task) => {
+    const r = safeRouted(db, route, t.id);
+    if (r && "error" in r) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: its tracker failed to route it (${printable(r.error)})`);
+    const hit = r?.hit;
+    if (hit && ((t.blocked === UNREAD && hit.tracker.blockers) || t.labels === null)) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: ${UNREAD}`);
+    if (hit?.label && hasLabel(JSON.parse(t.labels!), hit.label)) return new HubError("paused", 409, `T-${t.id} is held for a human by its ticket's ${hit.label} label`);
+  };
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
   };
@@ -360,7 +372,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         }
         const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
         inScope(c.caller, slug(task.repo_id));
-        return { task: wire(task), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
+        if (result !== "existing") unread(db, task.id, true);
+        return { task: wire(found(`T-${task.id}`)), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
       },
     },
     {
@@ -392,7 +405,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:read",
       run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, ...holdsOf(db, c.at, c.caller.identityId, c.task, c.query, route), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
     },
-    { method: "POST", path: "/v1/tasks/:id/refs", action: "tasks:link", run: (c) => linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body)) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/refs",
+      action: "tasks:link",
+      run: (c) => {
+        const had = ticketOf(db, c.task.id);
+        linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body));
+        if (!had) unread(db, c.task.id, true);
+      },
+    },
     {
       method: "POST",
       path: "/v1/tasks/:id/claim",
@@ -401,7 +423,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         room(c);
         try {
           const declared = area(c);
-          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true), declared);
+          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;
@@ -418,7 +440,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (repo !== undefined) inScope(c.caller, repo);
         const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
-        const r = claimNext(db, c.at, c.caller.identityId, { repos: c.caller.scopes.repos, repo, kinds: kinds as string[] | undefined, reservedOnly: c.caller.scopes.claim === "reserved", pace });
+        const r = claimNext(db, c.at, c.caller.identityId, { repos: c.caller.scopes.repos, repo, kinds: kinds as string[] | undefined, reservedOnly: c.caller.scopes.claim === "reserved", pace, ticketHold });
         return r ? granted(c.at, r) : NOTHING;
       },
     },

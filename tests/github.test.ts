@@ -237,7 +237,7 @@ test("github adapter: an issue type adds a type:<name> label unless one is there
   expect((await github(gh(), "box", io, false, ["acme/web"]).listReady()).map((t) => t.labels)).toEqual([["agent", "type:bug"], ["agent"], ["agent", "Type:Bug"]]);
 });
 
-test("github adapter: blockers come from the listing; open, cross-repo and closed read right; truncated, malformed or unlisted throws", async () => {
+test("github adapter: blockers come from the listing, or a fresh read for an unlisted ticket; open, cross-repo and closed read right; truncated or malformed throws", async () => {
   const node = (number: number, state: string, repo = "acme/web") => ({ id: `I_${number}`, number, state, title: "b", url: `https://github.com/${repo}/issues/${number}` });
   const issue = (number: number, blockedBy?: unknown) => ({ number, title: "t", body: "", url: "u", labels: [{ name: "agent" }], assignees: [], ...(blockedBy !== undefined && { blockedBy }) });
   const issues = [
@@ -250,7 +250,7 @@ test("github adapter: blockers come from the listing; open, cross-repo and close
     issue(10, { nodes: [{ id: "", number: 0, state: "", title: "", url: "" }], totalCount: 1 }),
     issue(11, { nodes: [node(5, "OPEN")], totalCount: null }),
   ];
-  const { io, cmds } = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(issues) } : undefined));
+  const { io, cmds } = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(issues) } : a[1] === "issue" && a[2] === "view" ? { out: JSON.stringify(a[3] === "1" ? { blockedBy: issues[0]!.blockedBy } : {}) } : undefined));
   const tr = github(gh(), "box", io, false, ["acme/web"]);
   const ready = await tr.listReady();
   expect(cmds.find((x) => x.startsWith("gh issue list"))).toEndWith("--json number,title,body,url,labels,assignees,issueType,blockedBy");
@@ -259,8 +259,10 @@ test("github adapter: blockers come from the listing; open, cross-repo and close
   expect(await tr.blockers(ready[1]!)).toEqual([]);
   expect(await tr.blockers(ready[2]!)).toEqual([]);
   for (const t of ready.slice(3)) await expect(tr.blockers(t)).rejects.toThrow("blocker list truncated or malformed");
-  await expect(tr.blockers({ ...ready[0]! })).rejects.toThrow("gh-1: blockers not listed");
   expect(cmds).toHaveLength(n);
+  expect(await tr.blockers({ ...ready[0]! })).toEqual(["https://github.com/acme/web/issues/5", "https://github.com/acme/api/issues/7"]);
+  await expect(tr.blockers({ ...ready[2]! })).rejects.toThrow("gh-3: blocker list truncated or malformed");
+  expect(cmds.slice(n)).toEqual(["gh issue view 1 --repo acme/web --json blockedBy", "gh issue view 3 --repo acme/web --json blockedBy"]);
 });
 
 test("github adapter: intake files with labels, finds a marker only in a body that holds it, reopens without the ready label", async () => {

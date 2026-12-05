@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { combine, parseRepoConfig, repoConfig } from "./config/repo-config";
-import { hubFile, isStore, SCHEMA, upgradable } from "./db";
+import { hubFile, isStore, SCHEMA } from "./db";
 import { baseBranch, forgeOf } from "./forges";
 import type { SincePr } from "./forges/forge";
 import { ticketAt } from "./intake";
@@ -200,8 +200,7 @@ function history(file: string, since: string): { evs: Ev[]; seen: Seen } {
   if (!existsSync(file)) return { evs: [], seen: new Map() };
   const db = new Database(file, { readonly: true });
   try {
-    // An older store still upgradable has the same `events` and `intake_seen`, so it is read as is.
-    if (!upgradable(db) && !isStore(db, SCHEMA, file)) return { evs: [], seen: new Map() };
+    if (!isStore(db, SCHEMA, file)) return { evs: [], seen: new Map() };
     const evs = db.query<Ev, [string]>("SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? ORDER BY id").all(since);
     const rows = db.query<{ rule: string; ticket_url: string; state: string }, []>("SELECT rule, ticket_url, state FROM intake_seen WHERE ticket_url IS NOT NULL").all();
     const seen: Seen = new Map(

@@ -186,8 +186,9 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       return { title: String(i.title ?? ""), body: String(i.body ?? ""), labels: (i.labels ?? []).map((x: any) => String(x.name)), open: i.state === "OPEN" };
     },
     async blockers(t) {
-      const b = blockedBy.get(t);
-      if (!b) throw new Error(blockedBy.has(t) ? `${t.id}: blocker list truncated or malformed` : `${t.id}: blockers not listed`);
+      // A ticket not from a listing, as the hub routes one, is read fresh.
+      const b = blockedBy.has(t) ? blockedBy.get(t) : openBlockers(JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "blockedBy"])).blockedBy ?? null);
+      if (!b) throw new Error(`${t.id}: blocker list truncated or malformed`);
       return b;
     },
     addLabels: (t, labels) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, ...labels.flatMap((x) => ["--add-label", x])]).then(() => {}),
