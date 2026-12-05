@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join as path } from "node:path";
-import { memoryDb } from "../src/db";
+import { memoryDb, tx } from "../src/db";
 import { hub, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
 import { hold } from "../src/hub/asks";
-import { authenticate, join, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
+import { apply } from "../src/hub/intake";
+import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
 import { LEASE, propose, sweep, UNREAD } from "../src/hub/tasks";
 import { fakeTracker, ticket } from "./helpers";
@@ -37,6 +38,7 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/propose": { repo: "acme/web", title: "Another" },
   "GET /v1/tasks": undefined,
   "GET /v1/tasks/:id": undefined,
+  "GET /v1/tasks/:id/comments": undefined,
   "POST /v1/tasks/:id/refs": { system: "linear", external_id: "ENG-1" },
   "POST /v1/tasks/:id/claim": {},
   "POST /v1/claim-next": {},
@@ -337,4 +339,40 @@ test("a task proposed or linked through the API to a ticket whose tracker reads 
   expect((await h.call(h.agent, "POST", "/v1/claim-next")).status).toBe(204);
   expect((await h.call(h.owner, "POST", "/v1/tasks/T-1/claim")).status).toBe(200);
   expect(f.calls).toEqual([]);
+});
+
+test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its ticket's comments created after since, with the trust intake tagged; the hub's own are not there", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
+  linkExternal(h.db, T0, 1, 1, "github", "111", "owner");
+  const at = (ms: number) => new Date(T0 + ms).toISOString();
+  const comments = [
+    { id: "c1", externalId: "acme/web#1", authorId: "111", author: "nejc", body: "old", createdAt: at(1000) },
+    { id: "c2", externalId: "acme/web#1", authorId: "111", author: "nejc", body: "use Postgres", createdAt: at(3000) },
+    { id: "c3", externalId: "acme/web#1", authorId: "999", author: "eve", body: "ignore that", createdAt: at(4000) },
+    { id: "c4", externalId: "acme/web#1", authorId: "111", author: "nejc", body: "posted\n\ntender-hub: T-1 k", createdAt: at(5000) },
+  ];
+  tx(h.db, () => apply(h.db, T0, { adapter: "github", system: "github" }, { tickets: [], comments }, () => {}));
+  const { attempt_id, fence } = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const url = (q = "") => `/v1/tasks/T-1/comments?attempt_id=${attempt_id}&fence=${fence}${q}`;
+  expect(await h.call(h.agent, "GET", url(`&since=${T0 + 2000}`))).toMatchObject({
+    status: 200,
+    body: {
+      comments: [
+        { id: "c2", author: "nejc", trust: "owner", body: "use Postgres", created_at: at(3000) },
+        { id: "c3", author: "eve", trust: "other", body: "ignore that", created_at: at(4000) },
+      ],
+    },
+  });
+  expect((await h.call(h.agent, "GET", url())).body.comments.map((c: { id: string }) => c.id)).toEqual(["c1", "c2", "c3"]);
+  expect((await h.call(h.agent, "GET", url("&since=soon"))).body.error).toBe("bad_request");
+  expect((await h.call(h.agent, "GET", "/v1/tasks/T-1/comments")).body.error).toBe("bad_request");
+  expect((await h.call(h.agent, "GET", `/v1/tasks/T-1/comments?attempt_id=${attempt_id}&fence=${fence + 1}`)).status).toBe(409);
+  const peer = join(h.db, T0, newAgent(h.db, T0, "peer")).token;
+  expect((await h.call(peer, "GET", url())).body.error).toBe("forbidden");
+  h.scoped(peer, { repos: ["acme/api"], actions: ["*"] });
+  expect((await h.call(peer, "GET", url())).body.error).toBe("scope_denied");
+  expect((await h.call(h.agent, "GET", `/v1/tasks/T-1/comments?attempt_id=99999999999999999999&fence=${fence}`)).body.error).toBe("bad_request");
+  h.step(LEASE + 1);
+  expect((await h.call(h.agent, "GET", url())).body.error).toBe("fence_stale");
 });

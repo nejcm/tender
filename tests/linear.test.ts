@@ -522,6 +522,29 @@ test("linear adapter: intake files with rule labels resolved by name, and a miss
   });
 });
 
+test("linear adapter: createTicket runs go after its Todo lookup and refuses an answer with no https url", async () => {
+  const seen: string[] = [];
+  let url: unknown = "https://linear.app/acme/issue/ENG-1/t";
+  const { io } = fakeIo();
+  io.fetch = (async (_url: string, init: any) => {
+    const b = JSON.parse(init.body);
+    if (b.query.includes("workflowStates")) return seen.push("states"), Response.json({ data: { workflowStates: { nodes: [{ id: "s-todo", name: "Todo" }] } } });
+    if (b.query.includes("teams")) return Response.json({ data: { teams: { nodes: [{ id: "t-eng" }] } } });
+    seen.push("create");
+    return Response.json({ data: { issueCreate: { issue: { id: "i-1", url } } } });
+  }) as any;
+  await withLinearKey(async () => {
+    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), "box", io);
+    const t = { id: "ENG-9", ref: "u-9", externalId: "ENG-9", title: "", body: "", url: "" };
+    expect(await tr.createTicket!(t, "T", "B", () => seen.push("go"))).toBe("https://linear.app/acme/issue/ENG-1/t");
+    expect(seen).toEqual(["states", "go", "create"]);
+    for (const bad of [undefined, "", "javascript:alert(1)"]) {
+      url = bad;
+      await expect(tr.createTicket!(t, "T", "B")).rejects.toThrow("linear issueCreate: no url returned");
+    }
+  });
+});
+
 test("linear adapter: intake markers match whole lines only; reopen drops the ready label before Todo and stops if it cannot", async () => {
   const m = "tender-intake: acme/web:errs:a";
   let removed = true;

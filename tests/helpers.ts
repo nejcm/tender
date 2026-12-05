@@ -99,8 +99,8 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     },
     comments: async (t) => s.comments?.[t.id] ?? [],
     ownComments: (t, since) => tr.comments(t, since),
-    createPhase: async (t, title, body) => (calls.push(`create ${t.id} ${title}`), subs.push({ ref: `sub-${calls.length}`, title, body }), `sub-${calls.length}`),
-    createTicket: async (t, title, body) => (calls.push(`file ${t.id} ${title} | ${body}`), `https://x/acme/web/issues/${calls.length}`),
+    createPhase: async (t, title, body, go) => (go?.(), calls.push(`create ${t.id} ${title}`), subs.push({ ref: `sub-${calls.length}`, title, body }), `sub-${calls.length}`),
+    createTicket: async (t, title, body, go) => (go?.(), calls.push(`file ${t.id} ${title} | ${body}`), `https://x/acme/web/issues/${calls.length}`),
     fileTicket: async (target, title, body, labels) => (calls.push(`intake ${target.repo} ${title} [${labels}] | ${body}`), `https://github.com/${target.repo}/issues/${100 + calls.length}`),
     findMarker: async (_target, m) => s.markers?.[m],
     reopen: async (t) => void calls.push(`reopen ${t.id}`),
@@ -325,7 +325,8 @@ export function planeWorld(items: PlaneItem[], notes: Record<number, PlaneNote[]
     }
     const byKey = /^workspaces\/acme\/work-items\/ENG-(\d+)\/$/.exec(path)?.[1];
     const [, pid, id, rest = ""] = /^workspaces\/acme\/projects\/([\w-]+)\/work-items\/([\w-]+)\/(.*)$/.exec(path) ?? [];
-    const i = items.find((x) => (byKey ? x.seq === Number(byKey) : planeUuid(x.seq) === id && (x.project ?? PLANE_PID) === pid));
+    const seq = byKey ?? (id && /^00000000-0000-4000-8000-(\d{12})$/.exec(id)?.[1]);
+    const i = seq ? items.find((x) => x.seq === Number(seq) && (byKey || (x.project ?? PLANE_PID) === pid)) : undefined;
     if (!byKey && !id) return Response.json({ error: "Page not found." }, { status: 404 });
     if (!i || i.state === "archived") return notFound();
     if (rest === "" && init.method === "GET") return Response.json(bean(i, expand));

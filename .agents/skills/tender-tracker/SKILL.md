@@ -25,7 +25,7 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
 | `comment` / `comments` | the comment endpoints and their author |
 | hub feed | `changes` (a cursor the API can list from), or `webhook` + `verifyWebhook` (the signature scheme); tickets and comments only, since PRs reach the hub through the forge |
-| phases | `PHASES` in `src/types.ts` |
+| phases | `PHASES` in `src/types.ts`; the hub calls them with a parent rebuilt by `ticket()`, as it does `blockers` and, for a filed finding, `createTicket`; `go` on `createPhase` and `createTicket` is optional for a plugin: the hub counts a plugin's create as maybe sent from the call on, so a lost answer or failed read ends `unconfirmed` rather than creating twice |
 | intake | `INTAKE` in `src/types.ts`, plus `fromUrl` on the adapter (`canFile` in `src/intake.ts`) |
 | judge | `ownComments` and `addLabels`, plus `fromUrl` (`judgeRule` in `src/judge.ts`) |
 | intake and judge routing | unless `repoNative`: `parseRepo` (and `files` with several sources), and the repo's `.tender/config.yaml` `tracker.<system>` block (`intakeSource` in `src/intake.ts`) |

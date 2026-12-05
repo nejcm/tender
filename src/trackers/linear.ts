@@ -199,8 +199,9 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     const d = await gql(`mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }`, { id: ref, i: { stateId: id, ...more } }, true);
     if (!io.dry && !d.issueUpdate?.success) throw new Error(`linear issueUpdate: not successful for ${ref}`);
   };
-  const create = async (input: object): Promise<{ id: string; url: string }> => {
+  const create = async (input: object, go?: () => void): Promise<{ id: string; url: string }> => {
     const todo = await stateId(l.todo);
+    go?.();
     const d = await gql(`mutation($i: IssueCreateInput!) { issueCreate(input: $i) { issue { id url } } }`, { i: { teamId, stateId: todo, ...input } }, true);
     if (io.dry) return { id: "", url: "" };
     const i = d.issueCreate?.issue;
@@ -279,8 +280,13 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       const me = await viewer();
       return (await issueComments(t, since, "id")).filter((c) => c.author === me);
     },
-    createPhase: async (parent, title, description) => (await create({ parentId: parent.ref, title, description })).id,
-    createTicket: async (_from, title, description) => (await create({ title, description })).url,
+    createPhase: async (parent, title, description, go) => (await create({ parentId: parent.ref, title, description }, go)).id,
+    async createTicket(_from, title, description, go) {
+      const { url } = await create({ title, description }, go);
+      if (io.dry) return url;
+      if (typeof url !== "string" || !/^https:\/\/\S+$/.test(url)) throw new Error("linear issueCreate: no url returned");
+      return url;
+    },
     async fileTicket(target, title, description, labels) {
       const project = (target.config as LinearRepo | undefined)?.project;
       const projectId = project === undefined ? undefined : await projectOf(project);

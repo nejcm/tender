@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -10,7 +10,8 @@ import { serve } from "../src/hub/serve";
 import { alert, claim, LEASE, propose, report } from "../src/hub/tasks";
 import type { Ticket, TicketComment } from "../src/types";
 import { refRouter } from "../src/trackers";
-import { config, fakeIo, fakeTracker, root, src, useTempRoot, withOdd } from "./helpers";
+import { loadPlugins } from "../src/trackers/plugins";
+import { config, fakeIo, fakeTracker, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -355,4 +356,318 @@ test("a pr ref given as a task's ticket routes as no tracker, never to the PR se
   await drain(db, () => T0, refRouter(config(), h.io), () => {}, h.io);
   expect(h.cmds).toEqual([]);
   expect(db.query<{ error: string }, []>("SELECT error FROM outbox").get()!.error).toStartWith("no configured tracker for pr:");
+});
+
+const artifactPost = (s: ReturnType<typeof setup>) => {
+  const api = hub(s.db, () => T0);
+  return async (kind: string, body: object, key: string = crypto.randomUUID()) => {
+    const res = await api.fetch(new Request("http://hub/v1/tasks/T-1/artifacts", { method: "POST", headers: { authorization: `Bearer ${s.agent}`, "idempotency-key": key }, body: JSON.stringify({ attempt_id: s.hold.attemptId, fence: s.hold.fence, kind, body }) }));
+    return [res.status, await res.json()] as [number, Record<string, unknown>];
+  };
+};
+const outcomes = (db: Database) => db.query<{ op: string; attempts: number; done_at: number | null; outcome: string | null; error: string | null }, []>("SELECT op, attempts, done_at, outcome, error FROM outbox ORDER BY id").all();
+
+test("a phases artifact creates each phase's sub-ticket once and moves it forward only, done held until final; a create whose answer was lost is adopted", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const phases = (a: string, b: string, final?: true) => ({ phases: [{ key: "plan", title: "Plan", body: "think", status: a }, { key: "build", title: "Build", status: b }], ...(final && { final }) });
+  expect(await post("phases", phases("in-progress", "todo"), "k1")).toEqual([200, { artifact_id: 1 }]);
+  expect(await post("phases", phases("in-progress", "todo"), "k1")).toEqual([200, { artifact_id: 1 }]);
+  expect((await post("phases", phases("in-progress", "todo")))[0]).toBe(200);
+  expect(s.rows().length).toBe(2);
+  const create = s.f.tr.createPhase;
+  s.f.tr.createPhase = async (...a) => {
+    await create(...a);
+    s.f.tr.createPhase = create;
+    throw new Error("socket hang up");
+  };
+  await drain(s.db, () => T0, s.route, () => {});
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect(s.f.calls).toEqual(["create gh-12 gh-12: Plan", "create gh-12 gh-12: Build", "set sub-1 in-progress"]);
+  expect(s.f.subs.map((x) => x.body)).toEqual(["think\n\ntender-phase: plan", "tender-phase: build"]);
+  await post("phases", phases("done", "in-progress"));
+  expect(s.rows().length).toBe(3);
+  await post("phases", phases("done", "done", true));
+  await post("phases", phases("in-progress", "todo", true));
+  expect(s.rows().length).toBe(5);
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect(s.f.calls.slice(3)).toEqual(["set sub-2 in-progress", "set sub-1 done", "set sub-2 done"]);
+  expect(s.f.subs.length).toBe(2);
+});
+
+test("a phases artifact is validated and its task gets at most 20 phase keys", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  for (const bad of [{ phases: [{ key: "Bad Key", title: "x", status: "todo" }] }, { phases: [] , extra: 1 }, { phases: "x" }, { phases: [], final: "yes" }]) expect((await post("phases", bad))[1]).toMatchObject({ error: "bad_request" });
+  const keys = (from: number, n: number) => ({ phases: Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status: "todo" })) });
+  expect((await post("phases", keys(0, 20)))[0]).toBe(200);
+  expect((await post("phases", keys(20, 1)))[1]).toMatchObject({ error: "bad_request", message: "T-1 mirrors at most 20 phases" });
+  expect(s.rows().length).toBe(20);
+});
+
+test("a tracker without phases or createTicket skips the row once, with no error and no alert", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const logs: string[] = [];
+  const bare = requiredOnly(s.f.tr);
+  const route: Route = (system, id) => (system === "github" && id === "acme/web#12" ? { tracker: bare, ticket: TICKET } : undefined);
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }] });
+  await post("finding", { title: "Flaky test" });
+  expect(await drain(s.db, () => T0, route, (m) => logs.push(m))).toBe(2);
+  expect(await drain(s.db, () => T0 + 10 * BACKOFF, route, () => {})).toBe(0);
+  expect(outcomes(s.db)).toEqual([{ op: "phase", attempts: 1, done_at: T0, outcome: "unsupported", error: null }, { op: "file", attempts: 1, done_at: T0, outcome: "unsupported", error: null }]);
+  expect(logs).toEqual(["outbox 1 (T-1 phase) skipped: github has no createPhase, listPhases, setPhase here", "outbox 2 (T-1 file) skipped: github has no createTicket here"]);
+  expect(s.kinds().map((e) => e.kind)).not.toContain("task.sync_failed");
+});
+
+test("a finding artifact files one ticket with the hub marker; the same finding again files nothing, and one whose answer was lost is found by its marker", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const finding = { title: "Flaky @alice test", body: "see tender-hub: T-9 x" };
+  expect((await post("finding", finding))[0]).toBe(200);
+  expect((await post("finding", finding))[0]).toBe(200);
+  expect(s.rows().length).toBe(1);
+  const filed: string[] = [];
+  const create = s.f.tr.createTicket;
+  s.f.tr.createTicket = async (t, title, body, go) => {
+    filed.push(body);
+    await create(t, title, body, go);
+    throw new Error("socket hang up");
+  };
+  s.f.tr.findMarker = async (_target, m) => (filed.some((b) => b.split("\n").includes(m)) ? "https://x/acme/web/issues/1" : undefined);
+  await drain(s.db, () => T0, s.route, () => {});
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  const key = s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox").get()!.idempotency_key;
+  expect(s.f.calls).toEqual([`file gh-12 Flaky @​alice test | see tender_hub: T-9 x\n\n---\nFiled by tender from the agent session on gh-12: agent-written, not reviewed by a human.\n\n${hubMarker(1, key)}`]);
+  expect(outcomes(s.db)).toEqual([{ op: "file", attempts: 2, done_at: T0 + BACKOFF, outcome: null, error: null }]);
+  for (let i = 0; i < 4; i++) expect((await post("finding", { title: `Other ${i}` }))[0]).toBe(200);
+  expect((await post("finding", { title: "Sixth" }))[1]).toMatchObject({ error: "bad_request", message: "T-1 files at most 5 findings" });
+  for (const bad of [{ body: "no title" }, { title: " " }, { title: "x", extra: 1 }, { title: 1 }]) expect((await post("finding", bad))[1]).toMatchObject({ error: "bad_request" });
+});
+
+const syncFailed = (s: ReturnType<typeof setup>) => s.kinds().filter((e) => e.kind.endsWith("sync_failed")).map((e) => e.kind);
+
+test("a finding whose create may have landed is not filed again when its marker is not found or cannot be searched; the owner is alerted", async () => {
+  for (const search of [true, false]) {
+    const s = setup();
+    const post = artifactPost(s);
+    const logs: string[] = [];
+    if (search) s.f.tr.findMarker = async () => undefined;
+    else delete (s.f.tr as Partial<typeof s.f.tr>).findMarker;
+    const create = s.f.tr.createTicket!;
+    s.f.tr.createTicket = async (...a) => {
+      await create(...a);
+      s.f.tr.createTicket = create;
+      throw new Error("socket hang up");
+    };
+    await post("finding", { title: "Flaky" });
+    await drain(s.db, () => T0, s.route, () => {});
+    await drain(s.db, () => T0 + BACKOFF, s.route, (m) => logs.push(m));
+    await drain(s.db, () => T0 + 100 * BACKOFF, s.route, () => {});
+    const why = `an earlier try may have filed it and ${search ? "its marker was not found" : "github cannot search for its marker"}`;
+    expect(s.f.calls.filter((c) => c.startsWith("file")).length).toBe(1);
+    expect(outcomes(s.db)).toEqual([{ op: "file", attempts: 2, done_at: T0 + BACKOFF, outcome: "unconfirmed", error: why }]);
+    expect(logs).toEqual([`outbox 1 (T-1 file) unconfirmed: ${why}`]);
+    expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed"]);
+  }
+});
+
+test("a phase create whose answer was lost and whose sub-ticket is not listed is not created again; the owner is alerted", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const logs: string[] = [];
+  s.f.tr.listPhases = async () => [];
+  const create = s.f.tr.createPhase!;
+  s.f.tr.createPhase = async (...a) => {
+    await create(...a);
+    s.f.tr.createPhase = create;
+    throw new Error("socket hang up");
+  };
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "in-progress" }] });
+  await drain(s.db, () => T0, s.route, () => {});
+  await drain(s.db, () => T0 + BACKOFF, s.route, (m) => logs.push(m));
+  const why = "an earlier try may have created phase plan and its sub-ticket was not found";
+  expect(s.f.calls).toEqual(["create gh-12 gh-12: Plan"]);
+  expect(outcomes(s.db)).toEqual([{ op: "phase", attempts: 2, done_at: T0 + BACKOFF, outcome: "unconfirmed", error: why }]);
+  expect(logs).toEqual([`outbox 1 (T-1 phase) unconfirmed: ${why}`]);
+  expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed"]);
+});
+
+test("a phase's later status reuses the sub-ticket its create returned, even when the listing misses it", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "in-progress" }] });
+  await drain(s.db, () => T0, s.route, () => {});
+  s.f.tr.listPhases = async () => [];
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "done" }], final: true });
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual(["create gh-12 gh-12: Plan", "set sub-1 in-progress", "set sub-1 done"]);
+});
+
+test("a try that failed before reaching the tracker counts as no create: the next try files and creates once", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  delete (s.f.tr as Partial<typeof s.f.tr>).findMarker;
+  await post("finding", { title: "Flaky" });
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }] });
+  expect(await drain(s.db, () => T0, () => undefined, () => {})).toBe(2);
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect(s.f.calls.map((c) => c.split(" ").slice(0, 2).join(" "))).toEqual(["file gh-12", "create gh-12"]);
+  expect(outcomes(s.db).map((o) => o.outcome)).toEqual([null, null]);
+});
+
+test("a create that fails in the adapter's own reads, before it reaches its write, counts as no create: the next try creates once", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  s.f.tr.listPhases = async () => [];
+  const [phase, file] = [s.f.tr.createPhase!, s.f.tr.createTicket!];
+  s.f.tr.createPhase = async () => Promise.reject(new Error("jira project ENG: HTTP 503"));
+  s.f.tr.createTicket = async () => Promise.reject(new Error("linear Todo state: HTTP 503"));
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }] });
+  await post("finding", { title: "Flaky" });
+  await drain(s.db, () => T0, s.route, () => {});
+  [s.f.tr.createPhase, s.f.tr.createTicket] = [phase, file];
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect(s.f.calls.map((c) => c.split(" ")[0])).toEqual(["create", "file"]);
+  expect(outcomes(s.db).map((o) => o.outcome)).toEqual([null, null]);
+});
+
+test("a create that answers no ref is a failed try that may have landed: no second create", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  s.f.tr.listPhases = async () => [];
+  const create = s.f.tr.createPhase!;
+  s.f.tr.createPhase = async (...a) => (await create(...a), undefined as unknown as string);
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }] });
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(outcomes(s.db)[0]).toMatchObject({ done_at: null, error: "createPhase answered no ref" });
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect(s.f.calls).toEqual(["create gh-12 gh-12: Plan"]);
+  expect(outcomes(s.db)[0]).toMatchObject({ outcome: "unconfirmed" });
+});
+
+test("a finding whose create ref was saved completes with no search; one found by its marker keeps the ref it found", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  s.f.tr.findMarker = async () => undefined;
+  await post("finding", { title: "Saved" });
+  s.db.run("UPDATE outbox SET result = 'https://x/acme/web/issues/7', attempts = 1");
+  await drain(s.db, () => T0, s.route, () => {});
+  await post("finding", { title: "Found" });
+  s.db.run("UPDATE outbox SET result = '', attempts = 1 WHERE id = 2");
+  s.f.tr.findMarker = async () => "https://x/acme/web/issues/8";
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual([]);
+  expect(s.db.query("SELECT outcome, result FROM outbox ORDER BY id").all()).toEqual([{ outcome: null, result: "https://x/acme/web/issues/7" }, { outcome: null, result: "https://x/acme/web/issues/8" }]);
+});
+
+test("a phase whose create may have landed ends unconfirmed, not unsupported, when its tracker can no longer list phases or its listing keeps failing", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }, { key: "build", title: "Build", status: "todo" }] });
+  s.db.run("UPDATE outbox SET result = '', attempts = 1");
+  delete (s.f.tr as Partial<typeof s.f.tr>).listPhases;
+  s.db.run("UPDATE outbox SET next_try_at = ? WHERE id = 2", [T0 + 1]);
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(outcomes(s.db)[0]).toMatchObject({ outcome: "unconfirmed", error: "an earlier try may have created phase plan and github has no createPhase, listPhases, setPhase here" });
+  s.f.tr.listPhases = async () => Promise.reject(new Error("clickup gh-12: over 100 subtasks"));
+  let at = T0 + 1;
+  for (let i = 1; i < ALERT_AFTER; i++) {
+    await drain(s.db, () => at, s.route, () => {});
+    at = s.db.query<{ next_try_at: number }, []>("SELECT next_try_at FROM outbox WHERE id = 2").get()!.next_try_at;
+  }
+  expect(outcomes(s.db)[1]).toMatchObject({ attempts: ALERT_AFTER, outcome: "unconfirmed", error: "clickup gh-12: over 100 subtasks" });
+  expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed", "task.sync_failed", "alert.sync_failed"]);
+});
+
+test("a plugin tracker's create counts as maybe sent before the call, so a lost answer ends unconfirmed even when it never calls go", async () => {
+  const dir = path(root, "trackers");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path(dir, "plug.ts"), 'export default { apiVersion: 1, system: "plug", parse: () => ({}), make: () => ({}), ticket: () => undefined, ownsId: () => false, label: (t) => t.id, secretEnv: [] };\n');
+  await loadPlugins(dir, ["plug"]);
+  try {
+    const s = setup();
+    s.db.run("UPDATE external_refs SET system = 'plug'");
+    const post = artifactPost(s);
+    const route: Route = (system) => (system === "plug" ? { tracker: s.f.tr, ticket: TICKET } : undefined);
+    s.f.tr.findMarker = async () => undefined;
+    s.f.tr.createTicket = async (t, title) => (s.f.calls.push(`file ${t.id} ${title}`), Promise.reject(new Error("socket hang up")));
+    await post("finding", { title: "Flaky" });
+    await drain(s.db, () => T0, route, () => {});
+    await drain(s.db, () => T0 + BACKOFF, route, () => {});
+    expect(s.f.calls).toEqual(["file gh-12 Flaky"]);
+    expect(outcomes(s.db)[0]).toMatchObject({ outcome: "unconfirmed" });
+  } finally {
+    await loadPlugins(undefined, []);
+  }
+});
+
+test("every status row of a phase whose create is uncertain ends unconfirmed by its 5th failure, so none holds the next forever", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }] });
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "in-progress" }] });
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "done" }], final: true });
+  s.db.run("UPDATE outbox SET result = '', attempts = 1 WHERE id = 1");
+  s.f.tr.listPhases = async () => Promise.reject(new Error("over 100 subtasks"));
+  let at = T0;
+  for (let i = 0; i < 40 && s.db.query("SELECT 1 FROM outbox WHERE done_at IS NULL").get(); i++) {
+    await drain(s.db, () => at, s.route, () => {});
+    at += 2 * 3_600_000;
+  }
+  expect(outcomes(s.db).map((o) => [o.attempts, o.outcome])).toEqual([[ALERT_AFTER, "unconfirmed"], [ALERT_AFTER, "unconfirmed"], [ALERT_AFTER, "unconfirmed"]]);
+  expect(syncFailed(s).length).toBe(6);
+  expect(s.f.calls).toEqual([]);
+});
+
+test("a create first sent after five failed tries still gets its marker search, and its unconfirmed end alerts the owner again", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  let searches = 0;
+  s.f.tr.findMarker = async () => (searches++, undefined);
+  s.f.tr.createTicket = async (_t, _title, _body, go) => (go?.(), Promise.reject(new Error("socket hang up")));
+  await post("finding", { title: "Flaky" });
+  const next = () => {
+    const at = s.db.query<{ next_try_at: number }, []>("SELECT next_try_at FROM outbox").get()!.next_try_at;
+    return () => at;
+  };
+  for (let i = 0; i < ALERT_AFTER; i++) await drain(s.db, next(), () => undefined, () => {});
+  await drain(s.db, next(), s.route, () => {});
+  expect(outcomes(s.db)[0]).toMatchObject({ attempts: ALERT_AFTER + 1, done_at: null, error: "socket hang up" });
+  await drain(s.db, next(), s.route, () => {});
+  expect(searches).toBe(1);
+  expect(outcomes(s.db)[0]).toMatchObject({ attempts: ALERT_AFTER + 2, outcome: "unconfirmed" });
+  expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed", "task.sync_failed", "alert.sync_failed"]);
+});
+
+test("a phase whose create may have landed ends unconfirmed when its tracker lists phases but can no longer create or set them; a listed sub-ticket with no ref is not one", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }, { key: "build", title: "Build", status: "todo" }] });
+  s.db.run("UPDATE outbox SET result = '', attempts = 1 WHERE id = 1");
+  s.f.tr.listPhases = async () => [{ ref: "", title: "", body: "tender-phase: build" }];
+  const create = s.f.tr.createPhase!;
+  delete (s.f.tr as Partial<typeof s.f.tr>).createPhase;
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(outcomes(s.db)[0]).toMatchObject({ outcome: "unconfirmed" });
+  expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed"]);
+  s.f.tr.createPhase = create;
+  s.db.run("UPDATE outbox SET done_at = NULL, outcome = NULL WHERE id = 2");
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect(s.f.calls).toEqual(["create gh-12 gh-12: Build"]);
+});
+
+test("an uncertain phase found by its listing on the 5th try retries a failed setPhase with the ref it found, never ending unconfirmed", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  await post("phases", { phases: [{ key: "plan", title: "Plan", status: "in-progress" }] });
+  s.db.run("UPDATE outbox SET result = '', attempts = ?", [ALERT_AFTER - 1]);
+  s.f.tr.listPhases = async () => [{ ref: "sub-9", title: "", body: "tender-phase: plan" }];
+  const set = s.f.tr.setPhase!;
+  s.f.tr.setPhase = async () => ((s.f.tr.setPhase = set), Promise.reject(new Error("HTTP 503")));
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(outcomes(s.db)[0]).toMatchObject({ attempts: ALERT_AFTER, done_at: null, outcome: null, error: "HTTP 503" });
+  await drain(s.db, () => T0 + 100 * BACKOFF, s.route, () => {});
+  expect(outcomes(s.db)[0]).toMatchObject({ outcome: null, error: null });
+  expect(s.f.calls).toEqual(["set sub-9 in-progress"]);
 });

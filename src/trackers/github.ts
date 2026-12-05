@@ -95,7 +95,6 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
   };
   const skip = [l.inProgressLabel, l.inReviewLabel, l.readyToMergeLabel, l.needsHumanLabel];
   const edit = (t: Ticket, add: string, ...more: string[]) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--add-label", add, ...more]);
-  const create = (t: Ticket, title: string, body: string, extra: string[] = []) => write(io, ["gh", "issue", "create", "--repo", t.repo!, ...extra, "--title", title, "--body", body]);
   const comment = async (t: Ticket, body: string) => { await write(io, ["gh", "issue", "comment", t.ref, "--repo", t.repo!, "--body", `tender: ${body}`]); };
   return {
     globalIds: false,
@@ -160,14 +159,18 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       const me = await viewer();
       return (await this.comments(t, since)).filter((c) => c.author?.toLowerCase() === me);
     },
-    async createPhase(parent, title, body) {
-      const url = await create(parent, title, body, ["--parent", parent.ref]);
+    // One mutation each, after every read, so `go` runs right before what is sent (`gh issue create` reads the repo after it).
+    async createPhase(parent, title, body, go) {
+      const [owner, name] = parent.repo!.split("/");
+      const ids = io.dry ? {} : JSON.parse(await read(io, ["gh", "api", "graphql", "-f", "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { id issue(number: $number) { id } } }", "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${parent.ref}`, "--jq", ".data.repository"]));
+      if (!io.dry && (typeof ids?.id !== "string" || typeof ids.issue?.id !== "string")) throw new Error(`gh api graphql: no repository or issue ${parent.repo}#${parent.ref}`);
+      go?.();
+      const n = (await write(io, ["gh", "api", "graphql", "-f", "query=mutation($repo: ID!, $parent: ID!, $title: String!, $body: String!) { createIssue(input: {repositoryId: $repo, parentIssueId: $parent, title: $title, body: $body}) { issue { number } } }", "-f", `repo=${ids.id ?? ""}`, "-f", `parent=${ids.issue?.id ?? ""}`, "-f", `title=${title}`, "-f", `body=${body}`, "--jq", ".data.createIssue.issue.number"])).trim();
       if (io.dry) return "";
-      const n = /\/issues\/(\d+)\s*$/.exec(url)?.[1];
-      if (!n) throw new Error(`gh issue create: unexpected output ${url.slice(0, 200)}`);
+      if (!/^\d+$/.test(n)) throw new Error(`gh api graphql createIssue: unexpected output ${n.slice(0, 200)}`);
       return n;
     },
-    createTicket: async (from, title, body) => (await create(from, title, body)).trim(),
+    createTicket: async (from, title, body, go) => (go?.(), (await write(io, ["gh", "api", "-X", "POST", `repos/${from.repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`, "--jq", ".html_url"])).trim()),
     fileTicket: async (target, title, body, labels) => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim(),
     async findMarker(target, marker) {
       const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body`, "--json", "url,body"]));

@@ -260,9 +260,10 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
       const bot = await me();
       return (await comments(t, since)).filter((c) => c.authorId === bot);
     },
-    async createTicket(from, title, description) {
+    async createTicket(from, title, description, go) {
       const i = await item(from.ref);
       if (!within(i)) throw outside(from.ref);
+      go?.();
       return (await create(String(i.list?.id), content(title, description))).url;
     },
     async fileTicket(_target, title, description, labels) {
@@ -295,9 +296,10 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
       return bs.filter((b) => !closedOf(b)).map((b) => keyOf(l, b) ?? String(b.url || b.id));
     },
     addLabels: (t, ls) => addLabels(t, ls),
-    async createPhase(parent, title, description) {
+    async createPhase(parent, title, description, go) {
       const p = await item(parent.ref);
       if (!within(p)) throw outside(parent.ref);
+      go?.();
       return (await create(String(p.list?.id), { ...content(title, description), parent: String(p.id) })).id;
     },
     async listPhases(parent) {

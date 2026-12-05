@@ -497,3 +497,18 @@ test("a gate comment carries the hub marker, so intake never reads it back as a 
   const body = h.f.calls[0]!.slice("comment gh-1 ".length);
   expect(fromHub(body)).toBe(true);
 });
+
+test("a task whose ticket route throws is skipped with a log and keeps its ref; the round judges the other tasks", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 2", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  const c = claim(h.db, T0, 1, 2);
+  report(h.db, T0, 1, { taskId: 2, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/8" });
+  const route = (system: string, externalId: string) => {
+    if (externalId === "acme/web#2") throw new Error("plugin ticket() failed");
+    return system === "github" && externalId === "acme/web#1" ? { tracker: h.f.tr, ticket: t1() } : undefined;
+  };
+  expect(await h.round(route)).toBe(2);
+  expect([h.state(), findTask(h.db, "T-2")!.state]).toEqual(["done", "in_review"]);
+  expect(h.logs).toContain("gate T-2: skipped, its ticket github:acme/web#2 failed to route: plugin ticket() failed");
+  expect(h.db.query("SELECT system, external_id FROM external_refs WHERE task_id = 2 AND kind = 'ticket'").all()).toEqual([{ system: "github", external_id: "acme/web#2" }]);
+});

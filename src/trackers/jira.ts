@@ -43,11 +43,15 @@ const iso = (s: unknown) => {
 const jql = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
 const same = (a: unknown, b: string) => String(a).toLowerCase() === b.toLowerCase();
 
-function rest(io: Io, site: string, method: string, path: string, body?: object, mutate = method !== "GET"): Promise<any> {
+function auth(io: Io, mutate: boolean) {
   const user = process.env.JIRA_EMAIL;
   const token = process.env.JIRA_API_TOKEN;
   if (!(mutate && io.dry) && (!user || !token)) throw new Error("JIRA_EMAIL and JIRA_API_TOKEN must be set");
-  const headers = { Accept: "application/json", "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}` };
+  return `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}`;
+}
+
+function rest(io: Io, site: string, method: string, path: string, body?: object, mutate = method !== "GET"): Promise<any> {
+  const headers = { Accept: "application/json", "Content-Type": "application/json", Authorization: auth(io, mutate) };
   return restJson(io, "jira", `${site}/rest/api/2/`, path, { method, headers, body }, mutate);
 }
 
@@ -134,8 +138,11 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     if (!t) throw new Error(`jira project ${l.project}: no subtask issue type`);
     return { id: String(t.id) };
   };
-  const create = async (fields: object, subtask = false): Promise<string> => {
-    const d = await api("POST", "issue", { fields: { project: { key: l.project }, issuetype: subtask ? await subtaskType() : { name: l.issueType }, ...fields } });
+  const create = async (fields: object, subtask = false, go?: () => void): Promise<string> => {
+    const issuetype = subtask ? await subtaskType() : { name: l.issueType };
+    auth(io, true);
+    go?.();
+    const d = await api("POST", "issue", { fields: { project: { key: l.project }, issuetype, ...fields } });
     if (io.dry) return "";
     if (!nonEmpty(d?.key) || !KEY.test(d.key)) throw new Error("jira create: no issue key returned");
     return d.key;
@@ -182,8 +189,8 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
       const me = await viewer();
       return (await comments(t)).filter((c) => c.authorId === me);
     },
-    createPhase: (parent, title, description) => create({ summary: title, description, parent: { key: parent.ref } }, true),
-    createTicket: async (_from, title, description) => url(await create({ summary: title, description })),
+    createPhase: (parent, title, description, go) => create({ summary: title, description, parent: { key: parent.ref } }, true, go),
+    createTicket: async (_from, title, description, go) => url(await create({ summary: title, description }, false, go)),
     fileTicket: async (_target, title, description, ls) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) })),
     // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.
     async findMarker(_target, marker) {

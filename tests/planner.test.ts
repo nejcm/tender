@@ -206,3 +206,13 @@ test("a planner's children start at least the stagger apart; other tasks and res
   for (const id of mine) claim(db, at(121), owner, id, false, undefined, pace);
   expect(mine.map((id) => findTask(db, `T-${id}`)!.state)).toEqual(["claimed", "claimed", "claimed"]);
 });
+
+test("a planner whose ticket route throws is skipped with a log, and the gate round goes on", async () => {
+  const h = setup(true);
+  await planned(h);
+  h.db.run("UPDATE tasks SET state = 'done' WHERE parent_id = 1");
+  const { io, logs } = fakeIo();
+  expect(await gate(h.db, () => T0, config(), io, () => { throw new Error("plugin ticket() failed"); })).toBe(0);
+  expect(h.state(1)).toBe("in_review");
+  expect(logs).toContain("gate T-1: skipped, its ticket github:acme/web#1 failed to route: plugin ticket() failed");
+});

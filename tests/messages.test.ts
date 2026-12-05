@@ -182,8 +182,8 @@ test("the holder attaches typed artifacts under its fence; the task shows them",
   const plan = { steps: ["split the route", "add the test"] };
   expect((await h.call(h.worker, "/v1/tasks/T-1/artifacts", { attempt_id, fence, kind: "plan", body: plan })).body).toEqual({ artifact_id: 1 });
   for (const [token, body, error] of [
-    [h.peer, { attempt_id, fence, kind: "finding", body: {} }, "forbidden"],
-    [h.worker, { attempt_id, fence: fence + 1, kind: "finding", body: {} }, "fence_stale"],
+    [h.peer, { attempt_id, fence, kind: "finding", body: { title: "t" } }, "forbidden"],
+    [h.worker, { attempt_id, fence: fence + 1, kind: "finding", body: { title: "t" } }, "fence_stale"],
     [h.worker, { attempt_id, fence, kind: "verdict", body: {} }, "bad_request"],
     [h.worker, { attempt_id, fence, kind: "finding", body: "text" }, "bad_request"],
     [h.worker, { attempt_id, fence, kind: "finding", body: { x: "y".repeat(16_000) } }, "bad_request"],

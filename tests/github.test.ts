@@ -143,12 +143,14 @@ test("github adapter: phases become sub-issues that are never picked up as work"
   const { io, cmds } = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(["acme/web/gh-1"]);
     if (a[1] === "pr") return { out: prs };
+    const v = (k: string) => a.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
+    if (a[2] === "graphql" && v("query")!.startsWith("mutation")) {
+      issues.push({ number: issues.length + 1, title: v("title")!, body: "", url: "u", labels: [], open: true, parent: v("parent")!.slice(2) });
+      return { out: `${issues.length}\n` };
+    }
+    if (a[2] === "graphql") return { out: JSON.stringify({ id: "R_1", issue: { id: `I_${v("number")}` } }) };
     if (a[1] === "api") return { out: JSON.stringify(issues.filter((x) => a[2] === `repos/acme/web/issues/${x.parent}/sub_issues?per_page=100`)) };
     const i = issues.find((x) => String(x.number) === a[3]);
-    if (a[2] === "create") {
-      issues.push({ number: issues.length + 1, title: a[a.indexOf("--title") + 1]!, body: "", url: "u", labels: [], open: true, parent: a[a.indexOf("--parent") + 1] });
-      return { out: `https://github.com/acme/web/issues/${issues.length}\n` };
-    }
     if (a[2] === "edit") {
       i!.labels.push(a[a.indexOf("--add-label") + 1]!);
       i!.labels = i!.labels.filter((x) => !a.includes("--remove-label") || x !== a[a.indexOf("--remove-label") + 1]);
@@ -161,21 +163,22 @@ test("github adapter: phases become sub-issues that are never picked up as work"
   });
   writePhases("gh-1", [phase("a", "in-progress"), phase("b", "done")]);
   await pass(c, io, makeTracker, "/tender");
-  expect(cmds).toContain("gh issue create --repo acme/web --parent 1 --title gh-1: Do a --body b\n\ntender-phase: a");
+  expect(issues.slice(1).map((x) => [x.parent, x.title])).toEqual([["1", "gh-1: Do a"], ["1", "gh-1: Do b"]]);
+  expect(cmds.find((x) => x.includes("createIssue"))).toEndWith("-f repo=R_1 -f parent=I_1 -f title=gh-1: Do a -f body=b\n\ntender-phase: a --jq .data.createIssue.issue.number");
   expect(cmds).toContain("gh issue edit 2 --repo acme/web --add-label in-progress");
   expect(cmds).toContain("gh issue edit 3 --repo acme/web --add-label in-progress");
   expect(issues[1]!.labels).toEqual(["in-progress"]);
   const before = cmds.length;
   await pass(c, io, makeTracker, "/tender");
   const second = cmds.slice(before);
-  expect(second.filter((x) => /issue (create|edit|close|comment)|new-window/.test(x))).toEqual([]);
+  expect(second.filter((x) => /issue (create|edit|close|comment)|createIssue|new-window/.test(x))).toEqual([]);
   const tr = github(gh(c), "box", io, true, ["acme/web"]);
   expect((await tr.listInProgress()).map((t) => t.id)).toEqual(["gh-1"]);
   expect(await tr.listReady()).toEqual([]);
   prs = '[{"url":"https://pr/1","state":"OPEN"}]';
   const at = cmds.length;
   await pass(c, io, makeTracker, "/tender");
-  expect(cmds.slice(at).filter((x) => /issue (create|edit|close)/.test(x))).toEqual(["gh issue close 3 --repo acme/web", "gh issue edit 1 --repo acme/web --add-label in-review --remove-label in-progress"]);
+  expect(cmds.slice(at).filter((x) => /issue (create|edit|close)|createIssue/.test(x))).toEqual(["gh issue close 3 --repo acme/web", "gh issue edit 1 --repo acme/web --add-label in-review --remove-label in-progress"]);
   expect((await tr.listInReview()).map((t) => t.id)).toEqual(["gh-1"]);
 });
 
@@ -455,4 +458,19 @@ test("a scheme-less remote is a local path, and an SSH alias names GitHub only w
   const urls = ["github.com/acme/web.git", "github.com:acme/web", "ftp://github.com/acme/web", "git@github-work:acme/web.git", "ssh://git@github-work:22/acme/web", "git+ssh://github-work/acme/web", "https://github-work/acme/web", "git@github-home:acme/web", "git@github-work.evil.example:acme/web", "git@x-github-work:acme/web"];
   expect(urls.map((u) => githubForge.remoteRepo(u, cfg))).toEqual([undefined, "acme/web", undefined, "acme/web", "acme/web", "acme/web", undefined, undefined, undefined, undefined]);
   expect(githubForge.remoteRepo("git@github-work:acme/web")).toBeUndefined();
+});
+
+test("github adapter: createPhase and createTicket send one request after go, with every read before it", async () => {
+  const seen: string[] = [];
+  const { io } = fakeIo((a) => {
+    const mutation = a.some((x) => x.startsWith("query=mutation"));
+    seen.push(a[2] === "graphql" ? (mutation ? "mutation" : "ids") : a.join(" "));
+    if (a[2] === "graphql") return { out: mutation ? "12\n" : JSON.stringify({ id: "R_1", issue: { id: "I_1" } }) };
+    return { out: "https://github.com/acme/web/issues/9\n" };
+  });
+  const tr = github(gh(), "box", io, false, ["acme/web"]);
+  const t = { ...ticket(1), repo: "acme/web" };
+  expect(await tr.createPhase(t, "P", "B", () => seen.push("go"))).toBe("12");
+  expect(await tr.createTicket(t, "T", "B", () => seen.push("go"))).toBe("https://github.com/acme/web/issues/9");
+  expect(seen).toEqual(["ids", "go", "mutation", "go", "gh api -X POST repos/acme/web/issues -f title=T -f body=B --jq .html_url"]);
 });

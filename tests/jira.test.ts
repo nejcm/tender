@@ -153,13 +153,22 @@ test("jira files tickets and phases, and finds a marker by its exact line", asyn
   const tr = jira(source(), "box", w.io, true);
   const parent = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };
   expect(await tr.fileTicket({ repo: "acme/web" }, "T", "B", ["shadow"])).toBe(`${SITE}/browse/ENG-100`);
-  expect(await tr.createPhase(parent, "P", "PB")).toBe("ENG-100");
+  const gone: string[] = [];
+  expect(await tr.createPhase(parent, "P", "PB", () => gone.push(w.reqs.at(-1)!.path))).toBe("ENG-100");
+  expect(gone).toEqual(["project/ENG"]);
+  w.state.down = true;
+  await expect(tr.createPhase(parent, "Q", "QB", () => gone.push("sent"))).rejects.toThrow();
+  w.state.down = false;
+  expect(gone).toEqual(["project/ENG"]);
   expect(w.reqs.filter((r) => r.path === "issue").map((r) => r.body.fields)).toEqual([
     { project: { key: "ENG" }, issuetype: { name: "Task" }, summary: "T", description: "B", labels: ["shadow"] },
     { project: { key: "ENG" }, issuetype: { id: "10003" }, summary: "P", description: "PB", parent: { key: "ENG-1" } },
   ]);
   expect(await tr.findMarker({ repo: "acme/web" }, "tender-intake: errs:ab")).toBe(`${SITE}/browse/ENG-2`);
   expect(w.jql().at(-1)).toBe(`project = ENG AND description ~ "\\"tender intake errs ab\\""`);
+  delete process.env.JIRA_API_TOKEN;
+  await expect(tr.createTicket(parent, "U", "UB", () => gone.push("sent"))).rejects.toThrow("JIRA_EMAIL and JIRA_API_TOKEN must be set");
+  expect(gone).toEqual(["project/ENG"]);
 });
 
 test("jira changes at the hub: one task per ready ticket, reconciled, comments with trust by account id, cursor kept on failure", async () => {

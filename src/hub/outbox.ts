@@ -1,9 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { foreignPr, forgeOf, prThread } from "../forges";
-import { unmention } from "../review/findings";
-import type { Io, Source, Ticket, Tracker } from "../types";
-import { clean, landed } from "../util";
+import { createHash } from "node:crypto";
+import { MAX_FINDINGS, sanitized, unmention } from "../review/findings";
+import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK } from "../review/phases";
+import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
+import { clean, has, landed } from "../util";
+import { plugins } from "../trackers/plugins";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, pause, pinBlocked, type Standing, standing } from "./tasks";
 
@@ -13,12 +16,12 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string } | { op: "link_pr"; url: string };
+export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` is the needs-human label of the source the ref routes to. */
 export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined) & { sources?: Source[] };
-type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null };
+type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null; result: string | null };
 
 // Not a ref system (those are `[a-z][a-z0-9_-]*`), so no ticket ref ever reaches the PR sender.
 const PR_THREAD = "@pr";
@@ -98,7 +101,12 @@ const superseded = (db: Database, at: number, r: Row) => {
 export const parkQueued = (db: Database, taskId: number) =>
   !!db.query("SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id WHERE o.task_id = ? AND o.op = 'park' AND o.done_at IS NULL AND o.attempt_id = t.attempt_id AND o.fence = t.fence").get(taskId);
 
-class Superseded extends Error {}
+class Superseded extends Error {
+  constructor(message?: string, readonly outcome = "superseded") {
+    super(message);
+  }
+}
+class Unconfirmed extends Error {}
 const dropped = (r: Row) => `outbox ${r.id} (T-${r.task_id} ${r.op}) dropped: attempt ${r.attempt_id} no longer holds the task`;
 
 // An owner alert on a task with no ticket, posted on its bound PR only while that PR is still the task's own.
@@ -140,16 +148,80 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     await tr.toReadyToMerge(t, text);
   }
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
-  else await tr.comment(t, text);
+  else if (r.op === "phase") {
+    const mark = PHASE_MARK + p.key;
+    const prior = db.query<{ result: string }, [number, string]>("SELECT result FROM outbox WHERE task_id = ? AND op = 'phase' AND json_extract(payload, '$.key') = ? AND result IS NOT NULL ORDER BY id DESC LIMIT 1").get(r.task_id, p.key)?.result;
+    // The row inherits its phase's uncertain create, so its own failures end it as the first row's do.
+    if (prior === "") keep(db, r, "");
+    if (prior === "" && !has(tr, ...PHASES)) throw new Unconfirmed(`an earlier try may have created phase ${p.key} and ${r.adapter_id} has no ${PHASES.join(", ")} here`);
+    if (!has(tr, ...PHASES)) throw new Superseded(skipped(r, `${r.adapter_id} has no ${PHASES.join(", ")} here`), "unsupported");
+    let ref = prior || (await tr.listPhases(t)).find((x) => x.ref && footer(x.body) === mark)?.ref;
+    if (!ref && prior === "") throw new Unconfirmed(`an earlier try may have created phase ${p.key} and its sub-ticket was not found`);
+    ref ||= await created(db, r, "createPhase", (go) => tr.createPhase(t, `${t.id}: ${p.title}`, p.body ? `${p.body}\n\n${mark}` : mark, go));
+    keep(db, r, ref);
+    if (p.status !== "todo") await tr.setPhase(t, ref, p.status);
+  } else if (r.op === "file") {
+    if (r.result) return;
+    // A create that may have landed is never sent again: a finding left to the owner beats a duplicate.
+    if (r.result === "") {
+      const found = tr.findMarker && (await tr.findMarker({ repo: t.repo ?? repo! }, marker));
+      if (found) return void keep(db, r, found);
+      throw new Unconfirmed(`an earlier try may have filed it and ${tr.findMarker ? "its marker was not found" : `${r.adapter_id} cannot search for its marker`}`);
+    }
+    if (!tr.createTicket) throw new Superseded(skipped(r, `${r.adapter_id} has no createTicket here`), "unsupported");
+    await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\nFiled by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.\n\n${marker}`.trimStart(), go));
+  } else await tr.comment(t, text);
+}
+// `result` is "" once a create may have been sent (the adapter's `go`, after its own reads), then the ref it returned.
+const keep = (db: Database, r: Row, result: string) => {
+  db.run("UPDATE outbox SET result = ? WHERE id = ?", [result, r.id]);
+  // A ref settles this try too: a later failure in it (a `setPhase`) is retried, not ended unconfirmed.
+  if (result) r.result = result;
+};
+async function created(db: Database, r: Row, name: string, create: (go: () => void) => Promise<string>) {
+  // A plugin may never call `go`, so its create counts as maybe sent from the call on.
+  if (plugins().some((p) => p.system === r.adapter_id)) keep(db, r, "");
+  const ref: unknown = await create(() => keep(db, r, ""));
+  if (typeof ref !== "string" || !ref) {
+    keep(db, r, "");
+    throw new Error(`${name} answered no ref`);
+  }
+  keep(db, r, ref);
+  return ref;
+}
+const skipped = (r: Row, why: string) => `outbox ${r.id} (T-${r.task_id} ${r.op}) skipped: ${why}`;
+
+/** Queues inside the caller's transaction what a holder's artifact mirrors on its task's ticket: each phase's sub-ticket at its status (a `done` held at `in-progress` until `final`), once per key and status and never moving back, and a finding's ticket once per content. Refuses a task's 21st phase key or 6th finding. */
+export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }) {
+  const ref = ticketRef(db, h.taskId);
+  if (!ref) return;
+  const queued = (key: string) => db.query("SELECT 1 FROM outbox WHERE idempotency_key = ?").get(key) !== null;
+  const count = (sql: string) => db.query<{ n: number }, [number]>(sql).get(h.taskId)!.n;
+  if (h.kind === "finding") {
+    const f = sanitized(h.body.title as string, (h.body.body as string | undefined) ?? "", ref.system);
+    const key = `finding:T-${h.taskId}:${createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex")}`;
+    if (!f.title || queued(key)) return;
+    if (count("SELECT count(*) AS n FROM outbox WHERE task_id = ? AND op = 'file'") >= MAX_FINDINGS) throw new HubError("bad_request", 400, `T-${h.taskId} files at most ${MAX_FINDINGS} findings`);
+    return void enqueue(db, at, actor, h.taskId, { op: "file", ...f }, key, h, ref);
+  }
+  if (h.kind !== "phases") return;
+  const statuses = Object.keys(RANK) as Phase["status"][];
+  for (const p of h.body.phases as Phase[]) {
+    const status = !h.body.final && p.status === "done" ? "in-progress" : p.status;
+    const key = (s: string) => `phase:T-${h.taskId}:${p.key}:${s}`;
+    if (statuses.slice(RANK[status]).some((s) => queued(key(s)))) continue;
+    if (!statuses.some((s) => queued(key(s))) && count("SELECT count(DISTINCT json_extract(payload, '$.key')) AS n FROM outbox WHERE task_id = ? AND op = 'phase'") >= MAX_PHASES) throw new HubError("bad_request", 400, `T-${h.taskId} mirrors at most ${MAX_PHASES} phases`);
+    enqueue(db, at, actor, h.taskId, { op: "phase", ...p, status }, key(status), h, ref);
+  }
 }
 
-function failed(db: Database, at: number, r: Row, error: string) {
+function failed(db: Database, at: number, r: Row, error: string, outcome?: "unconfirmed") {
   tx(db, () => {
-    db.run("UPDATE outbox SET error = ? WHERE id = ?", [error, r.id]);
-    if (r.attempts + 1 !== ALERT_AFTER) return;
-    const info = { outbox_id: r.id, op: r.op, attempts: ALERT_AFTER, error };
+    db.run("UPDATE outbox SET error = ?, done_at = ?, outcome = ? WHERE id = ?", [error, outcome ? at : null, outcome ?? null, r.id]);
+    if (!outcome && r.attempts + 1 !== ALERT_AFTER) return;
+    const info = { outbox_id: r.id, op: r.op, attempts: r.attempts + 1, error, ...(outcome && { outcome }) };
     append(db, { at, actorId: null, kind: "task.sync_failed", subjectType: "task", subjectId: r.task_id, payload: info });
-    alert(db, at, r.requested_by, r.task_id, "sync_failed", info, `outbox:${r.id}`);
+    alert(db, at, r.requested_by, r.task_id, "sync_failed", info, `outbox:${r.id}${outcome ? `:${outcome}` : ""}`);
   });
 }
 
@@ -162,7 +234,7 @@ const ALERTS: Record<string, (p: Alert) => string> = {
   session_dead: () => "its session ended without a PR or a report; it was requeued for one more try",
   need_closed: (p) => `it was claimed though ${(p.needs as { task: string; state: string }[]).map((n) => `${n.task} (${n.state})`).join(", ")}, which it needs, will not be done`,
   merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,
-  sync_failed: (p) => `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`,
+  sync_failed: (p) => (p.outcome === "unconfirmed" ? `a tracker write (${p.op}) may have landed and is not retried: ${p.error}` : `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`),
 };
 // Identity 0 is the hub itself: its read position is the last event `notifyOwners` looked at.
 const NOTIFIER = 0;
@@ -199,7 +271,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     const r = tx(db, () => {
       for (;;) {
         const due = db
-          .query<Row, [number]>(`SELECT * FROM outbox o WHERE done_at IS NULL AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND p.done_at IS NULL AND p.op IN ${MOVES})) ORDER BY next_try_at, id LIMIT 1`)
+          .query<Row, [number]>(`SELECT * FROM outbox o WHERE done_at IS NULL AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND p.done_at IS NULL AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND p.done_at IS NULL AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) ORDER BY next_try_at, id LIMIT 1`)
           .get(at);
         if (!due || !superseded(db, at, due)) {
           if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);
@@ -214,17 +286,23 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     try {
       await send(db, now, r, route, io);
     } catch (e) {
+      // A create that may have landed before this try and still cannot be looked up by the 5th try ends there, so later writes of its phase go on.
+      if (e instanceof Unconfirmed || (!(e instanceof Superseded) && r.attempts + 1 >= ALERT_AFTER && r.result === "")) {
+        log(`outbox ${r.id} (T-${r.task_id} ${r.op}) unconfirmed: ${(e as Error).message}`);
+        failed(db, now(), r, (e as Error).message, "unconfirmed");
+        continue;
+      }
       if (!(e instanceof Superseded)) {
         log(`outbox ${r.id} (T-${r.task_id} ${r.op}) failed, try ${r.attempts + 1}: ${(e as Error).message}`);
         failed(db, now(), r, (e as Error).message);
         continue;
       }
-      outcome = "superseded";
+      outcome = e.outcome;
       log(e.message || dropped(r));
     }
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);
-      if (outcome === "superseded") return;
+      if (outcome) return;
       append(db, { at: now(), actorId: null, kind: "task.tracker_sent", subjectType: "task", subjectId: r.task_id, payload: { outbox_id: r.id, op: r.op } });
     });
   }

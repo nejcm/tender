@@ -2,15 +2,17 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { append } from "../db";
 import { type Caller, HubError, Limited } from "./auth";
+import { mirror } from "./outbox";
 import { held, type Hold, type Task } from "./tasks";
 
 export const MESSAGE_KINDS = ["question", "finding", "handoff", "status"] as const;
-export const ARTIFACT_KINDS = ["plan", "finding", "contract"] as const;
+export const ARTIFACT_KINDS = ["plan", "finding", "contract", "phases"] as const;
 /** The default `hub.limits.hopLimit`: the most replies a chain of `reply_to` may hold. */
 export const HOP_LIMIT = 4;
 export const MESSAGES_PER_HOUR = 30;
 export const MAX_MESSAGE = 8000;
 export const MAX_ARTIFACT = 16_000;
+export const MAX_PHASES_ARTIFACT = 64 * 1024;
 export const MAX_ARTIFACTS = 100;
 export const MENTIONS = ["holder", "owner"] as const;
 
@@ -62,12 +64,13 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   return { message_id: id, trust };
 }
 
-/** Attaches the holder's typed artifact to its task, up to `MAX_ARTIFACTS` a task. */
-export function attach(db: Database, at: number, actor: number, h: Hold & { kind: (typeof ARTIFACT_KINDS)[number]; body: object }) {
+/** Attaches the holder's typed artifact to its task, up to `MAX_ARTIFACTS` a task, and queues what it mirrors on the task's ticket (`mirror`). */
+export function attach(db: Database, at: number, actor: number, h: Hold & { kind: (typeof ARTIFACT_KINDS)[number]; body: Record<string, unknown> }) {
   held(db, at, actor, h);
   if (db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM artifacts WHERE task_id = ?").get(h.taskId)!.n >= MAX_ARTIFACTS) throw new HubError("bad_request", 400, `T-${h.taskId} holds at most ${MAX_ARTIFACTS} artifacts`);
   const id = Number(db.run("INSERT INTO artifacts (task_id, kind, body, author_id, attempt_id, fence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [h.taskId, h.kind, JSON.stringify(h.body), actor, h.attemptId, h.fence, at]).lastInsertRowid);
   append(db, { at, actorId: actor, kind: "task.artifact", subjectType: "task", subjectId: h.taskId, payload: { artifact_id: id, kind: h.kind, attempt_id: h.attemptId, fence: h.fence } });
+  mirror(db, at, actor, h);
   return { artifact_id: id };
 }
 

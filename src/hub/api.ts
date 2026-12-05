@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { GLOB_RULES, validGlob, validRepo } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
+import { parsePhases } from "../review/phases";
 import { ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind } from "../types";
 import { hasLabel } from "../util";
@@ -13,14 +14,14 @@ import { ack, feed, type Page, position } from "./feed";
 import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
-import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { type Op, parkQueued, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -199,8 +200,28 @@ const message = (b: Body): Post => {
 };
 const artifact = (b: Body) => {
   const body = obj(b.body, "body");
-  if (JSON.stringify(body).length > MAX_ARTIFACT) throw bad(`body must be at most ${MAX_ARTIFACT} characters of JSON`);
-  return { kind: oneOf(b, "kind", ARTIFACT_KINDS), body };
+  const kind = oneOf(b, "kind", ARTIFACT_KINDS);
+  const max = kind === "phases" ? MAX_PHASES_ARTIFACT : MAX_ARTIFACT;
+  if (JSON.stringify(body).length > max) throw bad(`body must be at most ${max} characters of JSON`);
+  const only = (...keys: string[]) => {
+    const extra = Object.keys(body).find((k) => !keys.includes(k));
+    if (extra !== undefined) throw bad(`a ${kind} body has no ${extra}`);
+  };
+  if (kind === "finding") {
+    only("title", "body");
+    optStr(body, "body");
+    if (!str(body, "title").trim()) throw bad("title must not be empty");
+  }
+  if (kind === "phases") {
+    only("phases", "final");
+    if (body.final !== undefined && typeof body.final !== "boolean") throw bad("final must be a boolean");
+    try {
+      body.phases = parsePhases(JSON.stringify(body.phases));
+    } catch (e) {
+      throw bad((e as Error).message);
+    }
+  }
+  return { kind, body };
 };
 const child = (v: unknown): Child => {
   const c = obj(v, "a child");
@@ -404,6 +425,23 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id",
       action: "tasks:read",
       run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, ...holdsOf(db, c.at, c.caller.identityId, c.task, c.query, route), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
+    },
+    {
+      method: "GET",
+      path: "/v1/tasks/:id/comments",
+      action: "tasks:claim",
+      run: (c) => {
+        const n = (k: string) => {
+          const v = c.query.get(k) ?? "";
+          if (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v))) throw bad(`${k} must be an integer`);
+          return Number(v);
+        };
+        holding(db, c.at, c.caller.identityId, { taskId: c.task.id, attemptId: n("attempt_id"), fence: n("fence") });
+        const from = since(c.query);
+        const seen = db.query<{ data: string }, [number]>("SELECT data FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.tracker_comment' ORDER BY id").all(c.task.id).map((e) => JSON.parse(e.data));
+        // A tracker time that does not parse is kept, as a tracker's own comment read may return older ones.
+        return { comments: seen.filter((p) => !(Date.parse(p.created_at) <= from)).map((p) => ({ id: p.comment_id, author: p.author, trust: p.trust, body: p.body, created_at: p.created_at })) };
+      },
     },
     {
       method: "POST",

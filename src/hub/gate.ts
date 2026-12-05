@@ -11,7 +11,8 @@ import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { put, readRun, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
-import { hubMarker, parkQueued, routed, ticketRef, type Route } from "./outbox";
+import { printable } from "./intake";
+import { hubMarker, parkQueued, safeRouted, type Route } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, CLOSED, inSet, paused, pinned, PLANNER, REVIEWING, type State, unmergeable } from "./tasks";
 
@@ -31,6 +32,9 @@ const NO_TRACKER = { view: async () => ({ title: "", body: "", labels: [], open:
 const hubOnly = (id: number, repo: string) => ({ tracker: NO_TRACKER, ticket: { id: `T-${id}`, ref: `T-${id}`, title: "", body: "", url: "", repo } satisfies Ticket });
 
 type Owner = Pick<Pr, "url" | "state" | "fork" | "head">;
+
+// The ref stays: the task is judged again once its ticket routes.
+const unrouted = (io: Io, id: number, r: { ref: { system: string; external_id: string }; error?: unknown }) => io.log(`gate T-${id}: skipped, its ticket ${r.ref.system}:${r.ref.external_id} failed to route: ${printable(r.error)}`);
 
 // Pinned to the viewed base and head, like prHatch; a rebase that changes no line of the PR keeps it.
 const prPatchId = (io: Io, repo: string, pr: Pr) => forgeOf(repo).patchId(io, repo, pr.baseSha, pr.headSha);
@@ -273,9 +277,10 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         "SELECT json_extract(e.data, '$.pr') AS pr, json_extract(e.data, '$.branch') AS branch, json_extract(e.data, '$.merge') AS merge, a.id AS attempt, a.started_at AS since FROM events e JOIN attempts a ON a.id = json_extract(e.data, '$.attempt_id') WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.in_review' ORDER BY e.id DESC LIMIT 1",
       )
       .get(id);
-  const open = tasks.map((t) => {
-    const r = routed(db, route, t.id);
-    return { ...t, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFile[] | undefined };
+  const open = tasks.flatMap((t) => {
+    const r = safeRouted(db, route, t.id);
+    if (r && "error" in r) return unrouted(io, t.id, r), [];
+    return [{ ...t, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFile[] | undefined }];
   });
   for (const t of open) {
     const forge = forgeOf(t.slug);
@@ -336,8 +341,13 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   }
   await mergedAfterCancel(db, now(), io);
   for (const p of rolledUp(db)) {
-    const ref = ticketRef(db, p.id);
-    const hit = ref && route(ref.system, ref.external_id);
+    const r = safeRouted(db, route, p.id);
+    if (r && "error" in r) {
+      unrouted(io, p.id, r);
+      continue;
+    }
+    const ref = r?.ref;
+    const hit = r?.hit;
     const step = (to: keyof typeof NEXT) => {
       const m = move(db, now(), p.id, p.attempt_id, to, { reason: "every child is done" });
       if (m.told) steps++;

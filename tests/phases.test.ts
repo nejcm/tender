@@ -156,8 +156,8 @@ test("phases: dry-run creates nothing and writes no sidecar", async () => {
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[2] === "list" ? { out: JSON.stringify([{ number: 1, title: "t", body: "", url: "u", labels: [] }]) } : a[1] === "api" ? { out: "[]" } : noPr(a)), true);
   writePhases("gh-1", [phase("a", "done")]);
   await pass(c, io, makeTracker, "/tender");
-  expect(cmds.filter((x) => /issue (create|edit|close)/.test(x))).toEqual([]);
-  expect(logs.some((l) => l.includes("dry: gh issue create --repo acme/web --parent 1"))).toBe(true);
+  expect(cmds.filter((x) => /issue (create|edit|close)|graphql/.test(x))).toEqual([]);
+  expect(logs.some((l) => l.includes("dry: gh api graphql -f query=mutation") && l.includes("parentIssueId"))).toBe(true);
   expect(logs.some((l) => l.includes("dry: gh issue close  --repo acme/web"))).toBe(true);
   expect(existsSync(join(root, "acme/web/gh-1.phases.json"))).toBe(false);
 });

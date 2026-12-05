@@ -230,8 +230,10 @@ export function plane(l: PlaneSource, host: string, io: Io, defaultHost = false,
     if (waiting) await waiting;
     await api("PATCH", r.path, { labels: [...new Set([...r.labels, ...add])] });
   };
-  const create = async (body: object) => {
-    const d = await api("POST", `${await proj()}work-items/`, body);
+  const create = async (body: object, go?: () => void) => {
+    const at = `${await proj()}work-items/`;
+    go?.();
+    const d = await api("POST", at, body);
     if (io.dry) return "";
     if (!Number.isInteger(d?.sequence_id)) throw new Error("plane create: no sequence_id returned");
     return url(key(d));
@@ -276,7 +278,7 @@ export function plane(l: PlaneSource, host: string, io: Io, defaultHost = false,
       const bot = await me();
       return (await comments(t, since)).filter((c) => c.authorId === bot);
     },
-    createTicket: (_from, title, description) => create({ name: title, description_html: toHtml(description) }),
+    createTicket: (_from, title, description, go) => create({ name: title, description_html: toHtml(description) }, go),
     async fileTicket(_target, title, description, labels) {
       const known = await labelIds();
       const ls = labels.map((n) => labelId(n, known));
