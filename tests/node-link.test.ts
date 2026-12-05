@@ -14,7 +14,7 @@ import { hook, presence, pull, register, reportPresence, sessionProcess, setShar
 import { branchTicket, refRouter } from "../src/trackers";
 import { parseArgs, spawnRun } from "../tender";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, root, src, useTempRoot, withOdd } from "./helpers";
+import { config, fakeIo, root, src, useTempRoot, withOdd, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -23,7 +23,7 @@ const MIN = 60_000;
 const self = sessionProcess(process.pid)!;
 const git = (dir: string, ...a: string[]) => expect(Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a]).exitCode).toBe(0);
 // Linear team ENG is the hub's only tracker source.
-const eng: Route = (system, id) => (system === "linear" && id.startsWith("ENG-") ? ({} as ReturnType<Route>) : undefined);
+const eng: Route = (system, id) => (system === "linear" && id.startsWith("ENG-") ? ({ tracker: {} } as ReturnType<Route>) : undefined);
 
 function setup(branch = "eng-123-foo", route: Route = eng) {
   let clock = T0;
@@ -44,7 +44,7 @@ function setup(branch = "eng-123-foo", route: Route = eng) {
   git(project, "add", "-A");
   git(project, "commit", "-qm", "init");
   git(project, "switch", "-qc", branch);
-  const d = openNodeDb(join(dir, NODE_DB));
+  const d = nodeStore(join(dir, NODE_DB));
   register(d, clock, { cli: "claude", id: "s", address: null, repo: "acme/web", mode: "default", cwd: project }, self);
   const logs: string[] = [];
   const io = { run: spawnRun, fetch: api.fetch as typeof fetch, dry: false, log: (m: string) => void logs.push(m), home: root };
@@ -164,7 +164,7 @@ test("a private session is left out of presence and observed paths; an explicit 
 });
 
 test("a session on a hub task's own agent/T-<n> branch links that task, even with a tracker source that takes the key", async () => {
-  const h = setup("agent/T-1", (system) => (system === "linear" ? ({} as ReturnType<Route>) : undefined));
+  const h = setup("agent/T-1", (system) => (system === "linear" ? ({ tracker: {} } as ReturnType<Route>) : undefined));
   propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Native" });
   await h.run();
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", reserved_for: 1, claimed_by: 3 });
@@ -183,7 +183,7 @@ test("a claim made in a session on a hub task's own agent/T-<n> branch records t
 
 test("a paused native task on the session's branch is never reserved: the same session claims it after unpark, and one gone private leaves it free", async () => {
   for (const when of ["before", "after propose", "private"]) {
-    const h = setup("agent/T-1", (system) => (system === "linear" ? ({} as ReturnType<Route>) : undefined));
+    const h = setup("agent/T-1", (system) => (system === "linear" ? ({ tracker: {} } as ReturnType<Route>) : undefined));
     propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Native" });
     if (when === "before") park(h.hubDb, T0, 1, 1);
     const fetch = h.io.fetch;
@@ -502,7 +502,7 @@ test("the hub takes session: true only from a human's or an interactive agent's 
 });
 
 test("a branch naming a registered tracker's key links through that tracker's ref, and only while it is registered", async () => {
-  const odd: Route = (system, id) => (system === "odd" && id === "ODD-7" ? ({} as ReturnType<Route>) : undefined);
+  const odd: Route = (system, id) => (system === "odd" && id === "ODD-7" ? ({ tracker: {} } as ReturnType<Route>) : undefined);
   const before = setup("odd-7-fix", odd);
   await before.run();
   expect(before.logs).toEqual([expect.stringContaining("ticket_unknown")]);

@@ -158,6 +158,10 @@ export interface Ticket {
   otherAssignee?: string;
   /** Listed by listInReview from the Ready to merge status. */
   readyToMerge?: boolean;
+  /** An earlier attempt claimed its hub task. */
+  attempted?: boolean;
+  /** A hub task's ticket: its tracker and whether the hub mirrors phases to it and files findings on it. */
+  hub?: { system: string; phases: boolean; filing: boolean; ready: boolean };
 }
 
 export interface TicketComment {
@@ -167,6 +171,8 @@ export interface TicketComment {
   author?: string;
   /** The author's immutable tracker user id; trust is looked up by it, never by `author`. */
   authorId?: string;
+  /** `hub` for a comment the hub posted, as its comments route marks it. */
+  trust?: string;
 }
 
 /** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */

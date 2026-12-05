@@ -6,14 +6,15 @@ import { hubFile, tx } from "../src/db";
 import { authenticate, join as redeem, newAgent, SESSION_LIFE } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
-import { localHub } from "../src/local";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { OPEN_CLAIMS } from "../src/hub/api";
+import { LOCAL_HUB, localHub } from "../src/local";
+import { NODE_DB } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { nativeEnds } from "../src/prs";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -29,9 +30,15 @@ const single = (at = T0) => {
   const repos = [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }];
   const cfg = config({ workspaceRoot: ws, maxConcurrent: 4, repos, sources: [] });
   expect(cfg.node).toBeUndefined();
-  const local = localHub(cfg, () => {}, fakeIo().io, { node: true, now });
   const live = { wins: [] as string[], opened: new Map<string, string>() };
   const gh = { pr: { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/T-1", mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] } as Record<string, unknown>, merged: false };
+  const hubIo = fakeIo((a) =>
+    a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
+    : a[1] === "pr" && a[2] === "merge" ? void (gh.merged = true)
+    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
+    : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
+    : undefined);
+  const local = localHub(cfg, () => {}, hubIo.io, { node: true, now });
   const node = fakeIo((a) => {
     if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify(gh.pr) };
     if (a[1] === "list-windows") return windowsOut(live.wins);
@@ -46,20 +53,13 @@ const single = (at = T0) => {
   });
   node.io.fetch = local.route(node.io.fetch);
   const run = { ...cfg, node: local.node };
-  const f = fakeTracker({});
-  let wk = worker(run, node.io, openNodeDb(join(ws, NODE_DB)));
+  let wk = worker(run, node.io, nodeStore(join(ws, NODE_DB)));
   const once = async () => {
     await wk.tick();
-    await pass(run, node.io, () => f.tr, "/tender", async () => "idle", wk);
+    await pass(run, node.io, wk, "/tender", async () => "idle");
   };
   // A new process: a fresh worker over the same node.db and tender.db.
-  const restart = () => (wk = worker(run, node.io, openNodeDb(join(ws, NODE_DB))));
-  const hubIo = fakeIo((a) =>
-    a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
-    : a[1] === "pr" && a[2] === "merge" ? void (gh.merged = true)
-    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
-    : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
-    : undefined);
+  const restart = () => (wk = worker(run, node.io, nodeStore(join(ws, NODE_DB))));
   const owner = { fetch: local.route((() => Promise.reject(new Error("no network"))) as unknown as typeof fetch) };
   const cli = (sub: string, args: string[]) => task(owner, local.owner, sub, args, {});
   const row = () => local.db.query<{ state: string; paused: number }, []>("SELECT state, paused FROM tasks WHERE id = 1").get()!;
@@ -69,10 +69,10 @@ const single = (at = T0) => {
   };
   const starts = () => node.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" -n ")[1]!.split(" ")[0]);
   const tick = () => sweep(local.db, now());
-  return { owner, clock, cfg, ws, local, live, node, f, gh, once, restart, tick, hubIo, round: () => gate(local.db, now, cfg, hubIo.io, () => undefined), cli, row, writePr, starts, pulls: () => node.cmds.filter((c) => c.includes("/pulls")) };
+  return { owner, clock, cfg, ws, local, live, node, gh, once, restart, tick, hubIo, round: () => gate(local.db, now, cfg, hubIo.io, () => undefined), cli, row, writePr, starts, pulls: () => node.cmds.filter((c) => c.includes("/pulls")) };
 };
 
-test("no node, no sources: tender task new, a run pass picks it up, reports it in review and the embedded gate merges it, with zero tracker calls", async () => {
+test("no node, no sources: tender task new, a run pass picks it up, reports it in review and the embedded gate merges it", async () => {
   const h = single();
   expect(hubFile(h.cfg)).toBe(join(h.ws, "tender.db"));
   expect(existsSync(join(h.ws, "owner.token")) && existsSync(join(h.ws, "node.token"))).toBe(true);
@@ -87,7 +87,6 @@ test("no node, no sources: tender task new, a run pass picks it up, reports it i
   expect(h.pulls()).toHaveLength(1);
   expect(await h.round()).toBeGreaterThan(0);
   expect(h.row().state).toBe("done");
-  expect(h.f.calls).toEqual([]);
 });
 
 test("park and unpark through tender task with the local owner token hold the task back and release it", async () => {
@@ -135,9 +134,10 @@ test("a local run's start gates, and its feed follow brings a gate bounce and a 
   await h.once();
   h.gh.pr = { ...h.gh.pr, statusCheckRollup: [{ ...ok, conclusion: "FAILURE" }] };
   await say(h.owner, h.local.owner, "T-1", "status", "rebase on main first");
-  const stop = h.local.start({ ...h.hubIo.io, fetch: h.local.route(h.hubIo.io.fetch) });
+  const stop = h.local.start();
   try {
-    const inbox = () => openNodeDb(join(h.ws, NODE_DB)).query<{ text: string }, []>("SELECT text FROM ticket_inbox").all().map((r) => r.text).join("\n");
+    const ndb = nodeStore(join(h.ws, NODE_DB));
+    const inbox = () => ndb.query<{ text: string }, []>("SELECT text FROM ticket_inbox").all().map((r) => r.text).join("\n");
     for (let i = 0; !inbox().includes("not merged"); i++) {
       if (i > 200) throw new Error(`no bounce in the inbox: ${inbox()}`);
       await Bun.sleep(10);
@@ -186,6 +186,19 @@ test("a crash whose tmux session survived the lease: the restarted run stops it 
   h.live.wins = [];
   await h.once();
   expect([h.row().state, h.starts()]).toEqual(["claimed", ["acme/web/T-1", "acme/web/T-1"]]);
+});
+
+test("a local hub caps its runner's open claims at the host's maxConcurrent, not the hub's default", async () => {
+  const ws = join(root, "cap-ws");
+  const max = OPEN_CLAIMS + 2;
+  const cfg = config({ workspaceRoot: ws, maxConcurrent: max, repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [] });
+  const local = localHub(cfg, () => {}, fakeIo().io, { node: true });
+  for (let i = 0; i <= max; i++) propose(local.db, Date.now(), 1, { repo: "acme/web", title: `t${i}` });
+  const token = readFileSync(join(ws, "node.token"), "utf8").trim();
+  const claim = async (n: number) => (await local.route(fetch)(`${LOCAL_HUB}/v1/tasks/T-${n}/claim`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `c${n}` }, body: "{}" })).status;
+  const got: number[] = [];
+  for (let n = 1; n <= max + 1; n++) got.push(await claim(n));
+  expect(got).toEqual([...Array(max).fill(200), 429]);
 });
 
 test("a second start reuses the store and both tokens", async () => {
@@ -258,7 +271,7 @@ test("the embedded hub posts an alert of a task with no ticket on its PR, with t
   h.cfg.hub = { hostname: "127.0.0.1", port: 0, db: join(h.ws, "unused.db"), mention: { github: "@nejc" } };
   await inReview(h);
   tx(h.local.db, () => alert(h.local.db, h.clock.at, 2, 1, "stall", { quiet_minutes: 30 }, "x"));
-  const stop = h.local.start({ ...h.hubIo.io, fetch: h.local.route(h.hubIo.io.fetch) });
+  const stop = h.local.start();
   try {
     for (let i = 0; !h.hubIo.cmds.some((c) => c.startsWith("gh pr comment")); i++) {
       if (i > 200) throw new Error("no PR comment");
@@ -462,7 +475,7 @@ test("with tracker sources the local hub polls them into one task per ready tick
     report(local.db, Date.now(), agentId, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR });
     tx(local.db, () => alert(local.db, Date.now(), agentId, 2, "stall", { quiet_minutes: 30 }, "x"));
     const refs = () => local.db.query<{ external_id: string }, []>("SELECT external_id FROM external_refs WHERE system = 'odd' ORDER BY task_id").all().map((r) => r.external_id);
-    const stop = local.start({ ...hubIo.io, fetch: local.route(hubIo.io.fetch) });
+    const stop = local.start();
     try {
       for (let i = 0; refs().length < 3 || !f.calls.some((x) => x.startsWith("comment odd-8")) || !views.length; i++) {
         if (i > 300) throw new Error(`refs ${refs()}, calls ${f.calls}, views ${views}`);
@@ -497,7 +510,7 @@ test("a local hub routes a ready Linear ticket by the project a repo's .tender/ 
   await withLinearKey(async () => {
     const local = localHub(cfg, () => {}, hubIo.io);
     const tasks = () => local.db.query<{ slug: string; title: string }, []>("SELECT r.slug, t.title FROM tasks t JOIN repos r ON r.id = t.repo_id").all();
-    const stop = local.start({ ...hubIo.io, fetch: local.route(hubIo.io.fetch) });
+    const stop = local.start();
     try {
       for (let i = 0; !tasks().length; i++) {
         if (i > 300) throw new Error(`no task; logs ${hubIo.logs}`);

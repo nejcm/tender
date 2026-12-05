@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { github, githubUserId } from "../src/trackers/github";
 import { LINEAR_ISSUES, linear, linearTicket } from "../src/trackers/linear";
 import { byPriority, Kept, labelPriority } from "../src/util";
-import { makeTracker, openPr, pass, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/pass";
+import { openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/pass";
 import { BadPr } from "../src/forges/forge";
 import { findPr, githubForge } from "../src/forges/github";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { register } from "../src/trackers";
-import { config, fakeIo, root, gh, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, writePhases } from "./helpers";
+import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, writePhases } from "./helpers";
 
 useTempRoot();
 
@@ -161,25 +161,24 @@ test("github adapter: phases become sub-issues that are never picked up as work"
       return { out: JSON.stringify(issues.filter((x) => x.open && want.every((w) => x.labels.includes(w))).map((x) => ({ ...x, labels: x.labels.map((name) => ({ name })) }))) };
     }
   });
-  writePhases("gh-1", [phase("a", "in-progress"), phase("b", "done")]);
-  await pass(c, io, makeTracker, "/tender");
+  const tr = github(gh(c), "box", io, true, ["acme/web"]);
+  const phases = (final?: true) => ({ phases: [phase("a", "in-progress"), phase("b", "done")], ...(final && { final }) });
+  const t = (await tr.listInProgress())[0]!;
+  const post = hubMirror(tr, t, "github", "acme/web#1");
+  await post(phases());
   expect(issues.slice(1).map((x) => [x.parent, x.title])).toEqual([["1", "gh-1: Do a"], ["1", "gh-1: Do b"]]);
   expect(cmds.find((x) => x.includes("createIssue"))).toEndWith("-f repo=R_1 -f parent=I_1 -f title=gh-1: Do a -f body=b\n\ntender-phase: a --jq .data.createIssue.issue.number");
   expect(cmds).toContain("gh issue edit 2 --repo acme/web --add-label in-progress");
   expect(cmds).toContain("gh issue edit 3 --repo acme/web --add-label in-progress");
   expect(issues[1]!.labels).toEqual(["in-progress"]);
-  const before = cmds.length;
-  await pass(c, io, makeTracker, "/tender");
-  const second = cmds.slice(before);
-  expect(second.filter((x) => /issue (create|edit|close|comment)|createIssue|new-window/.test(x))).toEqual([]);
-  const tr = github(gh(c), "box", io, true, ["acme/web"]);
-  expect((await tr.listInProgress()).map((t) => t.id)).toEqual(["gh-1"]);
+  expect((await tr.listInProgress()).map((x) => x.id)).toEqual(["gh-1"]);
   expect(await tr.listReady()).toEqual([]);
-  prs = '[{"url":"https://pr/1","state":"OPEN"}]';
-  const at = cmds.length;
-  await pass(c, io, makeTracker, "/tender");
-  expect(cmds.slice(at).filter((x) => /issue (create|edit|close)|createIssue/.test(x))).toEqual(["gh issue close 3 --repo acme/web", "gh issue edit 1 --repo acme/web --add-label in-review --remove-label in-progress"]);
-  expect((await tr.listInReview()).map((t) => t.id)).toEqual(["gh-1"]);
+  let at = cmds.length;
+  await post(phases());
+  expect(cmds.slice(at).filter((x) => /issue (create|edit|close|comment)|createIssue/.test(x))).toEqual([]);
+  at = cmds.length;
+  await post(phases(true));
+  expect(cmds.slice(at).filter((x) => /issue (create|edit|close)|createIssue/.test(x))).toEqual(["gh issue close 3 --repo acme/web"]);
 });
 
 test("priority: Linear field and GitHub priority:* labels map to one rank", () => {
@@ -330,7 +329,7 @@ const prIo = (over: (a: string[]) => { code?: number; out?: string; err?: string
     if (a[1] === "pr") return { out: "[]" };
   }, dry);
 const dirOf = () => join(root, "acme/web");
-const t1 = () => ({ ...ticket(1), repo: "acme/web" });
+const t1 = () => ({ ...ticket(1), repo: "acme/web", hub: { system: "github", phases: true, filing: true, ready: false } });
 
 test("openPr: posts the sanitized PR file with tender's footer, records it, labels it, and opens it once per file version", async () => {
   const c = config();
@@ -434,14 +433,14 @@ test("openPr: only the ticket's own tracker writes the closing line, not another
   const off = register({ apiVersion: 1, system: "rogue", ticket: () => undefined, ownsId: (id) => /^[A-Z]+-\d+$/.test(id), label: (t) => t.id, closes: () => "Closes #99", refOf: () => "99", secretEnv: [] });
   try {
     const c = config();
-    const t = { ...t1(), id: "ENG-4", ref: "ENG-4" };
     prMd("# fix: it\n", "ENG-4");
-    for (const s of [src({ name: "lin", tracker: "linear", team: "ENG" }), src({ name: "r", tracker: "rogue" }), undefined]) {
+    for (const system of ["linear", "rogue", undefined]) {
       rmSync(join(dirOf(), "ENG-4.prfile"), { force: true });
       const { io, cmds } = prIo();
-      await openPr(web(c), t, io, dirOf(), true, s as any);
+      const t = { ...t1(), id: "ENG-4", ref: "ENG-4", hub: system ? { system, phases: true, filing: true, ready: false } : undefined };
+      await openPr(web(c), t, io, dirOf(), true);
       const post = cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
-      expect(post.includes("Closes #99")).toBe(s?.tracker === "rogue");
+      expect(post.includes("Closes #99")).toBe(system === "rogue");
     }
   } finally {
     off();

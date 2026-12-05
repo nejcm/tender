@@ -2,14 +2,13 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
-import { pass } from "../src/pass";
 import { launcher, scopeUnit } from "../src/session/launcher";
 import { allocatePorts, checkMappings, checkSources, composeProject, portFree, requireLandlock } from "../src/session/needs";
 import type { AgentName } from "../src/agents";
 import type { Config } from "../src/types";
 import { Kept } from "../src/util";
 import { check } from "../tender";
-import { config, fakeIo, fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass } from "./helpers";
 
 useTempRoot();
 

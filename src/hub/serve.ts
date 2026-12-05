@@ -10,7 +10,7 @@ export const MAX_BODY = 1 << 20;
 
 /** Serves the hub API on `hostname:port`, with webhooks for `watches`, named areas from `areasOf`, reply chains capped at `hopLimit` and claims paced by `pace` and worker GitHub tokens minted by `app`, and runs `loops` beside it. */
 export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, route: Route = () => undefined, watches: Watch[] = [], gate: () => Promise<number> = async () => 0, gateMs = POLL_MS, areasOf?: Parameters<typeof hub>[4], hopLimit?: number, mention: Record<string, string> = {}, pace?: Parameters<typeof hub>[6], app?: Parameters<typeof hub>[8], io?: Io) {
-  const api = hub(db, Date.now, watches, log, areasOf, hopLimit, pace, route, app);
+  const api = hub(db, Date.now, watches, log, areasOf, hopLimit, pace, route, app, undefined, true);
   // Bun closes a connection idle for 10 s by default, which would cut every long poll short.
   const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: MAX_WAIT + 10, maxRequestBodySize: MAX_BODY });
   const stop = loops(db, api, log, route, watches, gate, gateMs, mention, Date.now, io);

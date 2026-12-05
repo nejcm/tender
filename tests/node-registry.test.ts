@@ -7,21 +7,21 @@ import { hub } from "../src/hub/api";
 import { OBSERVED_MS } from "../src/hub/areas";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
 import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, raw, root, useTempRoot } from "./helpers";
+import { config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
 const NOW = 1_000_000;
 const T0 = Date.UTC(2026, 10, 1);
 const SID = "0b9c1d6e-4f3a-4e2b-9a51-7d2c8e6f1a30";
-const db = () => openNodeDb(join(root, NODE_DB));
+const db = () => nodeStore(join(root, NODE_DB));
 const self = sessionProcess(process.pid)!;
 const event = (hook_event_name: string, o: object = {}) => ({ session_id: SID, cwd: "/w/web", hook_event_name, permission_mode: "bypassPermissions", ...o });
 const repoOf = (cwd: string) => (cwd === "/w/web" ? "acme/web" : undefined);
@@ -122,7 +122,7 @@ test("tender hook creates a missing workspace root", () => {
   writeFileSync(cfg, JSON.stringify(raw({ workspaceRoot: join(root, "new") })));
   const r = tender(["hook", "codex", "--config", cfg], Buffer.from(JSON.stringify(event("SessionStart"))));
   expect(r.exitCode).toBe(0);
-  expect(sessions(openNodeDb(join(root, "new", NODE_DB)))).toHaveLength(1);
+  expect(sessions(nodeStore(join(root, "new", NODE_DB)))).toHaveLength(1);
 });
 
 test("tender hook, run by a CLI through the printed command, registers the CLI's process and is reaped after it exits", () => {

@@ -7,9 +7,9 @@ import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
-import { PHASES, type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type Ticket, type Tracker } from "../types";
+import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type Ticket, type Tracker } from "../types";
 import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
-import { agentBranch, findBun, GIT, has, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { agentBranch, findBun, GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers";
 import { clearParked } from "./parked";
 import { byOperator, historyFrame } from "./question";
@@ -202,16 +202,15 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const ses = withAgent(r, picked.agent);
   const t0 = Date.now();
   const cs = await tr.comments(t, 0);
-  const rerun = existsSync(join(dir, t.id)) || cs.some((c) => /^\s*tender: picked up on /i.test(c.body));
+  const rerun = existsSync(join(dir, t.id)) || !!t.attempted;
   const history = rerun ? historyFrame(cs, t.id, host.feedbackAuthors) : undefined;
   // Past every included operator comment, so none is re-sent as a message even when the tracker's clock is ahead.
   const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);
-  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type, { mirror: has(tr, ...PHASES) ? MIRROR : NO_MIRROR, filing: has(tr, "createTicket") ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
+  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
-  // Not a state change, so with hub writes it is only logged.
-  if (picked.error) await (tr.outbox ? io.log(`${t.id}: ${ignored}`) : tr.comment(t, ignored).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`)));
   await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
+  if (picked.error) await tr.comment(t, ignored).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`));
   return true;
 }
 

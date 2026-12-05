@@ -104,10 +104,10 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
 }
 
 /** The `Io.event` of a host with a hub: each event goes to the hub, with the task this node holds for its ticket; a failed send is logged, never thrown. */
-export function forward(io: Pick<Io, "fetch">, node: Node, file: string, log: (m: string) => void) {
+export function forward(io: Pick<Io, "fetch">, node: Node, file: string | Database, log: (m: string) => void) {
   let db: Database | undefined;
   const send = async (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => {
-    db ??= openNodeDb(file);
+    db ??= typeof file === "string" ? openNodeDb(file) : file;
     const a = db.query<{ task: string; attempt_id: number; fence: number }, [string, string]>("SELECT task, attempt_id, fence FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket);
     // The attempt binds a feedback round, the one event intake reads from a node.
     const hold = a && kind === "feedback-round" ? { attempt_id: a.attempt_id, fence: a.fence } : {};

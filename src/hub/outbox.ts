@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { MAX_FINDINGS, sanitized, unmention } from "../review/findings";
 import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK } from "../review/phases";
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
-import { clean, has, landed } from "../util";
+import { clean, excerpt, has, landed } from "../util";
 import { plugins } from "../trackers/plugins";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, pause, pinBlocked, type Standing, standing } from "./tasks";
@@ -24,8 +24,9 @@ export type Route = ((system: string, externalId: string) => { tracker: Tracker;
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null; result: string | null };
 
 // Not a ref system (those are `[a-z][a-z0-9_-]*`), so no ticket ref ever reaches the PR sender.
-const PR_THREAD = "@pr";
+export const PR_THREAD = "@pr";
 
+const FILED = "out-of-scope finding from this session, filed as a new ticket (not picked up automatically):";
 /** The line that marks a tracker comment as the hub's own write for `key`. */
 export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskId} ${key}`;
 /** Whether a tracker comment is one the hub wrote, so intake never reads it as a human's. */
@@ -81,6 +82,11 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
       notMerging(db, taskId);
       pause(db, at, actor, taskId, true, { by: "holder", attempt_id: attemptId, fence });
       return null;
+    }
+    // Ready to merge and back flip in turn: a retried move, or a move back from a move never queued, is no write.
+    if (op.op === "to_ready" || (op.op === "to_review" && op.ready)) {
+      const last = db.query<{ op: string }, [number, number]>("SELECT op FROM outbox WHERE task_id = ? AND attempt_id = ? AND op IN ('to_review', 'to_ready') AND outcome IS NOT 'superseded' ORDER BY id DESC LIMIT 1").get(taskId, attemptId)?.op;
+      if ((last === "to_ready") === (op.op === "to_ready")) return null;
     }
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
@@ -140,8 +146,11 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     if (superseded(db, now(), r)) throw new Superseded();
   };
   go();
-  if (r.op === "park") await tr.park(t, go);
-  else if (r.op === "claim") await tr.claim(t, db.query<{ name: string }, [number | null]>("SELECT name FROM identities WHERE id = ?").get(r.requested_by)?.name);
+  if (r.op === "park") {
+    await tr.park(t, go);
+    // The runner reads the label from the task, before intake would see it.
+    if (hit.label) db.run("UPDATE tasks SET labels = json_insert(labels, '$[#]', ?1) WHERE id = ?2 AND labels IS NOT NULL AND NOT EXISTS (SELECT 1 FROM json_each(labels) WHERE lower(value) = lower(?1))", [hit.label, r.task_id]);
+  } else if (r.op === "claim") await tr.claim(t, db.query<{ name: string }, [number | null]>("SELECT name FROM identities WHERE id = ?").get(r.requested_by)?.name);
   else if (r.op === "to_review") await tr.toReview({ ...t, readyToMerge: p.ready }, text, go);
   else if (r.op === "to_ready") {
     if (!tr.toReadyToMerge) throw new Error(`${r.adapter_id} has no Ready to merge status here`);
@@ -236,6 +245,16 @@ const ALERTS: Record<string, (p: Alert) => string> = {
   merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,
   sync_failed: (p) => (p.outcome === "unconfirmed" ? `a tracker write (${p.op}) may have landed and is not retried: ${p.error}` : `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`),
 };
+// The label of a session's own words an alert quotes.
+const NOTES: Record<string, string> = { stall: "Last pane lines", session_dead: "Last message" };
+/** `. <label>:` and untrusted `text`, its mentions on tracker `to` neutralized, fenced so it cannot close the fence; empty when there is none. */
+export function quoted(label: string, text: string | undefined, to?: string) {
+  const cut = excerpt(text);
+  if (!cut) return "";
+  const body = unmention(cut, to);
+  const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((r) => r.length + 1)));
+  return `. ${label}:\n\n${fence}\n${body}\n${fence}`;
+}
 // Identity 0 is the hub itself: its read position is the last event `notifyOwners` looked at.
 const NOTIFIER = 0;
 
@@ -253,8 +272,10 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
       const ref = ticket ?? (p.thread && { system: PR_THREAD, external_id: p.thread.pr });
       if (!ref) continue;
       const system = ticket ? ref.system : forgeOf().name;
-      const say = clean(ALERTS[e.kind.slice("alert.".length)]?.(p) ?? e.kind, 600);
-      enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);
+      const kind = e.kind.slice("alert.".length);
+      const say = clean(ALERTS[kind]?.(p) ?? e.kind, 600);
+      const note = NOTES[kind] && typeof p.note === "string" ? quoted(NOTES[kind], p.note, system) : "";
+      enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}${note}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);
       queued++;
     }
     const head = db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
@@ -303,6 +324,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);
       if (outcome) return;
+      if (r.op === "file" && r.result) enqueue(db, now(), null, r.task_id, { op: "comment", body: `${FILED}\n- ${r.result} ${JSON.parse(r.payload).title}` }, `${r.idempotency_key}:link`);
       append(db, { at: now(), actorId: null, kind: "task.tracker_sent", subjectType: "task", subjectId: r.task_id, payload: { outbox_id: r.id, op: r.op } });
     });
   }

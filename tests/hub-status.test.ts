@@ -53,7 +53,7 @@ test("status: the owner's nodes, active areas, open asks and unsent outbox, cut 
   ]);
   expect(s.asks).toEqual([{ id: 1, task: "T-1", kind: "question", from: "claude", question: expect.stringMatching(/^Which way\? x/), created_at: T0 + MIN }]);
   expect(s.asks[0]!.question).toHaveLength(200);
-  expect(s.outbox).toBe(1);
+  expect(s.outbox).toBe(2);
 
   const later = status(h.db, T0 + 10 * MIN, { identityId: h.agentId, scopes: { repos: ["acme/api"], actions: ["*"] } }, new Set());
   expect(later).toEqual({ nodes: [{ name: "claude", last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
@@ -65,9 +65,9 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
   await Bun.write(node.tokenFile, `${h.owner}\n`);
   const s = await hubStatus({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node);
-  expect(s).toMatchObject({ nodes: [{ name: "claude", following: false }, { name: "spare" }], outbox: 1 });
+  expect(s).toMatchObject({ nodes: [{ name: "claude", following: false }, { name: "spare" }], outbox: 2 });
   expect(hubLines(node.hub, s, T0 + 2 * MIN)).toEqual([
-    "hub http://hub.test  2 nodes, 0 following  3 areas  1 open ask  outbox 1",
+    "hub http://hub.test  2 nodes, 0 following  3 areas  1 open ask  outbox 2",
     "node claude  not following  1 session  seen 2m ago",
     "node spare  not following  0 sessions  seen never",
     "area acme/web  T-1  claude  declared exclusive  src/**",
@@ -75,7 +75,7 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
     "area acme/web  -  claude  observed exclusive  /docs/a.md",
     expect.stringMatching(/^ask 1  T-1  question  from claude  Which way\? x x/),
   ]);
-  expect(hubChip(s, { mono: true }).map((x) => x.t)).toEqual([" ⇄ 0/2 nodes · 3 areas · outbox 1 ", " 1 ask "]);
+  expect(hubChip(s, { mono: true }).map((x) => x.t)).toEqual([" ⇄ 0/2 nodes · 3 areas · outbox 2 ", " 1 ask "]);
 
   const stop = new AbortController();
   const poll = api.fetch(new Request(`http://hub.test/v1/feed?wait=30&after=${h.db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id}`, { headers: { authorization: `Bearer ${h.agent}` }, signal: stop.signal }));

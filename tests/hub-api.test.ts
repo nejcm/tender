@@ -298,7 +298,7 @@ test("a task answers its labels, priority, ticket and blockers; a runner's claim
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 1", labels: ["agent", "priority:high"], priority: 2, refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket", url: "https://github.com/acme/web/issues/1" }] });
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 2" });
   h.db.run("UPDATE tasks SET blocked = 'blocked by acme/web#9' WHERE id = 1");
-  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", id: "gh-1" } };
+  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", id: "gh-1", label: null, phases: true, filing: true, ready: false } };
   expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).body.task).toMatchObject(facts);
   expect((await h.call(h.agent, "GET", "/v1/tasks")).body.tasks.map((t: { labels: string[]; ticket: object | null }) => [t.labels, t.ticket])).toEqual([[facts.labels, facts.ticket], [[], null]]);
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim")).body).toMatchObject({ error: "needs_open", message: "T-1 waits on its ticket: blocked by acme/web#9" });

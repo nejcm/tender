@@ -31,14 +31,14 @@ import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
 import { cloned, cloneAll, resume } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
-import { makeTracker, pass } from "./src/pass";
+import { pass } from "./src/pass";
 import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/trackers/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { hubLines, hubStatus, inbox, team, teamLines } from "./src/ui/hub";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
-import { linkUser, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
+import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
 import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
@@ -635,11 +635,11 @@ async function main(argv: string[]) {
     const err = (m: string) => console.error(m);
     const eio = { ...io, log: err, event: record(err) };
     const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-    const h = await handoff(cfg, eio, id!, tool, stores, env.VISUAL || env.EDITOR, node && nodePark(cfg, eio, node)).catch((e) => {
+    const h = await handoff(cfg, eio, id!, tool, stores, env.VISUAL || env.EDITOR, node && nodePark(node)).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
-    const unpark = !cfg.node ? "" : isNative(cfg, h.key, h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
+    const unpark = !cfg.node ? "" : isNative(h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
     console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back${unpark}`);
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
@@ -697,14 +697,13 @@ async function main(argv: string[]) {
   }
   await cloneAll(cfg, io);
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
-  if (cmd === "run") hub?.start(io);
+  if (cmd === "run") hub?.start();
   if (cfg.node && !io.dry) mkdirSync(cfg.workspaceRoot, { recursive: true });
   const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
   // Renewing first finds a claim lost while tender was down before reconcile writes anything for it.
   const tick = () => node?.tick().catch((e) => io.log(`renew failed: ${e.message}`));
-  // On a local hub only the hub reads and writes the trackers, also in a dry run, which has no hub.
-  const runner = solo ? { ...cfg, sources: [] } : cfg;
-  const poll = async () => (io.dry ? pass(runner, io) : (await tick(), passLocked(cfg, io.log, () => pass(runner, io, makeTracker, TENDER_DIR, undefined, node))));
+  // A dry run has no hub to read, so its pass runs only the local checks.
+  const poll = async () => (io.dry ? pass(cfg, io) : (await tick(), passLocked(cfg, io.log, () => pass(cfg, io, node))));
   if (cmd === "once") return poll();
   // Its own timer: a pass can block for minutes, longer than a host login's 5-minute refresh window.
   for (const refresh of refreshes) setInterval(refresh, 60_000);

@@ -5,13 +5,14 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
-import type { Route } from "../src/hub/outbox";
+import { readBlockers } from "../src/hub/intake";
+import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { claim, type Pace, propose, report, sweep } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, root, ticket, windowsOut } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore } from "./helpers";
 
 export const T0 = Date.UTC(2026, 10, 1);
 export const PR = "https://github.com/acme/web/pull/7";
@@ -52,7 +53,16 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
-  const api = hub(db, () => clock, [], () => {}, undefined, undefined, pace, route);
+  const cur = { tr: undefined as Tracker | undefined };
+  const marker = /\n\ntender-hub: T-\d+ \S+$/;
+  const unmarked = (tr: Tracker) => Object.fromEntries(Object.entries(tr).map(([k, v]) => [k, typeof v === "function" ? (...a: unknown[]) => v(...a.map((x) => (typeof x === "string" ? x.replace(marker, "") : x))) : v])) as Tracker;
+  const routed: Route =
+    route ??
+    ((s, id) => {
+      const n = s === "github" && cur.tr && /^acme\/web#(\d+)$/.exec(id)?.[1];
+      return n ? { tracker: unmarked(cur.tr!), ticket: { ...ticket(Number(n)), externalId: id }, label: "needs-human" } : undefined;
+    });
+  const api = hub(db, () => clock, [], () => {}, undefined, undefined, pace, routed, fakeApp());
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const send = async (token: string, path: string, body: object = {}) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
@@ -82,10 +92,16 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
       if (live.drop && new URL(r.url).pathname.endsWith(live.drop)) throw new Error("timeout: answer lost");
       return res;
     }) as typeof fetch;
-    const ndb = openNodeDb(join(ws, NODE_DB));
+    const ndb = nodeStore(join(ws, NODE_DB));
     const make = () => worker({ ...cfg, node: cfg.node! }, f.io, ndb);
     const n = { w: make() };
-    const run = (tr: Tracker) => pass(cfg, f.io, () => tr, "/tender", undefined, n.w);
+    const run = async (tr: Tracker) => {
+      cur.tr = tr;
+      await readBlockers(db, () => clock, routed, () => {});
+      await pass(cfg, f.io, n.w, "/tender");
+      notifyOwners(db, clock);
+      await drain(db, () => clock, routed, () => {});
+    };
     const rows = () => ndb.query<{ attempt_id: number; fence: number; state: string }, []>("SELECT attempt_id, fence, state FROM attempts").all();
     return { ...f, cfg, ws, get w() { return n.w; }, restart: () => void (n.w = make()), ndb, live, run, token, rows, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };

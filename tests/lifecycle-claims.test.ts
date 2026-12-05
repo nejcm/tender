@@ -39,6 +39,9 @@ test("a claim recorded but never started (its replay's renew got a 503) is given
   a.io.fetch = real;
   expect(a.rows().map((r) => r.state)).toEqual(["held"]);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
+  // A released task waits for its ticket's next blocker read before it is claimed again.
+  expect([a.starts(), h.state(), h.count("task.released")]).toEqual([0, "open", 1]);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect([a.starts(), h.state(), h.count("task.released")]).toEqual([1, "claimed", 1]);
   expect(a.rows().map((r) => [r.fence, r.state])).toEqual([[2, "held"]]);
 });

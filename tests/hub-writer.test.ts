@@ -1,41 +1,38 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { combine, parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
-import { poll, type Watch } from "../src/hub/intake";
+import { poll, readBlockers, type Watch } from "../src/hub/intake";
 import { BACKOFF, drain, notifyOwners, type Route, trackerWrite } from "../src/hub/outbox";
 import { claim, propose, release, report } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { type Poll, reviewRound } from "../src/review/round";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree, nodeStore } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const PR = "https://github.com/acme/web/pull/1";
 const ok = { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" };
-const WRITES = ["claim", "toReview", "toReadyToMerge", "done", "park", "comment", "createPhase", "createTicket", "fileTicket", "reopen", "addLabels", "setPhase", "linkPr"] as const;
-
-// A tracker key that can only read: every write is recorded and refused.
-const readOnly = (tr: Tracker, direct: string[]) => ({ ...tr, ...Object.fromEntries(WRITES.map((w) => [w, async () => (direct.push(w), Promise.reject(new Error("read-only key")))])) }) as Tracker;
 
 // One hub with its gate and one worker node that sends its tracker writes through the hub; only the hub's tracker can write.
 const world = (key = (tr: Tracker) => tr) => {
   const repos = [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }];
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
-  const api = hub(db, () => T0, [], () => {});
   const t1 = { ...ticket(1), externalId: "acme/web#1" };
   const lists = { ready: [t1], inProgress: [] as Ticket[], inReview: [] as Ticket[] };
   const f = fakeTracker(lists);
   const hubTr: Tracker = key({ ...f.tr, claim: async (t, by) => void f.calls.push(`claim ${t.id} by ${by}`) });
+  const route: Route = (system, externalId) => (system === "github" && externalId === "acme/web#1" ? { tracker: hubTr, ticket: t1 } : undefined);
+  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, route, fakeApp());
   const w: Watch = { adapter: "web", system: "github", tracker: { ...f.tr, changes: async () => ({ cursor: "c1", tickets: [{ ...t1, state: "ready" as const }], comments: [] }) } };
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });
@@ -44,9 +41,8 @@ const world = (key = (tr: Tracker) => tr) => {
   const live = { wins: [] as string[], pr: "", view: "" };
   const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && a[2] === "view" && live.view ? { out: live.view } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
-  const wk = worker({ ...cfg, node: cfg.node! }, node.io, openNodeDb(join(ws, NODE_DB)));
-  const direct: string[] = [];
-  const run = () => pass(cfg, node.io, () => key(readOnly(f.tr, direct)), "/tender", async () => "idle", wk);
+  const wk = worker({ ...cfg, node: cfg.node! }, node.io, nodeStore(join(ws, NODE_DB)));
+  const run = () => pass(cfg, node.io, wk, "/tender", async () => "idle");
   const gh = { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] };
   let merged = false;
   const hubIo = fakeIo((a) =>
@@ -55,10 +51,9 @@ const world = (key = (tr: Tracker) => tr) => {
     : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
-  const route: Route = (system, externalId) => (system === "github" && externalId === "acme/web#1" ? { tracker: hubTr, ticket: t1 } : undefined);
   const ops = () => db.query<{ op: string }, []>("SELECT op FROM outbox WHERE done_at IS NULL ORDER BY id").all().map((r) => r.op);
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks").get()!.state;
-  return { db, f, lists, live, node, direct, run, ops, state, t1, drain: () => drain(db, () => T0, route, () => {}), round: () => gate(db, () => T0, config({ repos }), hubIo.io, route), poll: () => poll(db, () => T0, w, () => {}) };
+  return { db, f, lists, live, node, run, ops, state, t1, drain: () => drain(db, () => T0, route, () => {}), round: () => gate(db, () => T0, config({ repos }), hubIo.io, route), poll: async () => (await poll(db, () => T0, w, () => {}), await readBlockers(db, () => T0, route, () => {})) };
 };
 
 // A claimed task on ticket acme/web#12.
@@ -79,7 +74,7 @@ const claimed = async (h: ReturnType<typeof world>) => {
   h.lists.inProgress = [h.t1];
 };
 
-test("a worker host whose tracker key is read-only runs a ticket end to end; the hub writes picked up by the host, PR opened and done", async () => {
+test("a worker host with no tracker key runs a ticket end to end; the hub writes picked up by the host, PR opened and done", async () => {
   const h = world();
   await claimed(h);
   expect(h.ops()).toEqual(["claim"]);
@@ -98,7 +93,6 @@ test("a worker host whose tracker key is read-only runs a ticket end to end; the
   expect(await h.round()).toBe(2);
   expect(h.state()).toBe("done");
   expect(h.f.calls).toEqual(["claim gh-1 by box", expect.stringMatching(/^review gh-1 PR: https:\/\/github.com\/acme\/web\/pull\/1\n\ntender-hub: T-1 /), expect.stringMatching(/^comment gh-1 auto-merged /), "done gh-1"]);
-  expect(h.direct).toEqual([]);
 });
 
 test("a session that ends without a PR gets the hub's notice from its exit, not the worker's", async () => {
@@ -111,7 +105,6 @@ test("a session that ends without a PR gets the hub's notice from its exit, not 
   expect(notifyOwners(h.db, T0)).toBe(1);
   await h.drain();
   expect(h.f.calls).toEqual(["claim gh-1 by box", expect.stringMatching(/^comment gh-1 T-1: its session ended without a PR or a report; it was requeued for one more try\n\ntender-hub: T-1 alert:/)]);
-  expect(h.direct).toEqual([]);
 });
 
 test("outbox: a move waits for the task's earlier move, and a write still queued for the attempt is not queued twice", async () => {
@@ -167,11 +160,11 @@ test("outbox: an attempt whose PR is in review may still write, and a to_review 
   expect([f.calls.map((c) => c.split("\n")[0]), seen]).toEqual([["ready gh-12 ready to merge: x", "review gh-12 back in review"], [true]]);
 });
 
-test("round: with hub writes a queued Ready to merge move or move back waits for the listing, so a lagging listing is no human's move", async () => {
+test("round: a Ready to merge move or move back is queued once per head, judged from tender's own mark, and only for a ticket whose tracker has that status", async () => {
   worktree("gh-1");
   const URL = "https://github.com/acme/web/pull/7";
   const facts = (head: string) => ({ number: 7, url: URL, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [ok], labels: [], headRefOid: head, reviewDecision: "", mergeStateStatus: "CLEAN", reviews: [], comments: [] });
-  const t: Ticket & { repo: string } = { ...ticket(1), repo: "acme/web" };
+  const t: Ticket & { repo: string } = { ...ticket(1), repo: "acme/web", hub: { system: "github", phases: false, filing: false, ready: true } };
   const queued: string[] = [];
   const tr: Tracker = { ...fakeTracker({ inReview: [t] }).tr, outbox: true, parked: async () => false, toReview: async (_, note) => void queued.push(note), toReadyToMerge: async (_, note) => void queued.push(note) };
   let pr = facts("a");
@@ -184,26 +177,23 @@ test("round: with hub writes a queued Ready to merge move or move back waits for
   writeFileSync(join(root, "acme/web/gh-1.feedback"), JSON.stringify({ seenAt: Date.now(), rounds: 0 }));
   writeFileSync(join(root, "acme/web/gh-1.pr"), URL);
   await reviewRound(p, t, false);
-  expect([queued, marker()]).toEqual([[`ready to merge: ${URL}`], "a pending"]);
   await reviewRound(p, t, false);
-  expect(marker()).toBe("a pending");
-  t.readyToMerge = true;
-  await reviewRound(p, t, false);
-  expect(marker()).toBe("a");
+  expect([queued, marker()]).toEqual([[`ready to merge: ${URL}`], "a"]);
   pr = facts("b");
   queued.length = 0;
   await reviewRound(p, t, false);
+  expect([queued, marker()]).toEqual([[`back in review, new commits: ${URL}`], undefined]);
   await reviewRound(p, t, false);
-  expect([queued, marker()]).toEqual([[`back in review, new commits: ${URL}`, `back in review, new commits: ${URL}`], "a demote new commits"]);
+  expect(queued).toEqual([`back in review, new commits: ${URL}`, `ready to merge: ${URL}`]);
+  rmSync(f);
+  queued.length = 0;
+  t.hub = { ...t.hub!, ready: false };
+  await reviewRound(p, t, false);
+  expect([queued, marker()]).toEqual([[], undefined]);
 });
 
-test("a required-only tracker runs a ticket end to end with hub writes, and the wrapper gives it no optional member", async () => {
+test("a required-only tracker on the hub runs a ticket end to end", async () => {
   const h = world(requiredOnly);
-  writeFileSync(join(root, "token"), "t");
-  const cfg = config({ node: { hub: "http://hub", token: `file:${join(root, "token")}`, trackerWrites: "hub" } });
-  const wk = worker({ ...cfg, node: cfg.node! }, fakeIo().io, openNodeDb(join(root, NODE_DB)));
-  const keys = Object.keys(wk.tracker(requiredOnly(h.f.tr)));
-  expect(WRITES.filter((w) => keys.includes(w))).toEqual(["claim", "toReview", "done", "park", "comment"]);
   await claimed(h);
   await h.drain();
   h.live.wins = ["acme/web/gh-1"];
@@ -221,5 +211,4 @@ test("a required-only tracker runs a ticket end to end with hub writes, and the 
   expect(await h.round()).toBe(2);
   expect(h.state()).toBe("done");
   expect(h.f.calls).toEqual(["claim gh-1 by box", expect.stringMatching(/^review gh-1 PR: https:\/\/github.com\/acme\/web\/pull\/1\n\ntender-hub: T-1 /), expect.stringMatching(/^comment gh-1 auto-merged /), "done gh-1"]);
-  expect(h.direct).toEqual([]);
 });

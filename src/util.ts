@@ -78,6 +78,12 @@ export const strip = (s: string) =>
 
 export const clean = (s: string, max = 200) => strip(s).replace(/\s+/g, " ").trim().slice(0, max);
 
+/** Untrusted multi-line text: each line stripped, cut to its last `max` code points; undefined when nothing is left. */
+export function excerpt(text: string | undefined, max = 1500) {
+  const cps = [...(text ?? "").split("\n").map((l) => strip(l).trimEnd()).join("\n").replace(/^\s*\n/, "").trimEnd()];
+  return cps.length ? (cps.length > max ? "…" : "") + cps.slice(-max).join("") : undefined;
+}
+
 // Clone, the fetch before a start and checkout scale with repo size; everything else gets the runner's 60s default.
 export const SLOW_SECS = 900;
 

@@ -2,11 +2,13 @@ import { expect, test } from "bun:test";
 import { allowedRepo } from "../src/config/config";
 import { LINEAR_ISSUES, linear, linearTicket, linearUserId, type ProjectClaim, projectRepo } from "../src/trackers/linear";
 import { ticketRepo } from "../src/trackers/shared";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { makeTracker, pass } from "../src/pass";
-import { config, fakeIo, lin, noPr, phase, root, setBaseSha, src, two, useTempRoot, windowsOut, withLinearKey, writePhases } from "./helpers";
+import { projectMap } from "../src/local";
+import { watches } from "../src/trackers";
+import { config, fakeIo, hubMirror, lin, noPr, phase, root, setBaseSha, src, two, useTempRoot, windowsOut, withLinearKey, writePhases } from "./helpers";
 import { Kept } from "../src/util";
+import type { Config, Io, Tracker } from "../src/types";
 
 useTempRoot();
 
@@ -41,8 +43,7 @@ test("linear adapter: phases become child issues that are never picked up as wor
   ].map((s) => ({ ...s, team: { id: "team-1" } }));
   const issues: any[] = [{ id: "u-1", identifier: "ENG-1", title: "t", description: "", url: "u", state: "In Progress", labels: ["agent", "repo:acme/web"] }];
   const mutations: any[] = [];
-  let prs = "[]";
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/ENG-1"]) : a[1] === "pr" ? { out: prs } : undefined));
+  const { io } = fakeIo();
   io.fetch = (async (_url: string, init: any) => {
     const { query, variables } = JSON.parse(init.body);
     if (query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: states } } });
@@ -66,15 +67,15 @@ test("linear adapter: phases become child issues that are never picked up as wor
     }
     return Response.json({ data: { viewer: { id: "me" } } });
   }) as any;
-  writePhases("ENG-1", [phase("a", "in-progress"), phase("b", "done"), phase("c", "todo")]);
+  const phases = (final?: true) => ({ phases: [phase("a", "in-progress"), phase("b", "done"), phase("c", "todo")], ...(final && { final }) });
   await withLinearKey(async () => {
-    await pass(c, io, makeTracker, "/tender");
-    await pass(c, io, makeTracker, "/tender");
     const tr = linear(lin(c), "box", io, true);
+    const post = hubMirror(tr, (await tr.listInProgress())[0]!, "linear", "ENG-1");
+    await post(phases());
+    await post(phases());
     expect((await tr.listReady()).map((t) => t.id)).toEqual([]);
     expect((await tr.listInProgress()).map((t) => t.id)).toEqual(["ENG-1"]);
-    prs = '[{"url":"https://pr/1","state":"OPEN"}]';
-    await pass(c, io, makeTracker, "/tender");
+    await post(phases(true));
   });
   expect(mutations).toEqual([
     { teamId: "team-1", parentId: "u-1", stateId: "s-todo", title: "ENG-1: Do a", description: "b\n\ntender-phase: a" },
@@ -187,12 +188,14 @@ test("linear routing: a renamed project keeps the repo it resolved to while that
   expect(LINEAR_ISSUES).toContain("project { id name }");
 });
 
-test("pass: the project map comes from every allowlisted repo's .tender/ on its base branch; allowlist and redirect checks still apply", async () => {
+// The hub's watch over `c`'s Linear source, its project map read from the repos' clones as a local hub reads it.
+const routed = (c: Config, io: Io) => withLinearKey(async () => (await (watches(c, io, projectMap(c, io))[0]!.tracker as Tracker).listReady()).map((t) => [t.id, t.repo]));
+
+test("a local hub's project map comes from every allowlisted repo's .tender/ on its base branch, read once per listing", async () => {
   const c = config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }, { name: "acme/old", path: join(root, "src-old") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
   const yaml: Record<string, string> = { [join(root, "src-web")]: "tracker:\n  linear:\n    project: Web app\n", [join(root, "src-api")]: "tracker:\n  linear:\n    project: API\n    team: ENG\n" };
   const ready = [issue("ENG-1", named("agent"), null, { id: "p-web2", name: "web APP" }), issue("ENG-2", named("agent"), null, { id: "p-api", name: "API" }), issue("ENG-3", named("agent"), null, { id: "p-none", name: "Nobody" })];
   mkdirSync(join(root, "src-api"));
-  const comments: string[] = [];
   const { io, cmds } = fakeIo((a) => {
     const y = a[0] === "git" ? yaml[a[2]!] : undefined;
     if (y !== undefined && a[3] === "ls-tree") return { out: a[4] === "-r" ? `100644 blob ${"1".repeat(40)} ${y.length}\t.tender/config.yaml\0` : `040000 tree ${"2".repeat(40)}\t.tender\0` };
@@ -205,28 +208,20 @@ test("pass: the project map comes from every allowlisted repo's .tender/ on its 
   io.fetch = (async (_url: string, init: any) => {
     const { query, variables } = JSON.parse(init.body);
     if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: variables.f.state.name.eq === "Todo" ? ready : [] } } });
-    if (query.includes("commentCreate")) return comments.push(`${variables.i.issueId} ${variables.i.body}`), Response.json({ data: { commentCreate: { success: true } } });
     if (query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: [{ id: "s", name: "In Progress", team: { id: "t" } }] } } });
     if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ data: { issueUpdate: { success: true }, viewer: { id: "me" } } });
   }) as any;
-  await withLinearKey(() => pass(c, io, makeTracker, "/tender"));
-  expect(cmds.filter((x) => x.includes(" new-window ")).map((x) => x.split(" ").at(-2))).toEqual(["acme/web/ENG-1"]);
+  expect(await routed(c, io)).toEqual([["ENG-1", "acme/web"], ["ENG-2", "acme/api"], ["ENG-3", undefined]]);
   expect(cmds.filter((x) => x.startsWith("gh repo clone ")).map((x) => x.split(" ")[3])).toEqual(["acme/web"]);
-  expect(comments).toEqual([
-    "ENG-1 tender: picked up on box",
-    "ENG-2 tender: repo acme/api now resolves to evil/api on GitHub, which is not in the tender allowlist",
-    "ENG-3 tender: no repo set on this ticket: add a `repo:owner/name` label or a `repo: owner/name` line to its description, or have exactly one repo claim it under `tracker.linear` in .tender/config.yaml",
-  ]);
-  expect(cmds.filter((x) => / fetch origin main$/.test(x)).map((x) => x.split(" ")[2]).sort()).toEqual([join(root, "src-api"), join(root, "src-web"), join(root, "src-web")]);
+  expect(cmds.filter((x) => / fetch origin main$/.test(x)).map((x) => x.split(" ")[2]).sort()).toEqual([join(root, "src-api"), join(root, "src-web")]);
 });
 
-test("pass: while any repo's claims cannot be read, project-routed tickets wait without a comment; explicit ones still start", async () => {
+test("while any repo's claims cannot be read, project-routed tickets wait; explicit ones are still listed", async () => {
   const c = config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
   const yaml: Record<string, string> = { [join(root, "src-web")]: "tracker:\n  linear:\n    project: Shared\n", [join(root, "src-api")]: "tracker:\n  linear:\n    project: Shared\n" };
   const ready = [issue("ENG-1", named("agent"), null, { id: "p-shared2", name: "Shared" }), issue("ENG-2", named("agent", "repo:acme/web"), null, { id: "p-shared2", name: "Shared" })];
   let failApi: "fetch" | "yaml" | undefined = "fetch";
-  const comments: string[] = [];
   const { io, cmds, logs } = fakeIo((a) => {
     if (a[0] === "git" && a[2] === join(root, "src-api") && failApi === "fetch" && a[3] === "fetch") return { code: 1, err: "network down" };
     const y = a[0] === "git" ? (failApi === "yaml" && a[2] === join(root, "src-api") ? "agent: gpt\n" : yaml[a[2]!]) : undefined;
@@ -238,28 +233,23 @@ test("pass: while any repo's claims cannot be read, project-routed tickets wait 
   io.fetch = (async (_url: string, init: any) => {
     const { query, variables } = JSON.parse(init.body);
     if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: variables.f.state.name.eq === "Todo" ? ready : [] } } });
-    if (query.includes("commentCreate")) return comments.push(`${variables.i.issueId} ${variables.i.body}`), Response.json({ data: { commentCreate: { success: true } } });
     if (query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: [{ id: "s", name: "In Progress", team: { id: "t" } }] } } });
     if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ data: { issueUpdate: { success: true }, viewer: { id: "me" } } });
   }) as any;
-  await withLinearKey(() => pass(c, io, makeTracker, "/tender"));
-  expect(cmds.filter((x) => x.includes(" new-window ")).map((x) => x.split(" ").at(-2))).toEqual(["acme/web/ENG-2"]);
-  expect(comments).toEqual(["ENG-2 tender: picked up on box"]);
+  expect(await routed(c, io)).toEqual([["ENG-2", "acme/web"]]);
   expect(logs.some((l) => l.startsWith("acme/api: linear project map unavailable, project-routed tickets wait:"))).toBe(true);
   failApi = "yaml";
   ready.pop();
-  await withLinearKey(() => pass(c, io, makeTracker, "/tender"));
-  expect(comments).toHaveLength(1);
+  expect(await routed(c, io)).toEqual([]);
   expect(logs.some((l) => l.includes("acme/api: linear project map unavailable, project-routed tickets wait: invalid .tender/"))).toBe(true);
   failApi = undefined;
   setBaseSha("b".repeat(40));
-  await withLinearKey(() => pass(c, io, makeTracker, "/tender"));
-  expect(comments.at(-1)).toStartWith("ENG-1 tender: no repo set on this ticket");
+  expect(await routed(c, io)).toEqual([["ENG-1", undefined]]);
   expect(logs.filter((l) => l.includes('linear project "Shared" is claimed by acme/web, acme/api'))).toHaveLength(1);
 });
 
-test("pass: a failed map waits for every clone it started, so an explicit start in that repo does not clone it twice", async () => {
+test("a failed project map waits for every clone it started, so no clone outlives it", async () => {
   const c = config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
   mkdirSync(join(root, "src-api"));
   const ready = [issue("ENG-1", named("agent"), null, { id: "p-race", name: "Race" }), issue("ENG-2", named("agent", "repo:acme/web"), null, null)];
@@ -273,9 +263,9 @@ test("pass: a failed map waits for every clone it started, so an explicit start 
     if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ data: { issueUpdate: { success: true }, commentCreate: { success: true }, viewer: { id: "me" } } });
   }) as any;
-  await withLinearKey(() => pass(c, fake.io, makeTracker, "/tender"));
+  expect(await routed(c, fake.io)).toEqual([["ENG-2", "acme/web"]]);
   expect(fake.cmds.filter((x) => x.startsWith("gh repo clone acme/web "))).toHaveLength(1);
-  expect(fake.cmds.filter((x) => x.includes(" new-window ")).map((x) => x.split(" ").at(-2))).toEqual(["acme/web/ENG-2"]);
+  expect(existsSync(join(root, "src-web"))).toBe(true);
 });
 
 test("linear repo: label groups read as group:name", () => {

@@ -126,6 +126,8 @@ test("spawnRun returns at the deadline even when a TERM-ignoring grandchild hold
 const fds = () => readdirSync("/proc/self/fd").length;
 
 test("spawnRun gives up on output a finished command left open, and releases its pipes", async () => {
+  // Bun opens spawnSync's own event loop fds on its first call, which the pgrep below would add to the count.
+  Bun.spawnSync(["true"]);
   for (const [mark, prefix] of [[`${10_000 + (process.pid % 10_000)}.5`, ""], [`${10_000 + (process.pid % 10_000)}.6`, "setsid "]]) {
     // A Blob stdin from an earlier test file holds an fd until GC, which would shift the count.
     Bun.gc(true);
@@ -244,14 +246,14 @@ test("--ticket: a key a registered tracker takes passes as written, even with a 
 test("status lists the built-in tender source first on a host with repos, a node host or a local hub, and only there", () => {
   const node = { hub: "http://h:1", token: "file:node.token" };
   const { io } = fakeIo();
-  expect(sourceLines(config({ node }), io)).toEqual(["source tender  hub tasks with no ticket, in the repos this host serves", "source web  github (all repos)"]);
-  expect(sourceLines(config(), io)).toEqual(["source tender  hub tasks with no ticket, in the repos this host serves", "source web  github (all repos)"]);
+  expect(sourceLines(config({ node }), io)).toEqual(["source tender  hub tasks in the repos this host serves", "source web  github (all repos)"]);
+  expect(sourceLines(config(), io)).toEqual(["source tender  hub tasks in the repos this host serves", "source web  github (all repos)"]);
   expect(sourceLines(config({ node, repos: [], sources: [] }), io)).toEqual([]);
 });
 
 test("status lists the built-in tender source on a host with repos and no sources, its local hub", () => {
   const { io } = fakeIo();
-  expect(sourceLines(config({ sources: [] }), io)).toEqual(["source tender  hub tasks with no ticket, in the repos this host serves"]);
+  expect(sourceLines(config({ sources: [] }), io)).toEqual(["source tender  hub tasks in the repos this host serves"]);
 });
 
 const LOCAL_FILES = ["tender.db", "owner.token", "node.token", ".lock", "tender.db.lock"];
@@ -359,7 +361,15 @@ test("with no sources, task, asks and msg work the local hub through the CLI, an
   expect(await out("msg", "ls", "T-1")).toMatchObject({ code: 0, out: expect.stringContaining("hello") });
   const run = t.tender("run");
   try {
-    const feed = () => existsSync(join(root, NODE_DB)) && cursor(openNodeDb(join(root, NODE_DB)));
+    const feed = () => {
+      if (!existsSync(join(root, NODE_DB))) return false;
+      const ndb = openNodeDb(join(root, NODE_DB));
+      try {
+        return cursor(ndb);
+      } finally {
+        ndb.close();
+      }
+    };
     for (let i = 0; !feed(); i++) {
       if (i > 1000) throw new Error(`no feed: ${await t.done(run)}`);
       await Bun.sleep(10);

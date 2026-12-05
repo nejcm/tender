@@ -5,7 +5,7 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 ## Shape
 
 - **One hub host** runs `tender hub serve`: the store (`hub.db`), the API, the lease sweeper, tracker polling, the merge gate and tracker writes. It can also be a worker.
-- **Worker nodes** run `tender node` and `tender run`: a ticket starts only on the worker that claims its hub task. A worker takes unlabelled tickets and its own `host:<host>`, never another host's. Any number, on any machines, all using the hub's tracker account (the same `gh` login, `LINEAR_API_KEY`).
+- **Worker nodes** run `tender node` and `tender run`: a ticket starts only on the worker that claims its hub task. A worker takes any task in its repos; `host:` labels are ignored. Any number, on any machines; they hold no tracker credentials, since the hub makes every ticket write.
 - **An interactive node** (a laptop) joins with `agent new <name> --interactive`: it claims only tasks reserved for you, and is where you `watch`, `open` and `resume`.
 - **A developer's machine** joins as an interactive node without tender's sandbox or workers: see [Joining as a developer](#joining-as-a-developer).
 
@@ -69,7 +69,7 @@ Sign in once on the host, interactively over SSH: `claude auth login` (or `claud
 
 ## GitHub App for cloud workers
 
-Optional. Without it, worker sessions push and open PRs with the worker host's `gh` login. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
+Required for workers: without it the hub refuses a worker's claims of tasks in GitHub repos (`skip <ID>: not claimed: hub: not_configured …` each pass), so it never starts one. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
 
 1. Create the App under your organization's (or account's) Settings → Developer settings → GitHub Apps → New GitHub App. Any name and homepage URL; turn the webhook off (tender does not use one). Repository permissions: **Contents** read and write, **Pull requests** read and write; Metadata read-only is added by GitHub. Nothing else: tender asks for exactly these two, and a token cannot get more than the App has. Install only on this account.
 2. Note the App ID on its settings page, then generate a private key there and copy the downloaded `.pem` to the hub host, readable only by the user running `hub serve` (`chmod 600`).
@@ -83,7 +83,7 @@ Optional. Without it, worker sessions push and open PRs with the worker host's `
    `hub serve` reads and parses the key at start and refuses to start with a bad one.
 5. For the `Co-authored-by` trailer, link each developer's GitHub login: `tender hub link <name> github <login> <trust>` (see [CLI](config.md#cli)). Unlinked developers get no trailer.
 
-Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). To stop using the App, remove `hub.githubApp` and restart `hub serve`; workers fall back to their `gh` login at the next start.
+Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` stops workers from starting sessions; only a [local hub](config.md#local-hub) run, with no node, keeps the host's `gh` login.
 
 ## Backups
 

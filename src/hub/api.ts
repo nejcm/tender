@@ -5,8 +5,8 @@ import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { parsePhases } from "../review/phases";
 import { ticketRefs } from "../trackers";
-import { EVENT_KINDS, type EventKind } from "../types";
-import { hasLabel } from "../util";
+import { EVENT_KINDS, type EventKind, PHASES } from "../types";
+import { excerpt, has, hasLabel } from "../util";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, join, Limited } from "./auth";
@@ -15,13 +15,13 @@ import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
-import { type Op, parkQueued, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
+import { enqueue, type Op, parkQueued, PR_THREAD, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -99,8 +99,8 @@ const trackerOp = (b: Body): Op => {
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
-// `?attempt_id=&fence=`: how that attempt stands, whether it holds the task with launch margin, its PR, and (to it alone) the ticket, site and label the gate parks on.
-const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams, route: TicketRoute) => {
+// `?attempt_id=&fence=`: how that attempt stands, whether it holds the task with launch margin, its PR, and (to it alone) whether a park of it is still queued.
+const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
   if (!q.has("attempt_id")) return {};
   const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
   const holding = (s: Standing) => s.as === "holder" && s.live && s.mine;
@@ -108,10 +108,8 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const s = standing(db, at, actor, h);
   const holds = holding(s);
   const reviewing = s.as === "review" && s.of === "work" && s.mine && pr !== null;
-  const r = (holds || reviewing) && safeRouted(db, route, t.id);
-  const park = r && r.hit?.label ? { system: r.ref.system, external_id: r.ref.external_id, label: r.hit.label, site: r.hit.site } : null;
   const { task: _, ...wire } = s;
-  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park, park_queued: (holds || reviewing) && parkQueued(db, t.id), standing: { ...wire, pr: undefined } };
+  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park_queued: (holds || reviewing) && parkQueued(db, t.id), standing: { ...wire, pr: undefined } };
 };
 // Intake trusts an agent's feedback round only from the attempt that holds the task or has its PR in review, on the task's own ticket in its own repo.
 const boundAttempt = (db: Database, at: number, actor: number, h: Hold, repo: string, ticket: string, route: TicketRoute) => {
@@ -120,6 +118,8 @@ const boundAttempt = (db: Database, at: number, actor: number, h: Hold, repo: st
   const hit = ok ? routed(db, route, h.taskId)?.hit : undefined;
   return hit && hit.ticket.id === ticket && (hit.ticket.repo ?? repo) === repo ? h.attemptId : undefined;
 };
+// A session's own last words for its owner alert: untrusted, kept as text and quoted when posted.
+const sessionNote = (v: unknown) => (typeof v === "string" ? excerpt(v) : undefined);
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
   if (v !== undefined && !/^https:\/\/\S{1,2000}$/.test(v)) throw bad("pr must be an https URL");
@@ -254,17 +254,18 @@ const grants = (granted: string[], wanted: string) => granted.includes("*") || g
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
 const HOUR = 3_600_000;
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace` and worker GitHub tokens minted by `app`; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace` and worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false) {
   const waiters = new Set<Waiter>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
   const wire = (t: Task) => {
     const r = safeRouted(db, route, t.id);
-    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null } : null };
+    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge } : null };
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
   const ticketHold = (t: Task) => {
+    if (needsApp && !app && forgeOf(slug(t.repo_id)).repoToken) return new HubError("not_configured", 409, `this hub has no GitHub App, so a runner cannot push to ${slug(t.repo_id)}: set hub.githubApp`);
     const r = safeRouted(db, route, t.id);
     if (r && "error" in r) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: its tracker failed to route it (${printable(r.error)})`);
     const hit = r?.hit;
@@ -322,7 +323,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
 
   const room = (c: Ctx) => {
     const open = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ${inSet(HOLDING)}`).get(c.caller.identityId)!.n;
-    if (open >= OPEN_CLAIMS) throw new Limited(60, `${open} open claims; report or release one first`);
+    if (open >= openClaims) throw new Limited(60, `${open} open claims; report or release one first`);
   };
   const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
 
@@ -409,14 +410,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const from = after === null ? 0 : taskId(after);
         const held = c.query.get("held");
         if (held !== null && held !== "1") throw bad("held must be 1");
+        const claimable = c.query.get("claimable");
+        if (claimable !== null && claimable !== "1") throw bad("claimable must be 1");
         const states = c.query.get("state")?.split(",") ?? null;
         const unknown = states?.find((x) => !(STATES as readonly string[]).includes(x));
         if (unknown !== undefined) throw bad(`state ${JSON.stringify(unknown)} is not one of ${STATES.join(", ")}`);
         const rows = db
-          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number]>(
-            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
+          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null]>(
+            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR t.reserved_for IS ?11) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
           )
-          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at);
+          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, c.caller.scopes.claim === "reserved" ? (c.caller.ownerId ?? null) : null);
         return { tasks: rows.map(wire) };
       },
     },
@@ -424,7 +427,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "GET",
       path: "/v1/tasks/:id",
       action: "tasks:read",
-      run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, ...holdsOf(db, c.at, c.caller.identityId, c.task, c.query, route), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
+      run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, ...holdsOf(db, c.at, c.caller.identityId, c.task, c.query), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
     },
     {
       method: "GET",
@@ -439,8 +442,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         holding(db, c.at, c.caller.identityId, { taskId: c.task.id, attemptId: n("attempt_id"), fence: n("fence") });
         const from = since(c.query);
         const seen = db.query<{ data: string }, [number]>("SELECT data FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.tracker_comment' ORDER BY id").all(c.task.id).map((e) => JSON.parse(e.data));
+        // Intake never reads back the hub's own comments, so the ones it sent come from the outbox, marked as tender's.
+        const sent = db.query<{ id: number; payload: string; done_at: number }, [number, string]>("SELECT id, payload, done_at FROM outbox WHERE task_id = ? AND op = 'comment' AND done_at IS NOT NULL AND outcome IS NULL AND adapter_id <> ? ORDER BY id").all(c.task.id, PR_THREAD);
+        const own = sent.map((r) => ({ comment_id: `outbox:${r.id}`, author: "tender", trust: "hub", body: `tender: ${JSON.parse(r.payload).body}`, created_at: new Date(r.done_at).toISOString() }));
         // A tracker time that does not parse is kept, as a tracker's own comment read may return older ones.
-        return { comments: seen.filter((p) => !(Date.parse(p.created_at) <= from)).map((p) => ({ id: p.comment_id, author: p.author, trust: p.trust, body: p.body, created_at: p.created_at })) };
+        return { comments: [...seen, ...own].filter((p) => !(Date.parse(p.created_at) <= from)).map((p) => ({ id: p.comment_id, author: p.author, trust: p.trust, body: p.body, created_at: p.created_at })) };
       },
     },
     {
@@ -488,10 +494,17 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "POST",
       path: "/v1/tasks/:id/report",
       action: "tasks:claim",
-      run: (c) => (c.body.plan === undefined ? report(db, c.at, c.caller.identityId, { ...hold(c), outcome: str(c.body, "outcome"), pr: prUrl(c.body), merge: mergeFile(c.body) }) : plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) })),
+      run: (c) => {
+        if (c.body.plan !== undefined) return plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) });
+        const [outcome, pr] = [str(c.body, "outcome"), prUrl(c.body)];
+        const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body) });
+        // The ticket moves with the report, so a lost answer cannot strand it in progress.
+        if (outcome === "in_review" && !REVIEWING.includes(c.task.state) && ticketOf(db, c.task.id)) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
+        return out;
+      },
     },
     { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },
-    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c)) },
+    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note)) },
     {
       method: "POST",
       path: "/v1/tasks/:id/github-token",
@@ -501,7 +514,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const repo = slug(c.task.repo_id);
         const forge = forgeOf(repo);
         // First, so a node never empties its token file over a refusal when there is no App to fall back from.
-        if (!app || !forge.repoToken) throw new HubError("not_configured", 404, "this hub has no GitHub App; use the shared gh login");
+        if (!app || !forge.repoToken) throw new HubError("not_configured", 404, "this hub has no GitHub App; only a local hub's runner works without one, on the host's gh login");
         const h = hold(c);
         const s = standing(db, c.at, c.caller.identityId, h);
         accepted(s, c.caller.identityId, h, (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
@@ -524,8 +537,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         inScope(c.caller, repo);
         const ticket = str(c.body, "ticket");
         if (!ticket || ticket.length > 200) throw bad("ticket must be 1-200 characters");
-        const data = c.body.data === undefined ? undefined : obj(c.body.data, "data");
-        if (data && JSON.stringify(data).length > MAX_EVENT_DATA) throw bad(`data must be at most ${MAX_EVENT_DATA} characters of JSON`);
+        const all = c.body.data === undefined ? undefined : obj(c.body.data, "data");
+        if (all && JSON.stringify(all).length > MAX_EVENT_DATA) throw bad(`data must be at most ${MAX_EVENT_DATA} characters of JSON`);
+        // A stall's pane lines go to its owner alert alone, never the run log.
+        const { note: raw, ...rest } = all ?? {};
+        const note = kind === "stall" ? sessionNote(raw) : undefined;
+        const data = kind === "stall" ? all && rest : all;
         const once = optStr(c.body, "once");
         if (once !== undefined && once.length > 2000) throw bad("once must be at most 2000 characters");
         const ref = optStr(c.body, "task");
@@ -535,7 +552,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const attemptId = kind === "feedback-round" && taskId !== undefined && c.body.attempt_id !== undefined ? boundAttempt(db, now(), c.caller.identityId, hold(c, taskId), repo, ticket, route) : undefined;
         const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
         record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId, attemptId });
-        if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null }, `T-${taskId}@${t!.attempt_id}${once === undefined ? "" : `:${once}`}`);
+        if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null, ...(note && { note }) }, `T-${taskId}@${t!.attempt_id}${once === undefined ? "" : `:${once}`}`);
       },
     },
     {

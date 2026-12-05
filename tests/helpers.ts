@@ -1,6 +1,7 @@
 import type { Row } from "../src/ui/status";
 import { afterEach, beforeEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_TOKEN, claudeDir } from "../src/agents/claude";
@@ -12,6 +13,19 @@ import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
 import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type Io, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
+import { repoDir } from "../src/config/config";
+import { memoryDb, tx } from "../src/db";
+import { hub } from "../src/hub/api";
+import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { apply, readBlockers } from "../src/hub/intake";
+import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
+import { claim, findTask, propose, release } from "../src/hub/tasks";
+import { LOCAL_HUB } from "../src/local";
+import type { GithubApp } from "../src/forges/github/app";
+import { forward, openNodeDb } from "../src/node/client";
+import { type Worker, worker } from "../src/node/worker";
+import { pass, worktreeIds } from "../src/pass";
+import type { liveStates } from "../src/session/question";
 
 export let root: string;
 /** What the fake git serves as `.tender/<name>` at `origin/<base>`; reset per test. */
@@ -26,6 +40,16 @@ export function session(dir: string, o: object) {
   mkdirSync(join(dir, "sessions"), { recursive: true });
   writeFileSync(join(dir, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, procStart, kind: "interactive", startedAt: 1, ...o }));
 }
+
+// Node stores the hub fakes open, closed after each test so their fds never pile up until a GC.
+const closers: (() => void)[] = [];
+
+/** A node store at `file`, closed after the test. */
+export const nodeStore = (file: string) => {
+  const d = openNodeDb(file);
+  closers.push(() => d.close());
+  return d;
+};
 
 export function useTempRoot() {
   beforeEach(() => {
@@ -42,7 +66,10 @@ export function useTempRoot() {
     repoFiles = {};
     baseSha = "a".repeat(40);
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  afterEach(() => {
+    for (const close of closers.splice(0)) close();
+    rmSync(root, { recursive: true, force: true });
+  });
 }
 
 export const gh = (c: Config = config()) => c.sources[0] as GitHubSource;
@@ -95,6 +122,8 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     },
     parked: async (t) => [...(s.inProgress ?? []), ...(s.inReview ?? [])].some((x) => x.id === t.id && hasLabel(x.labels, "needs-human")),
     comment: async (t, b) => {
+      // A real adapter adds the prefix itself.
+      if (b.startsWith("tender: ")) throw new Error(`comment already prefixed: ${b}`);
       calls.push(`comment ${t.id} ${b}`);
       if (s.comments) (s.comments[t.id] ??= []).push({ id: `c-${calls.length}`, body: b, createdAt: new Date().toISOString(), author: "tender" });
     },
@@ -201,7 +230,7 @@ export async function withLinearKey<T>(fn: () => Promise<T>) {
   }
 }
 
-export const worktree = (id: string, source = "web", repo = "acme/web") => {
+export const worktree = (id: string, source = "tender", repo = "acme/web") => {
   mkdirSync(join(root, repo, id), { recursive: true });
   if (!existsSync(join(root, repo, id, ".git"))) mkdirSync(join(root, repo, id, ".git"));
   writeFileSync(join(root, repo, `${id}.source`), source);
@@ -456,4 +485,134 @@ export function clickupWorld(tasks: ClickUpTask[], notes: Record<number, ClickUp
     return Response.json({ err: `unexpected ${init.method} ${path}` }, { status: 400 });
   }) as any;
   return { io, logs, reqs, state, fields, id: cuId, writes: () => reqs.filter((r) => r.method !== "GET").length };
+}
+
+/** A local hub over `f`'s tickets, as a solo host runs: each listed ticket (and each worktree on disk) a task routed to `f.tr`, set to the state its listing names and held by this host's node; `run` passes as that node, then sends the hub's queued tracker writes to `f.tr` (calls without their hub marker); `wire.cut`, when set, takes every node request to the hub. */
+export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") {
+  const db = memoryDb();
+  closers.push(() => db.close());
+  ownerToken(db, Date.now(), "nejc");
+  const known = new Map<string, Ticket>();
+  const extOf = (t: Ticket) => t.externalId ?? `${t.repo ?? "acme/web"}#${t.ref}`;
+  const route: Route = (system, ext) => (system === "github" && known.has(ext) ? { tracker: f.tr, ticket: known.get(ext)!, label } : undefined);
+  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route);
+  const workers = new Map<string, { w: Worker; event: NonNullable<Io["event"]> }>();
+  const wire: { cut?: (r: Request, send: () => Promise<Response>) => Promise<Response> } = {};
+  const hubFetch = ((r: Request) => (wire.cut ? wire.cut(r, () => api.fetch(r)) : api.fetch(r))) as typeof fetch;
+  const node = (cfg: Config, io: Io) => {
+    let n = workers.get(cfg.workspaceRoot);
+    if (n) return n;
+    mkdirSync(cfg.workspaceRoot, { recursive: true });
+    const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") };
+    writeFileSync(self.tokenFile, redeem(db, Date.now(), newAgent(db, Date.now(), cfg.host, "nejc", true)).token);
+    const dir = mkdtempSync(join(tmpdir(), "node-"));
+    const ndb = nodeStore(join(dir, "node.db"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    n = { w: worker({ ...cfg, node: self }, { ...io, fetch: hubFetch }, ndb), event: forward({ fetch: hubFetch }, self, ndb, io.log) };
+    workers.set(cfg.workspaceRoot, n);
+    return n;
+  };
+  const taskOf = (ext: string) => findTask(db, `github:${ext}`);
+  const proposed = (t: Ticket) => {
+    known.set(extOf(t), t);
+    return taskOf(extOf(t)) ?? propose(db, Date.now(), 1, { repo: t.repo ?? "acme/web", title: t.title, body: t.body, refs: [{ system: "github", externalId: extOf(t), kind: "ticket", url: t.url }], labels: [], priority: t.priority }).task;
+  };
+  // An attempt of another host's before this one, which posted `bodies` on the ticket through the hub, then released it.
+  const earlier = async (t: Ticket, bodies: string[] = []) => {
+    const task = proposed(t);
+    const { agentId } = redeem(db, Date.now(), newAgent(db, Date.now(), "other-host"));
+    const h = { taskId: task.id, ...claim(db, Date.now(), agentId, task.id) };
+    tx(db, () => bodies.forEach((body, i) => enqueue(db, Date.now(), agentId, task.id, { op: "comment", body }, `earlier:${task.id}:${i}`, h)));
+    await drain(db, Date.now, route, () => {});
+    release(db, Date.now(), agentId, { ...h, reason: "test" });
+  };
+  const close = async (t: Ticket, ext: string) => {
+    const end = await f.tr.closed(t.id, t.repo ?? "acme/web");
+    const task = taskOf(ext);
+    if (!end || !task) return;
+    if (end !== "deleted") return void db.run("UPDATE tasks SET state = ? WHERE id = ?", [end === "done" ? "done" : "canceled", task.id]);
+    db.run("PRAGMA foreign_keys = OFF");
+    for (const table of ["external_refs", "tasks"]) db.run(`DELETE FROM ${table} WHERE ${table === "tasks" ? "id" : "task_id"} = ?`, [task.id]);
+    db.run("PRAGMA foreign_keys = ON");
+  };
+  // A worktree the tracker no longer lists is held by this node only once its ticket is closed, and closed at once: the hub caps a node's open claims.
+  const sync = async (cfg: Config, w: Worker) => {
+    const [ready, prog, rev] = [await f.tr.listReady(), await f.tr.listInProgress(), await f.tr.listInReview()];
+    const listed = [...ready, ...prog, ...rev];
+    const onDisk = Object.values(cfg.repos).flatMap((r) => worktreeIds(repoDir(cfg, r.key)).flatMap((id) => (/^gh-\d+$/.test(id) && !listed.some((t) => t.id === id && (t.repo ?? "acme/web") === r.key) ? [{ ...ticket(Number(id.slice(3)), r.key), id }] : [])));
+    for (const t of [...listed, ...onDisk]) {
+      const ext = extOf(t);
+      const unlisted = onDisk.includes(t);
+      if (unlisted && (taskOf(ext) || !(await f.tr.closed(t.id, t.repo!)))) continue;
+      const fresh = !taskOf(ext);
+      const task = proposed(t);
+      if (fresh) {
+        if (unlisted || prog.includes(t) || rev.includes(t)) {
+          await w.lease({ ...t, repo: t.repo ?? "acme/web", externalId: `T-${task.id}` });
+          w.started(t.repo ?? "acme/web", t.id);
+        }
+        if (rev.includes(t)) {
+          await w.report(t.repo ?? "acme/web", t.id, `https://github.com/${t.repo ?? "acme/web"}/pull/${t.ref}`);
+          // The tracker already lists it in review: the report's move landed before the test.
+          const before = f.calls.length;
+          await drain(db, Date.now, route, () => {});
+          f.calls.splice(before);
+        }
+      }
+      if (unlisted) await close(t, ext);
+    }
+    await readBlockers(db, Date.now, route, () => {});
+    // The hub's intake reads ticket comments; one the tracker fails to read waits for the next sync.
+    // As GitHub's intake, which never reads back tender's own comments, those its login posted, and gives each author's user id.
+    const comments = (await Promise.all([...known].map(([ext, t]) => f.tr.comments(t, 0).then((cs) => cs.flatMap((c) => (/^\s*tender: /.test(c.body) && c.author === "tender" ? [] : [{ authorId: c.author && `id:${c.author}`, ...c, externalId: ext }])), () => [])))).flat();
+    db.transaction(() => apply(db, Date.now(), { adapter: "fake", system: "github", authors: (repo) => cfg.repos[repo]?.feedbackAuthors ?? [] }, { tickets: listed.map((t) => ({ ...t, externalId: extOf(t), state: "open" as const })), comments }, () => {}))();
+    for (const [ext, t] of known) await close(t, ext);
+  };
+
+  const run = async (cfg: Config, io: Io, tenderDir = "/tender", state?: ReturnType<typeof liveStates>) => {
+    const { w, event } = node(cfg, io);
+    await sync(cfg, w);
+    await pass(cfg, { ...io, event: io.event ?? event }, w, tenderDir, state);
+    notifyOwners(db, Date.now());
+    await drain(db, Date.now, route, () => {});
+    f.calls.splice(0, f.calls.length, ...f.calls.map((c) => c.replace(/\n\ntender-hub: T-\d+ \S+$/, "")));
+  };
+  return { ...f, db, api, run, taskOf, wire, earlier, worker: (cfg: Config, io: Io) => node(cfg, io).w };
+}
+
+const hubs = new WeakMap<Tracker, ReturnType<typeof onHub>>();
+/** `fakeTracker` on its own hub, which `hubPass` finds by its `tr`. */
+export const hubTracker = (s: Parameters<typeof fakeTracker>[0]) => {
+  const h = onHub(fakeTracker(s));
+  hubs.set(h.tr, h);
+  return h;
+};
+/** One pass as the node of the hub `mk`'s tracker came from. */
+export const hubPass = (cfg: Config, io: Io, mk: () => Tracker, dir = "/tender", state?: ReturnType<typeof liveStates>) => hubs.get(mk())!.run(cfg, io, dir, state);
+
+let appKey: string | undefined;
+/** A GitHub App installed on every repo of a fake GitHub, minting `ghs_test` for an hour. */
+export const fakeApp = (): GithubApp => ({
+  id: 1,
+  key: (appKey ??= generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey),
+  fetch: async (r) => {
+    const path = new URL(r.url).pathname;
+    if (path.endsWith("/installation")) return Response.json({ id: 1 });
+    if (path.endsWith("/access_tokens")) return Response.json({ token: "ghs_test", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  },
+});
+
+/** A poster of phases artifacts for `t` of a real adapter's `tr`, each mirrored through one hub's outbox as a runner's reports are. */
+export function hubMirror(tr: Tracker, t: Ticket, system: string, externalId: string) {
+  const db = memoryDb();
+  ownerToken(db, 0, "nejc");
+  const { agentId } = redeem(db, 0, newAgent(db, 0, "claude"));
+  const { task } = propose(db, 0, agentId, { repo: t.repo!, title: t.title, refs: [{ system, externalId, kind: "ticket" }] });
+  const c = claim(db, 0, agentId, task.id);
+  const route: Route = (s, id) => (s === system && id === externalId ? { tracker: tr, ticket: t } : undefined);
+  return async (body: Record<string, unknown>) => {
+    tx(db, () => mirror(db, 0, agentId, { taskId: task.id, attemptId: c.attemptId, fence: c.fence, kind: "phases", body }));
+    await drain(db, () => 0, route, () => {});
+  };
 }

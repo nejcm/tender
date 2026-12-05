@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { readBlockers } from "../src/hub/intake";
 import { cancel, LAUNCH_MARGIN, LEASE, propose, release } from "../src/hub/tasks";
-import { handoff, labelHandoff, nodePark } from "../src/session/handoff";
+import { handoff, nodePark } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
-import { config, fakeIo, fakeTracker, noPr, root, src, useTempRoot, windowsOut, withLinearKey, worktree } from "./helpers";
+import { config, fakeTracker, root, src, useTempRoot } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -50,24 +50,6 @@ test("a cancel or park during gh pr merge enqueues nothing on a merge-queue bran
 
 const stores = () => ({ claude: join(root, "me/.claude"), codex: join(root, "me/.codex") });
 
-test("open on a node adds the needs-human label before the hand-off; a failed label write leaves no marker and the session running", async () => {
-  worktree("gh-1");
-  writeFileSync(join(root, "acme/web/gh-1.agent"), "claude");
-  const marker = join(root, "acme/web/gh-1.handoff");
-  for (const fails of [true, false]) {
-    const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[1] === "issue" && fails ? { code: 1, err: "HTTP 502" } : noPr(a)));
-    const opening = handoff(config(), io, "gh-1", undefined, stores(), undefined, labelHandoff(config(), io, async () => ({ system: "github", external_id: "acme/web#1", label: "needs-human" })));
-    if (fails) {
-      await expect(opening).rejects.toThrow("could not add the hub gate's label to acme/web/gh-1");
-      expect([existsSync(marker), cmds.some((c) => c.startsWith("systemctl") || c.startsWith("tmux kill"))]).toEqual([false, false]);
-    } else {
-      await opening;
-      expect(cmds[0]).toBe("gh issue edit 1 --repo acme/web --add-label needs-human");
-      expect(existsSync(marker)).toBe(true);
-    }
-  }
-});
-
 async function handedOff(name = "a") {
   const h = nodeSetup();
   const a = h.node(name);
@@ -96,21 +78,6 @@ test("a resume refused by the hub keeps the <ID>.claim marker it did not write",
   cancel(gone.h.db, gone.h.now(), 1, 1);
   await expect(gone.resuming()).rejects.toThrow("hub claim no longer holds");
   expect(existsSync(marker)).toBe(true);
-});
-
-test("open writes the label the hub's gate reads to the ticket the hub routes, whatever the node's own source says", async () => {
-  const h = nodeSetup((sys, id) => (sys === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1(), label: "hold-a" } : undefined));
-  const a = h.node("a");
-  await a.run(fakeTracker({ ready: [t1()] }).tr);
-  a.cmds.length = 0;
-  await handoff(a.cfg, a.io, "gh-1", undefined, stores(), undefined, labelHandoff(a.cfg, a.io, a.w.parkTarget));
-  expect(a.cmds[0]).toBe("gh issue edit 1 --repo acme/web --add-label hold-a");
-
-  const none = nodeSetup();
-  const b = none.node("b");
-  await b.run(fakeTracker({ ready: [t1()] }).tr);
-  await expect(handoff(b.cfg, b.io, "gh-1", undefined, stores(), undefined, labelHandoff(b.cfg, b.io, b.w.parkTarget))).rejects.toThrow("not handed off");
-  expect(existsSync(join(repoDir(b.cfg, "acme/web"), "gh-1.handoff"))).toBe(false);
 });
 
 test("resume of a reported attempt opens a window only while the hub still reviews that attempt", async () => {
@@ -172,29 +139,9 @@ test("resume opens no window for a task in review without a PR reported by this 
   }
 });
 
-test("open labels only through a source on the tracker instance the hub routes to", async () => {
-  const jira = (site: string) => src({ name: "jira", tracker: "jira", site, project: "ENG" });
-  const h = nodeSetup((sys, id) => (sys === "jira" && id === "ENG-1" ? { tracker: fakeTracker({}).tr, ticket: t1(), label: "hold-a", site: "https://a.atlassian.net" } : undefined));
-  const a = h.node("a");
-  await a.run(fakeTracker({ ready: [t1()] }).tr);
-  h.db.run("UPDATE external_refs SET system = 'jira', external_id = 'ENG-1' WHERE task_id = 1");
-  const urls: string[] = [];
-  const fetch0 = a.io.fetch;
-  a.io.fetch = (async (r: Request | string) => (String(r).includes("atlassian") ? (urls.push(String(r)), Response.json({})) : fetch0(r as Request))) as typeof fetch;
-  const cfg = { ...a.cfg, sources: [...a.cfg.sources, config({ sources: [jira("https://b.atlassian.net")] }).sources[0]!] };
-  const env = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  Object.assign(process.env, { JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt" });
-  try {
-    await expect(handoff(cfg, a.io, "gh-1", undefined, stores(), undefined, labelHandoff(cfg, a.io, a.w.parkTarget))).rejects.toThrow("not handed off");
-  } finally {
-    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-  }
-  expect(urls.filter((u) => u.includes("atlassian"))).toEqual([]);
-  expect(existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"))).toBe(false);
-});
-
-test("a stale node gets no park target once another attempt claimed the task; the reviewing attempt still does", async () => {
-  const route = (sys: string, id: string) => (sys === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1(), label: "needs-human" } : undefined);
+test("a stale node queues no park once another attempt claimed the task; the reviewing attempt still does", async () => {
+  const rt = fakeTracker({});
+  const route = (sys: string, id: string) => (sys === "github" && id === "acme/web#1" ? { tracker: rt.tr, ticket: t1(), label: "needs-human" } : undefined);
   const h = nodeSetup(route);
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -204,50 +151,15 @@ test("a stale node gets no park target once another attempt claimed the task; th
   await readBlockers(h.db, h.now, route, () => {});
   await h.node("b").run(fakeTracker({ ready: [t1()] }).tr);
   expect(h.state()).toBe("claimed");
-  a.cmds.length = 0;
-  await expect(handoff(a.cfg, a.io, "gh-1", undefined, stores(), undefined, labelHandoff(a.cfg, a.io, a.w.parkTarget))).rejects.toThrow("not handed off");
-  expect([a.cmds.filter((c) => c.includes("--add-label")), existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"))]).toEqual([[], false]);
+  await expect(handoff(a.cfg, a.io, "gh-1", undefined, stores(), undefined, nodePark(a.w))).rejects.toThrow("hub: ");
+  expect([h.db.query("SELECT 1 FROM outbox WHERE op = 'park'").all(), existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"))]).toEqual([[], false]);
 
-  const r = nodeSetup(route).node("r");
+  const g = nodeSetup(route);
+  const r = g.node("r");
   await r.run(fakeTracker({ ready: [t1()] }).tr);
   await r.w.report("acme/web", "gh-1", PR);
-  r.cmds.length = 0;
-  await handoff(r.cfg, r.io, "gh-1", undefined, stores(), undefined, labelHandoff(r.cfg, r.io, r.w.parkTarget));
-  expect(r.cmds[0]).toBe("gh issue edit 1 --repo acme/web --add-label needs-human");
-});
-
-test("a linear label is not added when the hub's park target is gone by the end of the label lookup", async () => {
-  const sent: string[] = [];
-  const { io } = fakeIo();
-  io.fetch = (async (_u: string, init: any) => {
-    const q: string = JSON.parse(init.body).query;
-    sent.push(q.includes("issueAddLabel") ? "add" : "lookup");
-    return Response.json({ data: q.includes("issueAddLabel") ? { issueAddLabel: { success: true } } : { issueLabels: { nodes: [{ id: "l1", parent: null }] } } });
-  }) as any;
-  const cfg = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
-  const targets = [{ system: "linear", external_id: "ENG-1", label: "needs-human" }, undefined];
-  await withLinearKey(async () => {
-    await expect(labelHandoff(cfg, io, async () => targets.shift())("acme/web", "ENG-1")).rejects.toThrow("not handed off");
-  });
-  expect(sent).toEqual(["lookup"]);
-});
-
-test("open labels a jira ticket through the source on the hub's site, whichever source for that project comes first", async () => {
-  const sent: string[] = [];
-  const { io } = fakeIo();
-  io.fetch = (async (url: string, init: any) => (sent.push(`${init?.method ?? "GET"} ${new URL(url).host}`), new Response(null, { status: 204 }))) as any;
-  const site = (name: string, host: string) => src({ name, tracker: "jira", site: `https://${host}`, project: "ENG" });
-  // Config refuses two sites; the router's site filter is built for when refs carry one.
-  const cfg = config({ sources: [site("a", "a.atlassian.net")] });
-  cfg.sources.push(config({ sources: [site("b", "b.atlassian.net")] }).sources[0]!);
-  const env = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  Object.assign(process.env, { JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt" });
-  try {
-    await labelHandoff(cfg, io, async () => ({ system: "jira", external_id: "ENG-1", label: "needs-human", site: "https://b.atlassian.net" }))("acme/web", "ENG-1");
-  } finally {
-    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-  }
-  expect(sent).toEqual(["PUT b.atlassian.net"]);
+  await handoff(r.cfg, r.io, "gh-1", undefined, stores(), undefined, nodePark(r.w));
+  expect(g.db.query("SELECT count(*) AS n FROM outbox WHERE op = 'park'").get()).toEqual({ n: 1 });
 });
 
 const queuePark = (g: ReturnType<typeof gateSetup>) =>
@@ -280,7 +192,7 @@ test("open on a hub task with no ticket pauses it through the hub on both tracke
     if (hubWrites) a.cfg.node!.trackerWrites = "hub";
     await a.run(fakeTracker({}).tr);
     if (merging) h.db.run("UPDATE tasks SET merging = ? WHERE id = 2", [PR]);
-    const opening = handoff(a.cfg, a.io, "T-2", undefined, stores(), undefined, nodePark(a.cfg, a.io, a.w));
+    const opening = handoff(a.cfg, a.io, "T-2", undefined, stores(), undefined, nodePark(a.w));
     if (merging) await expect(opening).rejects.toThrow("hub: merging");
     else await opening;
     expect([name, h.db.query("SELECT paused FROM tasks WHERE id = 2").get(), existsSync(join(repoDir(a.cfg, "acme/web"), "T-2.handoff"))]).toEqual([name, { paused: merging ? 0 : 1 }, !merging]);

@@ -7,17 +7,17 @@ import { hub } from "../src/hub/api";
 import { ownerToken } from "../src/hub/auth";
 import { position } from "../src/hub/feed";
 import { propose } from "../src/hub/tasks";
-import { follow, NODE_DB, openNodeDb } from "../src/node/client";
+import { follow, NODE_DB } from "../src/node/client";
 import { claudeSocket } from "../src/agents/claude";
 import { codexQueue } from "../src/agents/codex";
 import { deliver, type Deliverer, deliverEvent, envelope, type Message, policy } from "../src/node/deliver";
 import { hook, register, type Session, sessions } from "../src/node/registry";
-import { envOf, fakeIo, root, SECRETS, useTempRoot } from "./helpers";
+import { envOf, fakeIo, root, SECRETS, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
 const NOW = 1_000_000;
-const db = () => openNodeDb(join(root, NODE_DB));
+const db = () => nodeStore(join(root, NODE_DB));
 const msg = (o: Partial<Message> = {}): Message => ({ from: "rev via nejc", trust: "local-agent", task: "T-12", kind: "finding", body: "the api moved", ...o });
 const session = (o: Partial<Session> = {}): Session => ({ cli: "claude", id: "s1", address: "/run/s1.sock", repo: "acme/web", mode: "default", pid: null, proc_start: null, registered_at: NOW, dead_at: null, busy: 1, task: "T-7", ...o });
 const recorder = (fail = false) => {

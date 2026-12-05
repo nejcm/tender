@@ -63,12 +63,14 @@ export function invalidTracker(t: any) {
 export function watches(cfg: Config, io: Io, repoTargets?: (system: string) => Context["repoTargets"]): Watch[] {
   const repos = Object.keys(cfg.repos);
   const bases = Object.fromEntries(Object.entries(cfg.repos).flatMap(([k, r]) => (r.baseBranch ? [[k, r.baseBranch]] : [])));
+  const byRepo = new Map(Object.entries(cfg.repos).map(([k, r]) => [k.toLowerCase(), r.feedbackAuthors]));
+  const authors = (repo: string) => byRepo.get(repo.toLowerCase()) ?? [];
   const ws = cfg.sources.map((s): Watch => {
     const tracker = makeTracker(s, cfg.host, io, cfg.defaultHost, repos, repoTargets?.(s.tracker), bases);
     const why = invalidTracker(tracker);
     if (why) throw new Error(`source ${s.name}: ${why}`);
     if (!tracker.changes && !tracker.webhook) throw new Error(`source ${s.name}: tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
-    return { adapter: s.name, system: s.tracker, tracker, forge: s.tracker === "github" };
+    return { adapter: s.name, system: s.tracker, tracker, forge: s.tracker === "github", authors };
   });
   if (ws.some((w) => w.forge) || !repos.length) return ws;
   const f = forgeOf();

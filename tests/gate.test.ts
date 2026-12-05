@@ -7,15 +7,15 @@ import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/a
 import { feed } from "../src/hub/feed";
 import { gate } from "../src/hub/gate";
 import { adapterIdentity } from "../src/hub/intake";
-import { fromHub } from "../src/hub/outbox";
+import { drain, fromHub, trackerWrite } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
 import { cancel, claim, findTask, follow, linkRef, park, propose, report, unpark } from "../src/hub/tasks";
 import { task } from "../src/node/cli";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -123,7 +123,7 @@ test("a failing decision keeps the task in review and bounces it once per head w
   expect(h.merges()).toEqual([]);
 
   const agent = authenticate(h.db, T0, redeem(h.db, T0, newAgent(h.db, T0, "worker")).token);
-  const node = openNodeDb(join(root, NODE_DB));
+  const node = nodeStore(join(root, NODE_DB));
   register(node, T0, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" });
   node.run("UPDATE sessions SET task = 'T-1'");
   for (const e of feed(h.db, agent, 0).events) await deliverEvent(node, {}, e, () => {});
@@ -214,6 +214,21 @@ test("a PR merged by hand closes the task even with auto-merge off; a parked or 
   const opted = setup("all", undefined, ["no-automerge"]);
   await opted.round();
   expect([opted.state(), opted.steps(), opted.merges()]).toEqual(["in_review", [["task.bounced", "labelled no-automerge"]], []]);
+});
+
+test("a PR merged by hand from Ready to merge reaches done through the hub, parked or not", async () => {
+  for (const labels of [[], ["needs-human"]]) {
+    const h = setup("off", undefined, labels);
+    h.f.tr.toReadyToMerge = async (t) => void h.f.calls.push(`ready ${t.id}`);
+    const { attempt_id, fence } = h.db.query<{ attempt_id: number; fence: number }, []>("SELECT attempt_id, fence FROM tasks WHERE id = 1").get()!;
+    trackerWrite(h.db, T0, 1, { taskId: 1, attemptId: attempt_id, fence, op: "to_ready", note: `ready to merge: ${PR}` });
+    await drain(h.db, () => T0, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: h.f.tr, ticket: t1(labels) } : undefined), () => {});
+    await h.round();
+    expect([h.state(), h.f.calls]).toEqual(["in_review", ["ready gh-1"]]);
+    h.gh.merged = true;
+    await h.round();
+    expect([h.state(), h.f.calls, h.merges()]).toEqual(["done", ["ready gh-1", "done gh-1"], []]);
+  }
 });
 
 test("the gate judges only the PR the attempt reported, on its ticket's own branch in its repo, merged after the attempt started", async () => {

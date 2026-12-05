@@ -3,11 +3,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { lineComments } from "../src/forges/github";
 import { FEEDBACK_POINTER } from "../src/session/feedback";
-import { pass } from "../src/pass";
 import type { State } from "../src/session/state";
 import { configCache } from "../src/config/repo-config";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, repoFiles, root, ticket, useTempRoot, windowsOut, worktree } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, repoFiles, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass } from "./helpers";
 
 useTempRoot();
 
@@ -37,11 +36,14 @@ function setup(o: { agent?: string; waiter?: boolean; authors?: string[]; open?:
     : a[0] === "pgrep" ? { code: o.waiter ? 0 : 1 } : undefined), o.dry);
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: o.authors ?? ["op"], feedback: o.feedback }], ...(o.max && { maxConcurrent: o.max }) });
   let state: State = "idle";
+  let seeded = false;
+  // The hub fake seeds each In Review ticket by reporting its PR, which the hub mirrors as a move to review.
+  const unseed = () => void (seeded || ((seeded = true), f.calls.splice(0, f.calls.length, ...f.calls.filter((c) => !c.startsWith("review ")))));
   return {
     ...f, t, pr, cmds, logs, ready,
     lines: (l: any[]) => void (lines = l),
     setState: (s: State) => void (state = s),
-    run: () => pass(cfg, io, () => f.tr, "/tender", async () => state),
+    run: () => pass(cfg, io, () => f.tr, "/tender", async () => state).then(unseed),
     cursor: () => JSON.parse(readFileSync(join(root, "acme/web/gh-1.feedback"), "utf8")),
     file: () => readFileSync(join(root, "acme/web/gh-1/.tender/run/feedback.md"), "utf8"),
     launches: () => cmds.filter((c) => c.startsWith("tmux new-window")),
@@ -197,32 +199,15 @@ test("feedback: the round limit is the repo's feedback.maxRounds with autoMerge 
   }
 });
 
-test("feedback: a failed park leaves the cursor uncapped and retries next poll", async () => {
-  const d = setup({ authors: [] });
-  d.pr.statusCheckRollup = [fail];
-  writeFileSync(join(root, "acme/web/gh-1.feedback"), JSON.stringify({ seenAt: 0, rounds: 3 }));
-  const park = d.tr.park;
-  d.tr.park = () => Promise.reject(new Error("label not found"));
-  await d.run();
-  expect(d.calls).toEqual([]);
-  expect(d.cursor()).toEqual({ seenAt: 0, rounds: 3 });
-  d.tr.park = park;
-  await d.run();
-  expect(d.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 3 rounds on ${URL}: a human is needed`]);
-});
-
-test("feedback: a capped cursor restarts only after a fresh read confirms the label is gone; a failed read keeps it capped", async () => {
+test("feedback: a capped cursor restarts only once the hub's task read finds no needs-human", async () => {
   const d = setup({ authors: [] });
   d.pr.statusCheckRollup = [fail];
   writeFileSync(join(root, "acme/web/gh-1.feedback"), JSON.stringify({ seenAt: 0, rounds: 3, capped: true }));
-  d.tr.parked = async () => true;
-  await d.run();
-  d.tr.parked = () => Promise.reject(new Error("gh down"));
+  d.t.labels = ["needs-human"];
   await d.run();
   expect(d.keys()).toEqual([]);
   expect(d.cursor()).toEqual({ seenAt: 0, rounds: 3, capped: true });
-  // Also the upgrade path: a cursor capped before the label existed resumes with 3 more rounds.
-  d.tr.parked = async () => false;
+  d.t.labels = [];
   await d.run();
   expect(d.keys()).toHaveLength(3);
   expect(d.cursor()).toEqual({ seenAt: 0, ciShas: ["a"], rounds: 1 });

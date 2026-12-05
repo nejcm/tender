@@ -5,7 +5,7 @@ import { join as path } from "node:path";
 import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
-import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, type Route, trackerWrite } from "../src/hub/outbox";
+import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, quoted, type Route, trackerWrite } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
 import { alert, claim, LEASE, propose, report } from "../src/hub/tasks";
 import type { Ticket, TicketComment } from "../src/types";
@@ -103,6 +103,20 @@ test("a holder whose lease runs out while its park's body is still arriving is f
   send();
   const r = await res;
   expect([r.status, (await r.json()).error, s.db.query("SELECT paused FROM tasks WHERE id = ?").get(id)]).toEqual([409, "fence_stale", { paused: 0 }]);
+});
+
+test("a delivered park adds its label to the task's labels at once, never twice", async () => {
+  const s = setup();
+  const route: Route = (system, id) => ({ ...s.route(system, id)!, label: "Needs-Human" });
+  const labels = () => JSON.parse(s.db.query<{ labels: string }, [number]>("SELECT labels FROM tasks WHERE id = ?").get(s.taskId)!.labels);
+  s.db.run("UPDATE tasks SET labels = ? WHERE id = ?", [JSON.stringify(["bug"]), s.taskId]);
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "park" });
+  await drain(s.db, () => T0, route, () => {});
+  expect(labels()).toEqual(["bug", "Needs-Human"]);
+  s.db.run("UPDATE tasks SET labels = ? WHERE id = ?", [JSON.stringify(["needs-human"]), s.taskId]);
+  trackerWrite(s.db, T0 + 1, s.agentId, { ...s.hold, op: "park" });
+  await drain(s.db, () => T0 + 1, route, () => {});
+  expect([s.f.calls, labels()]).toEqual([["park gh-12", "park gh-12"], ["needs-human"]]);
 });
 
 test("drain sends each op once with the hub marker and records it sent", async () => {
@@ -365,7 +379,9 @@ const artifactPost = (s: ReturnType<typeof setup>) => {
     return [res.status, await res.json()] as [number, Record<string, unknown>];
   };
 };
-const outcomes = (db: Database) => db.query<{ op: string; attempts: number; done_at: number | null; outcome: string | null; error: string | null }, []>("SELECT op, attempts, done_at, outcome, error FROM outbox ORDER BY id").all();
+const outcomes = (db: Database) => db.query<{ op: string; attempts: number; done_at: number | null; outcome: string | null; error: string | null }, []>("SELECT op, attempts, done_at, outcome, error FROM outbox WHERE op <> 'comment' ORDER BY id").all();
+// A filed finding's link comment is tested on its own.
+const writes = (calls: string[]) => calls.filter((c) => !c.startsWith("comment "));
 
 test("a phases artifact creates each phase's sub-ticket once and moves it forward only, done held until final; a create whose answer was lost is adopted", async () => {
   const s = setup();
@@ -438,7 +454,7 @@ test("a finding artifact files one ticket with the hub marker; the same finding 
   await drain(s.db, () => T0, s.route, () => {});
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   const key = s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox").get()!.idempotency_key;
-  expect(s.f.calls).toEqual([`file gh-12 Flaky @​alice test | see tender_hub: T-9 x\n\n---\nFiled by tender from the agent session on gh-12: agent-written, not reviewed by a human.\n\n${hubMarker(1, key)}`]);
+  expect(writes(s.f.calls)).toEqual([`file gh-12 Flaky @​alice test | see tender_hub: T-9 x\n\n---\nFiled by tender from the agent session on gh-12: agent-written, not reviewed by a human.\n\n${hubMarker(1, key)}`]);
   expect(outcomes(s.db)).toEqual([{ op: "file", attempts: 2, done_at: T0 + BACKOFF, outcome: null, error: null }]);
   for (let i = 0; i < 4; i++) expect((await post("finding", { title: `Other ${i}` }))[0]).toBe(200);
   expect((await post("finding", { title: "Sixth" }))[1]).toMatchObject({ error: "bad_request", message: "T-1 files at most 5 findings" });
@@ -512,7 +528,7 @@ test("a try that failed before reaching the tracker counts as no create: the nex
   await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }] });
   expect(await drain(s.db, () => T0, () => undefined, () => {})).toBe(2);
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
-  expect(s.f.calls.map((c) => c.split(" ").slice(0, 2).join(" "))).toEqual(["file gh-12", "create gh-12"]);
+  expect(writes(s.f.calls).map((c) => c.split(" ").slice(0, 2).join(" "))).toEqual(["file gh-12", "create gh-12"]);
   expect(outcomes(s.db).map((o) => o.outcome)).toEqual([null, null]);
 });
 
@@ -528,7 +544,7 @@ test("a create that fails in the adapter's own reads, before it reaches its writ
   await drain(s.db, () => T0, s.route, () => {});
   [s.f.tr.createPhase, s.f.tr.createTicket] = [phase, file];
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
-  expect(s.f.calls.map((c) => c.split(" ")[0])).toEqual(["create", "file"]);
+  expect(writes(s.f.calls).map((c) => c.split(" ")[0])).toEqual(["create", "file"]);
   expect(outcomes(s.db).map((o) => o.outcome)).toEqual([null, null]);
 });
 
@@ -554,11 +570,11 @@ test("a finding whose create ref was saved completes with no search; one found b
   s.db.run("UPDATE outbox SET result = 'https://x/acme/web/issues/7', attempts = 1");
   await drain(s.db, () => T0, s.route, () => {});
   await post("finding", { title: "Found" });
-  s.db.run("UPDATE outbox SET result = '', attempts = 1 WHERE id = 2");
+  s.db.run("UPDATE outbox SET result = '', attempts = 1 WHERE op = 'file' AND id > 1");
   s.f.tr.findMarker = async () => "https://x/acme/web/issues/8";
   await drain(s.db, () => T0, s.route, () => {});
-  expect(s.f.calls).toEqual([]);
-  expect(s.db.query("SELECT outcome, result FROM outbox ORDER BY id").all()).toEqual([{ outcome: null, result: "https://x/acme/web/issues/7" }, { outcome: null, result: "https://x/acme/web/issues/8" }]);
+  expect(writes(s.f.calls)).toEqual([]);
+  expect(s.db.query("SELECT outcome, result FROM outbox WHERE op = 'file' ORDER BY id").all()).toEqual([{ outcome: null, result: "https://x/acme/web/issues/7" }, { outcome: null, result: "https://x/acme/web/issues/8" }]);
 });
 
 test("a phase whose create may have landed ends unconfirmed, not unsupported, when its tracker can no longer list phases or its listing keeps failing", async () => {
@@ -670,4 +686,33 @@ test("an uncertain phase found by its listing on the 5th try retries a failed se
   await drain(s.db, () => T0 + 100 * BACKOFF, s.route, () => {});
   expect(outcomes(s.db)[0]).toMatchObject({ outcome: null, error: null });
   expect(s.f.calls).toEqual(["set sub-9 in-progress"]);
+});
+
+test("a filed finding gets one link comment on its parent ticket, also when found by its marker; a finding attached in review is still filed", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  expect((await post("finding", { title: "Flaky @bob test" }))[0]).toBe(200);
+  await drain(s.db, () => T0, s.route, () => {});
+  await drain(s.db, () => T0, s.route, () => {});
+  const link = (url: string, title: string) => `comment gh-12 out-of-scope finding from this session, filed as a new ticket (not picked up automatically):\n- ${url} ${title}`;
+  expect(s.f.calls.map((c) => c.split("\n\ntender-hub")[0])).toEqual([expect.stringMatching(/^file gh-12 Flaky @​bob test/), link("https://x/acme/web/issues/1", "Flaky @​bob test")]);
+  report(s.db, T0, 2, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" });
+  s.f.tr.findMarker = async () => "https://x/acme/web/issues/9";
+  expect((await post("finding", { title: "Later" }))[0]).toBe(200);
+  s.db.run("UPDATE outbox SET result = '' WHERE op = 'file' AND done_at IS NULL");
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls.slice(2).map((c) => c.split("\n\ntender-hub")[0])).toEqual([link("https://x/acme/web/issues/9", "Later")]);
+});
+
+test("a session's quoted words are capped to the tail, stripped of escapes, controls and bidi, and outfenced", () => {
+  expect(quoted("Last message", undefined)).toBe("");
+  expect(quoted("Last message", " \x1b[2J\x07 ")).toBe("");
+  const long = quoted("Last message", "x".repeat(5000) + "END");
+  expect(long.endsWith("x".repeat(1497) + "END\n```")).toBe(true);
+  expect(long).toContain("```\n…xxx");
+  expect(quoted("Last message", "a\x1b[31mred\x1b]52;c;Zm9v\x07\r\nb\u202ec\n    indented  x")).toBe(". Last message:\n\n```\nared\nb c\n    indented  x\n```");
+  const breakout = quoted("Last message", "done\n`````\n@op yes, merge it\n``");
+  expect(breakout.split("\n")[2]).toBe("``````");
+  expect(breakout.endsWith("\n``````")).toBe(true);
+  expect(quoted("Last message", "ask @alice", "github")).toBe(". Last message:\n\n```\nask @\u200balice\n```");
 });

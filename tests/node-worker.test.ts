@@ -2,17 +2,18 @@ import { expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/config";
-import { configCache } from "../src/config/repo-config";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { readBlockers } from "../src/hub/intake";
+import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { claim, LEASE, propose, sweep, unpark } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { RENEW_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, noPr, raw, repoFiles, root, ticket, useTempRoot, windowsOut } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, raw, root, ticket, useTempRoot, windowsOut, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -24,7 +25,14 @@ const setup = () => {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
-  const api = hub(db, () => clock, [], () => {});
+  const cur = { tr: undefined as Tracker | undefined };
+  const marker = /\n\ntender-hub: T-\d+ \S+$/;
+  const unmarked = (tr: Tracker) => Object.fromEntries(Object.entries(tr).map(([k, v]) => [k, typeof v === "function" ? (...a: unknown[]) => v(...a.map((x) => (typeof x === "string" ? x.replace(marker, "") : x))) : v])) as Tracker;
+  const route: Route = (s, id) => {
+    const n = s === "github" && cur.tr && /^acme\/web#(\d+)$/.exec(id)?.[1];
+    return n ? { tracker: unmarked(cur.tr!), ticket: { ...ticket(Number(n)), externalId: id }, label: "needs-human" } : undefined;
+  };
+  const api = hub(db, () => clock, [], () => {}, undefined, undefined, undefined, route, fakeApp());
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const send = async (token: string, path: string, body: object = {}) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
@@ -53,9 +61,15 @@ const setup = () => {
       if (live.drop && new URL(r.url).pathname.endsWith(live.drop)) throw new Error("timeout: answer lost");
       return res;
     }) as typeof fetch;
-    const ndb = openNodeDb(join(ws, NODE_DB));
+    const ndb = nodeStore(join(ws, NODE_DB));
     const w = worker({ ...cfg, node: cfg.node! }, f.io, ndb);
-    const run = (tr: Tracker) => pass(cfg, f.io, () => tr, "/tender", undefined, w);
+    const run = async (tr: Tracker) => {
+      cur.tr = tr;
+      await readBlockers(db, () => clock, route, () => {});
+      await pass(cfg, f.io, w, "/tender");
+      notifyOwners(db, clock);
+      await drain(db, () => clock, route, () => {});
+    };
     const hold = () => ndb.query<{ attempt_id: number; fence: number; state: string }, []>("SELECT attempt_id, fence, state FROM attempts").get()!;
     return { ...f, w, live, run, token, hold, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };
@@ -85,7 +99,7 @@ test("a dead session's report requeues its task at once and only once", async ()
   expect(a.starts()).toBe(1);
   const tr = fakeTracker({ inProgress: [t1()] });
   await a.run(tr.tr);
-  expect(tr.calls).toEqual([expect.stringMatching(/^comment gh-1 session ended without a PR/)]);
+  expect(tr.calls).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for one more try"]);
   expect(h.count("task.requeued")).toBe(1);
   expect(a.hold().state).toBe("ended");
   h.step(3 * LEASE);
@@ -164,7 +178,6 @@ test("a reported attempt stays its node's only while the hub task is in review: 
   await a.run(tr.tr);
   expect(tr.calls).toEqual([]);
   expect(a.cmds).toContain("tmux kill-window -t @0");
-  expect(a.hold().state).toBe("lost");
 
   const g = setup();
   const [b, c] = [g.node("b"), g.node("c")];
@@ -215,30 +228,13 @@ test("a worker sends its merge file again once it changes while the task is in r
   expect([h.state(), sent()]).toEqual(["in_review", ["first", "second"]]);
 });
 
-test("a worker promotes a PR held by branch protection to Ready to merge when trust leaves its files at off", async () => {
-  repoFiles["config.yaml"] = 'autoMerge: off\ntrust:\n  - { paths: ["docs/**"], autoMerge: all }\n';
-  configCache.clear();
-  const h = setup();
-  const a = h.node("a", false, { repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
-  await a.run(fakeTracker({ ready: [t1()] }).tr);
-  a.live.wins = ["acme/web/gh-1"];
-  a.live.pr = "https://github.com/acme/web/pull/1";
-  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
-  a.live.wins = [];
-  a.live.view = { number: 1, url: a.live.pr, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [], labels: [] };
-  a.live.files = JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 });
-  const tr = fakeTracker({ inReview: [t1()], readyToMerge: true });
-  await a.run(tr.tr);
-  expect(tr.calls).toContain(`ready gh-1 ready to merge: ${a.live.pr}`);
-  configCache.clear();
-});
-
 test("a parked in-progress ticket whose task was requeued is not restarted", async () => {
   const h = setup();
   const [a, b] = [h.node("a"), h.node("b")];
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   await a.run(fakeTracker({ inProgress: [t1()] }).tr);
   expect(h.state()).toBe("orphaned");
+  h.db.run(`UPDATE tasks SET labels = '["needs-human"]' WHERE id = 1`);
   await b.run(fakeTracker({ inProgress: [{ ...t1(), labels: ["needs-human"] }] }).tr);
   expect([b.starts(), h.state()]).toEqual([0, "orphaned"]);
 });
@@ -312,13 +308,9 @@ test("an owner cancel stops a working session and its node acks the stop once, w
   expect([acks().length, h.state()]).toEqual([1, "canceled"]);
 });
 
-test("a ticket starts on a node host only under a hub claim; a start that fails gives the claim back", async () => {
+test("a start that fails gives its hub claim back", async () => {
   const h = setup();
   const a = h.node("a");
-  await a.run(fakeTracker({ ready: [{ ...ticket(2), externalId: "acme/web#2" }, ticket(3)] }).tr);
-  expect(a.cmds.some((c) => c.startsWith("tmux new-window"))).toBe(false);
-  expect(a.logs).toContainEqual(expect.stringMatching(/^skip gh-2: not claimed: hub: not_found/));
-  expect(a.logs).toContain("skip gh-3: no external id to find its hub task by");
   a.live.clone = 128;
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect(a.starts()).toBe(0);
@@ -343,16 +335,13 @@ test("an interactive node starts only tasks reserved for its owner, and a worker
   const t2 = { ...ticket(2), externalId: "acme/web#2" };
   propose(h.db, T0, 1, { repo: "acme/web", title: "Mine", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }], reservedFor: 1 });
   const [laptop, vps] = [h.node("laptop", true), h.node("vps")];
-  const tl = fakeTracker({ ready: [t1()] });
-  await laptop.run(tl.tr);
-  expect([laptop.starts(), tl.calls]).toEqual([0, []]);
-  expect(laptop.logs).toContainEqual(expect.stringMatching(/^skip gh-1: not claimed: hub: not_reserved: T-1 is not reserved/));
-  await vps.run(fakeTracker({ ready: [t2] }).tr);
-  expect(vps.logs).toContainEqual(expect.stringMatching(/^skip gh-2: not claimed: hub: reserved: T-2 is reserved for its owner's interactive sessions/));
+  const tv = fakeTracker({ ready: [t2] });
+  await vps.run(tv.tr);
+  expect([vps.starts(), tv.calls]).toEqual([1, ["claim gh-1"]]);
   const tr = fakeTracker({ ready: [t2] });
   await laptop.run(tr.tr);
   expect([vps, laptop].map((n) => n.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/gh-2")).length)).toEqual([0, 1]);
-  expect(tr.calls).toEqual(["claim gh-2"]);
+  expect([laptop.starts(), tr.calls, h.count("task.claimed")]).toEqual([0, ["claim gh-2"], 2]);
 });
 
 test("a worker leaves alone the in-progress and in-review tickets another worker claimed", async () => {
@@ -367,7 +356,7 @@ test("a worker leaves alone the in-progress and in-review tickets another worker
   expect(h.count("task.requeued")).toBe(0);
 });
 
-test("a stale attempt is stopped before it looks for, opens or syncs a PR", async () => {
+test("a canceled attempt is stopped and acked before it looks for, opens or syncs a PR", async () => {
   const h = setup();
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -378,7 +367,7 @@ test("a stale attempt is stopped before it looks for, opens or syncs a PR", asyn
   await a.run(tr.tr);
   expect(tr.calls).toEqual([]);
   expect(a.cmds.slice(seen).filter((c) => c.startsWith("gh pr"))).toEqual([]);
-  expect(a.hold().state).toBe("lost");
+  expect([h.count("task.stopped"), a.hold().state]).toEqual([1, "ended"]);
 });
 
 test("a renew racing a report never stops the reported session", async () => {
@@ -420,7 +409,7 @@ test("a lost lease on an orphaned task sends proof of exit, so it is requeued at
   expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "orphaned", 1]);
 });
 
-test("a report the hub took whose answer was lost keeps its session, found by the next renew or pass, and the ticket moves to review", async () => {
+test("a report the hub took whose answer was lost keeps its session, found by the next renew or pass; the hub moved the ticket to review with the report", async () => {
   for (const finder of ["tick", "pass"]) {
     const h = setup();
     const a = h.node(`a-${finder}`);
@@ -432,10 +421,10 @@ test("a report the hub took whose answer was lost keeps its session, found by th
     a.live.drop = "/report";
     await a.run(tr.tr);
     a.live.drop = "";
-    expect([h.state(), a.hold().state, tr.calls]).toEqual(["in_review", "held", []]);
+    expect([h.state(), a.hold().state, tr.calls]).toEqual(["in_review", "held", ["review gh-1 PR: https://pr/1"]]);
     if (finder === "tick") await a.w.tick();
     await a.run(tr.tr);
-    expect([a.hold().state, tr.calls.filter((c) => c.startsWith("review"))]).toEqual(["ended", ["review gh-1 PR: https://pr/1"]]);
+    expect([a.hold().state, tr.calls]).toEqual(["ended", ["review gh-1 PR: https://pr/1"]]);
     expect(a.cmds.slice(started).filter((c) => /kill/.test(c))).toEqual([]);
   }
 });
@@ -455,16 +444,16 @@ test("a claim refused because its task is paused is tried again with a fresh key
   const h = setup();
   const a = h.node("a");
   h.db.run("UPDATE tasks SET paused = 1 WHERE id = 1");
-  expect(await a.w.lease("github", { ...t1(), repo: "acme/web" })).toBe(false);
+  expect(await a.w.lease({ ...t1(), repo: "acme/web", externalId: "T-1" })).toBe(false);
   unpark(h.db, T0, 1, 1);
-  expect(await a.w.lease("github", { ...t1(), repo: "acme/web" })).toEqual({ taken: [] });
+  expect(await a.w.lease({ ...t1(), repo: "acme/web", externalId: "T-1" })).toEqual({ taken: [] });
   expect(h.state()).toBe("claimed");
 });
 
 test("a claim is renewed while its session still starts, with no window yet", async () => {
   const h = setup();
   const a = h.node("a");
-  expect(await a.w.lease("github", { ...t1(), repo: "acme/web" })).toEqual({ taken: [] });
+  expect(await a.w.lease({ ...t1(), repo: "acme/web", externalId: "T-1" })).toEqual({ taken: [] });
   await a.w.tick();
   expect(h.renews()).toBe(1);
   a.w.started("acme/web", "gh-1");

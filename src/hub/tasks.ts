@@ -441,7 +441,7 @@ export function release(db: Database, at: number, actor: number, h: Hold & { rea
 }
 
 /** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired, and its owner alerted; on a task canceled under that attempt it acks the stop (`task.stopped`). */
-export function exited(db: Database, at: number, actor: number, h: Hold) {
+export function exited(db: Database, at: number, actor: number, h: Hold, note?: string) {
   tx(db, () => {
     const s = standing(db, at, actor, h);
     const once = `T-${h.taskId}@${h.attemptId}`;
@@ -451,7 +451,7 @@ export function exited(db: Database, at: number, actor: number, h: Hold) {
     }
     // An expired lease still counts here: this is the proof of exit the sweep waits for.
     const t = accepted(s, actor, h, s.as === "holder" || s.as === "orphan");
-    if (!(s.as === "orphan" && s.ended) && requeue(db, at, actor, t, "session_dead")) alert(db, at, actor, t.id, "session_dead", { attempt_id: t.attempt_id, fence: t.fence }, once);
+    if (!(s.as === "orphan" && s.ended) && requeue(db, at, actor, t, "session_dead")) alert(db, at, actor, t.id, "session_dead", { attempt_id: t.attempt_id, fence: t.fence, ...(note && { note }) }, once);
   });
 }
 

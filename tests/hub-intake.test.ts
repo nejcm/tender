@@ -453,7 +453,7 @@ test("a ticket route that throws holds only its own task as unknown; the pass go
   expect([findTask(db, `T-${broken}`)!.blocked, findTask(db, `T-${broken}`)!.blocked_at, findTask(db, `T-${healthy}`)!.blocked, f.asked, logs, next.body.task.id]).toEqual(["blockers unknown: plugin ticket() failed", T0 + 2, null, ["gh-2"], ["plugin: a blocker read failed (blockers unknown: plugin ticket() failed); its tasks wait"], `T-${healthy}`]);
 });
 
-test("a fenced task GET answers how its attempt stands when the ticket route throws, with no park target", async () => {
+test("a fenced task GET answers how its attempt stands when the ticket route throws", async () => {
   const { db, agent } = hub();
   const f = fakeTracker({});
   let broken = false;
@@ -466,8 +466,8 @@ test("a fenced task GET answers how its attempt stands when the ticket route thr
   const got = (await c.call(`/v1/tasks/T-${id}/claim`)).body as unknown as { attempt_id: number; fence: number };
   broken = true;
   const res = await hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, route).fetch(new Request(`http://hub/v1/tasks/T-${id}?attempt_id=${got.attempt_id}&fence=${got.fence}`, { headers: { authorization: `Bearer ${c.token}` } }));
-  const body = (await res.json()) as { holds: boolean; park: unknown };
-  expect([res.status, body.holds, body.park]).toEqual([200, true, null]);
+  const body = (await res.json()) as { holds: boolean; task: { ticket: { id: unknown } } };
+  expect([res.status, body.holds, body.task.ticket.id]).toEqual([200, true, null]);
 });
 
 test("a ticket route that throws leaves the task list readable with no ticket id and holds only that task from runners", async () => {

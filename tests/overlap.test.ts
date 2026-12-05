@@ -12,14 +12,14 @@ import type { Route } from "../src/hub/outbox";
 import { report } from "../src/hub/presence";
 import { status } from "../src/hub/status";
 import { claim, findTask, propose, release } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { tend } from "../src/node/link";
 import { observe as nodeObserve, reportObserved } from "../src/node/observe";
 import { hook, pull, register, reportPresence, ticketInbox } from "../src/node/registry";
 import { hubLines } from "../src/ui/hub";
 import { spawnRun } from "../tender";
-import { config, fakeIo, root, useTempRoot } from "./helpers";
+import { config, fakeIo, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -47,7 +47,7 @@ function hubOf() {
   const node = (who: keyof typeof tokens) => {
     if (!nodes.has(who)) {
       mkdirSync(join(root, who), { recursive: true });
-      nodes.set(who, openNodeDb(join(root, who, NODE_DB)));
+      nodes.set(who, nodeStore(join(root, who, NODE_DB)));
     }
     return nodes.get(who)!;
   };
@@ -214,7 +214,7 @@ test("a task outside the entry's repo is dropped", async () => {
 });
 
 test("the node reports each shared session's ref and task, a held worker clone's task, and nothing of a private session", async () => {
-  const d = openNodeDb(join(root, NODE_DB));
+  const d = nodeStore(join(root, NODE_DB));
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] });
   mkdirSync(join(root, "acme/web", "gh-1", ".git"), { recursive: true });
   d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-7', 1, 1, 'held')");
@@ -501,7 +501,7 @@ test("a session that moves to another task while its paths are read reports them
   const eve = id(db, "eve");
   const laptop = redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", false, true)).token;
   const other = redeem(db, T0, newAgent(db, T0, "eve-laptop", "eve", false, true)).token;
-  const eng: Route = (system, ref) => (system === "linear" && ref.startsWith("ENG-") ? ({} as ReturnType<Route>) : undefined);
+  const eng: Route = (system, ref) => (system === "linear" && ref.startsWith("ENG-") ? ({ tracker: {} } as ReturnType<Route>) : undefined);
   const api = hub(db, () => clock, [], () => {}, undefined, undefined, undefined, eng);
   const t1 = propose(db, T0, eve, { repo: "acme/web", title: "login" }).task.id;
   for (const n of [1, 2]) propose(db, T0, eve, { repo: "acme/web", title: `ticket ${n}`, refs: [{ system: "linear", externalId: `ENG-${n}`, kind: "ticket" }], reservedFor: eve });
@@ -516,7 +516,7 @@ test("a session that moves to another task while its paths are read reports them
   writeFileSync(join(project, "src", "auth", "a.ts"), "b\n");
   writeFileSync(join(root, "token"), laptop);
   const node = { hub: "http://hub", tokenFile: join(root, "token") };
-  const d = openNodeDb(join(root, NODE_DB));
+  const d = nodeStore(join(root, NODE_DB));
   register(d, T0, { cli: "claude", id: "s", address: null, repo: "acme/web", mode: "default", cwd: project });
   // The next `git status` waits until the test lets it finish.
   let pause: { reached: () => void; go: Promise<void> } | undefined;

@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { NATIVE } from "../trackers/tender";
-import { PHASES, type Io, type Ticket, type Tracker } from "../types";
-import { can, put, readRun } from "../util";
+import type { Worker } from "../node/worker";
+import type { Io, Ticket } from "../types";
+import { put, readRun } from "../util";
 
 export type PhaseStatus = "todo" | "in-progress" | "done";
 export interface Phase {
@@ -42,13 +42,13 @@ export function readPhases(wt: string): Phase[] | undefined {
   return raw === undefined ? undefined : parsePhases(raw);
 }
 
-type Sidecar = Record<string, { ref: string; status: PhaseStatus }>;
+// What the hub was last sent per phase key, `done` held as in-progress until final.
+type Sidecar = Record<string, PhaseStatus>;
 
 function readSidecar(file: string): Sidecar | undefined {
   if (!existsSync(file)) return undefined;
   const o = JSON.parse(readFileSync(file, "utf8"));
-  const ok = o && typeof o === "object" && !Array.isArray(o) &&
-    Object.entries(o).every(([k, v]: [string, any]) => KEY.test(k) && v && typeof v.ref === "string" && typeof v.status === "string" && Object.hasOwn(RANK, v.status));
+  const ok = o && typeof o === "object" && !Array.isArray(o) && Object.entries(o).every(([k, v]) => KEY.test(k) && typeof v === "string" && Object.hasOwn(RANK, v));
   if (!ok) throw new Error(`${file}: invalid`);
   return o;
 }
@@ -58,7 +58,7 @@ export function phaseProgress(dir: string, id: string) {
   try {
     const live = readPhases(join(dir, id));
     const synced = live ? undefined : readSidecar(join(dir, `${id}.phases.json`));
-    const all = live ?? (synced && Object.entries(synced).map(([key, s]) => ({ key, title: key, status: s.status })));
+    const all = live ?? (synced && Object.entries(synced).map(([key, status]) => ({ key, title: key, status })));
     if (!all) return null;
     const items = all.slice(0, MAX_PHASES).map(({ key, title, status }) => ({ key, title, status }));
     return { done: all.filter((p) => p.status === "done").length, total: all.length, items };
@@ -68,33 +68,17 @@ export function phaseProgress(dir: string, id: string) {
 }
 
 // `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.
-export async function syncPhases(t: Ticket, tr: Tracker, io: Io, dir: string, final: boolean, source = tr.describe()) {
-  // Sub-tickets are progress, not state changes, so the hub does not write them.
-  if (source === NATIVE.name || !can(io, tr, source, "phase mirroring", ...PHASES) || tr.outbox) return;
+/** Sends the agent's phases to the hub, which mirrors them as sub-tickets of a ticket whose tracker has them, whenever a phase is new or moved forward. */
+export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: string, final: boolean, worker: Pick<Worker, "attach">) {
+  if (!t.hub?.phases) return;
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
   const sidecar = join(dir, `${t.id}.phases.json`);
   const synced = readSidecar(sidecar) ?? {};
-  const save = () => put(io, sidecar, JSON.stringify(synced, null, 2));
-  for (const p of phases) {
-    let s = Object.hasOwn(synced, p.key) ? synced[p.key] : undefined;
-    if (!s) {
-      if (Object.keys(synced).length >= MAX_PHASES) throw new Error(`phases: more than ${MAX_PHASES} created for ${t.id}`);
-      const title = `${t.id}: ${p.title}`;
-      const known = new Set(Object.values(synced).map((x) => x.ref));
-      // Adopt a sub-ticket left by a lost sidecar write, by its footer key.
-      const marked = (await tr.listPhases(t)).filter((x) => !known.has(x.ref) && footer(x.body) === PHASE_MARK + p.key);
-      if (marked.length > 1) io.log(`phase ${t.id}/${p.key}: ${marked.length} sub-tickets claim it, adopting none`);
-      const orphan = marked.length === 1 ? marked[0] : undefined;
-      const body = p.body ? `${p.body}\n\n${PHASE_MARK}${p.key}` : PHASE_MARK + p.key;
-      s = synced[p.key] = { ref: orphan?.ref ?? (await tr.createPhase(t, title, body)), status: "todo" };
-      save();
-    }
-    const want = !final && p.status === "done" ? "in-progress" : p.status;
-    if (RANK[want] < RANK[s.status]) io.log(`phase ${t.id}/${p.key}: ignoring ${s.status} -> ${want}`);
-    if (RANK[want] <= RANK[s.status]) continue;
-    await tr.setPhase(t, s.ref, want as "in-progress" | "done");
-    s.status = want;
-    save();
-  }
+  const want = (p: Phase) => (!final && p.status === "done" ? "in-progress" : p.status);
+  const ahead = phases.filter((p) => !Object.hasOwn(synced, p.key) || RANK[want(p)] > RANK[synced[p.key]!]);
+  if (!ahead.length) return;
+  await worker.attach(t.repo, t.id, "phases", { phases, final });
+  for (const p of ahead) synced[p.key] = want(p);
+  put(io, sidecar, JSON.stringify(synced, null, 2));
 }

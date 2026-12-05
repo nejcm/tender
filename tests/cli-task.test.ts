@@ -7,10 +7,10 @@ import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revok
 import { serve } from "../src/hub/serve";
 import { parseConfig } from "../src/config/config";
 import { feed, joinHub, task } from "../src/node/cli";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
 import { parseArgs } from "../tender";
-import { config, raw, root, useTempRoot } from "./helpers";
+import { config, raw, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -300,7 +300,7 @@ test("a developer's laptop: join --hub with no tender.json writes a node-only on
 
     // This test process stands in for the developer's Claude Code session that runs tender.
     mkdirSync(join(root, "agent-ws"));
-    const node = openNodeDb(join(root, "agent-ws", NODE_DB));
+    const node = nodeStore(join(root, "agent-ws", NODE_DB));
     register(node, Date.now(), { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" }, sessionProcess(process.pid));
     node.close();
     expect((await tender("task", "status", "too early")).err).toContain("none bound to this session");

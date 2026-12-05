@@ -21,6 +21,8 @@ export interface QuestionSidecar {
   hash: string;
   postedAt: number;
   answerId?: string;
+  /** Every delivered answer's comment id, across rounds, so none goes out again as a message. */
+  answered?: string[];
   /** Tracker time of the delivered answer (a hub answer's: the question's postedAt): the next round only takes comments after it. */
   answeredAt?: number;
 }
@@ -42,7 +44,7 @@ export function pickAnswer(comments: TicketComment[], postedAt: number, authors:
 export function readQuestionSidecar(file: string): QuestionSidecar | undefined {
   if (!existsSync(file)) return undefined;
   const o = JSON.parse(readFileSync(file, "utf8"));
-  if (!o || typeof o.hash !== "string" || !Number.isFinite(o.postedAt) || (o.answerId !== undefined && typeof o.answerId !== "string") || (o.answeredAt !== undefined && !Number.isFinite(o.answeredAt))) throw new Error(`${file}: invalid`);
+  if (!o || typeof o.hash !== "string" || !Number.isFinite(o.postedAt) || (o.answerId !== undefined && typeof o.answerId !== "string") || (o.answeredAt !== undefined && !Number.isFinite(o.answeredAt)) || (o.answered !== undefined && !(Array.isArray(o.answered) && o.answered.every((x: unknown) => typeof x === "string")))) throw new Error(`${file}: invalid`);
   return o;
 }
 
@@ -66,8 +68,8 @@ export function openQuestion(dir: string, id: string) {
   }
 }
 
-// Sidecar first: a crash or failed post loses the question rather than posting it twice. A hub `ask` comes before it, under a key that replays.
-export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, wt: string, ask?: (question: string, round: string) => Promise<unknown>) {
+// The hub `ask` goes first, under a key that replays, and the hub comments it on the ticket; the sidecar then marks it sent.
+export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<unknown>) {
   let text: string | undefined;
   try {
     text = readQuestion(wt);
@@ -85,10 +87,9 @@ export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, 
   const prev = readQuestionSidecar(file);
   if (prev?.hash === hash && prev.answerId === undefined) return;
   // Never moves back, however many rewrites: a local clock behind the tracker's must not revive a delivered answer or message.
-  await ask?.(text, String(prev?.postedAt ?? ""));
+  await ask(text, String(prev?.postedAt ?? ""));
   const postedAt = Math.max(Date.now(), prev?.postedAt ?? 0, prev?.answeredAt ?? 0, readSteer(join(dir, `${t.id}.steer`)) ?? 0);
-  put(io, file, JSON.stringify({ hash, postedAt, ...(prev?.answeredAt !== undefined && { answeredAt: prev.answeredAt }) } satisfies QuestionSidecar));
-  await tr.comment(t, `question from agent:\n\n${text}`);
+  put(io, file, JSON.stringify({ hash, postedAt, ...(prev?.answeredAt !== undefined && { answeredAt: prev.answeredAt }), ...(prev?.answered && { answered: prev.answered }) } satisfies QuestionSidecar));
   io.event?.("question", t.repo!, t.id, { round: postedAt }, String(postedAt));
 }
 
@@ -156,12 +157,12 @@ export function answerFrame(c: TicketComment, id: string, tag: "answer" | "messa
   return `<${tag} from="${c.author}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
 }
 
-/** A restarted ticket's comments by tender or an operator, oldest first, the newest kept under the cap. */
+/** A restarted ticket's comments by tender (those the hub marks `trust: "hub"`) or an operator, oldest first, the newest kept under the cap. */
 export function historyFrame(comments: TicketComment[], id: string, authors: string[]) {
   const ok = byOperator(authors);
   const at = (c: TicketComment) => Date.parse(c.createdAt) || 0;
-  const items = comments.filter((c) => OWN.test(c.body) || ok(c)).sort((a, b) => at(a) - at(b)).map((c) => {
-    const own = OWN.test(c.body);
+  const items = comments.filter((c) => c.trust === "hub" || ok(c)).sort((a, b) => at(a) - at(b)).map((c) => {
+    const own = c.trust === "hub";
     const raw = own ? c.body.replace(OWN, "") : c.body;
     const cut = raw.length > MAX_ANSWER_CHARS ? `${raw.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : raw;
     const body = cut.replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(history|operator|tender)\b/gi, "&lt;$1$2");
@@ -174,7 +175,7 @@ export function historyFrame(comments: TicketComment[], id: string, authors: str
   return `<history ticket="${id}">\n${omitted}${items.slice(n).join("")}</history>\n`;
 }
 
-// answerId is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys. With a `hub`, only its answer (the owner's) counts, never a ticket comment.
+// answerId is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys. With a `hub`, only its answer counts: the owner's, or the ticket reply it took as one.
 export async function deliverAnswer(r: Repo, t: Ticket, comments: (since: number) => Promise<TicketComment[]>, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub?: (hash: string) => Promise<TicketComment | undefined>) {
   const file = join(dir, `${t.id}.question`);
   const q = readQuestionSidecar(file);
@@ -183,8 +184,8 @@ export async function deliverAnswer(r: Repo, t: Ticket, comments: (since: number
   if (!a || (await state()) !== "idle") return;
   const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
   if (pane === undefined) return;
-  // A hub answer's time is the hub's: operator comments made while the question waited still go out as messages.
-  put(io, file, JSON.stringify({ ...q, answerId: a.id, answeredAt: hub ? q.postedAt : Date.parse(a.createdAt) } satisfies QuestionSidecar));
+  // A hub answer's time is the hub's: operator comments made while the question waited, but not the reply that answered, still go out as messages.
+  put(io, file, JSON.stringify({ ...q, answerId: a.id, answeredAt: hub ? q.postedAt : Date.parse(a.createdAt), answered: [...(q.answered ?? []), a.id] } satisfies QuestionSidecar));
   const wt = join(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}answer ${t.id} from ${a.author} to ${wt}/.tender/run/answer.md`);
   if (!io.dry) writeRun(wt, "answer.md", answerFrame(a, t.id));
@@ -211,7 +212,7 @@ export async function deliverMessages(r: Repo, t: Ticket, io: Io, dir: string, w
   if ((!reading && !queued.length) || (await state()) !== "idle") return false;
   const ok = byOperator(r.feedbackAuthors);
   const due = reading
-    ? (await comments(from)).filter((c) => Date.parse(c.createdAt) > from && Date.parse(c.createdAt) <= until && ok(c)).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    ? (await comments(from)).filter((c) => Date.parse(c.createdAt) > from && Date.parse(c.createdAt) <= until && ok(c) && !q?.answered?.includes(c.id)).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
     : [];
   if (!due.length && !queued.length) return false;
   const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);

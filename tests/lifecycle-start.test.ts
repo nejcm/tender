@@ -8,7 +8,7 @@ import { nodeSetup, T0, t1 } from "./lifecycle";
 
 useTempRoot();
 
-test("a claim whose answer was lost, replayed after a human cancel, starts no session", async () => {
+test("a claim whose answer was lost, then canceled by a human, is not replayed and starts no session", async () => {
   const h = nodeSetup();
   const a = h.node("a");
   a.live.drop = "/claim";
@@ -17,9 +17,7 @@ test("a claim whose answer was lost, replayed after a human cancel, starts no se
   expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
   a.live.drop = "";
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(a.starts()).toBe(0);
-  expect(a.rows().map((r) => r.state)).toEqual(["lost"]);
-  expect([h.state(), h.count("task.stopped")]).toEqual(["canceled", 1]);
+  expect([a.starts(), a.rows(), h.state()]).toEqual([0, [], "canceled"]);
   expect(existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1"))).toBe(false);
 });
 
@@ -40,27 +38,17 @@ test("a start that outlives its lease starts no session, and the next node's cla
   expect(b.rows().map((r) => r.state)).toEqual(["held"]);
 });
 
-test("hub tasks with no ticket start after tracker tickets with a priority and before those without, oldest first", async () => {
+test("hub tasks with a priority start first, then the rest oldest first", async () => {
   const h = nodeSetup();
   const native = () => propose(h.db, T0, 1, { repo: "acme/web", title: "native" }).task.id;
   native();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 3", refs: [{ system: "github", externalId: "acme/web#3", kind: "ticket" }] });
   native();
+  h.db.run("UPDATE tasks SET priority = 2 WHERE id = 3");
   const a = h.node("a");
   a.cfg.maxConcurrent = 9;
-  await a.run(fakeTracker({ ready: [{ ...ticket(3), externalId: "acme/web#3" }, { ...t1(), priority: 2 }] }).tr);
-  expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual(["acme/web/gh-1", "acme/web/T-2", "acme/web/T-4", "acme/web/gh-3"]);
-});
-
-test("an id two trackers both list starts from neither and is logged once", async () => {
-  const h = nodeSetup();
-  propose(h.db, T0, 1, { repo: "acme/web", title: "native" });
-  const a = h.node("a");
-  const clash = { ...ticket(2), id: "T-2" };
-  await a.run(fakeTracker({ ready: [clash] }).tr);
-  await a.run(fakeTracker({ ready: [clash] }).tr);
-  expect(a.starts() + a.cmds.filter((c) => c.includes("acme/web/T-2")).length).toBe(0);
-  expect(a.logs.filter((l) => l.includes("skip T-2: sources tender, web of different trackers both list it"))).toHaveLength(1);
+  await a.run(fakeTracker({}).tr);
+  expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual(["acme/web/gh-3", "acme/web/gh-1", "acme/web/T-2", "acme/web/T-4"]);
 });
 
 const claims = (a: { io: { fetch: typeof fetch } }) => {
@@ -77,7 +65,7 @@ test("hub tasks waiting on an open task are not tried: 130 of them cost no claim
   const a = h.node("a");
   const sent = claims(a);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent).toEqual(["github:acme/web#1"]);
+  expect(sent).toEqual(["T-1"]);
   expect(a.starts()).toBe(1);
   expect(a.logs.filter((l) => l.includes("rate_limited"))).toEqual([]);
 });
@@ -85,14 +73,14 @@ test("hub tasks waiting on an open task are not tried: 130 of them cost no claim
 test("130 hub tasks the hub refuses cost three claims a pass, so the ready ticket starts and the held lease still renews", async () => {
   const pace = { on: false };
   const h = nodeSetup(undefined, (repo) => (pace.on && repo === "acme/api" ? { maxInReview: 0 } : {}));
-  for (let i = 0; i < 130; i++) propose(h.db, T0, 1, { repo: "acme/api", title: `refused ${i}` });
+  for (let i = 0; i < 130; i++) propose(h.db, T0, 1, { repo: "acme/api", title: `refused ${i}`, priority: 1 });
   const a = h.node("a");
   a.cfg.repos["acme/api"] = { ...a.cfg.repos["acme/web"]! };
   a.cfg.maxConcurrent = 4;
   pace.on = true;
   const sent = claims(a);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent).toEqual(["tender:T-2", "tender:T-3", "tender:T-4", "github:acme/web#1"]);
+  expect(sent).toEqual(["T-2", "T-3", "T-4", "T-1"]);
   expect(a.starts()).toBe(1);
   expect(a.logs.filter((l) => l.includes("the rest wait for the next"))).toEqual(["[tender] acme/api: the hub refused 3 hub tasks this pass; the rest wait for the next"]);
   a.live.wins = ["acme/web/gh-1"];

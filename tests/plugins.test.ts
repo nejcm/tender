@@ -1,23 +1,23 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createIdentity } from "../src/hub/auth";
-import { findTask, propose } from "../src/hub/tasks";
+import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { claim, findTask, propose } from "../src/hub/tasks";
+import { drain, type Op, trackerWrite } from "../src/hub/outbox";
 import { dirname, join, resolve } from "node:path";
 import { loadConfig } from "../src/config/config";
 import { parseRepoConfig } from "../src/config/repo-config";
-import { memoryDb } from "../src/db";
+import { memoryDb, tx } from "../src/db";
 import { checks } from "../src/doctor";
 import { hub } from "../src/hub/api";
 import { poll } from "../src/hub/intake";
 import { serve } from "../src/hub/serve";
 import { task } from "../src/node/cli";
-import { pass } from "../src/pass";
 import { launcher } from "../src/session/launcher";
-import { adapter, makeTracker, secretEnv, watches } from "../src/trackers";
+import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trackers";
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../tender";
-import { fakeIo, raw, root, src, useTempRoot, windowsOut } from "./helpers";
+import { fakeIo, raw, root, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
@@ -400,7 +400,7 @@ test("--ticket is checked after config load, so a key only a plugin takes is acc
   expect(sent).toEqual(["plug_1"]);
 });
 
-test("the example plugin, copied beside a --config file, takes a ticket ready → in progress → in review with no core change", async () => {
+test("the example plugin, copied beside a --config file, takes a ticket ready → in progress → in review through the hub with no core change", async () => {
   const tickets = join(root, "tickets");
   mkdirSync(tickets);
   writeFileSync(join(tickets, "7.json"), JSON.stringify({ title: "Fix it", body: "b", repo: "acme/web", status: "todo", labels: ["agent"] }));
@@ -410,19 +410,20 @@ test("the example plugin, copied beside a --config file, takes a ticket ready �
   process.env.FILES_TRACKER_DIR = tickets;
   try {
     const cfg = await loadConfig(path, true);
-    let reviewed = false;
-    const { io, cmds } = fakeIo((a) => {
-      if (a[1] === "list-windows") return windowsOut([]);
-      if (a[1] === "pr") return { out: a.includes("agent/file-7") && reviewed ? '[{"url":"https://pr/7","state":"OPEN"}]' : "[]" };
-    });
-    await pass(cfg, io, undefined, "/tender");
+    const { io } = fakeIo();
+    const db = memoryDb();
+    ownerToken(db, 0, "nejc");
+    const { agentId } = redeem(db, 0, newAgent(db, 0, "box"));
+    expect(await poll(db, () => 0, watches(cfg, io)[0]!, () => {})).toBe(1);
+    const id = findTask(db, "files:file-7")!.id;
+    const c = claim(db, 0, agentId, id);
+    const send = async (op: Op) => (tx(db, () => trackerWrite(db, 0, agentId, { taskId: id, attemptId: c.attemptId, fence: c.fence, ...op })), await drain(db, () => 0, refRouter(cfg, io), () => {}));
     const stored = () => JSON.parse(readFileSync(join(tickets, "7.json"), "utf8"));
+    await send({ op: "claim" });
     expect(stored().status).toBe("in-progress");
-    expect(cmds).toContain(`git -C ${root}/acme/web/file-7.tmp switch -q -c agent/file-7`);
-    reviewed = true;
-    await pass(cfg, io, undefined, "/tender");
+    await send({ op: "to_review", note: "PR: https://pr/7" });
     expect(stored().status).toBe("in-review");
-    expect(stored().comments.map((c: { body: string }) => c.body)).toContain("PR: https://pr/7");
+    expect(stored().comments.map((c: { body: string }) => c.body)).toEqual([expect.stringMatching(/^PR: https:\/\/pr\/7\n\ntender-hub: T-1 /)]);
     writeFileSync(join(tickets, "8.json"), JSON.stringify({ title: "By hand", body: "", repo: "acme/web", status: "todo", labels: ["agent"] }));
     const t = makeTracker(cfg.sources[0]!, cfg.host, io, cfg.defaultHost, ["acme/web"]);
     expect((await t.changes!()).tickets.map((x) => x.id)).toContain("file-8");

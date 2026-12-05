@@ -4,21 +4,23 @@ import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import type { Route } from "../src/hub/outbox";
 import { claim, park, propose, release, report } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
 import { tenderTracker } from "../src/trackers/tender";
+import type { Tracker } from "../src/types";
 import { Kept } from "../src/util";
-import { config, fakeIo, root, useTempRoot } from "./helpers";
+import { config, fakeIo, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 
-const setup = () => {
+const setup = (route?: Route) => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
-  const api = hub(db, () => T0, [], () => {});
+  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, route);
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });
   const token = redeem(db, T0, newAgent(db, T0, "box")).token;
@@ -31,7 +33,7 @@ const setup = () => {
     if (r.method === "GET") gets.push(new URL(r.url).pathname);
     return api.fetch(r);
   }) as typeof fetch;
-  const w = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(ws, NODE_DB)));
+  const w = worker({ ...cfg, node: cfg.node! }, io, nodeStore(join(ws, NODE_DB)));
   const task = (title: string, over: object = {}) => propose(db, T0, 1, { repo: "acme/web", title, ...over }).task.id;
   const tracker = () => tenderTracker(w, ["acme/web"], io);
   return { db, agent, w, io, logs, gets, task, tracker };
@@ -69,6 +71,15 @@ test("the tender source lists open, in-progress and in-review hub tasks with no 
   expect((await tr.listReady())[0]).toMatchObject({ id: "T-1", ref: "T-1", externalId: "T-1", url: "", repo: "acme/web", title: "ready" });
 });
 
+test("a ticket's labels drop its source's needs-human label and the core's own, so only the source's parks it", async () => {
+  const h = setup((system, ext) => (system === "github" && ext === "acme/web#5" ? { tracker: {} as Tracker, ticket: { id: "gh-5", ref: "5", title: "", body: "", url: "" }, label: "hold" } : undefined));
+  const id = h.task("ticketed", { refs: [{ system: "github", externalId: "acme/web#5", kind: "ticket" }] });
+  h.db.run("UPDATE tasks SET labels = ? WHERE id = ?", [JSON.stringify(["needs-human", "bug"]), id]);
+  expect(ids(await h.tracker().listReady())).toEqual(["gh-5 bug"]);
+  h.db.run("UPDATE tasks SET labels = ? WHERE id = ?", [JSON.stringify(["Hold", "bug"]), id]);
+  expect(ids(await h.tracker().listReady())).toEqual([]);
+});
+
 test("the tender source pages past 500 tasks", async () => {
   const h = setup();
   for (let i = 1; i <= 502; i++) h.task(`t${i}`);
@@ -91,7 +102,7 @@ test("closed, parked and view read the hub task; comments are only logged and no
   park(h.db, T0, 1, 1);
   expect(await tr.parked(t)).toBe(true);
   expect(await tr.view(t)).toEqual({ title: "open", body: "", labels: ["task", "needs-human"], open: true });
-  expect(await tr.view({ ...t, id: done! })).toEqual({ title: "done", body: "", labels: ["task"], open: false });
+  expect(await tr.view({ ...t, id: done!, externalId: done! })).toEqual({ title: "done", body: "", labels: ["task"], open: false });
   await tr.comment(t, `question from agent:\n\n${"x".repeat(500)}`);
   expect(h.logs).toEqual(["T-1: not posted, a hub task has no ticket: question from agent:"]);
   expect(await tr.comments(t, 0)).toEqual([]);
@@ -104,7 +115,7 @@ test("park calls go, then pauses the leased task through the holder's tracker ro
   h.task("two");
   const tr = h.tracker();
   const [one, two] = await tr.listReady();
-  for (const t of [one!, two!]) expect(await h.w.lease("tender", { ...t, repo: "acme/web" })).toMatchObject({});
+  for (const t of [one!, two!]) expect(await h.w.lease({ ...t, repo: "acme/web" })).toMatchObject({});
   const order: string[] = [];
   const fetch0 = h.io.fetch;
   h.io.fetch = ((r: Request) => (order.push(`${r.method} ${new URL(r.url).pathname}`), fetch0(r))) as typeof fetch;

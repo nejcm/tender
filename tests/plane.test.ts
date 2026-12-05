@@ -6,9 +6,8 @@ import { linkHuman } from "../src/hub/auth";
 import { apply, poll, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { findTask } from "../src/hub/tasks";
-import { pass } from "../src/pass";
 import { plane, type PlaneSource, toHtml, toText } from "../src/trackers/plane";
-import { config, fakeIo, PLANE, PLANE_BOT, type PlaneItem, type PlaneNote, planeWorld, src, useTempRoot, windowsOut } from "./helpers";
+import { config, fakeIo, PLANE, PLANE_BOT, type PlaneItem, type PlaneNote, planeWorld, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -226,29 +225,24 @@ test("POST /v1/hooks/plane verifies the raw body, reads the item fresh, and a re
   expect(gone.map((r) => [r.status, r.body])).toEqual(Array(2).fill([200, { result: "applied", changed: 0 }]));
 });
 
-test("plane API calls per pass and hub poll stay under the 60 req/min default", async () => {
+test("plane API calls per hub poll and outbox moves stay under the 60 req/min default", async () => {
   const items: PlaneItem[] = [{ seq: 1 }, { seq: 2, state: "In Progress" }, { seq: 3, state: "In Review" }, ...Array.from({ length: 150 }, (_, n) => ({ seq: 10 + n, labels: [], state: "Done", updated_at: "2026-10-01T10:00:00Z" }))];
   const w = planeWorld(items);
   const cfg = config({ defaultHost: true, sources: [planeSrc()] });
-  const wins = ["acme/web/ENG-2"];
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(wins) : a[1] === "pr" ? { out: "[]" } : undefined));
-  io.fetch = w.io.fetch;
-  await pass(cfg, io, undefined, "/tender");
-  const first = w.reqs.length;
-  expect(items[0]!.state).toBe("In Progress");
-  wins.push("acme/web/ENG-1");
-  await pass(cfg, io, undefined, "/tender");
-  const second = w.reqs.length - first;
-  const hubTracker = plane(cfg.sources[0] as PlaneSource, "box", w.io, true, ["acme/web"]);
+  const tr = plane(cfg.sources[0] as PlaneSource, "box", w.io, true, ["acme/web"]);
   const start = w.reqs.length;
-  const { cursor } = await hubTracker.changes!();
+  const { cursor } = await tr.changes!();
   const warm = w.reqs.length;
-  await hubTracker.changes!(cursor);
+  await tr.changes!(cursor);
   const poll = w.reqs.length - warm;
-  // A pass a minute (pollIntervalMs) and a hub poll every 20 s.
-  // The poll re-reads comments of the three items stamped within POLL_OVERLAP of its cursor.
-  expect({ first, second, firstPoll: warm - start, poll }).toEqual({ first: 10, second: 5, firstPoll: 3, poll: 4 });
-  expect(Math.max(first, second) + 3 * poll).toBeLessThan(60);
+  const t = (await tr.listReady())[0]!;
+  const listed = w.reqs.length;
+  await tr.claim(t);
+  await tr.toReview(t, "PR opened");
+  const moves = w.reqs.length - listed;
+  // A hub poll every 20 s, and a minute's outbox moves for one ticket.
+  expect({ firstPoll: warm - start, poll, moves }).toEqual({ firstPoll: 2, poll: 4, moves: 8 });
+  expect(3 * poll + moves).toBeLessThan(60);
 });
 
 const AT = "2026-11-28T10:00:00.000000Z";

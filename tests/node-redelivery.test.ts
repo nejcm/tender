@@ -7,8 +7,8 @@ import { hub } from "../src/hub/api";
 import { ownerToken } from "../src/hub/auth";
 import { backup, ID_GAP, restore } from "../src/hub/backup";
 import { propose } from "../src/hub/tasks";
-import { follow, NODE_DB, openNodeDb } from "../src/node/client";
-import { root, useTempRoot } from "./helpers";
+import { follow, NODE_DB } from "../src/node/client";
+import { root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -23,7 +23,7 @@ test("after a hub restore the node skips the backup's events it already delivere
   const got: number[] = [];
   const run = (until: number) => {
     const stop = new AbortController();
-    const nodeDb = openNodeDb(join(root, NODE_DB));
+    const nodeDb = nodeStore(join(root, NODE_DB));
     return follow(io, node, nodeDb, (e) => (got.push(e.id), e.id >= until && stop.abort()), stop.signal, async () => {}).finally(() => nodeDb.close());
   };
 
@@ -40,7 +40,7 @@ test("after a hub restore the node skips the backup's events it already delivere
   expect(got.length).toBeGreaterThan(0);
   expect(got.every((id) => id > ID_GAP)).toBe(true);
 
-  const nodeDb: Database = openNodeDb(join(root, NODE_DB));
+  const nodeDb: Database = nodeStore(join(root, NODE_DB));
   nodeDb.run("UPDATE feed_cursor SET event_id = 1");
   nodeDb.close();
   got.length = 0;

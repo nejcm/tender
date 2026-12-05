@@ -3,8 +3,8 @@ import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, openHubDb } from "../src/db";
 import { backup, restore } from "../src/hub/backup";
-import { NODE_DB, openNodeDb } from "../src/node/client";
-import { root, useTempRoot } from "./helpers";
+import { NODE_DB } from "../src/node/client";
+import { root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -17,7 +17,7 @@ test("new stores, their -wal and -shm, backups and restored stores are readable 
     const db = openHubDb(file);
     db.run("INSERT INTO events (at, host, repo, ticket, kind) VALUES ('t', 'box', 'acme/web', 'gh-1', 'start')");
     expect([mode(file), mode(`${file}-wal`), mode(`${file}-shm`)]).toEqual(["600", "600", "600"]);
-    const node = openNodeDb(join(root, NODE_DB));
+    const node = nodeStore(join(root, NODE_DB));
     expect(mode(join(root, NODE_DB))).toBe("600");
     node.close();
     expect(mode(backup(file))).toBe("600");

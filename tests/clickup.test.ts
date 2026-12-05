@@ -6,10 +6,9 @@ import { linkHuman } from "../src/hub/auth";
 import { apply, poll, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { findTask } from "../src/hub/tasks";
-import { pass } from "../src/pass";
 import { clickup, clickupAdapter, type ClickUpSource } from "../src/trackers/clickup";
 import { plainText } from "../src/trackers/shared";
-import { type ClickUpNote, type ClickUpTask, clickupWorld, config, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, fakeIo, src, useTempRoot, windowsOut } from "./helpers";
+import { type ClickUpNote, type ClickUpTask, clickupWorld, config, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, fakeIo, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -340,28 +339,24 @@ test("clickup comments: pages of 25 newest first, keyed by the last comment, unt
   expect((await tr.ownComments(t, 0)).map((c) => c.id)).toEqual([]);
 });
 
-test("clickup API calls per pass and hub poll stay under the 100 req/min limit", async () => {
+test("clickup API calls per hub poll and outbox moves stay under the 100 req/min limit", async () => {
   const tasks: ClickUpTask[] = [{ n: 1 }, { n: 2, status: "in progress" }, { n: 3, status: "in review" }, ...Array.from({ length: 150 }, (_, n) => ({ n: 10 + n, tags: [], status: "complete", updated: AT - 86_400_000 }))];
   const w = clickupWorld(tasks);
   const cfg = config({ defaultHost: true, sources: [cuSrc()] });
-  const wins = ["acme/web/ENG-2"];
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(wins) : a[1] === "pr" ? { out: "[]" } : undefined));
-  io.fetch = w.io.fetch;
-  await pass(cfg, io, undefined, "/tender");
-  const first = w.reqs.length;
-  expect(tasks[0]!.status).toBe("in progress");
-  wins.push("acme/web/ENG-1");
-  await pass(cfg, io, undefined, "/tender");
-  const second = w.reqs.length - first;
-  const hubTracker = clickup(cfg.sources[0] as ClickUpSource, "box", w.io, true, ["acme/web"]);
+  const tr = clickup(cfg.sources[0] as ClickUpSource, "box", w.io, true, ["acme/web"]);
   const start = w.reqs.length;
-  const { cursor } = await hubTracker.changes!();
+  const { cursor } = await tr.changes!();
   const warm = w.reqs.length;
-  await hubTracker.changes!(cursor);
+  await tr.changes!(cursor);
   const poll = w.reqs.length - warm;
-  // A pass a minute (pollIntervalMs) and a hub poll every 20 s; the poll reads the comments of the three tasks the passes changed.
-  expect({ first, second, firstPoll: warm - start, poll }).toEqual({ first: 9, second: 5, firstPoll: 4, poll: 4 });
-  expect(Math.max(first, second) + 3 * poll).toBeLessThan(100);
+  const t = (await tr.listReady())[0]!;
+  const listed = w.reqs.length;
+  await tr.claim(t);
+  await tr.toReview(t, "PR opened");
+  const moves = w.reqs.length - listed;
+  // A hub poll every 20 s, and a minute's outbox moves for one ticket.
+  expect({ firstPoll: warm - start, poll, moves }).toEqual({ firstPoll: 3, poll: 4, moves: 5 });
+  expect(3 * poll + moves).toBeLessThan(100);
 });
 
 test("POST /v1/hooks/clickup verifies the raw body, reads the task fresh, dedupes by webhook and history item, and posts a comment once", async () => {

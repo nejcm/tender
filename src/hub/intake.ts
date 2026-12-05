@@ -19,14 +19,16 @@ export type Watch = {
   system: string;
   tracker: Pick<Tracker, "verifyWebhook"> & Partial<Pick<PrFeed, "pr">> & { changes?(cursor?: string, at?: number): Promise<Intake & { cursor: string }>; webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Intake> }> };
   forge?: boolean;
+  /** A repo's `feedbackAuthors`, whose ticket replies answer its tasks' questions. */
+  authors?: (repo: string) => string[];
 };
 
 /** The `adapter` identity a source writes as, created on first use. */
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
-/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its labels and priority), and comments not written by the hub are added to their task with the author's trust (one by the owner answers its open question). Returns how many changes it made, not counting labels and priority, which append no event. */
-export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge">, seen: Intake, log: (m: string) => void) {
+/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its labels and priority), and comments not written by the hub are added to their task with the author's trust (one by the owner, or by one of the repo's `authors`, answers its open question). Returns how many changes it made, not counting labels and priority, which append no event. */
+export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors">, seen: Intake, log: (m: string) => void) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
   for (const t of seen.tickets) {
@@ -66,7 +68,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     if (!task || fromHub(c.body) || db.query("SELECT 1 FROM events WHERE kind = 'task.tracker_comment' AND repo = '' AND ticket = '' AND once = ?").get(once)) continue;
     const trust = c.authorId ? trustOf(db, w.system, c.authorId) : "other";
     append(db, { at, actorId: actor, kind: "task.tracker_comment", subjectType: "task", subjectId: task.id, payload: { comment_id: c.id, author: c.author ?? null, trust, body: c.body, created_at: c.createdAt }, once });
-    trackerAnswer(db, at, w.system, task.id, c);
+    trackerAnswer(db, at, w.system, task.id, c, w.authors);
     changed++;
   }
   if (w.forge) for (const pr of seen.prs ?? []) if (linkPr(db, at, actor, pr, log)) changed++;

@@ -6,9 +6,9 @@ import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { OFFLINE_MS, report, STALE_MS } from "../src/hub/presence";
 import { propose } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { hook, presence, register, reportPresence } from "../src/node/registry";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -61,7 +61,7 @@ test("presence reports are validated", async () => {
 
 test("a node reports its live sessions, busy as working, through POST /v1/presence", async () => {
   const h = setup();
-  const db = openNodeDb(join(root, NODE_DB));
+  const db = nodeStore(join(root, NODE_DB));
   const node = { hub: "http://hub", tokenFile: join(root, "node.token") };
   writeFileSync(node.tokenFile, `${h.box}\n`);
   register(db, T0, { cli: "claude", id: "s1", address: null, repo: null, mode: null });

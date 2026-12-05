@@ -11,14 +11,14 @@ import { linkPr, poll, serial, type Watch } from "../src/hub/intake";
 import { report as reportPresence, STALE_MS } from "../src/hub/presence";
 import { drain, parkQueued, trackerWrite } from "../src/hub/outbox";
 import { claim, findTask, LEASE, linkRef, propose, release, reopen, report, sweep } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { presence, register, reportPresence as sendPresence } from "../src/node/registry";
 import { watches } from "../src/trackers";
 import type { SeenPr } from "../src/forges/forge";
 import { prFeed } from "../src/forges/github";
 import { github } from "../src/trackers/github";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -1091,7 +1091,7 @@ test("a node reports each session's branch and claim with its presence; the hub 
   writeFileSync(node.tokenFile, `${owner}\n`);
   const t = propose(db, T0, 1, { repo: "acme/web", title: "x" }).task.id;
   const c = claim(db, T0, 1, t, false, undefined, {}, true);
-  const d = openNodeDb(join(root, NODE_DB));
+  const d = nodeStore(join(root, NODE_DB));
   register(d, T0, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: null });
   register(d, T0, { cli: "codex", id: "t1", address: null, repo: null, mode: null });
   d.run("UPDATE sessions SET head = 'fix-login', task = ?, attempt_id = ? WHERE id = 's1'", [`T-${t}`, c.attemptId]);

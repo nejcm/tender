@@ -3,12 +3,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { basename, dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
-import { handoff, labelHandoff, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
+import { handoff, nodePark, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
 import { relaunch, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
-import { pass } from "../src/pass";
-import { claudeFile, config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, web, windowsOut, withOdd, worktree } from "./helpers";
+import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass } from "./helpers";
 
 useTempRoot();
 
@@ -193,19 +192,17 @@ test("relaunch starts a new window in the same clone with the feedback and one r
   expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
 });
 
-test("a handed-off ticket listed Ready is not started again, and its pending claim is still retried", async () => {
+test("a handed-off ticket listed Ready is not started again", async () => {
   clone();
   mkdirSync(join(root, "src-web"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
-  writeFileSync(join(root, "acme/web/gh-1.claim"), "x");
   writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "Original task\n");
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
   const { io, cmds } = tmux([]);
   await pass(config(), io, () => tr, "/tender");
-  expect(calls).toEqual(["claim gh-1"]);
+  expect(calls).toEqual([]);
   expect(cmds.some((c) => c.includes("new-window"))).toBe(false);
   expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toBe("Original task\n");
-  expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
 });
 
 async function holdPass() {
@@ -256,13 +253,13 @@ test("resume tells an old-protocol prompt to open its PR through the PR file and
   expect(prompt).not.toContain("{{");
 });
 
-test("open labels a registered tracker's ticket the hub names by its ref, through that tracker's source", async () => {
-  const { tr, calls } = fakeTracker({});
-  await withOdd(async () => {
-    const c = config({ sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] });
-    const { io } = fakeIo();
-    await labelHandoff(c, io, async () => ({ system: "odd", external_id: "ODD-7", label: "hold" }))("acme/web", "odd-7");
-    expect(calls).toEqual(["park odd-7"]);
-    await expect(labelHandoff(c, io, async () => ({ system: "odd", external_id: "acme/web#7", label: "hold" }))("acme/web", "odd-7")).rejects.toThrow("no configured source here for odd:acme/web#7");
-  }, tr);
+test("open parks the ticket through the hub outbox, which labels it on the tracker", async () => {
+  clone();
+  const f = fakeTracker({ inProgress: [ticket(1)] });
+  const { io } = tmux();
+  await pass(config(), io, () => f.tr, "/tender");
+  await handoff(config(), io, "gh-1", "t3", stores(), undefined, nodePark(f.worker(config(), io)));
+  expect(f.calls).toEqual([]);
+  await pass(config(), tmux([]).io, () => f.tr, "/tender");
+  expect(f.calls).toEqual(["park gh-1"]);
 });

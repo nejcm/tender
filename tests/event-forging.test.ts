@@ -7,10 +7,10 @@ import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { runs } from "../src/hub/runs";
 import { propose } from "../src/hub/tasks";
 import { judgeRule } from "../src/judge";
-import { forward, NODE_DB, openNodeDb } from "../src/node/client";
+import { forward, NODE_DB } from "../src/node/client";
 import type { IntakeRule, Session, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, root, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -84,7 +84,7 @@ test("a node's feedback round counts for guardrails only from the attempt that h
 
   const node = { hub: "http://hub.test", tokenFile: path(root, "node.token") };
   await Bun.write(node.tokenFile, `${h.agent}\n`);
-  const ndb = openNodeDb(path(root, NODE_DB));
+  const ndb = nodeStore(path(root, NODE_DB));
   ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held')", [c.attempt_id, c.fence]);
   ndb.close();
   const logs: string[] = [];

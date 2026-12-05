@@ -4,9 +4,7 @@ import { AGENT_NAMES, AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } fro
 import { repoDir, validRepo } from "../config/config";
 import { stopSession, windows } from "./launcher";
 import type { Worker } from "../node/worker";
-import { sourceOf } from "../pass";
-import { refRouter } from "../trackers";
-import { NATIVE } from "../trackers/tender";
+import { NATIVE_ID } from "../trackers/tender";
 import { transcript, withFile } from "../ui/tail";
 import type { Config, Io } from "../types";
 import { agentBranch, diskRepos, passLocked, put, SAFE_ID } from "../util";
@@ -60,27 +58,11 @@ export function toolArgv(tool: Tool, session: string | undefined, prompt: string
 }
 
 const word = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
-/** Adds the label the hub's gate reads to the ticket it parks the task on, as `target` (the hub) names them, with this host's adapter for that tracker; it throws when it cannot. */
-export const labelHandoff = (cfg: Config, io: Io, target: (key: string, id: string) => Promise<{ system: string; external_id: string; label: string; site?: string } | undefined>) => async (key: string, id: string) => {
-  const fail = (why: string) => new Error(`could not add the hub gate's label to ${key}/${id} (${why}), so the gate could still merge its PR; not handed off`);
-  const p = await target(key, id).catch((e) => Promise.reject(fail(e.message)));
-  if (!p) throw fail("the hub names no ticket to park it on");
-  const hit = refRouter(cfg, io)(p.system, p.external_id, p.site);
-  if (!hit || hit.site !== p.site) throw fail(`no configured source here for ${p.system}:${p.external_id}${p.site ? ` on ${p.site}` : ""}`);
-  // Asked again after the adapter's lookups, so a newer attempt that took over meanwhile is not parked.
-  const go = async () => {
-    const q = await target(key, id);
-    if (q?.system !== p.system || q.external_id !== p.external_id || q.label !== p.label || q.site !== p.site) throw new Error("the hub's park target changed");
-  };
-  await hit.tracker.park(hit.ticket, go, p.label).catch((e) => Promise.reject(fail(e.message)));
-};
+/** Whether `<ID>` names a hub task with no ticket. */
+export const isNative = (id: string) => NATIVE_ID.test(id);
 
-/** Whether `<ID>` in `key` is a hub task with no ticket, by its recorded source. */
-export const isNative = (cfg: Config, key: string, id: string) => sourceOf(repoDir(cfg, key), id) === NATIVE.name;
-
-/** How a node host's hand-off parks: through the hub for a hub task with no ticket or with hub writes, else on the ticket with this host's adapter. */
-export const nodePark = (cfg: Config, io: Io, w: Pick<Worker, "track" | "parkTarget">) => (key: string, id: string) =>
-  cfg.node?.trackerWrites === "hub" || isNative(cfg, key, id) ? w.track(key, id, { op: "park" }) : labelHandoff(cfg, io, w.parkTarget)(key, id);
+/** How a hand-off parks: through the hub, which pauses a task with no ticket and labels a ticket, holding its PR from the gate meanwhile. */
+export const nodePark = (w: Pick<Worker, "track">) => (key: string, id: string) => w.track(key, id, { op: "park" });
 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */
 export const shellLine = (cwd: string, argv: string[]) => `cd ${word(cwd)} && ${argv.map(word).join(" ")}`;

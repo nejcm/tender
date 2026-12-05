@@ -14,7 +14,7 @@ The agents repo's factory preset (`presets/factory`: `setup-factory`, `automate-
 ```
 
 - **Executor:** `external` makes `issue-pipeline` refuse its `fix` and `repro-only` flows, so it never opens a PR beside tender's; it must use flow `handoff`.
-- **Hand-off labels:** the labels that make a ticket ready for tender: the source's `readyLabel` (`agent` by default, see [Config reference](config.md#sources)) plus `host:<host>` on a standalone host without `defaultHost`. A [node](config.md#hub-and-node) host needs no `host:` label.
+- **Hand-off labels:** the labels that make a ticket ready for tender: the source's `readyLabel` (`agent` by default, see [Config reference](config.md#sources)). No `host:` label is needed: the hub's intake ignores it.
 - **External branches:** tender's PRs are on `agent/<ID>` branches. `pr-babysitting` leaves them alone, since tender delivers their feedback itself ([PR feedback](lifecycle.md#pr-feedback)).
 - **Run log:** optional, for the weekly analytics below. Leave it `none` without a hub.
 

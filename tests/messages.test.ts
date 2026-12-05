@@ -6,10 +6,10 @@ import { authenticate, join, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
 import { callerTrust, HOP_LIMIT, MAX_ARTIFACTS, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
 import { propose } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { deliverEvent, policy } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -164,7 +164,7 @@ test("a finding on a task reaches the session holding a task that needs it; othe
   propose(h.db, T0, 1, { repo: "acme/web", title: "Unrelated" });
   await h.say(h.worker, { kind: "finding", body: "the /v2 route returns 204 now" });
   await h.say(h.worker, { kind: "status", body: "halfway" });
-  const node = openNodeDb(path(root, NODE_DB));
+  const node = nodeStore(path(root, NODE_DB));
   for (const [id, task] of [["dependent", "T-2"], ["unrelated", "T-3"], ["own", "T-1"]]) {
     register(node, T0, { cli: "claude", id: id!, address: null, repo: "acme/web", mode: "default" });
     node.run("UPDATE sessions SET task = ? WHERE id = ?", [task!, id!]);
@@ -215,7 +215,7 @@ test("an interactive agent is local only on its owner's tasks; another owner's i
 test("a local-agent message reaches its own task's bypass session at once, not held", async () => {
   const h = setup();
   await h.say(h.laptop, { kind: "finding", body: "x" });
-  const node = openNodeDb(path(root, NODE_DB));
+  const node = nodeStore(path(root, NODE_DB));
   register(node, T0, { cli: "claude", id: "bob", address: null, repo: "acme/web", mode: "bypassPermissions" });
   node.run("UPDATE sessions SET task = 'T-1' WHERE id = 'bob'");
   const held: string[] = [];
@@ -229,7 +229,7 @@ test("a finding routed to another owner's dependent task loses its origin's loca
   const eve = h.who(h.stranger).identityId;
   propose(h.db, T0, eve, { repo: "acme/web", title: "Eve's use of the api", needs: [1] });
   await h.say(h.laptop, { kind: "finding", body: "the /v2 route returns 204 now" });
-  const node = openNodeDb(path(root, NODE_DB));
+  const node = nodeStore(path(root, NODE_DB));
   for (const [id, task] of [["eve", "T-2"], ["own", "T-1"]]) {
     register(node, T0, { cli: "claude", id: id!, address: null, repo: "acme/web", mode: "bypassPermissions" });
     node.run("UPDATE sessions SET task = ? WHERE id = ?", [task!, id!]);

@@ -7,9 +7,9 @@ import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken, type Scopes } from "../src/hub/auth";
 import { linkPr } from "../src/hub/intake";
 import { cancel, propose, reopen } from "../src/hub/tasks";
-import { forward, NODE_DB, openNodeDb } from "../src/node/client";
+import { forward, NODE_DB } from "../src/node/client";
 import { stats } from "../src/stats";
-import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
+import { config, fakeIo, repoFiles, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -186,7 +186,7 @@ test("a node forwards its events to the hub with the task it holds, and stats on
   const node = { hub: "http://hub.test", tokenFile: path(root, "node.token") };
   writeFileSync(node.tokenFile, `${h.worker}\n`);
   const c = await h.claim("T-1");
-  const ndb = openNodeDb(path(root, NODE_DB));
+  const ndb = nodeStore(path(root, NODE_DB));
   ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held')", [c.attempt_id, c.fence]);
   ndb.close();
   const logs: string[] = [];
