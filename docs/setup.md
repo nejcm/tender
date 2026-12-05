@@ -12,7 +12,7 @@ scripts/run.sh                # preflight (dry run, stops on errors), then poll 
 
 To set up each repo, run the `tender-setup` skill in it. The skill writes `.tender/config.yaml` and any type overrides, runs `bun tender.ts check`, prints the `tender.json` `repos` entry for you to add, and, if the repo has no verification skill and `create-verification` is installed, offers to hand off to it. Later, the `tender-maintain` skill proposes fixes for what the [contract check](intake.md#contract) reports, and intake rules the repo now qualifies for. Both live in this repo's `.agents/skills/` (Codex) with `.claude/skills/` symlinks (Claude Code), so a session in the tender clone has them. To use them in another repo, run there `npx skills add nejcm/tender --skill tender-setup tender-maintain` (add `tender-hub` in repos whose sessions work through a hub) ([skills.sh](https://skills.sh)).
 
-The same are available as `bun run setup owner/repo`, `bun run start`, `bun run once`, `bun run service`, `bun run status`, `bun run watch`, `bun run dry`, `bun run test` and `bun run typecheck` (`tsc --noEmit`). Run `bun install` before the first `scripts/run.sh service|intake-service|prs-service` and after each upgrade: the installers import oncue, which Bun does not fetch into an existing `node_modules`. Without it, `watch` also falls back to plain output and `typecheck` fails. Check `repos` and `sources` in `tender.json` before running, and add a [`.tender/config.yaml`](config.md#repo-config) to each repo (optional; `bun tender.ts check <repo>` validates it). `scripts/run.sh once` does a single pass (refused with no sources, see [Local hub](config.md#local-hub)); `scripts/run.sh service` installs and starts the poller as a user service, `scripts/run.sh intake-service` the [intake](intake.md) timer and `scripts/run.sh prs-service` the [PR sweep](prs.md) timer. `run` and `once` hold a kernel lock on `<workspaceRoot>/.lock` while they live, so a second one on the same workspace exits with an error (`--dry-run`, `status`, `watch` and `tail` take no lock). The agent logins below are interactive; `scripts/setup.sh` prints what is still missing.
+The same are available as `bun run setup owner/repo`, `bun run start`, `bun run once`, `bun run service`, `bun run status`, `bun run watch`, `bun run dry`, `bun run test` and `bun run typecheck` (`tsc --noEmit`). Run `bun install` before the first `scripts/run.sh service|intake-service|prs-service` and after each upgrade: the installers import oncue, which Bun does not fetch into an existing `node_modules`. Without it, `watch` also falls back to plain output and `typecheck` fails. Check `repos` and `sources` in `tender.json` before running, and add a [`.tender/config.yaml`](config.md#repo-config) to each repo (optional; `bun tender.ts check <repo>` validates it). `scripts/run.sh once` does a single pass (a real one is refused on every config, since nothing would renew its sessions; see [Local hub](config.md#local-hub)); `scripts/run.sh service` installs and starts the poller as a user service, `scripts/run.sh intake-service` the [intake](intake.md) timer and `scripts/run.sh prs-service` the [PR sweep](prs.md) timer. `run` and `once` hold a kernel lock on `<workspaceRoot>/.lock` while they live, so a second one on the same workspace exits with an error (`--dry-run`, `status`, `watch` and `tail` take no lock). The agent logins below are interactive; `scripts/setup.sh` prints what is still missing.
 
 ## 1. Requirements
 
@@ -73,11 +73,7 @@ bun tender.ts task new owner/repo "Fix the typo in the README"
 scripts/run.sh
 ```
 
-With `--github` or `--linear`, label one test issue `agent` + `host:<host>` instead and run a single real pass:
-
-```bash
-bun tender.ts once
-```
+With `--github` or `--linear`, the local hub turns each labelled issue into a hub task, which `run` does not work yet (see [Local hub](config.md#local-hub)), so start with a `task new` task as above.
 
 ```bash
 tmux attach -t tender

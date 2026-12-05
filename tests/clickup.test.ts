@@ -231,7 +231,7 @@ test("clickup changes at the hub: one task per ready ticket, comments with trust
     { ref: "ENG-2", state: "open", slug: "acme/web" },
     { ref: "ENG-8", state: "open", slug: "acme/api" },
   ]);
-  expect(logs).toContain("clickup: ENG-7 skipped: a task needs a repo and a title");
+  expect(logs).toContain("clickup: ENG-7 skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again");
   const cursor = () => (db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'clickup'").get() as { cursor: string }).cursor;
   expect(cursor()).toBe(`${AT + 300_000},${w.id(8)}=${AT + 300_000}`);
 

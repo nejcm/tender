@@ -168,7 +168,7 @@ test("plane changes at the hub: one task per ready ticket, reconciled, comments 
     { ref: "ENG-1", state: "open", slug: "acme/web" },
     { ref: "ENG-2", state: "open", slug: "acme/web" },
   ]);
-  expect(logs).toContain("plane: ENG-7 skipped: a task needs a repo and a title");
+  expect(logs).toContain("plane: ENG-7 skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again");
   expect(db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'plane'").get()).toEqual({ cursor: `2026-11-28T10:05:00.000000Z,${w.uuid(8)}=2026-11-28T10:05:00.000000Z` });
 
   items[0]!.state = "Cancelled";

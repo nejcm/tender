@@ -154,7 +154,7 @@ test("config: feedbackAuthors defaults to [], from defaults or per repo, validat
 test("config: one warning per repo with empty feedbackAuthors, never matching run.sh's failure grep", () => {
   const c = config({ repos: ["acme/web", { name: "acme/api", feedbackAuthors: ["octocat"] }] });
   const w = feedbackWarnings(c);
-  expect(w).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but answers, operator messages and PR comments are never delivered"]);
+  expect(w).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered"]);
   expect(w[0]).not.toMatch(/ failed[:,]| unavailable/);
   expect(feedbackWarnings({ ...c, node: {} } as Config)).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered"]);
   expect(feedbackWarnings(config({ defaults: { sandbox: "nono", feedbackAuthors: ["lead"] } }))).toEqual([]);
@@ -192,11 +192,12 @@ test("config: no node and no sources is a local hub when repos are set; sources 
   expect(() => config({ repos: [], sources: [] })).toThrow("sources: non-empty array required, or repos to run hub tasks on a local hub");
 });
 
-test("config: a local hub's host names its agent, so it must be a valid agent name; a tracker host keeps the wider host rule", () => {
+test("config: a local hub's host names its agent, with or without sources, so it must be a valid agent name; a node host keeps the wider host rule", () => {
   expect(() => config({ host: "_x", sources: [] })).toThrow("host: on a local hub it names the run's agent");
   expect(() => config({ host: "x".repeat(65), sources: [] })).toThrow("host: on a local hub it names the run's agent");
+  expect(() => config({ host: "_x" })).toThrow("host: on a local hub it names the run's agent");
   expect(config({ host: "Box.1_a", sources: [] }).host).toBe("Box.1_a");
-  expect(config({ host: "_x" }).host).toBe("_x");
+  expect(config({ host: "_x", node: { hub: "http://h:1", token: "file:node.token" } }).host).toBe("_x");
 });
 
 test("config: sshAliases lists host names, kept as given", () => {

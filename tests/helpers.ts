@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CLAUDE_TOKEN, claudeDir } from "../src/agents/claude";
 import { CREDENTIALS } from "../src/agents/claude/auth";
 import { parseConfig } from "../src/config/config";
-import { canonCache, labelCache } from "../src/forges/github";
+import { canonCache, labelCache, lookupFailed } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
@@ -35,6 +35,7 @@ export function useTempRoot() {
     mkdirSync(join(root, ".claude"));
     writeFileSync(join(root, CREDENTIALS), JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3_600_000, refreshTokenExpiresAt: Date.now() + 7 * 86_400_000, scopes: ["user:inference"] } }));
     canonCache.clear();
+    lookupFailed.clear();
     labelCache.clear();
     configCache.clear();
     hatchCache.clear();

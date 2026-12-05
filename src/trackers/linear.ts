@@ -170,12 +170,17 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       }),
     );
   };
-  // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo; project claims need the repos' clones.
-  const seen = async (i: any): Promise<Seen> => {
+  // A ready ticket naming no repo is routed by project claim, only where the repos' clones are (a local hub); undefined when the claims are unreadable.
+  const seen = async (i: any, routes: () => Promise<ProjectClaim[] | undefined> = claims): Promise<Seen | undefined> => {
     const t = linearTicket(i);
-    t.repo = repos.find((r) => r.toLowerCase() === t.repo?.toLowerCase());
     if (typeof i.assignee?.id === "string" && i.assignee.id !== (await viewer())) t.otherAssignee = String(i.assignee.name || i.assignee.id);
-    const ready = i.state?.name === l.todo && hasLabel(t.labels, l.readyLabel) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
+    const ready = isOpen(i) && i.state?.name === l.todo && hasLabel(t.labels, l.readyLabel) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
+    if (ready && t.repo === undefined && typeof i.project?.id === "string") {
+      const c = await routes();
+      if (!c) return;
+      t.repo = projectRepo(c, l.team, i.project, io.log);
+    }
+    t.repo = repos.find((r) => r.toLowerCase() === t.repo?.toLowerCase());
     return { ...t, externalId: i.identifier, state: !isOpen(i) ? "closed" : ready ? "ready" : "open" };
   };
   const note = (identifier: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.user?.email ?? undefined, authorId: c.user?.id ?? undefined, externalId: identifier });
@@ -340,11 +345,18 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
         const issues = await pages(LINEAR_CHANGED, from ? { team, updatedAt: { gt: from } } : { team, state: { type: { nin: ["completed", "canceled", "duplicate"] } } });
         const notes = from ? await pages(LINEAR_COMMENTS, { createdAt: { gt: from }, issue: { team } }) : { all: [], more: false };
         if (notes.more) io.log(`linear ${l.team}: over ${notes.all.length} new comments, the older ones skipped`);
-        const tickets = await Promise.all(issues.all.filter((i) => IDENTIFIER.test(i.identifier)).map(seen));
+        let read: Promise<ProjectClaim[] | undefined> | undefined;
+        const routes = () => (read ??= claims().catch(() => undefined));
+        const valid = issues.all.filter((i) => IDENTIFIER.test(i.identifier));
+        const listed = await Promise.all(valid.map((i) => seen(i, routes)));
+        const tickets = listed.filter((t) => t !== undefined);
         // Issues come oldest change first, so a listing cut short resumes after its last one; comments come newest first.
         const comments = notes.all.filter((c) => IDENTIFIER.test(c.issue?.identifier ?? "")).map((c) => note(c.issue.identifier, c)).reverse();
         const last = [...issues.all.map((i) => String(i.updatedAt ?? "")), ...(issues.more ? [] : notes.all.map((c) => String(c.createdAt ?? "")))].sort().at(-1);
-        return { tickets, comments, cursor: last && !(cursor! >= last) ? last : cursor || start };
+        // A deferred ticket holds the cursor, or on a first poll starts one at it, so the next poll lists it again; the rest replay harmlessly.
+        const next = tickets.length < listed.length ? cursor || String(valid[listed.indexOf(undefined)]!.updatedAt ?? "") : last && !(cursor! >= last) ? last : cursor || start;
+        if (issues.more && cursor && !(next > cursor)) io.log(`linear ${l.team}: stuck at ${cursor}: ${issues.all.length} changed issues listed, the page limit, and the cursor stayed put; later changes wait`);
+        return { tickets, comments, cursor: next };
       } catch (e) {
         io.log(`linear ${l.team}: changes skipped: ${(e as Error).message}`);
         return { tickets: [], comments: [], cursor: cursor ?? "" };
@@ -359,7 +371,8 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
         // Read fresh, so a late delivery cannot roll the ticket back; a deleted one answers 200, since Linear disables a hook that keeps failing.
         const i = (await gql(`query($id: String!) { issue(id: $id) { ${FIELDS} } }`, { id: issueId }).catch((e) => (/Entity not found/.test(e.message) ? {} : Promise.reject(e)))).issue;
         if (i?.team?.key !== l.team || !IDENTIFIER.test(i.identifier)) return { tickets: [], comments: [] };
-        return { tickets: [await seen(i)], comments: c ? [note(i.identifier, { ...c, user: { id: c.userId ?? c.user?.id, email: c.user?.email } })] : [] };
+        const t = await seen(i);
+        return { tickets: t ? [t] : [], comments: c ? [note(i.identifier, { ...c, user: { id: c.userId ?? c.user?.id, email: c.user?.email } })] : [] };
       };
       return { delivery: req.headers.get("linear-delivery") ?? "", changes };
     },

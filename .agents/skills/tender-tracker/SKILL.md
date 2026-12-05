@@ -53,9 +53,9 @@ For a plugin, `chmod go-w` the `trackers/` directory and the plugin's files, own
 
 - `bun <tender>/tender.ts check --config <tender.json>`: prints `plugin <name>  <file>` on stderr, or fails naming the file and the refusal. Without `--config` no plugin loads.
 - `bun <tender>/tender.ts doctor --config <tender.json>`: the plugin's `secretEnv` must not reach a session.
-- `bun <tender>/tender.ts once --dry-run --config <tender.json>`: one pass that reads the tracker and writes nothing.
+- The feed: add the plugin to `<tender>/tests/tracker-contract.test.ts` as the `files` example is and run `bun test tests/tracker-contract.test.ts`; its `changes` case lists the feed. No CLI command reads `changes` short of running a hub, and `once --dry-run` on a host with no `node` reads no tracker at all, so it proves nothing about the plugin.
 
-`hub serve` refuses a source whose tracker has neither `changes` nor `webhook`. Install the plugin on every host whose config names the source, the hub host included.
+`hub serve` refuses a source whose tracker has neither `changes` nor `webhook`; a local hub (no `node`) also refuses one with only `webhook`. Install the plugin on every host whose config names the source, the hub host included.
 
 ## 6. Document the setup
 

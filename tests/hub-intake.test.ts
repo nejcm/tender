@@ -742,7 +742,7 @@ test("intake: existing intake_seen rows map to tasks without re-filing", async (
 });
 
 // Shaped like Linear's GraphQL answers to LINEAR_CHANGED and LINEAR_COMMENTS.
-type LinIssue = { identifier: string; description: string; state: string; updatedAt: string; labels: string[]; assignee?: string; trashed?: boolean };
+type LinIssue = { identifier: string; description: string; state: string; updatedAt: string; labels: string[]; assignee?: string; trashed?: boolean; project?: { id: string; name: string } };
 type LinComment = { id: string; body: string; createdAt: string; user: { id: string; email: string } | null; issue: { identifier: string } | null };
 const STATE_TYPES: Record<string, string> = { Todo: "unstarted", "In Progress": "started", Done: "completed", Canceled: "canceled" };
 const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
@@ -759,11 +759,11 @@ const linNode = (i: LinIssue) => ({
   state: { name: i.state, type: STATE_TYPES[i.state] },
   team: { key: "ENG" },
   labels: { nodes: i.labels.map((name) => ({ name, parent: null })) },
-  project: null,
+  project: i.project ?? null,
   assignee: i.assignee ? { id: i.assignee, name: i.assignee } : null,
 });
 
-function linWorld(issues: LinIssue[], comments: LinComment[] = [], page = 100) {
+function linWorld(issues: LinIssue[], comments: LinComment[] = [], page = 100, claims?: () => Promise<{ repo: string; project: string }[]>) {
   const filters: object[] = [];
   const fake = fakeIo();
   fake.io.fetch = (async (_url: string, init: any) => {
@@ -786,7 +786,7 @@ function linWorld(issues: LinIssue[], comments: LinComment[] = [], page = 100) {
     if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ errors: [{ message: `unexpected query ${query.slice(0, 60)}` }] });
   }) as any;
-  const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), "box", fake.io, true, ["acme/web", "acme/api"]) as Watch["tracker"] };
+  const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), "box", fake.io, true, ["acme/web", "acme/api"], claims) as Watch["tracker"] };
   return { w, filters, logs: fake.logs };
 }
 const logged = (logs: string[]) => (m: string) => logs.push(m);
@@ -818,13 +818,68 @@ test("linear: one poll creates one task per ready ticket of an allowlisted repo,
     expect(db.query("SELECT slug FROM repos WHERE id = ?").get(t.repo_id)).toEqual({ slug: "acme/api" });
     expect(db.query("SELECT system, kind, url, role FROM external_refs WHERE task_id = ?").get(t.id)).toEqual({ system: "linear", kind: "ticket", url: "https://linear.app/acme/issue/ENG-18", role: "origin" });
     // A repo the allowlist does not name is never a task's repo.
-    expect(logs.filter((l) => l.includes("ENG-15"))[0]).toBe("lin: ENG-15 skipped: a task needs a repo and a title");
+    expect(logs.filter((l) => l.includes("ENG-15"))[0]).toBe("lin: ENG-15 skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again");
     const team = { key: { eq: "ENG" } };
     expect(filters[0]).toEqual({ team, state: { type: { nin: ["completed", "canceled", "duplicate"] } } });
     expect(filters.slice(1, 3)).toEqual([
       { team, updatedAt: { gt: at(-1) } },
       { createdAt: { gt: at(-1) }, issue: { team } },
     ]);
+  }));
+
+test("linear: an unreadable project map defers only the ready tickets it would route and holds the cursor; the rest apply, and a replay changes nothing", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    const logs: string[] = [];
+    const web = { id: "p-web", name: "Web app" };
+    let broken = true;
+    const issues = [linIssue(30), linIssue(32)];
+    const comments: LinComment[] = [];
+    const { w } = linWorld(issues, comments, 100, async () => {
+      if (broken) throw new Error("invalid .tender/");
+      return [{ repo: "acme/api", project: "Web app" }];
+    });
+    const tick = (min: number) => poll(db, () => T0 + min * 60_000, w, logged(logs));
+    const cursor = () => db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'lin'").get()!.cursor;
+    const said = () => db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'task.tracker_comment'").get()!.n;
+    expect(await tick(1)).toBe(2);
+    const held = cursor();
+    issues[1] = linIssue(32, { description: "", state: "Done", project: web, updatedAt: at(2) });
+    issues.push(linIssue(31, { updatedAt: at(2) }), linIssue(33, { description: "", project: web, updatedAt: at(2) }));
+    comments.push({ id: "c-1", body: "looks good", createdAt: at(2), user: { id: "u", email: "u@x" }, issue: { identifier: "ENG-30" } });
+    expect(await tick(3)).toBe(3);
+    expect([intakeTasks(db).map((t) => [t.ref, t.state]), cursor(), said()]).toEqual([[["ENG-30", "open"], ["ENG-32", "canceled"], ["ENG-31", "open"]], held, 1]);
+    expect(await tick(4)).toBe(0);
+    expect([intakeTasks(db).length, cursor(), said()]).toEqual([3, held, 1]);
+    broken = false;
+    expect(await tick(5)).toBe(1);
+    expect(cursor() > held).toBe(true);
+    const t = findTask(db, "linear:ENG-33")!;
+    expect([t.state, db.query("SELECT slug FROM repos WHERE id = ?").get(t.repo_id)]).toEqual(["open", { slug: "acme/api" }]);
+    expect(said()).toBe(1);
+  }));
+
+test("linear: a first poll that defers a project ticket keeps a watermark, so closures and comments during the outage still arrive", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    const logs: string[] = [];
+    let broken = true;
+    const issues = [linIssue(1), linIssue(2, { description: "", project: { id: "p-web", name: "Web app" } })];
+    const comments: LinComment[] = [];
+    const { w } = linWorld(issues, comments, 100, async () => {
+      if (broken) throw new Error("invalid .tender/");
+      return [{ repo: "acme/api", project: "Web app" }];
+    });
+    const tick = (min: number) => poll(db, () => T0 + min * 60_000, w, logged(logs));
+    const said = () => db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'task.tracker_comment'").get()!.n;
+    expect(await tick(1)).toBe(1);
+    issues[0] = linIssue(1, { state: "Done", updatedAt: at(1) });
+    comments.push({ id: "c-1", body: "done by hand", createdAt: at(1), user: { id: "u", email: "u@x" }, issue: { identifier: "ENG-1" } });
+    broken = false;
+    issues.push(linIssue(3, { updatedAt: at(3) }));
+    await tick(4);
+    await tick(5);
+    expect([intakeTasks(db).map((t) => [t.ref, t.state]), said()]).toEqual([[["ENG-1", "canceled"], ["ENG-2", "open"], ["ENG-3", "open"]], 1]);
   }));
 
 test("linear: done or canceled cancels, reassigned away blocks, back in Todo reopens", () =>
@@ -899,6 +954,17 @@ test("linear: a listing cut short resumes after its last issue, and a failed one
     expect(await tick(db, { ...w, tracker: linear(lin(two(), 1), "box", broken.io, true, ["acme/web"]) as Watch["tracker"] }, 52)).toBe(0);
     expect(cursor()).toBe(at(40));
     expect(broken.logs).toEqual(["linear ENG: changes skipped: linear 503: {}"]);
+  }));
+
+test("linear: a capped listing that cannot move the cursor logs that the source is stuck", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    const issues = Array.from({ length: 12 }, (_, i) => linIssue(100 + i, { updatedAt: at(19.5 + i / 100) }));
+    const { w, logs } = linWorld(issues, [], 1);
+    db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('lin', ?, 0)", [at(20)]);
+    await tick(db, w, 30);
+    expect(db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors").get()!.cursor).toBe(at(20));
+    expect(logs.filter((m) => m.includes("stuck"))).toEqual([`linear ENG: stuck at ${at(20)}: 10 changed issues listed, the page limit, and the cursor stayed put; later changes wait`]);
   }));
 
 test("an open PR whose branch names a registered tracker's ticket is a link candidate only while that tracker is registered", async () => {

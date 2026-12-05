@@ -5,14 +5,15 @@ import { join, resolve } from "node:path";
 import { hubFile, tx } from "../src/db";
 import { authenticate, join as redeem, newAgent, SESSION_LIFE } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
-import { alert, claim, LEASE, propose, sweep } from "../src/hub/tasks";
+import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { localHub } from "../src/local";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { nativeEnds } from "../src/prs";
-import { config, fakeIo, fakeTracker, noPr, raw, root, useTempRoot, windowsOut } from "./helpers";
+import type { Ticket } from "../src/types";
+import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -28,7 +29,7 @@ const single = (at = T0) => {
   const repos = [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }];
   const cfg = config({ workspaceRoot: ws, maxConcurrent: 4, repos, sources: [] });
   expect(cfg.node).toBeUndefined();
-  const local = localHub(cfg, () => {}, { node: true, now });
+  const local = localHub(cfg, () => {}, fakeIo().io, { node: true, now });
   const live = { wins: [] as string[], opened: new Map<string, string>() };
   const gh = { pr: { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/T-1", mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] } as Record<string, unknown>, merged: false };
   const node = fakeIo((a) => {
@@ -191,14 +192,14 @@ test("a second start reuses the store and both tokens", async () => {
   const h = single();
   const tokens = () => [readFileSync(join(h.ws, "owner.token"), "utf8"), readFileSync(join(h.ws, "node.token"), "utf8")];
   const before = tokens();
-  localHub(h.cfg, () => {}, { node: true, now: () => h.clock.at });
+  localHub(h.cfg, () => {}, fakeIo().io, { node: true, now: () => h.clock.at });
   expect(tokens()).toEqual(before);
 });
 
 test("tender task without a run mints only the owner token, so it never revokes a running run's node token", () => {
   const ws = join(root, "task-ws");
   const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [] });
-  localHub(cfg, () => {});
+  localHub(cfg, () => {}, fakeIo().io);
   expect([existsSync(join(ws, "owner.token")), existsSync(join(ws, "node.token"))]).toEqual([true, false]);
 });
 
@@ -435,12 +436,87 @@ test("a local hub given a GitHub App mints a claim's repo token through the rout
   };
   const ws = join(root, "app-ws");
   const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [] });
-  const local = localHub(cfg, () => {}, { app: { id: 123, key: privateKey, fetch: github } });
+  const local = localHub(cfg, () => {}, fakeIo().io, { app: { id: 123, key: privateKey, fetch: github } });
   const { agentId, token } = redeem(local.db, Date.now(), newAgent(local.db, Date.now(), "box"));
   const { task } = propose(local.db, Date.now(), agentId, { repo: "acme/web", title: "Native work" });
   const c = claim(local.db, Date.now(), agentId, task.id);
   const r = await local.route(fetch)(`http://tender.local/v1/tasks/T-${task.id}/github-token`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ attempt_id: c.attemptId, fence: c.fence }) });
   expect([r.status, ((await r.json()) as { token: string }).token]).toEqual([200, "ghs_1"]);
+});
+
+test("with tracker sources the local hub polls them into one task per ready ticket, sends outbox writes through their tracker and gates with it", async () => {
+  const f = fakeTracker({});
+  const views: string[] = [];
+  const seen = [7, 8, 9].map((n) => ({ ...oddTicket(n), externalId: `ODD-${n}`, state: "ready" as const }));
+  const tr = { ...f.tr, view: (t: Ticket) => (views.push(t.id), f.tr.view(t)), changes: async () => ({ tickets: seen, comments: [], cursor: "c" }) };
+  await withOdd(async () => {
+    const ws = join(root, "odd-ws");
+    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }], sources: [src({ name: "odd", tracker: "odd", space: "x" })] });
+    const hubIo = fakeIo((a) => (a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify({ number: 1, url: PR, state: "OPEN", headRefName: "agent/odd-7", isCrossRepository: false, statusCheckRollup: [ok], labels: [] }) } : undefined));
+    const local = localHub(cfg, () => {}, hubIo.io);
+    const { agentId } = redeem(local.db, Date.now(), newAgent(local.db, Date.now(), "box"));
+    const ref = (n: number) => [{ system: "odd", externalId: `ODD-${n}`, kind: "ticket" as const }];
+    propose(local.db, Date.now(), agentId, { repo: "acme/web", title: "Odd 7", refs: ref(7) });
+    propose(local.db, Date.now(), agentId, { repo: "acme/web", title: "Odd 8", refs: ref(8) });
+    const c = claim(local.db, Date.now(), agentId, 1);
+    report(local.db, Date.now(), agentId, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR });
+    tx(local.db, () => alert(local.db, Date.now(), agentId, 2, "stall", { quiet_minutes: 30 }, "x"));
+    const refs = () => local.db.query<{ external_id: string }, []>("SELECT external_id FROM external_refs WHERE system = 'odd' ORDER BY task_id").all().map((r) => r.external_id);
+    const stop = local.start({ ...hubIo.io, fetch: local.route(hubIo.io.fetch) });
+    try {
+      for (let i = 0; refs().length < 3 || !f.calls.some((x) => x.startsWith("comment odd-8")) || !views.length; i++) {
+        if (i > 300) throw new Error(`refs ${refs()}, calls ${f.calls}, views ${views}`);
+        await Bun.sleep(10);
+      }
+    } finally {
+      stop();
+    }
+    expect(refs()).toEqual(["ODD-7", "ODD-8", "ODD-9"]);
+    expect(f.calls).toContainEqual(expect.stringMatching(/^comment odd-8 T-2: its session had no activity for 30 minutes/));
+    expect(views[0]).toBe("odd-7");
+  }, tr);
+});
+
+test("a local hub routes a ready Linear ticket by the project a repo's .tender/ claims, as the pass did", async () => {
+  const ws = join(root, "lin-ws");
+  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  const yaml: Record<string, string> = { [join(root, "src-web")]: "tracker:\n  linear:\n    project: Web app\n", [join(root, "src-api")]: "tracker:\n  linear:\n    project: API\n" };
+  const hubIo = fakeIo((a) => {
+    const y = a[0] === "git" ? yaml[a[2]!] : undefined;
+    if (y !== undefined && a[3] === "ls-tree") return { out: a[4] === "-r" ? `100644 blob ${"1".repeat(40)} ${y.length}\t.tender/config.yaml\0` : `040000 tree ${"2".repeat(40)}\t.tender\0` };
+    if (y !== undefined && a[3] === "cat-file") return { out: y };
+  });
+  const eng17 = { id: "i-17", identifier: "ENG-17", title: "Fix the form", description: null, url: "https://linear.app/acme/issue/ENG-17", priority: 0, updatedAt: "2026-11-01T00:00:00.000Z", trashed: false, state: { name: "Todo", type: "unstarted" }, team: { key: "ENG" }, labels: { nodes: [{ name: "agent" }] }, project: { id: "p-web", name: "Web app" }, assignee: null };
+  hubIo.io.fetch = (async (_url: string, init: any) => {
+    const { query } = JSON.parse(init.body);
+    if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: [eng17], pageInfo: { hasNextPage: false } } } });
+    if (query.includes("comments(")) return Response.json({ data: { comments: { nodes: [], pageInfo: { hasNextPage: false } } } });
+    if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
+    return Response.json({ data: { viewer: { id: "me" } } });
+  }) as any;
+  await withLinearKey(async () => {
+    const local = localHub(cfg, () => {}, hubIo.io);
+    const tasks = () => local.db.query<{ slug: string; title: string }, []>("SELECT r.slug, t.title FROM tasks t JOIN repos r ON r.id = t.repo_id").all();
+    const stop = local.start({ ...hubIo.io, fetch: local.route(hubIo.io.fetch) });
+    try {
+      for (let i = 0; !tasks().length; i++) {
+        if (i > 300) throw new Error(`no task; logs ${hubIo.logs}`);
+        await Bun.sleep(10);
+      }
+    } finally {
+      stop();
+    }
+    expect(tasks()).toEqual([{ slug: "acme/web", title: "Fix the form" }]);
+  });
+});
+
+test("a local hub refuses a source whose tracker has neither changes nor webhook before creating its store or tokens", async () => {
+  await withOdd(() => {
+    const ws = join(root, "bad-src-ws");
+    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [src({ name: "odd", tracker: "odd", space: "x" })] });
+    expect(() => localHub(cfg, () => {}, fakeIo().io, { node: true })).toThrow("has neither changes nor webhook");
+    expect([existsSync(hubFile(cfg)), existsSync(join(ws, "owner.token")), existsSync(join(ws, "node.token"))]).toEqual([false, false, false]);
+  });
 });
 
 test("tender run on a local hub reads hub.githubApp's key and refuses a bad one before opening the store", () => {

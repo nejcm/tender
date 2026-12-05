@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import { canonCache, prFeed } from "../src/forges/github";
 import { toFile, toPr as mapPr } from "../src/forges/github/pr";
 import { prItems } from "../src/session/feedback";
+import { fakeIo } from "./helpers";
 
 const toPr = (raw: unknown) => mapPr(raw)!;
 const states = (rollup: unknown) => toPr({ statusCheckRollup: rollup }).checks!.map((c) => c.state);
@@ -78,4 +80,30 @@ test("talk: reviews with a body or requesting changes, then every comment; feedb
     { id: "c2", body: "", createdAt: "", author: undefined },
   ]);
   expect(toPr({ reviews: [] }).talk).toEqual([]);
+});
+
+test("the PR feed logs a repo's failed lookup or issues page once, until a success clears it", async () => {
+  let lookup = "gh auth login";
+  let page = "";
+  const fake = fakeIo((a) => (a[1] === "repo" && lookup ? { code: 1, err: lookup } : a[1] === "api" && page ? { code: 1, err: page } : undefined));
+  const feed = prFeed(fake.io, ["acme/quiet"]);
+  const polls = async (n: number, each = () => {}) => {
+    fake.logs.length = 0;
+    for (let i = 0; i < n; i++) each(), await feed.changes!(undefined);
+    return fake.logs.filter((l) => l.startsWith("repo acme/quiet:"));
+  };
+  const errs = ["HTTP 502", "timeout"];
+  expect(await polls(4, () => void (lookup = errs.reverse()[0]!))).toEqual(["repo acme/quiet: lookup failed, skipped: gh repo view: timeout"]);
+  lookup = "";
+  expect(await polls(2)).toEqual([]);
+  canonCache.delete("acme/quiet");
+  lookup = "gh auth login";
+  expect(await polls(2)).toEqual(["repo acme/quiet: lookup failed, skipped: gh repo view: gh auth login"]);
+  lookup = "";
+  page = "HTTP 500";
+  expect(await polls(3)).toEqual(["repo acme/quiet: changes skipped: gh api --paginate: HTTP 500"]);
+  page = "";
+  expect(await polls(1)).toEqual([]);
+  page = "HTTP 500";
+  expect(await polls(2)).toHaveLength(1);
 });

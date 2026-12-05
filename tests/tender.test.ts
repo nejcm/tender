@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
 import { execHandoff, holdLock, parseArgs, sourceLines, spawnRun } from "../tender";
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
-import { config, fakeIo, raw, root, SECRETS, useTempRoot } from "./helpers";
+import { config, fakeIo, raw, root, SECRETS, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -142,14 +143,14 @@ test("spawnRun gives up on output a finished command left open, and releases its
   }
 }, 20_000);
 
-test("a second run or once on the same workspace is refused; the lock dies with its holder, SIGKILL included", async () => {
+test("a second run on the same workspace is refused; the lock dies with its holder, SIGKILL included", async () => {
   const cfg = join(root, "tender.json");
   writeFileSync(cfg, JSON.stringify(raw()));
   const tender = resolve(import.meta.dir, "../tender.ts");
   const holder = Bun.spawn(["bun", "-e", `import { holdLock } from ${JSON.stringify(tender)}; console.log(holdLock(${JSON.stringify(join(root, ".lock"))})); await Bun.sleep(60_000);`], { stdout: "pipe" });
   try {
     expect((await holder.stdout.getReader().read()).value).toEqual(new TextEncoder().encode("true\n"));
-    const second = Bun.spawnSync(["bun", tender, "once", "--config", cfg]);
+    const second = Bun.spawnSync(["bun", tender, "run", "--config", cfg]);
     expect(second.exitCode).toBe(1);
     expect(second.stderr.toString()).toBe(`another tender run or once holds ${join(root, ".lock")}; stop it first\n`);
   } finally {
@@ -240,11 +241,11 @@ test("--ticket: a key a registered tracker takes passes as written, even with a 
   }
 });
 
-test("status lists the built-in tender source first on a node host with repos, and only there", () => {
+test("status lists the built-in tender source first on a host with repos, a node host or a local hub, and only there", () => {
   const node = { hub: "http://h:1", token: "file:node.token" };
   const { io } = fakeIo();
   expect(sourceLines(config({ node }), io)).toEqual(["source tender  hub tasks with no ticket, in the repos this host serves", "source web  github (all repos)"]);
-  expect(sourceLines(config(), io)).toEqual(["source web  github (all repos)"]);
+  expect(sourceLines(config(), io)).toEqual(["source tender  hub tasks with no ticket, in the repos this host serves", "source web  github (all repos)"]);
   expect(sourceLines(config({ node, repos: [], sources: [] }), io)).toEqual([]);
 });
 
@@ -254,20 +255,23 @@ test("status lists the built-in tender source on a host with repos and no source
 });
 
 const LOCAL_FILES = ["tender.db", "owner.token", "node.token", ".lock", "tender.db.lock"];
-const localCli = () => {
+const localCli = (sources: object[] = [], tmux = "exit 1") => {
   const cfg = join(root, "tender.json");
-  writeFileSync(cfg, JSON.stringify(raw({ sources: [], defaults: { sandbox: "none" }, hub: {} })));
+  writeFileSync(cfg, JSON.stringify(raw({ sources, defaults: { sandbox: "none" }, hub: {} })));
   mkdirSync(join(root, "src-web"));
   Bun.spawnSync(["git", "init", "-q", join(root, "src-web")]);
-  // No tmux or gh reaches the real ones.
+  // No tmux or gh reaches the real ones; gh logs its calls and, with sources, names each repo itself.
   const bin = join(root, "bin");
+  const ghLog = join(root, "gh.log");
   mkdirSync(bin);
-  for (const b of ["tmux", "gh"]) writeFileSync(join(bin, b), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  writeFileSync(join(bin, "tmux"), `#!/bin/sh\n${tmux}\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$@" >> ${ghLog}\n${sources.length ? `[ "$1 $2" = "repo view" ] && echo '{"nameWithOwner":"'$3'"}' && exit 0\n` : ""}exit 1\n`, { mode: 0o755 });
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
   const tender = (...argv: string[]) => Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), ...argv, "--config", cfg], { env, stdout: "pipe", stderr: "pipe" });
   const done = async (p: ReturnType<typeof tender>) => ({ code: await p.exited, err: await new Response(p.stderr).text() });
   const written = () => LOCAL_FILES.filter((f) => existsSync(join(root, f)));
-  return { tender, done, written };
+  const gh = () => (existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "");
+  return { tender, done, written, gh };
 };
 
 test("with no sources, a dry run writes no store, token or lock, and a real once is refused before it writes any", async () => {
@@ -281,7 +285,7 @@ test("with no sources, a dry run writes no store, token or lock, and a real once
     await dry.exited;
   }
   expect(t.written()).toEqual([]);
-  expect(await t.done(t.tender("once"))).toEqual({ code: 1, err: "once on a host with no sources (a local hub) would start sessions that nothing renews once it exits; use run\n" });
+  expect(await t.done(t.tender("once"))).toEqual({ code: 1, err: "once on a local hub would start sessions that nothing renews once it exits; use run\n" });
   expect(t.written()).toEqual([]);
 }, 20_000);
 
@@ -309,6 +313,36 @@ test("a local run holds the store: a second run and hub serve are refused, and a
     run.kill("SIGKILL");
     await run.exited;
   }
+}, 30_000);
+
+test("with tracker sources and no node, a run is local: it holds the store, its hub polls the source, and no pass lists the tracker, dry or not", async () => {
+  const t = localCli([src()], "exit 0");
+  expect(await t.done(t.tender("once", "--dry-run"))).toMatchObject({ code: 0 });
+  expect([t.written(), t.gh()]).toEqual([[], ""]);
+  expect(await t.done(t.tender("once"))).toEqual({ code: 1, err: "once on a local hub would start sessions that nothing renews once it exits; use run\n" });
+  expect(await t.done(t.tender("task", "new", "acme/web", "Native work"))).toMatchObject({ code: 0 });
+  const attempts = () => {
+    const db = new Database(join(root, "tender.db"), { readonly: true });
+    try {
+      return db.query<{ n: number }, []>("SELECT count(*) AS n FROM attempts").get()!.n;
+    } finally {
+      db.close();
+    }
+  };
+  const run = t.tender("run");
+  try {
+    // The pass claims the native task only after listing every source, so a claim means it got past them.
+    for (let i = 0; !t.gh().includes("api --paginate repos/acme/web/issues") || !attempts(); i++) {
+      if (i > 1000) throw new Error(`no hub poll or pass claim: ${t.gh()}`);
+      await Bun.sleep(10);
+    }
+    expect(t.written()).toEqual(LOCAL_FILES);
+    expect(await t.done(t.tender("hub", "serve"))).toEqual({ code: 1, err: `another hub serve, restore or local tender run holds ${join(root, "tender.db")}.lock; stop it first\n` });
+  } finally {
+    run.kill("SIGKILL");
+    await run.exited;
+  }
+  expect(t.gh()).not.toContain("issue list");
 }, 30_000);
 
 test("with no sources, task, asks and msg work the local hub through the CLI, and a run's start follows its feed into node.db", async () => {

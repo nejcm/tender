@@ -60,11 +60,11 @@ export function invalidTracker(t: any) {
 }
 
 /** The sources `hub serve` feeds from, by polling `changes` or taking webhooks, and, with no GitHub source (whose watch carries the forge's PRs), the forge's PR feed `<forge>.prs`. Throws for a source with neither, as the hub would never make a task for its tickets. */
-export function watches(cfg: Config, io: Io): Watch[] {
+export function watches(cfg: Config, io: Io, repoTargets?: (system: string) => Context["repoTargets"]): Watch[] {
   const repos = Object.keys(cfg.repos);
   const bases = Object.fromEntries(Object.entries(cfg.repos).flatMap(([k, r]) => (r.baseBranch ? [[k, r.baseBranch]] : [])));
   const ws = cfg.sources.map((s): Watch => {
-    const tracker = makeTracker(s, cfg.host, io, cfg.defaultHost, repos, undefined, bases);
+    const tracker = makeTracker(s, cfg.host, io, cfg.defaultHost, repos, repoTargets?.(s.tracker), bases);
     const why = invalidTracker(tracker);
     if (why) throw new Error(`source ${s.name}: ${why}`);
     if (!tracker.changes && !tracker.webhook) throw new Error(`source ${s.name}: tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);

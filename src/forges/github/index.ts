@@ -195,12 +195,22 @@ const gone = (e: unknown) => /\(HTTP 404\)\s*$/m.test((e as Error).message);
 const jsonLines = (out: string): any[] => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
+// A feed polls every POLL_MS, so a repo's failed lookup or issues page is logged once, then not again until one succeeds.
+export const lookupFailed = new Set<string>();
+
 /** Lists each of `repos`' issues (PRs included) since its place in `cursor`, open ones on the first poll, and hands them to `each` with `from` and `page` for its own listings; `each` returns the stamp the repo's place moves to. Returns the next cursor. */
 export async function pollIssues(io: Io, repos: string[], cursor: string | undefined, at: number, each: (repo: string, issues: any[], from: string | undefined, page: (path: string, jq: string) => Promise<any[]>) => Promise<string | undefined>) {
   const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
   const start = iso(at);
+  const quiet = (key: string, m: string) => {
+    if (!lookupFailed.has(key)) io.log(m);
+    lookupFailed.add(key);
+  };
   for (const repo of repos) {
-    const name = await canonical(io, repo);
+    const said: string[] = [];
+    const name = await canonical({ ...io, log: (m) => void said.push(m) }, repo);
+    if (name) lookupFailed.delete(`lookup ${repo}`);
+    for (const m of said) name ? io.log(m) : quiet(`lookup ${repo}`, m);
     if (!name || !sameRepo(name, repo)) continue;
     const from = since[repo] && iso(Date.parse(since[repo]) - OVERLAP);
     const page = (path: string, jq: string) => read(io, ["gh", "api", "--paginate", `repos/${repo}/${path}&sort=updated&direction=asc&per_page=100`, "--jq", jq]).then(jsonLines);
@@ -209,8 +219,9 @@ export async function pollIssues(io: Io, repos: string[], cursor: string | undef
       if (last && !(since[repo]! >= last)) since[repo] = last;
       // An empty first poll starts the window now, so a PR linked by webhook meanwhile is seen when it closes.
       else if (!last && !from) since[repo] = start;
+      lookupFailed.delete(`changes ${repo}`);
     } catch (e) {
-      io.log(`repo ${repo}: changes skipped: ${(e as Error).message}`);
+      quiet(`changes ${repo}`, `repo ${repo}: changes skipped: ${(e as Error).message}`);
     }
   }
   return JSON.stringify(since);

@@ -357,6 +357,34 @@ test("hub serve refuses a source whose tracker has neither changes nor webhook, 
   expect(run.err).toContain(`${path}: source p: tracker plug has neither changes nor webhook`);
 });
 
+test("a local hub refuses a source whose tracker has neither changes nor webhook, as hub serve does, before creating its store", () => {
+  const ws = join(root, "local-ws");
+  const path = setup({ "plug.ts": plugin("plug", "", "") }, undefined, undefined, { workspaceRoot: ws });
+  for (const argv of [["run"], ["task", "ls"]]) {
+    const r = cli([...argv, "--config", path], root);
+    expect([r.code, r.err.trim()]).toEqual([1, `${path}: source p: tracker plug has neither changes nor webhook, so the hub would never make a task for its tickets`]);
+  }
+  expect([existsSync(join(ws, "tender.db")), existsSync(join(ws, "owner.token"))]).toEqual([false, false]);
+});
+
+test("a local hub refuses a webhook-only source, which it has no listener for, before creating its store", async () => {
+  const ws = join(root, "hook-ws");
+  const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
+  const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: ws });
+  const r = cli(["run", "--config", path], root);
+  expect([r.code, r.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and give this host a "node" section`]);
+  expect(existsSync(join(ws, "tender.db"))).toBe(false);
+  expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["h", "github.prs"]);
+});
+
+// The config check makes the tracker once; the second make is the local hub's.
+test("a local hub whose tracker throws a non-Error at setup still exits with the config path and what it threw", () => {
+  const ws = join(root, "throw-ws");
+  const path = setup({ "plug.ts": plugin("plug", `, make: (() => { let made = 0; return () => { if (made++) throw "plain boom"; return ${TRACKER.replace("%FEED%", "")}; }; })()`) }, undefined, undefined, { workspaceRoot: ws });
+  const r = cli(["task", "ls", "--config", path], root);
+  expect([r.code, r.err.trim()]).toEqual([1, `${path}: plain boom`]);
+});
+
 test("--ticket is checked after config load, so a key only a plugin takes is accepted", async () => {
   expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", "plug_1"])).toMatchObject({ opts: { "--ticket": "plug_1" } });
   const sent: unknown[] = [];

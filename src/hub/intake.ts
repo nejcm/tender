@@ -42,6 +42,9 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
         if (t.url) db.run("UPDATE external_refs SET url = ?1 WHERE system = ?2 AND external_id = ?3 AND url IS NOT ?1", [t.url, w.system, t.externalId]);
         const own = ticketRef(db, task.id);
         if (own?.system === w.system && own.external_id === t.externalId) db.run("UPDATE tasks SET labels = ifnull(?, labels), priority = ? WHERE id = ?", [t.labels ? JSON.stringify(t.labels) : null, t.priority ?? null, task.id]);
+      } else if (to === "ready" && !t.repo) {
+        // Intake reads a ticket only when it changes, so one past the cursor window waits for its next update.
+        log(`${w.adapter}: ${t.externalId} skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again`);
       } else if (to === "ready") {
         const p = propose(db, at, actor, { repo: t.repo ?? "", title: t.title, body: t.body, labels: t.labels, priority: t.priority, refs: [{ system: w.system, externalId: t.externalId, kind: "ticket", url: t.url }] });
         if (p.result === "created") {

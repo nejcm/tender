@@ -197,7 +197,7 @@ test("jira changes at the hub: one task per ready ticket, reconciled, comments w
     { ref: "ENG-2", state: "open", slug: "acme/web" },
     { ref: "ENG-8", state: "open", slug: "acme/api" },
   ]);
-  expect(logs).toContain("jira: ENG-7 skipped: a task needs a repo and a title");
+  expect(logs).toContain("jira: ENG-7 skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again");
   expect(w.jql()[0]).toBe("project = ENG AND statusCategory != Done ORDER BY updated ASC");
   expect(w.jql()[1]).toMatch(/^project = ENG AND updated >= -\d+m ORDER BY updated ASC$/);
   expect(db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'jira'").get()).toEqual({ cursor: "2026-11-28T10:05:00.000Z" });

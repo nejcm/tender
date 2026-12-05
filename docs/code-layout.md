@@ -41,7 +41,7 @@ The coordination hub's core, plain functions over the db.
 - `src/hub/status.ts`: what `status` and `watch` show from the hub (`GET /v1/status`): the caller's nodes, active areas, open asks, the outbox depth and current overlaps, and the opt-in inbox page of what waits on the caller's human.
 - `src/hub/overlap.ts`: overlap notices: which sides (developer sessions, worker tasks) of a repo meet on their current observed paths and declared areas, each session told once per other task and top-level directory (`task.overlap`, an event on that session's or worker's node), and listed for `status`.
 - `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap; `loops`, the timers for the lease sweeper, the outbox, the gate and the tracker poll, shared with the local hub.
-- `src/local.ts`: the local hub of a host with repos and no node or sources: its store, owner and node token files (the node token re-minted once dead), the in-process `fetch` route to the API, and `start` (the hub's `loops` and the feed follow into `node.db`) for `tender run`.
+- `src/local.ts`: the local hub of a host with repos and no node: its store, its sources' `watches` and `refRouter` (as `hub serve` wires them), owner and node token files (the node token re-minted once dead), the in-process `fetch` route to the API, and `start` (the hub's `loops` and the feed follow into `node.db`) for `tender run`.
 
 ## `src/node/`
 

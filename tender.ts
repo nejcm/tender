@@ -39,7 +39,7 @@ import { hubLines, hubStatus, inbox, team, teamLines } from "./src/ui/hub";
 import { reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { linkUser, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
-import { pluginLines } from "./src/trackers/plugins";
+import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
@@ -49,6 +49,16 @@ export const sourceLines = (cfg: Config, io: Io) => [
   ...(runsNative(cfg) ? [`source ${NATIVE.name}  ${NATIVE_DESCRIBE}`] : []),
   ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)).describe()}`),
 ];
+
+// A local hub that cannot start (a source without a feed, a bad App key) stops the command as `hub serve` would.
+const opened = <T>(path: string, f: () => T): T => {
+  try {
+    return f();
+  } catch (e) {
+    console.error(`${path}: ${said(e)}`);
+    process.exit(1);
+  }
+};
 
 const localLine = (cfg: Config) => `hub local  in-process with tender run, store ${hubFile(cfg)}`;
 
@@ -466,12 +476,13 @@ async function main(argv: string[]) {
       console.error(`hub restore is replacing ${hubDb}; run this again after it`);
       process.exit(1);
     }
+    const hio: Io = { run: spawnRun, fetch: globalThis.fetch, dry: false, log: console.error, home: homedir() };
     // No node: the local hub with its owner token only, so this never revokes a running run's node token.
-    const hub = local ? localHub(cfg, console.error, hubPolicy(cfg, { run: spawnRun, fetch: globalThis.fetch, dry: false, log: console.error, home: homedir() })) : undefined;
+    const hub = local ? opened(path, () => localHub(cfg, console.error, hio, hubPolicy(cfg, hio))) : undefined;
     const fetch = hub ? hub.route(globalThis.fetch) : globalThis.fetch;
     const node = cfg.node ?? hub?.owner;
     if (!node) {
-      console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file, or no sources to use the local hub`);
+      console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file`);
       process.exit(1);
     }
     try {
@@ -557,7 +568,7 @@ async function main(argv: string[]) {
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
   // Refused before the lock, so a refused once writes nothing.
   if (cmd === "once" && !dry && (cfg.node || runsLocal(cfg))) {
-    console.error(`once on a ${cfg.node ? "node host" : "host with no sources (a local hub)"} would start sessions that nothing renews once it exits; use run`);
+    console.error(`once on a ${cfg.node ? "node host" : "local hub"} would start sessions that nothing renews once it exits; use run`);
     process.exit(1);
   }
   // Dry runs change nothing, so the preflight in scripts/run.sh still works while the service runs.
@@ -567,21 +578,22 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   // open and resume work the local hub as a node host's do; their node token is minted only when dead, which a live run never lets it be.
-  const local = !dry && runsLocal(cfg) && (cmd === "run" || cmd === "open" || cmd === "resume");
+  const solo = runsLocal(cfg);
+  const local = !dry && solo && (cmd === "run" || cmd === "open" || cmd === "resume");
   if (local && cmd === "run" && !holdLock(`${hubDb}.lock`)) {
-    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first`);
+    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or add a "node" section to work that hub's tasks`);
     process.exit(1);
   }
   if (local && cmd !== "run" && !holdLock(`${hubDb}.admin.lock`, true)) {
     console.error(`hub restore is replacing ${hubDb}; run this again after it`);
     process.exit(1);
   }
-  const hub = local ? localHub(cfg, log, { node: true, ...hubPolicy(cfg, { run: spawnRun, fetch, dry, log, home: homedir() }) }) : undefined;
+  const hio: Io = { run: spawnRun, fetch, dry, log, home: homedir() };
+  const hub = local ? opened(path, () => localHub(cfg, log, hio, { node: true, ...hubPolicy(cfg, hio) })) : undefined;
   if (hub) cfg = { ...cfg, node: hub.node };
   const routed = hub ? hub.route(fetch) : fetch;
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
-  if (cmd === "run") hub?.start(io);
   if (cmd === "doctor")
     return doctor(cfg, io, TENDER_DIR).then(
       (ok) => process.exit(ok ? 0 : 1),
@@ -621,9 +633,9 @@ async function main(argv: string[]) {
     const env = process.env;
     const stores = Object.fromEntries(AGENT_NAMES.map((n) => [n, AGENTS[n].userHome(env, io.home)])) as Record<AgentName, string>;
     const err = (m: string) => console.error(m);
-    const hio = { ...io, log: err, event: record(err) };
+    const eio = { ...io, log: err, event: record(err) };
     const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && nodePark(cfg, hio, node)).catch((e) => {
+    const h = await handoff(cfg, eio, id!, tool, stores, env.VISUAL || env.EDITOR, node && nodePark(cfg, eio, node)).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
@@ -667,7 +679,7 @@ async function main(argv: string[]) {
     // The owner token on a local hub, so prs never re-mints the node token a run holds.
     let hub: ReturnType<typeof localHub> | undefined;
     try {
-      hub = own ? localHub(cfg, log) : undefined;
+      hub = own ? localHub(cfg, log, io) : undefined;
     } catch (e) {
       log(`hub tasks' PRs not checked: ${(e as Error).message}`);
     }
@@ -684,11 +696,15 @@ async function main(argv: string[]) {
     if (refresh) refreshes.push(refresh);
   }
   await cloneAll(cfg, io);
+  // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
+  if (cmd === "run") hub?.start(io);
   if (cfg.node && !io.dry) mkdirSync(cfg.workspaceRoot, { recursive: true });
   const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
   // Renewing first finds a claim lost while tender was down before reconcile writes anything for it.
   const tick = () => node?.tick().catch((e) => io.log(`renew failed: ${e.message}`));
-  const poll = async () => (io.dry ? pass(cfg, io) : (await tick(), passLocked(cfg, io.log, () => pass(cfg, io, makeTracker, TENDER_DIR, undefined, node))));
+  // On a local hub only the hub reads and writes the trackers, also in a dry run, which has no hub.
+  const runner = solo ? { ...cfg, sources: [] } : cfg;
+  const poll = async () => (io.dry ? pass(runner, io) : (await tick(), passLocked(cfg, io.log, () => pass(runner, io, makeTracker, TENDER_DIR, undefined, node))));
   if (cmd === "once") return poll();
   // Its own timer: a pass can block for minutes, longer than a host login's 5-minute refresh window.
   for (const refresh of refreshes) setInterval(refresh, 60_000);

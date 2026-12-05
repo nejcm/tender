@@ -403,6 +403,28 @@ async function countInReview(cfg: Config, io: Io, srcs: Map<string, { s: Source;
   return counts;
 }
 
+/** Each repo's `tracker.<system>` block from its `.tender/` at its freshly fetched base commit; any repo unread fails it all. */
+export function projectTargets(cfg: Config, io: Io, system: string, sessions = new Map<string, Promise<Session | undefined>>()) {
+  // Settled before failing, so no clone outlives the map and races a start.
+  return Promise.allSettled(
+    Object.values(cfg.repos).map(async (r) => {
+      try {
+        if (!(await cloned(cfg, io, r))) return [];
+        const s = await sessionOf(io, sessions, r);
+        if (!s) throw new Error("invalid .tender/");
+        return s.tracker?.[system] === undefined ? [] : [{ repo: r.key, target: s.tracker[system] }];
+      } catch (e) {
+        io.log(`${r.key}: ${system} project map unavailable, project-routed tickets wait: ${(e as Error).message}`);
+        throw e;
+      }
+    }),
+  ).then((x) => {
+    const failed = x.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+    return x.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+  });
+}
+
 /** One poll; with `worker` (a node host) a ticket starts only under the hub lease it claims first. */
 export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir = TENDER_DIR, state = liveStates(), worker?: Worker) {
   if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
@@ -411,27 +433,8 @@ export async function pass(cfg: Config, io: Io, tracker = makeTracker, tenderDir
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutTrackerSecrets() }).catch((e) => io.log(`tmux: ${e.message}`));
   const sessions = new Map<string, Promise<Session | undefined>>();
   const targets = new Map<string, Promise<{ repo: string; target: unknown }[]>>();
-  // Only when a ticket needs it, once per pass and tracker: every repo's `.tender/` at its freshly fetched base commit; any repo unread fails it all.
-  // Settled before failing, so no clone outlives the map and races a start.
-  const repoTargets = (system: string) => () =>
-    targets.get(system) ??
-    targets.set(system, Promise.allSettled(
-      Object.values(cfg.repos).map(async (r) => {
-        try {
-          if (!(await cloned(cfg, io, r))) return [];
-          const s = await sessionOf(io, sessions, r);
-          if (!s) throw new Error("invalid .tender/");
-          return s.tracker?.[system] === undefined ? [] : [{ repo: r.key, target: s.tracker[system] }];
-        } catch (e) {
-          io.log(`${r.key}: ${system} project map unavailable, project-routed tickets wait: ${(e as Error).message}`);
-          throw e;
-        }
-      }),
-    ).then((x) => {
-      const failed = x.find((r) => r.status === "rejected");
-      if (failed) throw failed.reason;
-      return x.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
-    })).get(system)!;
+  // Only when a ticket needs it, once per pass and tracker.
+  const repoTargets = (system: string) => () => targets.get(system) ?? targets.set(system, projectTargets(cfg, io, system, sessions)).get(system)!;
   const sourceIo = (s: Source) => ({ ...io, log: (m: string) => io.log(`[${s.name}] ${m}`) });
   // First, so a native task starts after prioritized tickets and before unprioritized ones; never wrapped: its writes are not tracker writes.
   const native = worker && runsNative(cfg) ? [{ s: NATIVE, io: sourceIo(NATIVE), tr: tenderTracker(worker, Object.keys(cfg.repos), sourceIo(NATIVE)) }] : [];

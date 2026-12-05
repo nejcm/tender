@@ -64,9 +64,9 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 - intake: `fileTicket`, `findMarker`, `reopen`, `addLabels` (with `fromUrl` on the adapter, and, unless `repoNative`, `parseRepo` and a repo `tracker.<system>` block)
 - judge: `ownComments` and `addLabels` (with `fromUrl` on the adapter, and, unless `repoNative`, `parseRepo` and a repo `tracker.<system>` block)
 - singles: `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`. The hub calls `blockers` for claimable tasks' tickets, at most 5 per tracker per poll round, with a ticket rebuilt from its ref by the adapter's `ticket()`, never one `listReady` returned, so it must read the tracker rather than a listing's cache, resolve within 15 s to a list of open blockers' ids (strings), and throw when it cannot tell; a rejection, a later answer, or any other answer holds the task as blocked.
-- hub feed: `changes`, or `webhook` with `verifyWebhook`. A tracker whose `webhook` and `verifyWebhook` are not both functions or both absent, or whose `changes` is set but not a function, fails config load; so does one missing a core member or whose `globalIds` is not a boolean. `hub serve` checks the tracker it builds, with live I/O, the same way before it starts. `hub serve` refuses to start with a source whose tracker has neither `changes` nor `webhook`, since the hub would never make a task for its tickets. A source with `changes` is polled every 20 s; one with `webhook` takes `POST /v1/hooks/<system>`; one with both does both. PRs reach the hub through the forge, never a plugin: a `pr` member, or `prs` in what `changes` or `webhook` returns, from a plugin written for an older contract is ignored.
+- hub feed: `changes`, or `webhook` with `verifyWebhook`. A tracker whose `webhook` and `verifyWebhook` are not both functions or both absent, or whose `changes` is set but not a function, fails config load; so does one missing a core member or whose `globalIds` is not a boolean. `hub serve` checks the tracker it builds, with live I/O, the same way before it starts. `hub serve` refuses to start with a source whose tracker has neither `changes` nor `webhook`, since the hub would never make a task for its tickets. A [local hub](config.md#local-hub) (a host with no `node`) has no listener, so it also refuses a source with only `webhook`. A source with `changes` is polled every 20 s; one with `webhook` takes `POST /v1/hooks/<system>`; one with both does both. PRs reach the hub through the forge, never a plugin: a `pr` member, or `prs` in what `changes` or `webhook` returns, from a plugin written for an older contract is ignored.
 
-Rules the core relies on: `park` and `toReview` call `go` immediately before their write and send nothing when it throws; a listed `id` matches `[A-Za-z0-9][A-Za-z0-9-]{0,63}`; `closed` returns `"deleted"` for a ticket that no longer exists and `undefined` while it is open.
+Rules the core relies on: `make` builds the tracker and calls nothing on `ctx.io`, `event` included (a local hub makes its trackers before its store is open, so an event from `make` is dropped); `park` and `toReview` call `go` immediately before their write and send nothing when it throws; a listed `id` matches `[A-Za-z0-9][A-Za-z0-9-]{0,63}`; `closed` returns `"deleted"` for a ticket that no longer exists and `undefined` while it is open.
 
 ## Example
 
@@ -77,8 +77,11 @@ mkdir -p ~/.config/tender/trackers ~/tickets
 cp docs/examples/trackers/files.ts ~/.config/tender/trackers/
 chmod go-w ~/.config/tender/trackers ~/.config/tender/trackers/files.ts
 echo '{"title":"Fix the footer","body":"","repo":"acme/web","status":"todo","labels":["agent"]}' > ~/tickets/1.json
-# with a source { "name": "local", "tracker": "files" } in ~/.config/tender/tender.json
-FILES_TRACKER_DIR=~/tickets bun tender.ts once --dry-run --config ~/.config/tender/tender.json
+# with a source { "name": "local", "tracker": "files" } and no "node" in ~/.config/tender/tender.json: the local hub polls its changes
+FILES_TRACKER_DIR=~/tickets bun tender.ts run --config ~/.config/tender/tender.json
+bun tender.ts task ls --config ~/.config/tender/tender.json   # one task for file-1
 ```
+
+No command reads a plugin's `changes` without running a hub: `once --dry-run` on a host with no `node` reads no tracker at all, so it says nothing about the plugin. To check the feed without a run, add the plugin to `tests/tracker-contract.test.ts` as the `files` example is; its `changes` case lists the feed and checks the refs the hub routes back.
 
 The tests copy it next to a `--config` file and run it through the shared tracker and adapter contract suites (`tests/tracker-contract.test.ts`) and a pass from ready to in review (`tests/plugins.test.ts`).

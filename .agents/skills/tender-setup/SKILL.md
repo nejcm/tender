@@ -81,7 +81,7 @@ Get `owner/name` from `git remote get-url origin`, and print the entry for the u
 - `"owner/name"`, which takes the host's `defaults`; or
 - `{ "name": "owner/name", "autoMerge": "<mode>" }`, with the mode chosen in step 2, to set this repo's ceiling to that mode.
 
-With no tracker, also print the `sources` it needs, and say that a `tender.json` with tracker sources would need them removed (with no `node` either) for the local hub:
+With no tracker, also print the `sources` it needs:
 
 ```json
 "sources": []
