@@ -3,15 +3,13 @@ import { append, tx } from "../db";
 import { forgeOf } from "../forges";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
+import { CLOSED, COMMENTS_PAGE, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
 
-export const COMMENTS_PAGE = 500;
+export { CLOSED, COMMENTS_PAGE, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State };
+
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.
 export const ORPHAN_GRACE = 2 * LEASE;
-/** How much lease a `holds` answer leaves a node to open its window in; the node refuses an answer slower than this. */
-export const LAUNCH_MARGIN = 60_000;
-/** A runner's lease from its claim until it reports `working`: room for a missed renewal, so a grant nobody starts still goes back soon. */
-export const START_LEASE = 210_000;
 /** Requeues per fault class since the owner last reopened the task; the next end of that class blocks it. */
 export const RETRIES = { infra: 3, agent: 1 } as const;
 /** Give-backs in a row (since a runner last reported the task `working` or its owner reopened it) that block it. */
@@ -21,11 +19,6 @@ export const GIVEN_BACK_SPAN = 60 * 60_000;
 /** The end reasons that requeue a task, by who is at fault; the hub counts an unknown cause as infrastructure. */
 export const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", failed: "agent", stalled: "agent" } as const;
 type Fault = keyof typeof FAULTS;
-/** The kind of a planner task: it ends by proposing child tasks (see `plan`), never a PR. */
-export const PLANNER = "plan";
-
-export const STATES = ["open", "claimed", "working", "in_review", "verifying", "done", "blocked", "failed", "canceled", "orphaned"] as const;
-export type State = (typeof STATES)[number];
 export type Task = {
   id: number;
   repo_id: number;
@@ -68,7 +61,6 @@ export type Pace = { maxInReview?: number; staggerMs?: number };
 
 export const HOLDING: State[] = ["claimed", "working"];
 export const REVIEWING: State[] = ["in_review", "verifying"];
-export const CLOSED: State[] = ["done", "failed", "canceled"];
 export const UNREAD = "blockers not read yet";
 /** Holds a task that just got its first ticket from runners until `readBlockers` reads it (and, when `unseen`, its labels), where its tracker can (see `claim`'s `ticketHold`); the `tasks_unread` trigger does the same when it comes back to claimable. */
 export const unread = (db: Database, taskId: number, unseen = false) =>

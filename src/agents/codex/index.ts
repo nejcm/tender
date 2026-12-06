@@ -6,6 +6,7 @@ import { codexHooksWarning, codexLogin, refreshCodexCopies, seedCodex } from "./
 import type { Deliverer } from "../../node/deliver";
 import type { Session } from "../../node/registry";
 import type { Live } from "../../session/state";
+import { withoutTrackerSecrets } from "../../trackers/registry";
 import type { Io } from "../../types";
 import { clean, quote, readRun } from "../../util";
 
@@ -91,8 +92,6 @@ export const codex: Agent = {
 /** Codex's `codex queue`; `--resume` loads an idle thread. */
 export const codexQueue = (io: Pick<Io, "run">): Deliverer => {
   const queue = async (s: Session, text: string, extra: string[]) => {
-    // Loaded late: the trackers import config, which imports the agent registry.
-    const { withoutTrackerSecrets } = await import("../../trackers");
     const r = await io.run(["codex", "queue", "--thread", s.id, "--message", text, ...extra], undefined, QUEUE_SECS, { env: withoutTrackerSecrets() });
     if (r.code) throw new Error(r.err.trim() || `codex queue exited ${r.code}`);
   };

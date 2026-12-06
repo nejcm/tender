@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Config, Io } from "../types";
 import { quote } from "../util";
-import { ticketArg, ticketRefs } from "../trackers";
+import { ticketArg, ticketRefs } from "../trackers/registry";
 
 // `token`: a session's own token, read from its file by the caller.
 type Node = NonNullable<Config["node"]> & { token?: string };

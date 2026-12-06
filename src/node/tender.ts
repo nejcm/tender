@@ -1,26 +1,13 @@
-import { CLOSED, PLANNER, type State } from "../hub/tasks";
-import type { Wire } from "../node/cli";
-import type { Worker } from "../node/worker";
+import { CLOSED, NATIVE_ID, PLANNER, type State } from "../protocol";
+import type { Wire } from "./cli";
+import type { Worker } from "./worker";
 import type { Config, HubTracker, Io, Source, Ticket } from "../types";
 import { hasLabel, Kept, once, SAFE_ID } from "../util";
-import type { Adapter } from "./adapter";
-
-export const NATIVE_ID = /^T-\d+$/;
 
 /** The runner's one source: its hub's tasks, from its node's hub, or without a node from its local hub. */
 export const NATIVE: Source = { name: "tender", tracker: "tender", readyLabel: "", needsHumanLabel: "needs-human" };
 export const runsNative = (cfg: Config) => Object.keys(cfg.repos).length > 0;
 export const NATIVE_DESCRIBE = "hub tasks in the repos this host serves";
-
-/** Reserves `tender` and the `T-<n>` shape; the core builds its tracker with `tenderTracker`, so no source names it. */
-export const tenderAdapter: Adapter = {
-  apiVersion: 1,
-  system: "tender",
-  ticket: () => undefined,
-  ownsId: (id) => NATIVE_ID.test(id),
-  label: (t) => t.id,
-  secretEnv: [],
-};
 
 export type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null; closes: string | null };
 export type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; attempts: number; paused: number; labels: string[] | null; park_queued: boolean; priority: number | null; ticket: HubTicket | null };

@@ -9,12 +9,32 @@ import { loops } from "./hub/serve";
 import { follow, LOCAL_HUB, NODE_DB, openNodeDb } from "./node/client";
 import { save } from "./node/cli";
 import { deliverEvent } from "./node/deliver";
-import { refRouter, watches } from "./trackers";
+import { invalidTracker, makeTracker, refRouter, watches } from "./trackers";
 import { sessionOf } from "./config/repo-config";
 import { cloned } from "./session/launcher";
 import type { Config, Io, Session } from "./types";
 
 const OWNER = "owner";
+
+/** Doctor's tracker check: each source's tracker read as the hub's first poll reads it. */
+export async function probeSources(cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) {
+  for (const s of cfg.sources) {
+    try {
+      const logged: string[] = [];
+      const tr = makeTracker(s, { ...ro, log: (m) => void logged.push(m) }, Object.keys(cfg.repos));
+      const why = invalidTracker(tr);
+      if (why) throw new Error(why);
+      if (!tr.changes && !tr.webhook) throw new Error(`tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
+      if (!tr.changes && cfg.runner && runsLocal(cfg)) throw new Error(webhookOnly(s.tracker));
+      const read = await tr.changes?.(undefined, Date.now());
+      // Adapters log and return no cursor when a whole read fails, so the hub would retry it forever.
+      if (read && !read.cursor && !read.tickets.length) throw new Error(logged.pop() ?? "its first changes read failed");
+      for (const m of logged) say(`WARN source ${s.name}: ${m}`);
+    } catch (e) {
+      fail(`source ${s.name} failed: ${(e as Error).message}`);
+    }
+  }
+}
 
 /** A host with no hub URL runs hub tasks on its own local hub, which alone reads and writes its tracker sources. */
 export const runsLocal = (cfg: Config) => !cfg.node;

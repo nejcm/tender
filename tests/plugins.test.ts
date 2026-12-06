@@ -8,6 +8,7 @@ import { loadConfig } from "../src/config/config";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb, tx } from "../src/db";
 import { checks, preflight } from "../src/doctor";
+import { probeSources } from "../src/local";
 import { hub } from "../src/hub/api";
 import { poll } from "../src/hub/intake";
 import { serve } from "../src/hub/serve";
@@ -374,7 +375,7 @@ test("a local hub, and doctor for one, refuse a webhook-only source, which it ha
   expect(existsSync(join(ws, "tender.db"))).toBe(false);
   expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["h", "github.prs"]);
   const said: string[] = [];
-  await preflight(await loadConfig(path, true), fakeIo().io, (m) => said.push(m));
+  await preflight(await loadConfig(path, true), fakeIo().io, probeSources, (m) => said.push(m));
   expect(said).toContain(`source h failed: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and set runner.hub`);
   const t = cli(["task", "ls", "--config", path], root);
   expect([t.code, t.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and reach it through a tender.json whose dev.hub and dev.token name it`]);
@@ -384,7 +385,7 @@ test("doctor passes a webhook-only source on a hub-only host, which hub serve li
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
   const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: join(root, "hub-ws"), runner: undefined });
   const said: string[] = [];
-  await preflight(await loadConfig(path, true), fakeIo().io, (m) => said.push(m));
+  await preflight(await loadConfig(path, true), fakeIo().io, probeSources, (m) => said.push(m));
   expect(said.filter((m) => m.includes("source h"))).toEqual([]);
 });
 

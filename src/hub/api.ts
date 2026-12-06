@@ -24,13 +24,13 @@ import { record, runs } from "./runs";
 import { inbox, status } from "./status";
 import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, COMMENTS_PAGE, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, LAUNCH_MARGIN, lease, linkRef, NEEDS_MET, type Pace, park, PLANNER, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
+import { MAX_AREA_PATHS } from "../protocol";
 
 export const WRITES_PER_MINUTE = 120;
 export const OPEN_CLAIMS = 8;
 export const MAX_WAIT = 30;
 export const MAX_PULL_WAIT = 25;
 const PULL_RETRY_MS = 50;
-export const MAX_AREA_PATHS = 100;
 export const MAX_OBSERVED_SESSIONS = 100;
 /** Holds a renew or startup call takes, when twice the open claims is less: a runner's claims plus its grants not started yet. */
 export const MAX_HOLDS = 100;

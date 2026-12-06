@@ -7,7 +7,7 @@ import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, va
 import { dashboard, watch } from "./src/ui/dash";
 import { doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
-import { localHub, runsLocal } from "./src/local";
+import { localHub, probeSources, runsLocal } from "./src/local";
 import { notifying } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
@@ -34,7 +34,7 @@ import { cloned, cloneAll, resume } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { idle, pass } from "./src/pass";
-import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/trackers/tender";
+import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/node/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { hubLines, hubStatus, inbox, team, teamLines } from "./src/ui/hub";
@@ -647,13 +647,18 @@ async function main(argv: string[]) {
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
   if (cmd === "doctor")
-    return preflight(cfg, io).then(async (ready) => (await doctor(cfg, io, TENDER_DIR)) && ready).then(
-      (ok) => process.exit(ok ? 0 : 1),
-      (e) => {
-        console.error(`doctor: ${e.message}`);
-        process.exit(1);
-      },
-    );
+    return preflight(cfg, io, probeSources)
+      .then(async (ready) => {
+        for (const l of pluginLines()) console.log(l);
+        return (await doctor(cfg, io, TENDER_DIR)) && ready;
+      })
+      .then(
+        (ok) => process.exit(ok ? 0 : 1),
+        (e) => {
+          console.error(`doctor: ${e.message}`);
+          process.exit(1);
+        },
+      );
   if (cmd === "stats") {
     const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type" });
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));

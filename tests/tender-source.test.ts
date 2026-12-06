@@ -8,7 +8,7 @@ import { type Route, trackerWrite } from "../src/hub/outbox";
 import { claim, park, propose, release, report } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
-import { hubTicket, tenderTracker } from "../src/trackers/tender";
+import { hubTicket, tenderTracker } from "../src/node/tender";
 import type { Tracker } from "../src/types";
 import { Kept } from "../src/util";
 import { claimFor, config, fakeIo, root, useTempRoot, nodeStore } from "./helpers";

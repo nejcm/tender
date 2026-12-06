@@ -1,13 +1,8 @@
 import { forgeOf } from "../forges";
 import type { Watch } from "../hub/intake";
 import type { Config, Io, Source, Ticket, Tracker } from "../types";
-import type { Adapter, Context } from "./adapter";
-import { clickupAdapter } from "./clickup";
-import { githubAdapter } from "./github";
-import { jiraAdapter } from "./jira";
-import { linearAdapter } from "./linear";
-import { planeAdapter } from "./plane";
-import { tenderAdapter } from "./tender";
+import type { Context } from "./adapter";
+import { adapter, adapters } from "./registry";
 
 export type { Adapter, Context, SourceBase } from "./adapter";
 export type { ClickUpSource } from "./clickup";
@@ -15,29 +10,7 @@ export type { GitHubSource } from "./github";
 export type { JiraSource } from "./jira";
 export type { LinearSource } from "./linear";
 export type { PlaneSource } from "./plane";
-
-// Built on first use: the built-ins import modules that import this one.
-let registry: Map<string, Adapter<any>> | undefined;
-const reg = () => (registry ??= new Map([tenderAdapter, githubAdapter, linearAdapter, jiraAdapter, planeAdapter, clickupAdapter].map((a) => [a.system, a as Adapter<any>])));
-
-export const adapter = (system: string): Adapter | undefined => reg().get(system);
-export const adapters = (): Adapter[] => [...reg().values()];
-/** The systems a source may name as `tracker`. */
-export const sourceSystems = () => adapters().filter((a) => a.parse && a.make).map((a) => a.system);
-
-/** Adds `a` to the registry until the returned function removes it. */
-export function register<S extends Source>(a: Adapter<S>) {
-  if (a.apiVersion !== 1 || !/^[a-z0-9-]+$/.test(a.system) || reg().has(a.system)) throw new Error(`tracker ${JSON.stringify(a.system)}: bad apiVersion or name, or already registered`);
-  reg().set(a.system, a);
-  return () => void reg().delete(a.system);
-}
-
-/** Every registered adapter's secret environment names: kept from session launchers, the tmux server, an agent CLI's message queue and `open --exec`; probed by doctor. */
-export const secretEnv = () => [...new Set(adapters().flatMap((a) => a.secretEnv))];
-export const withoutTrackerSecrets = (env: Record<string, string | undefined> = process.env) => {
-  const secrets = secretEnv();
-  return Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined && !secrets.includes(e[0])));
-};
+export { adapter, adapters, branchTicket, register, secretEnv, sourceSystems, ticketArg, ticketRefs, withoutTrackerSecrets } from "./registry";
 
 /** Builds `s`'s tracker; `repoTargets` lists each repo's `tracker.<system>` block for adapters that route by it. */
 export function makeTracker(s: Source, io: Io, repos: string[], repoTargets: Context["repoTargets"] = async () => [], bases: Record<string, string> = {}): Tracker {
@@ -91,29 +64,6 @@ export function refRouter(cfg: Config, io: Io) {
   };
   return Object.assign(route, { sources: cfg.sources });
 }
-
-/** The ticket a branch names: `#<n>` for tender's `gh-<n>` or GitHub's `<n>-<slug>`, else an upper-cased `<KEY>-<n>` (Linear's `eng-123-slug`, a Jira key), in its first or a later `/` segment. */
-export function branchTicket(branch: string) {
-  const gh = /(?:^|\/)(?:gh-(\d+)|(\d+)-)/.exec(branch);
-  if (gh) return `#${gh[1] ?? gh[2]}`;
-  return /(?:^|\/)([a-z][a-z0-9]*-\d+)(?![a-z0-9])/i.exec(branch)?.[1]!.toUpperCase();
-}
-
-/** A `--ticket` value as `propose` takes it: a bare issue number gets its `#`. */
-export const ticketArg = (t: string) => (/^\d+$/.test(t) ? `#${t}` : t);
-
-/** The refs `ticket` (from `branchTicket`) may stand for in `repo`, in the order to try: `#<n>` is a repo-native issue, anything else a key of every other registered tracker whose `ownsId` takes it, ordered by the first of `sources` that owns it, then registry order. */
-export const ticketRefs = (repo: string, ticket: string, sources: Source[] = []): [system: string, externalId: string][] => {
-  if (/^#\d+$/.test(ticket)) return adapters().flatMap((a) => (a.repoNative ? [[a.system, `${repo}${ticket}`] as [string, string]] : []));
-  const rank = (a: Adapter) => {
-    const i = sources.findIndex((s) => s.tracker === a.system && a.ownsId(ticket, s));
-    return i < 0 ? sources.length : i;
-  };
-  return adapters()
-    .filter((a) => !a.repoNative && a.ownsId(ticket))
-    .sort((a, b) => rank(a) - rank(b))
-    .map((a) => [a.system, ticket]);
-};
 
 /** `user` as `system` stores it for trust: looked up (a login to its immutable id) and normalized. */
 export async function linkUser(io: Io, system: string, user: string) {

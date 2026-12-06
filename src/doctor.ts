@@ -8,9 +8,7 @@ import { tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
 import { cloned, nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo } from "./types";
-import { invalidTracker, makeTracker, secretEnv } from "./trackers";
-import { runsLocal, webhookOnly } from "./local";
-import { pluginLines } from "./trackers/plugins";
+import { secretEnv } from "./trackers/registry";
 import { findBun, GIT, quote, read } from "./util";
 
 export interface Check {
@@ -104,8 +102,8 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   return agents;
 }
 
-/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does, the forge login, each repo's clone or GitHub lookup, and the agents' host logins; true if none fail. */
-export async function preflight(cfg: Config, io: Io, say: (m: string) => void = console.log) {
+/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does (`probe`), the forge login, each repo's clone or GitHub lookup, and the agents' host logins; true if none fail. */
+export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log) {
   let ok = true;
   const fail = (m: string) => void ((ok = false), say(m));
   const ro: Io = { ...io, dry: true, event: undefined };
@@ -113,22 +111,7 @@ export async function preflight(cfg: Config, io: Io, say: (m: string) => void = 
   for (const w of feedbackWarnings(cfg)) say(w);
   const hub = cfg.node && (await hubStatus(ro, cfg.node));
   if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
-  for (const s of cfg.sources) {
-    try {
-      const logged: string[] = [];
-      const tr = makeTracker(s, { ...ro, log: (m) => void logged.push(m) }, Object.keys(cfg.repos));
-      const why = invalidTracker(tr);
-      if (why) throw new Error(why);
-      if (!tr.changes && !tr.webhook) throw new Error(`tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
-      if (!tr.changes && cfg.runner && runsLocal(cfg)) throw new Error(webhookOnly(s.tracker));
-      const read = await tr.changes?.(undefined, Date.now());
-      // Adapters log and return no cursor when a whole read fails, so the hub would retry it forever.
-      if (read && !read.cursor && !read.tickets.length) throw new Error(logged.pop() ?? "its first changes read failed");
-      for (const m of logged) say(`WARN source ${s.name}: ${m}`);
-    } catch (e) {
-      fail(`source ${s.name} failed: ${(e as Error).message}`);
-    }
-  }
+  await probe(cfg, ro, say, fail);
   await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
   for (const r of Object.values(cfg.repos)) {
     const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
@@ -143,7 +126,6 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
   let ok = true;
-  for (const l of pluginLines()) say(l);
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
     const agents = await agentsOf(io, nono, say);

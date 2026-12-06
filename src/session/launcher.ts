@@ -8,15 +8,40 @@ import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type Ticket, type Tracker } from "../types";
-import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
 import { LOCAL_HUB } from "../node/client";
+import { globRe } from "../review/merge";
 import { agentBranch, findBun, GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
-import { secretEnv } from "../trackers";
+import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
 
 export const render = (tpl: string, vars: Record<string, string>) => tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
+
+/** What a claim's PR must keep to, as the claim answered it: its declared area's globs, and the other tasks' active exclusive ones; `coAuthor`, the trailer its commits carry. */
+export type Bounds = { area?: string[]; taken: { task: string; paths: string[] }[]; coAuthor?: string };
+
+/** A session clone's pre-push hook that gives the gate's `trespass` answer before the push, from the areas known at claim time; advice only, since the session controls its `.git`. */
+export function prePush(base: string, { area, taken: others }: Bounds) {
+  const grep = (flags: string, globs: string[]) => `grep -${flags} ${globs.map((g) => `-e ${quote(globRe(g).source.replaceAll("(?:", "(").replaceAll("\\/", "/"))}`).join(" ")}`;
+  const say = (cmd: string, what: string) => `  hit=$(printf '%s\\n' "$files" | ${cmd}) && { echo ${quote(`tender: ${what}:`)} "$hit" >&2; bad=1; }`;
+  return [
+    "#!/bin/sh",
+    "bad=0",
+    "while read -r _ sha _ _; do",
+    '  case $sha in *[!0]*) ;; *) continue ;; esac',
+    `  files=$(git -c core.quotePath=false diff --no-renames --name-only ${quote(`refs/remotes/origin/${base}`)}..."$sha" --) && [ -n "$files" ] || continue`,
+    ...(area ? [say(grep("Eiv", area), "outside this task's declared area")] : []),
+    ...others.map((o) => say(grep("Ei", o.paths), `inside ${o.task}'s area`)),
+    "done",
+    "[ $bad = 0 ] || echo 'tender: the gate will send this PR back; push only paths in your area' >&2",
+    "exit $bad",
+    "",
+  ].join("\n");
+}
+
+/** A session clone's prepare-commit-msg hook adding the `Co-authored-by` trailer once; advice only, like the pre-push hook. */
+export const coAuthorHook = (trailer: string) => `#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer ${quote(trailer)} "$1"\n`;
 
 const MAX_BODY = 24_000;
 // The prompt is one argv string, which Linux caps at 128 KiB.

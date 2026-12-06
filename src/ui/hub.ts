@@ -1,4 +1,4 @@
-import type { HubStatus } from "../hub/status";
+import type { HubStatus } from "../protocol";
 import { call, token, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean } from "../util";

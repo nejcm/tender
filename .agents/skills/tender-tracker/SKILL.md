@@ -9,8 +9,8 @@ Ask the user for the path to their tender clone, the directory that holds `tende
 
 ## 1. Ask: plugin or built-in
 
-- **Plugin** (the default): the user's own adapter, at `trackers/<name>.ts`, or `trackers/<name>/index.ts` for several files, in the directory of the `tender.json` passed with `--config`, or of `~/.config/tender/tender.json`. A `tender.json` found only in the working directory loads no plugin. `<name>` matches `[a-z][a-z0-9-]{0,31}`, is not `pr` and no built-in's name (`github`, `linear`, `jira`, `tender`, and any other the registry in `<tender>/src/trackers/index.ts` lists).
-- **Built-in**: a contribution to tender, in `<tender>/src/trackers/<name>/` (or `<name>.ts`), registered like `jira`: add the adapter to the registry list and export its source type in `src/trackers/index.ts`. Core code outside `src/trackers/` must not name the tracker: add its name and site to the `NAMED` pattern in `tests/boundary.test.ts`, which catches only the names it lists. A change the core needs is a contract gap: fix it in the contract, for every tracker.
+- **Plugin** (the default): the user's own adapter, at `trackers/<name>.ts`, or `trackers/<name>/index.ts` for several files, in the directory of the `tender.json` passed with `--config`, or of `~/.config/tender/tender.json`. A `tender.json` found only in the working directory loads no plugin. `<name>` matches `[a-z][a-z0-9-]{0,31}`, is not `pr` and no built-in's name (`github`, `linear`, `jira`, `tender`, and any other the registry in `<tender>/src/trackers/registry.ts` lists).
+- **Built-in**: a contribution to tender, in `<tender>/src/trackers/<name>/` (or `<name>.ts`), registered like `jira`: add the adapter to the registry list in `src/trackers/registry.ts` and export its source type in `src/trackers/index.ts`. Core code outside `src/trackers/` must not name the tracker: add its name and site to the `NAMED` pattern in `tests/boundary.test.ts`, which catches only the names it lists. A change the core needs is a contract gap: fix it in the contract, for every tracker.
 
 ## 2. Map the API
 

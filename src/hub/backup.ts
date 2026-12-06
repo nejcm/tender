@@ -3,9 +3,8 @@ import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync,
 import { dirname, join } from "node:path";
 import { HUB_BUSY_MS, isStore, SCHEMA, tx } from "../db";
 import { TASK_HEAD } from "./tasks";
+import { ID_GAP } from "../protocol";
 
-// More events than a hub writes between two backups: ids handed out after the backup are never given out again.
-export const ID_GAP = 1_000_000_000;
 
 const headOf = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
 

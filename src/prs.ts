@@ -6,7 +6,7 @@ import { adapter, makeTracker } from "./trackers";
 import { handedOff, NO_SESSION, windows, winName } from "./session/launcher";
 import { sourceOf } from "./pass";
 import { call, token, type Wire } from "./node/cli";
-import { NATIVE } from "./trackers/tender";
+import { NATIVE } from "./node/tender";
 import type { Config, Io, Source, Tracker } from "./types";
 import { agentBranch, clean, passLocked, SAFE_ID } from "./util";
 

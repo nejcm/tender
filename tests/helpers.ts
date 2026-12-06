@@ -25,7 +25,7 @@ import type { GithubApp } from "../src/forges/github/app";
 import { forward, openNodeDb } from "../src/node/client";
 import { type Worker, worker } from "../src/node/worker";
 import { call } from "../src/node/cli";
-import type { Grant } from "../src/trackers/tender";
+import type { Grant } from "../src/node/tender";
 import { pass, worktreeIds } from "../src/pass";
 import type { liveStates } from "../src/session/question";
 

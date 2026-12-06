@@ -6,7 +6,7 @@ import { defaultProfile, loadProfile } from "./profile";
 import { AGENT_NAMES, MODEL } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
 import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
-import { NATIVE } from "../trackers/tender";
+import { NATIVE } from "../node/tender";
 import { validBranch } from "../util";
 import { DB_FILE } from "../db";
 import { forgeOf } from "../forges";

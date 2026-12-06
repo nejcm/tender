@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { HUB_BUSY_MS, openDb, type Schema } from "../db";
-import { ID_GAP } from "../hub/backup";
-import type { FeedEvent } from "../hub/feed";
+import { type FeedEvent, ID_GAP } from "../protocol";
 import type { Config, EventKind, Io } from "../types";
 import { call, FEED_WAIT, token } from "./cli";
 

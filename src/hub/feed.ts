@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { type Caller, HubError } from "./auth";
+import type { FeedEvent } from "../protocol";
 
 export const PAGE = 100;
 
-export type FeedEvent = { id: number; at: string; kind: string; actor_id: number | null; subject_type: string; subject_id: number; payload: unknown };
 export type Page = { events: FeedEvent[]; next: number };
 
 const head = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;

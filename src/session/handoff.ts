@@ -4,7 +4,7 @@ import { AGENT_NAMES, AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } fro
 import { repoDir, validRepo } from "../config/config";
 import { stopSession, windows } from "./launcher";
 import type { Worker } from "../node/worker";
-import { NATIVE_ID } from "../trackers/tender";
+import { NATIVE_ID } from "../protocol";
 import { transcript, withFile } from "../ui/tail";
 import type { Config, Io } from "../types";
 import { agentBranch, diskRepos, passLocked, put, SAFE_ID } from "../util";

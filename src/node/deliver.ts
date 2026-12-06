@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { tx } from "../db";
-import type { FeedEvent } from "../hub/feed";
+import type { FeedEvent } from "../protocol";
 import type { Config, Io } from "../types";
 import { call } from "./cli";
 import { DEAD_MS, fatal } from "./client";

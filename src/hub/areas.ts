@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append } from "../db";
 import { globRe } from "../review/merge";
-import { quote } from "../util";
 
 /** Paths a claim declares it will edit: globs as `globRe` reads them; only two exclusive areas can conflict. */
 export type Area = { paths: string[]; mode: "exclusive" | "shared" };
@@ -42,31 +41,6 @@ export function trespass(db: Database, at: number, repoId: number, taskId: numbe
   const why = [...(out.length ? [`outside its declared area: ${listed(out)}`] : []), ...taken(db, at, repoId, taskId).flatMap((t) => (hit(t.paths).length ? [`inside T-${t.task}'s area: ${listed(hit(t.paths))}`] : []))];
   return why.length ? why.join("; ") : undefined;
 }
-
-/** What a claim's PR must keep to, as the claim answered it: its declared area's globs, and the other tasks' active exclusive ones; `coAuthor`, the trailer its commits carry. */
-export type Bounds = { area?: string[]; taken: { task: string; paths: string[] }[]; coAuthor?: string };
-
-/** A session clone's pre-push hook that gives the gate's `trespass` answer before the push, from the areas known at claim time; advice only, since the session controls its `.git`. */
-export function prePush(base: string, { area, taken: others }: Bounds) {
-  const grep = (flags: string, globs: string[]) => `grep -${flags} ${globs.map((g) => `-e ${quote(globRe(g).source.replaceAll("(?:", "(").replaceAll("\\/", "/"))}`).join(" ")}`;
-  const say = (cmd: string, what: string) => `  hit=$(printf '%s\\n' "$files" | ${cmd}) && { echo ${quote(`tender: ${what}:`)} "$hit" >&2; bad=1; }`;
-  return [
-    "#!/bin/sh",
-    "bad=0",
-    "while read -r _ sha _ _; do",
-    '  case $sha in *[!0]*) ;; *) continue ;; esac',
-    `  files=$(git -c core.quotePath=false diff --no-renames --name-only ${quote(`refs/remotes/origin/${base}`)}..."$sha" --) && [ -n "$files" ] || continue`,
-    ...(area ? [say(grep("Eiv", area), "outside this task's declared area")] : []),
-    ...others.map((o) => say(grep("Ei", o.paths), `inside ${o.task}'s area`)),
-    "done",
-    "[ $bad = 0 ] || echo 'tender: the gate will send this PR back; push only paths in your area' >&2",
-    "exit $bad",
-    "",
-  ].join("\n");
-}
-
-/** A session clone's prepare-commit-msg hook adding the `Co-authored-by` trailer once; advice only, like the pre-push hook. */
-export const coAuthorHook = (trailer: string) => `#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer ${quote(trailer)} "$1"\n`;
 
 /** How long a node's report of its sessions' changed paths holds without a newer one. */
 export const OBSERVED_MS = 3 * 60_000;

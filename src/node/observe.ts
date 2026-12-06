@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../config/config";
-import { MAX_AREA_PATHS } from "../hub/api";
+import { MAX_AREA_PATHS } from "../protocol";
 import { nonoRun } from "../session/launcher";
 import type { Config, Io } from "../types";
 import { GIT, read, TENDER_DIR } from "../util";

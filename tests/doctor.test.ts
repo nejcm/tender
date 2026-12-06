@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Check, checks, doctor, preflight, script, verdicts } from "../src/doctor";
+import { probeSources } from "../src/local";
 import { BARE, config, fakeIo, repoFiles, root, SECRETS, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
@@ -178,7 +179,7 @@ test("preflight: reads only; fails on the gh login, a source whose tracker canno
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], hub: { sources: [src()] } });
   const good = fakeIo((a) => (a[1] === "api" && a[2] === "--paginate" ? (a[3]!.startsWith("repos/acme/api/") ? { code: 1, err: "HTTP 502" } : { out: "" }) : undefined));
   const lines: string[] = [];
-  expect(await preflight(cfg, good.io, (m) => lines.push(m))).toBe(true);
+  expect(await preflight(cfg, good.io, probeSources, (m) => lines.push(m))).toBe(true);
   expect(lines).toContainEqual(expect.stringMatching(/^WARN source web: repo acme\/api: changes skipped: .*HTTP 502/));
   expect(good.cmds.filter((c) => c.includes("--paginate")).map((c) => c.split(" ")[3])).toEqual(["repos/acme/web/issues?state=open&sort=updated&direction=asc&per_page=100", "repos/acme/api/issues?state=open&sort=updated&direction=asc&per_page=100"]);
   expect(good.cmds.filter((c) => / clone |-X POST|issue edit/.test(c))).toEqual([]);
@@ -188,7 +189,7 @@ test("preflight: reads only; fails on the gh login, a source whose tracker canno
   const key = process.env.LINEAR_API_KEY;
   delete process.env.LINEAR_API_KEY;
   try {
-    expect(await preflight({ ...cfg, sources: [...cfg.sources, ...config({ hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } }).sources] }, bad.io, (m) => out.push(m))).toBe(false);
+    expect(await preflight({ ...cfg, sources: [...cfg.sources, ...config({ hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } }).sources] }, bad.io, probeSources, (m) => out.push(m))).toBe(false);
   } finally {
     if (key !== undefined) process.env.LINEAR_API_KEY = key;
   }
@@ -204,12 +205,12 @@ test("preflight: on a host with node, one read-only hub call checks the hub's UR
     const { io } = fakeIo();
     io.fetch = (async (r: Request) => (seen.push(`${r.method} ${new URL(r.url).pathname} ${r.headers.get("authorization")}`), Response.json(status === 200 ? { nodes: [], areas: [], asks: [], outbox: 0 } : { error: "unauthorized", message: "bad token" }, { status }))) as any;
     const out: string[] = [];
-    expect(await preflight(cfg, io, (m) => out.push(m))).toBe(ok);
+    expect(await preflight(cfg, io, probeSources, (m) => out.push(m))).toBe(ok);
     if (!ok) expect(out).toContain("hub http://hub failed: hub: unauthorized: bad token");
   }
   expect(seen).toEqual(Array(2).fill("GET /v1/status Bearer tok"));
   rmSync(tokenFile);
   const out: string[] = [];
-  expect(await preflight(cfg, fakeIo().io, (m) => out.push(m))).toBe(false);
+  expect(await preflight(cfg, fakeIo().io, probeSources, (m) => out.push(m))).toBe(false);
   expect(out[0]).toStartWith(`hub http://hub failed: no hub token at ${tokenFile}`);
 });
