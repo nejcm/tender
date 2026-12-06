@@ -10,7 +10,7 @@ import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
 import type { Grant } from "../trackers/tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
-import { call, save, token, type Wire } from "./cli";
+import { call, renewed, save, token, type Wire } from "./cli";
 import { LOCAL_HUB } from "./client";
 import { ticketInbox } from "./registry";
 
@@ -45,6 +45,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   };
   const at = (r: Row, op: string) => `/v1/tasks/${r.task}/${op}`;
   const hold = (r: Row) => ({ attempt_id: r.attempt_id, fence: r.fence });
+  const claimOf = (r: Row) => ({ task: r.task, ...hold(r) });
+  const grantOf = (g: Grant) => ({ task: g.task.id, attempt_id: g.attempt_id, fence: g.fence });
+  // One request for every hold; each answer settles as that claim's own call would, and a failed request fails them all.
+  const renew = (holds: object[], ms?: number): Promise<Wire>[] => {
+    if (!holds.length) return [];
+    const got = post("/v1/renew", { holds }, undefined, ms);
+    return holds.map((_, i) => got.then((x) => renewed(x.leases?.[i])));
+  };
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
   const same = (r: Row, t: HubTask) => t.attempt_id === r.attempt_id && t.fence === r.fence;
   const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
@@ -132,7 +140,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
 
   let ticking = false;
   // A claim with no lease kept (none answered yet) counts as due: it may be past the hub's requeue.
-  const due = (r: Row) => Date.now() >= (r.lease_until ?? 0) - STOP_MS;
+  const due = (r: Row, now = Date.now()) => now >= (r.lease_until ?? 0) - STOP_MS;
   // Stops a session on time even while the hub hangs the tick or the queue; armed only by a lease answer or a tick, never when a worker is built.
   const stops = new Map<string, ReturnType<typeof setTimeout>>();
   const disarm = (r: Pick<Row, "repo" | "ticket">) => {
@@ -167,12 +175,10 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     if (db.run("UPDATE attempts SET lease_until = ? WHERE repo = ? AND ticket = ? AND attempt_id = ? AND state = 'held'", [until, r.repo, r.ticket, r.attempt_id]).changes) arm(r, until);
     return got.state as string;
   };
-  const renewOne = async (r: Row, wins: Awaited<ReturnType<typeof windows>>) => {
+  const renewOne = async (r: Row, wins: Awaited<ReturnType<typeof windows>>, sent: number, got: Promise<Wire>) => {
     const k = winName(r.repo, r.ticket);
-    const sent = Date.now();
-    if (r.lease_until !== null && !due(r)) arm(r, r.lease_until);
     try {
-      if (leased(r, sent, await post(at(r, "renew"), hold(r), undefined, due(r) ? RETRY_MS : undefined)) === "claimed" && !starting.has(k) && (wins.has(k) || handedOff(repoDir(cfg, r.repo), r.ticket))) await working(r);
+      if (leased(r, sent, await got) === "claimed" && !starting.has(k) && (wins.has(k) || handedOff(repoDir(cfg, r.repo), r.ticket))) await working(r);
     } catch (e) {
       const why = (e as Error).message;
       if (!refused(e) && !due(r)) return io.log(`renew ${r.task} failed: ${why}`);
@@ -180,25 +186,30 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       await lose(r, refused(e) ? `lease lost: ${why}` : `lease ran out unrenewed: ${why}`, RETRY_MS).catch((x) => io.log(`stop ${r.repo}/${r.ticket} failed: ${x.message}`));
     }
   };
-  const renewGrant = async (g: Grant) => {
-    const sent = Date.now();
-    await post(`/v1/tasks/${g.task.id}/renew`, { attempt_id: g.attempt_id, fence: g.fence }).then(
+  const renewGrant = (g: Grant, sent: number, got: Promise<Wire>) =>
+    got.then(
       () => void (g.at = sent),
       (e) => void (refused(e) && granted.get(g.task.id) === g && granted.delete(g.task.id)),
     );
-  };
-  // All at once in one turn of the queue, so a hanging hub holds the tick for one call's timeout, whatever the claim count.
+  // At most two requests in one turn of the queue, so a hanging hub holds the tick for one call's timeout, whatever the claim count.
   const renewAll = (wins: Awaited<ReturnType<typeof windows>>) =>
-    serial(() =>
-      Promise.allSettled([
-        ...db
-          .query<Row, []>("SELECT * FROM attempts WHERE state = 'held'")
-          .all()
-          .filter((r) => !wins.listed || wins.has(winName(r.repo, r.ticket)) || starting.has(winName(r.repo, r.ticket)) || handedOff(repoDir(cfg, r.repo), r.ticket))
-          .map((r) => renewOne(r, wins).catch((e: Error) => io.log(`renew ${r.task} failed: ${e.message}`))),
-        ...[...granted.values()].map(renewGrant),
-      ]),
-    );
+    serial(async () => {
+      const rows = db
+        .query<Row, []>("SELECT * FROM attempts WHERE state = 'held'")
+        .all()
+        .filter((r) => !wins.listed || wins.has(winName(r.repo, r.ticket)) || starting.has(winName(r.repo, r.ticket)) || handedOff(repoDir(cfg, r.repo), r.ticket));
+      const grants = [...granted.values()];
+      if (!rows.length && !grants.length) return;
+      const sent = Date.now();
+      const late: Row[] = [], rest: Row[] = [];
+      for (const r of rows) (due(r, sent) ? late : rest).push(r);
+      for (const r of rest) arm(r, r.lease_until!);
+      // A due claim must hear back before the hub's requeue, so its own request is aborted at a retry's timeout and never lands after its stop.
+      const gotLate = renew(late.map(claimOf), RETRY_MS);
+      const got = renew([...rest.map(claimOf), ...grants.map(grantOf)]);
+      const one = (r: Row, p: Promise<Wire>) => renewOne(r, wins, sent, p).catch((e: Error) => io.log(`renew ${r.task} failed: ${e.message}`));
+      await Promise.allSettled([...late.map((r, i) => one(r, gotLate[i]!)), ...rest.map((r, i) => one(r, got[i]!)), ...grants.map((g, i) => renewGrant(g, sent, got[rest.length + i]!))]);
+    });
 
   // Ends the start lease once the window is open; the tick sends it again while the hub's lease still says `claimed`.
   const working = (r: Row) => {
@@ -227,7 +238,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     if (got.launch_ok !== true) {
       if (renewed || got.launch_ok !== false) return io.log(`${what} ${r.task}: claim unconfirmed: its lease is too short to launch on`), false;
       try {
-        leased(r, sent, await post(at(r, "renew"), hold(r)));
+        leased(r, sent, await renew([claimOf(r)])[0]!);
       } catch (e) {
         if (!refused(e)) return io.log(`${what} ${r.task}: claim unconfirmed: ${(e as Error).message}`), false;
         await lose(r, `no longer held at ${what}: ${(e as Error).message}`).catch((x) => io.log(`stop ${r.repo}/${r.ticket} failed: ${x.message}`));
@@ -324,14 +335,16 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const replayed = req === unanswered;
       unanswered = undefined;
       const grants = ((got.grants ?? []) as Omit<Grant, "at">[]).map((g) => ({ ...g, at: sent }));
-      if (!replayed) return grants.forEach((g) => granted.set(g.task.id, g)), grants;
+      if (!replayed || !grants.length) return grants.forEach((g) => granted.set(g.task.id, g)), grants;
       // A replayed grant may be older than its lease, or its task since canceled: renewed, else given back.
       const live: Grant[] = [];
-      for (const g of grants)
-        await serial(() => {
-          const fresh = { ...g, at: Date.now() };
-          return post(`/v1/tasks/${g.task.id}/renew`, { attempt_id: g.attempt_id, fence: g.fence }).then(() => void (live.push(fresh), granted.set(g.task.id, fresh)));
-        }).catch((e: Error) => giveBack(g, `replayed claim not renewed: ${e.message}`));
+      const lapsed: [Grant, Error][] = [];
+      await serial(() => {
+        const fresh = grants.map((g) => ({ ...g, at: Date.now() }));
+        const got = renew(grants.map(grantOf));
+        return Promise.allSettled(fresh.map((f, i) => got[i]!.then(() => void (live.push(f), granted.set(f.task.id, f)), (e: Error) => void lapsed.push([grants[i]!, e]))));
+      });
+      for (const [g, e] of lapsed) await giveBack(g, `replayed claim not renewed: ${e.message}`);
       return live;
     },
     /** Has this host's pulls pass over task `id` until `newPass`. */

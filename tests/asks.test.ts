@@ -72,7 +72,7 @@ test("an open ask blocks the task awaiting_human and keeps its claim; only its o
   // The claim still holds: renewed across leases and never swept, but the agent cannot unblock itself.
   for (let i = 0; i < 3; i++) {
     h.step(LEASE - 1000);
-    expect((await h.call(h.agent, "/v1/tasks/T-1/renew", { attempt_id, fence })).status).toBe(200);
+    expect((await h.call(h.agent, "/v1/renew", { holds: [{ task: "T-1", attempt_id, fence }] })).body.leases[0].state).toBe("blocked");
     expect(sweep(h.db, h.now()).orphaned).toEqual([]);
   }
   expect((await h.call(h.agent, "/v1/tasks/T-1/report", { attempt_id, fence, outcome: "working" })).body.error).toBe("awaiting_human");
@@ -95,7 +95,7 @@ test("an open ask blocks the task awaiting_human and keeps its claim; only its o
     { id: 2, task: "T-1", kind: "question", from: "worker", question: "Which DB, really?", session: null, state: "answered", answer: "Use Postgres", answered_by: "nejc", answered_at: h.now(), answer_ref: null, created_at: T0 + 3 * (LEASE - 1000) },
   ]);
   expect((await h.call(h.stranger, "/v1/asks")).body.asks).toEqual([]);
-  expect((await h.call(h.agent, "/v1/tasks/T-1/renew", { attempt_id, fence })).status).toBe(200);
+  expect((await h.call(h.agent, "/v1/renew", { holds: [{ task: "T-1", attempt_id, fence }] })).body.leases[0].state).toBe("working");
   h.db.run(`UPDATE tokens SET scopes = '{"repos":["acme/api"],"actions":["*"]}'`);
   expect([(await h.call(h.agent, "/v1/asks?task=T-1")).status, (await h.call(h.owner, "/v1/asks")).body.asks]).toEqual([404, []]);
 });
@@ -170,7 +170,7 @@ test("an ask ends with its attempt: a lapsed lease or a reassigned ticket dismis
   expect((await h.call(h.owner, "/v1/tasks/T-1/reopen", {})).status).toBe(200);
   expect([h.task().state, h.ask(3).state]).toEqual(["open", "dismissed"]);
   expect(h.db.query("SELECT id FROM areas WHERE released_at IS NULL").all()).toEqual([]);
-  expect((await h.call(h.agent, "/v1/tasks/T-1/renew", { attempt_id, fence })).body.error).toBe("fence_stale");
+  expect((await h.call(h.agent, "/v1/renew", { holds: [{ task: "T-1", attempt_id, fence }] })).body.leases[0].error).toBe("fence_stale");
 });
 
 test("a worker session's question opens a hub ask; the owner's hub answer unblocks the task and reaches the session through answer.md", async () => {

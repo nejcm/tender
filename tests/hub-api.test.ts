@@ -2,7 +2,7 @@ import { expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { memoryDb, tx } from "../src/db";
-import { hub, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
+import { hub, MAX_HOLDS, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
 import { hold } from "../src/hub/asks";
 import { apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
@@ -43,8 +43,8 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/:id/claim": {},
   "POST /v1/claim-next": {},
   "POST /v1/startup": { holds: [] },
+  "POST /v1/renew": { holds: [] },
   "POST /v1/tasks/:id/reserve": {},
-  "POST /v1/tasks/:id/renew": { attempt_id: 1, fence: 1 },
   "POST /v1/tasks/:id/report": { attempt_id: 1, fence: 1, outcome: "working" },
   "POST /v1/tasks/:id/release": { attempt_id: 1, fence: 1, reason: "done for now" },
   "POST /v1/tasks/:id/exited": { attempt_id: 1, fence: 1 },
@@ -167,7 +167,7 @@ test("join, health, foreign-id paths and malformed requests", async () => {
   expect(await bad("POST", "/v1/tasks/propose", { repo: "acme/web", title: 7 })).toBe("400 bad_request");
   expect(await bad("POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", needs: ["12"] })).toBe("400 bad_request");
   expect(await bad("POST", "/v1/tasks/T-1/refs", { system: "GitHub:x", external_id: "1" })).toBe("400 bad_request");
-  expect(await bad("POST", "/v1/tasks/T-1/renew", { attempt_id: "1", fence: 1 })).toBe("400 bad_request");
+  expect(await bad("POST", "/v1/renew", { holds: [{ task: "T-1", attempt_id: "1", fence: 1 }] })).toBe("400 bad_request");
   expect(await bad("POST", "/v1/tasks/T-1/report", { attempt_id: 1, fence: 1, outcome: "done" })).toBe("400 bad_outcome");
   const raw = await h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.owner}`, "idempotency-key": "x" }, body: "{" }));
   expect(raw.status).toBe(400);
@@ -252,7 +252,7 @@ test("GET /v1/tasks names each task's holder and its owner; held=1 lists live cl
   expect(await rows("")).toEqual(["T-1 claimed claude nejc", "T-2 claimed claude nejc", "T-3 blocked claude nejc", "T-4 open null null"]);
   expect(await rows("held=1")).toEqual(["T-1 claimed claude nejc", "T-2 claimed claude nejc", "T-3 blocked claude nejc"]);
   h.step(START_LEASE - 1);
-  expect((await h.call(h.agent, "POST", "/v1/tasks/T-2/renew", { attempt_id: claims[1].attempt_id, fence: claims[1].fence })).status).toBe(200);
+  expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [{ task: "T-2", attempt_id: claims[1].attempt_id, fence: claims[1].fence }] })).body.leases[0].state).toBe("claimed");
   h.step(1);
   expect((await rows("state=claimed"))[0]).toBe("T-1 claimed claude nejc");
   expect(await rows("held=1")).toEqual(["T-2 claimed claude nejc", "T-3 blocked claude nejc"]);
@@ -557,4 +557,46 @@ test("a runner's startup call requeues at once each of its claims it does not li
   expect((await h.call(h.agent, "GET", "/v1/tasks?state=open")).body.tasks.map((t: { id: string }) => t.id)).toEqual([two!.task.id]);
   expect((await h.call(h.agent, "POST", "/v1/startup", { holds: [{ task: "T-1" }] })).status).toBe(400);
   expect((await h.call(h.agent, "POST", "/v1/startup", { holds: [] })).body).toEqual({ requeued: [one!.task.id] });
+});
+
+test("POST /v1/renew renews every listed claim in one write and answers each in order; a refused claim answers its own error, a malformed hold refuses the whole batch", async () => {
+  const h = setup();
+  for (const t of ["One", "Two"]) propose(h.db, T0, 1, { repo: "acme/web", title: t });
+  const { grants } = (await h.call(h.agent, "POST", "/v1/claim-next", { max: 2 })).body;
+  const [one, two] = grants as { task: { id: string }; attempt_id: number; fence: number }[];
+  const lease = (id: number) => h.db.query<{ l: number }, [number]>("SELECT lease_expires_at AS l FROM tasks WHERE id = ?").get(id)!.l;
+  h.step(60_000);
+  for (let i = 0; i < WRITES_PER_MINUTE - 1; i++) await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 });
+  const res = await h.call(h.agent, "POST", "/v1/renew", {
+    holds: [
+      { task: one!.task.id, attempt_id: one!.attempt_id, fence: one!.fence },
+      { task: two!.task.id, attempt_id: two!.attempt_id, fence: two!.fence + 1 },
+      { task: "T-99", attempt_id: 1, fence: 1 },
+      { task: two!.task.id, attempt_id: two!.attempt_id, fence: two!.fence },
+    ],
+  });
+  expect(res.status).toBe(200);
+  expect(res.body.leases.map((l: { task: string; state?: string; error?: string }) => `${l.task} ${l.state ?? l.error}`)).toEqual(["T-1 claimed", "T-2 fence_stale", "T-99 not_found", "T-2 claimed"]);
+  expect(res.body.leases[0]).toEqual({ task: "T-1", lease_expires_at: T0 + 60_000 + START_LEASE, requeue_ms: START_LEASE, state: "claimed" });
+  expect([lease(1), lease(2)]).toEqual([T0 + 60_000 + START_LEASE, T0 + 60_000 + START_LEASE]);
+  expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 })).status).toBe(429);
+  h.step(60_000);
+  expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [{ task: "T-1", attempt_id: one!.attempt_id, fence: one!.fence }, { task: "T-2", fence: 1 }] })).status).toBe(400);
+  expect(lease(1)).toBe(T0 + 60_000 + START_LEASE);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/renew", { attempt_id: one!.attempt_id, fence: one!.fence })).status).toBe(404);
+  h.scoped(h.agent, { repos: ["acme/api"], actions: ["*"] });
+  expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [{ task: "T-1", attempt_id: one!.attempt_id, fence: one!.fence }] })).body.leases[0].error).toBe("scope_denied");
+});
+
+test("renew and startup take at most MAX_HOLDS holds, or twice the open claims if more, each naming its task in at most 256 characters", async () => {
+  const h = setup(undefined, 80);
+  const holds = (n: number, task = "T-1") => ({ holds: Array.from({ length: n }, () => ({ task, attempt_id: 1, fence: 1 })) });
+  for (const path of ["/v1/renew", "/v1/startup"]) {
+    expect([path, (await h.call(h.agent, "POST", path, holds(160))).status]).toEqual([path, 200]);
+    expect([path, (await h.call(h.agent, "POST", path, holds(161))).status]).toEqual([path, 400]);
+    expect([path, (await h.call(h.agent, "POST", path, holds(1, `github:${"a".repeat(250)}`))).status]).toEqual([path, 400]);
+  }
+  const small = setup();
+  expect((await small.call(small.agent, "POST", "/v1/renew", holds(MAX_HOLDS))).status).toBe(200);
+  expect((await small.call(small.agent, "POST", "/v1/renew", holds(MAX_HOLDS + 1))).status).toBe(400);
 });

@@ -34,6 +34,12 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
   return json;
 }
 
+/** A hold's entry in a `POST /v1/renew` answer; one the hub refused, or left out, throws as `call` throws a refused write. */
+export const renewed = (x: Wire | undefined): Wire => {
+  if (!x || x.error) throw Object.assign(new Error(`hub: ${x?.error ?? "no_lease"}: ${x?.message ?? "the renew answered nothing for this claim"}`), { code: x?.error });
+  return x;
+};
+
 const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
 const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });
 const show = (r: Wire) => JSON.stringify(r, null, 2);
@@ -120,7 +126,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
         throw e;
       }),
     );
-  if (sub === "renew") return show(await call(io, node, "POST", `${at(id)}/renew`, hold));
+  if (sub === "renew") return show(renewed((await call(io, node, "POST", "/v1/renew", { holds: [{ task: id, ...hold }] })).leases?.[0]));
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
   throw new Error(`unknown task command ${sub}`);
 }

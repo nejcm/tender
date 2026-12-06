@@ -31,6 +31,9 @@ export const MAX_PULL_WAIT = 25;
 const PULL_RETRY_MS = 50;
 export const MAX_AREA_PATHS = 100;
 export const MAX_OBSERVED_SESSIONS = 100;
+/** Holds a renew or startup call takes, when twice the open claims is less: a runner's claims plus its grants not started yet. */
+export const MAX_HOLDS = 100;
+const MAX_TASK_NAME = 256;
 
 const MINUTE = 60_000;
 const KEEP_KEYS = 24 * 60 * MINUTE;
@@ -274,6 +277,17 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const hit = r?.hit;
     if (hit && ((t.blocked === UNREAD && hit.tracker.blockers) || t.labels === null)) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: ${UNREAD}`);
     if (hit?.label && hasLabel(JSON.parse(t.labels!), hit.label)) return new HubError("paused", 409, `T-${t.id} is held for a human by its ticket's ${hit.label} label`);
+  };
+  const holdsIn = (b: Body) => {
+    const all = list(b, "holds");
+    const max = Math.max(MAX_HOLDS, 2 * openClaims);
+    if (all.length > max) throw bad(`at most ${max} holds`);
+    return all.map((v) => {
+      const h = obj(v, "a hold");
+      const task = str(h, "task");
+      if (task.length > MAX_TASK_NAME) throw bad(`a hold's task must be at most ${MAX_TASK_NAME} characters`);
+      return { task, attemptId: int(h, "attempt_id"), fence: int(h, "fence") };
+    });
   };
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
@@ -527,15 +541,32 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/startup",
       action: "tasks:claim",
       run: (c) => {
-        const holds = list(c.body, "holds").map((v) => {
-          const b = obj(v, "a hold");
-          return hold({ ...c, body: b }, taskId(b.task));
-        });
+        const holds = holdsIn(c.body).map((h) => ({ ...h, taskId: taskId(h.task) }));
         return { requeued: startup(db, c.at, c.caller.identityId, holds).map((id) => `T-${id}`) };
       },
     },
+    {
+      method: "POST",
+      path: "/v1/renew",
+      action: "tasks:claim",
+      run: (c) => {
+        const holds = holdsIn(c.body);
+        // One write for all of a runner's claims: each answers its lease or its own refusal.
+        const leases = holds.map((h) => {
+          try {
+            const t = findTask(db, h.task);
+            if (!t) throw new HubError("not_found", 404, `no task ${h.task}`);
+            inScope(c.caller, slug(t.repo_id));
+            return { task: `T-${t.id}`, ...renew(db, c.at, c.caller.identityId, { ...h, taskId: t.id }) };
+          } catch (e) {
+            if (!(e instanceof HubError) || e.status >= 500) throw e;
+            return { task: h.task, error: e.code, message: e.message };
+          }
+        });
+        return { leases };
+      },
+    },
     { method: "POST", path: "/v1/tasks/:id/reserve", action: "tasks:claim", run: (c) => (covered(c), { task: wire(reserve(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved")) }) },
-    { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => renew(db, c.at, c.caller.identityId, hold(c)) },
     {
       method: "POST",
       path: "/v1/tasks/:id/report",

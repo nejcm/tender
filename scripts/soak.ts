@@ -2,7 +2,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { call } from "../src/node/cli";
+import { call, renewed } from "../src/node/cli";
 
 const ROOT = join(import.meta.dir, "..");
 const BIN = join(ROOT, "dist", "tender");
@@ -123,7 +123,7 @@ try {
         const { task } = await api("POST", "/v1/tasks/propose", { repo: "soak/app", title: `soak ${i}` });
         const at = `/v1/tasks/${task.id}`;
         const { attempt_id, fence } = await api("POST", `${at}/claim`, {});
-        await api("POST", `${at}/renew`, { attempt_id, fence });
+        renewed((await api("POST", "/v1/renew", { holds: [{ task: task.id, attempt_id, fence }] })).leases[0]);
         await api("POST", `${at}/messages`, { kind: "status", body: `cycle ${i}` });
         await api("POST", `${at}/report`, { outcome: "failed", attempt_id, fence });
         load.cycles++;

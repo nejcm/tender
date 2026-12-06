@@ -926,7 +926,7 @@ test("a stop timer firing while the session's PR report is in flight, or after i
     let first = true;
     a.io.fetch = (async (r: Request) => {
       const path = new URL(r.url).pathname;
-      if (first && path.endsWith("/renew")) return (first = false), Response.json({ lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" });
+      if (first && path.endsWith("/renew")) return (first = false), Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" }] });
       const res = await real(r);
       if (path.endsWith("/report")) {
         await Bun.sleep(300);
@@ -941,7 +941,7 @@ test("a stop timer firing while the session's PR report is in flight, or after i
   }
 });
 
-test("a renew that fails outright never frees the queue while the tick's other renews are out", async () => {
+test("a claim whose refused renew fails outright never frees the queue while the batch's other claims are still settling", async () => {
   const h = setup();
   await batch(h, 2);
   const a = h.node("a");
@@ -951,13 +951,13 @@ test("a renew that fails outright never frees the queue while the tick's other r
     a.w.started("acme/web", ticket);
     a.live.wins.push(`acme/web/${ticket}`);
   }
+  h.db.run("UPDATE tasks SET fence = fence + 1 WHERE id = 1");
   const real = a.io.fetch;
   let answered = false;
   a.io.fetch = (async (r: Request) => {
     const path = new URL(r.url).pathname;
-    if (path === "/v1/tasks/T-1/renew") return Response.json({ error: "fence_stale", message: "stale" }, { status: 409 });
     if (path === "/v1/tasks/T-1") return Response.json({ error: "busy", message: "retry" }, { status: 503 });
-    if (path === "/v1/tasks/T-2/renew") {
+    if (path === "/v1/tasks/T-2/report") {
       await Bun.sleep(200);
       answered = true;
     }
@@ -967,7 +967,7 @@ test("a renew that fails outright never frees the queue while the tick's other r
   expect(answered).toBe(true);
 });
 
-test("a tick renews every claim at once and sends their proofs of exit at once, briefly, so 4 claims on a hanging hub take one call's time", async () => {
+test("a tick renews every claim in one request and sends their proofs of exit at once, briefly, so 4 claims on a hanging hub take one call's time", async () => {
   const h = setup();
   await batch(h, 4);
   const a = h.node("a");
@@ -981,12 +981,11 @@ test("a tick renews every claim at once and sends their proofs of exit at once, 
   }
   let pending = 0;
   let most = 0;
-  const waiting: (() => void)[] = [];
   a.io.fetch = (async (r: Request) => {
     const path = new URL(r.url).pathname;
     if (path.endsWith("/renew")) {
       most = Math.max(most, ++pending);
-      await new Promise<void>((done) => (waiting.push(done), pending === 4 ? waiting.forEach((w) => w()) : setTimeout(done, 300)));
+      await Bun.sleep(300);
       pending--;
       throw new Error("timeout");
     }
@@ -1000,7 +999,7 @@ test("a tick renews every claim at once and sends their proofs of exit at once, 
   } finally {
     setSystemTime();
   }
-  expect([most, a.cmds.filter((c) => /kill-window/.test(c)).length]).toEqual([4, 4]);
+  expect([most, a.cmds.filter((c) => /kill-window/.test(c)).length]).toEqual([1, 4]);
   expect(performance.now() - t0).toBeLessThan(9000);
 }, 30_000);
 
@@ -1051,7 +1050,7 @@ test("a session is stopped STOP_MS before the hub may requeue its claim, by its 
   const real = a.io.fetch;
   let first = true;
   a.io.fetch = (async (r: Request) => {
-    if (first && new URL(r.url).pathname.endsWith("/renew")) return (first = false), Response.json({ lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" });
+    if (first && new URL(r.url).pathname.endsWith("/renew")) return (first = false), Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" }] });
     return first ? real(r) : new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)));
   }) as typeof fetch;
   await a.w.tick();
@@ -1060,3 +1059,138 @@ test("a session is stopped STOP_MS before the hub may requeue its claim, by its 
   await Bun.sleep(300);
   expect(a.cmds).toContain("tmux kill-window -t @0");
 }, 10_000);
+
+test("a tick renews every held claim and pending grant in one request, and one claim the hub refuses stops only its own session", async () => {
+  const h = setup();
+  await batch(h, 3);
+  const a = h.node("a");
+  const grants = await a.w.next({ max: 3, repos: ["acme/web"] });
+  for (const g of grants.slice(0, 2)) {
+    const ticket = `gh-${g.task.id.slice(2)}`;
+    await a.w.hold("acme/web", ticket, g);
+    a.w.started("acme/web", ticket);
+    a.live.wins.push(`acme/web/${ticket}`);
+  }
+  h.db.run("UPDATE tasks SET fence = fence + 1 WHERE id = 1");
+  const real = a.io.fetch;
+  const sent: string[][] = [];
+  a.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname.endsWith("/renew")) sent.push((JSON.parse(await r.clone().text()).holds as { task: string }[]).map((x) => x.task));
+    return real(r);
+  }) as typeof fetch;
+  const now = Date.now();
+  try {
+    setSystemTime(now + RENEW_MS);
+    await a.w.tick();
+  } finally {
+    setSystemTime();
+  }
+  expect(sent).toEqual([["T-1", "T-2", "T-3"]]);
+  expect(a.cmds.filter((c) => /kill-window/.test(c))).toEqual(["tmux kill-window -t @0"]);
+  const states = a.ndb.query<{ ticket: string; state: string }, []>("SELECT ticket, state FROM attempts ORDER BY ticket").all();
+  expect(states.map((r) => `${r.ticket} ${r.state}`)).toEqual(["gh-1 lost", "gh-2 held"]);
+  expect(grants[2]!.at).toBeGreaterThanOrEqual(now + RENEW_MS);
+});
+
+test("a due claim is renewed in its own request on a retry's timeout, the rest in one request on the full call: on a hub that answers in 6 s the due claim is stopped and the other renewed", async () => {
+  const h = setup();
+  await batch(h, 2);
+  const a = h.node("a");
+  for (const g of await a.w.next({ max: 2, repos: ["acme/web"] })) {
+    const ticket = `gh-${g.task.id.slice(2)}`;
+    await a.w.hold("acme/web", ticket, g);
+    a.w.started("acme/web", ticket);
+    a.live.wins.push(`acme/web/${ticket}`);
+  }
+  a.ndb.run("UPDATE attempts SET lease_until = ? WHERE ticket = 'gh-1'", [Date.now()]);
+  const until = () => a.ndb.query<{ lease_until: number }, []>("SELECT lease_until FROM attempts WHERE ticket = 'gh-2'").get()!.lease_until;
+  const before = until();
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/v1/renew" || path.endsWith("/exited")) await Bun.sleep(6000);
+    if (r.signal.aborted) throw r.signal.reason;
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  expect(a.cmds.filter((c) => /kill-window/.test(c))).toEqual(["tmux kill-window -t @0"]);
+  expect(until()).toBeGreaterThan(before);
+}, 30_000);
+
+test("a replayed batch of grants is renewed in one request", async () => {
+  const h = setup();
+  await batch(h, 2);
+  const a = h.node("a");
+  a.live.drop = "/claim-next";
+  await a.w.next({ max: 2, repos: ["acme/web"] });
+  a.live.drop = "";
+  const real = a.io.fetch;
+  const sent: string[][] = [];
+  a.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname === "/v1/renew") sent.push((JSON.parse(await r.clone().text()).holds as { task: string }[]).map((x) => x.task));
+    return real(r);
+  }) as typeof fetch;
+  const grants = await a.w.next({ max: 2, repos: ["acme/web"] });
+  expect([grants.map((g) => g.task.id), sent]).toEqual([["T-1", "T-2"], [["T-1", "T-2"]]]);
+});
+
+test("a replayed claim-next that answers 204 renews nothing; a replayed batch gives back only the grant whose renew is refused", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const real = a.io.fetch;
+  let renews = 0;
+  a.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname === "/v1/renew") return renews++, Response.json({ error: "busy", message: "retry" }, { status: 503 });
+    return real(r);
+  }) as typeof fetch;
+  h.db.run("UPDATE tasks SET paused = 1");
+  a.live.drop = "/claim-next";
+  expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+  a.live.drop = "";
+  const unhandled: unknown[] = [];
+  const catcher = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", catcher);
+  try {
+    expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+    await Bun.sleep(50);
+  } finally {
+    process.off("unhandledRejection", catcher);
+  }
+  expect([renews, unhandled]).toEqual([0, []]);
+
+  h.db.run("UPDATE tasks SET paused = 0");
+  await batch(h, 2);
+  a.io.fetch = real;
+  a.live.drop = "/claim-next";
+  await a.w.next({ max: 2, repos: ["acme/web"] });
+  a.live.drop = "";
+  h.db.run("UPDATE tasks SET fence = fence + 1 WHERE id = 1");
+  const sent: string[] = [];
+  a.io.fetch = (async (r: Request) => (sent.push(new URL(r.url).pathname), real(r))) as typeof fetch;
+  expect((await a.w.next({ max: 2, repos: ["acme/web"] })).map((g) => g.task.id)).toEqual(["T-2"]);
+  expect(sent.filter((p) => p.startsWith("/v1/tasks/T-1/"))).toEqual(["/v1/tasks/T-1/release", "/v1/tasks/T-1/exited"]);
+});
+
+test("a due claim's renew is aborted at the retry timeout, so a slow hub never extends the lease of a claim the worker already stopped", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  a.w.started("acme/web", "gh-1");
+  a.live.wins = ["acme/web/gh-1"];
+  a.ndb.run("UPDATE attempts SET lease_until = ?", [Date.now()]);
+  const lease = () => h.db.query<{ l: number }, []>("SELECT lease_expires_at AS l FROM tasks WHERE id = 1").get()!.l;
+  const before = lease();
+  h.step(1000);
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/v1/renew" || path.endsWith("/exited")) await Bun.sleep(6000);
+    if (r.signal.aborted) throw r.signal.reason;
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  await Bun.sleep(1500);
+  expect(a.cmds).toContain("tmux kill-window -t @0");
+  expect(lease()).toBe(before);
+}, 30_000);

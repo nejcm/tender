@@ -689,3 +689,35 @@ test("an older node's pending key, spent on the old origin's proposal, is droppe
   await h.run();
   expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
 });
+
+test("tend renews every session's claim in one request: a refused claim unbinds only its session, a failed request unbinds none", async () => {
+  const h = setup();
+  await h.run();
+  propose(h.hubDb, h.now(), 1, { repo: "acme/web", title: "Other" });
+  const post = (path: string, body: object) => h.io.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${readFileSync(h.node.tokenFile, "utf8")}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) })).then((r) => r.json());
+  const two = await post("/v1/tasks/T-2/claim", { session: true, reserve: true });
+  register(h.d, h.now(), { cli: "claude", id: "s2", address: null, repo: "acme/web", mode: "default" });
+  h.d.run("UPDATE sessions SET task = 'T-2', attempt_id = ?, fence = ? WHERE id = 's2'", [two.attempt_id, two.fence]);
+  const real = h.io.fetch;
+  const sent: string[][] = [];
+  let down = true;
+  h.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname.endsWith("/renew")) {
+      sent.push((JSON.parse(await r.clone().text()).holds as { task: string }[]).map((x) => x.task));
+      if (down) return Response.json({ error: "busy", message: "retry" }, { status: 503 });
+    }
+    return real(r);
+  }) as typeof fetch;
+  const bound = () => h.d.query<{ id: string; task: string | null }, []>("SELECT id, task FROM sessions ORDER BY id").all().map((s) => `${s.id} ${s.task}`);
+  h.step(MIN);
+  await h.run();
+  expect(bound()).toEqual(["s T-1", "s2 T-2"]);
+  expect(h.logs).toEqual([expect.stringContaining("session claude:s: hub: busy"), expect.stringContaining("session claude:s2: hub: busy")]);
+  down = false;
+  cancel(h.hubDb, h.now(), 1, 1);
+  h.step(MIN);
+  await h.run();
+  expect(sent).toEqual([["T-1", "T-2"], ["T-1", "T-2"]]);
+  expect(bound()).toEqual(["s null", "s2 T-2"]);
+  expect(findTask(h.hubDb, "T-2")!.lease_expires_at).toBe(h.now() + LEASE);
+});
