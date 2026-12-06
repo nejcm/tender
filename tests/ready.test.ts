@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import type { Pr } from "../src/forges/forge";
-import { canonCache } from "../src/forges/github";
 import { prReady } from "../src/review/merge";
 import { reviewLimit } from "../src/ui/status";
 import { github } from "../src/trackers/github";
@@ -134,16 +133,9 @@ test("ready to merge: a ticket whose tracker has no Ready to merge status queues
   expect(d.f.db.query("SELECT op FROM outbox WHERE op = 'to_ready'").all()).toEqual([]);
 });
 
-test("github: ready-to-merge label listed with in review, skipped as ready; moves swap the labels", async () => {
-  const issues = [
-    { number: 7, title: "t", body: "", url: "u", labels: [{ name: "agent" }, { name: "ready-to-merge" }] },
-    { number: 8, title: "t", body: "", url: "u", labels: [{ name: "agent" }, { name: "in-review" }] },
-  ];
-  const { io, cmds } = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(issues.filter((i) => ["in-review", "ready-to-merge"].every((l) => !a.includes(l) || i.labels.some((x) => x.name === l)))) } : undefined));
-  const tr = github(gh(), "box", io, true, ["acme/web"]);
-  expect(await tr.listReady()).toEqual([]);
-  expect(cmds.find((c) => c.startsWith("gh issue list"))).toContain('-label:"ready-to-merge"');
-  expect((await tr.listInReview()).map((t) => [t.id, t.readyToMerge])).toEqual([["gh-8", undefined], ["gh-7", true]]);
+test("github: moves to and from Ready to merge swap the labels", async () => {
+  const { io, cmds } = fakeIo();
+  const tr = github(gh(), io, ["acme/web"]);
   const t = { ...ticket(8), repo: "acme/web" };
   await tr.toReadyToMerge!(t, "ready to merge: x");
   await tr.toReview({ ...t, readyToMerge: true }, "back in review, new commits: x");
@@ -160,9 +152,9 @@ test("github: ready-to-merge label listed with in review, skipped as ready; move
   expect(gh(custom).readyToMergeLabel).toBe("rtm");
 });
 
-test("linear: readyToMerge unset keeps tickets in review; set, it is a state listed with in review", async () => {
+test("linear: readyToMerge unset keeps tickets in review; set, it is a state moves go to and back from", async () => {
   const bare = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
-  expect(linear(bare, "box", fakeIo().io).toReadyToMerge).toBeUndefined();
+  expect(linear(bare, fakeIo().io).toReadyToMerge).toBeUndefined();
   expect(() => config({ sources: [src({ tracker: "linear", team: "ENG", readyToMerge: "" })] })).toThrow("readyToMerge: non-empty string");
   const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG", readyToMerge: "Ready to merge" })] }));
   const bodies: any[] = [];
@@ -173,12 +165,9 @@ test("linear: readyToMerge unset keeps tickets in review; set, it is a state lis
     if (b.query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: [{ id: "s-rtm", name: "Ready to merge", team: { id: "team" } }, { id: "s-rev", name: "In Review", team: { id: "team" } }] } } });
     if (b.query.includes("issueUpdate")) return Response.json({ data: { issueUpdate: { success: true } } });
     if (b.query.includes("commentCreate")) return Response.json({ data: { commentCreate: { success: true } } });
-    const state = b.variables.f.state.name.eq;
-    return Response.json({ data: { issues: { nodes: [{ id: `u-${state}`, identifier: state === "In Review" ? "ENG-1" : "ENG-2", title: "t", url: "u", labels: { nodes: [{ name: "agent" }, { name: "host:box" }] } }] } } });
   }) as any;
   await withLinearKey(async () => {
-    const tr = linear(l, "box", io);
-    expect((await tr.listInReview()).map((t) => [t.id, t.readyToMerge])).toEqual([["ENG-1", undefined], ["ENG-2", true]]);
+    const tr = linear(l, io);
     const t: Ticket = { id: "ENG-1", ref: "u-1", title: "t", body: "", url: "u" };
     await tr.toReadyToMerge!(t, "ready to merge: x");
     await tr.toReview(t, "back in review, new feedback: x");
@@ -203,47 +192,4 @@ test("maxInReview: host-wide and per repo, counting this node's in-review ticket
   expect(() => config({ maxInReview: 0 })).toThrow("maxInReview: positive integer");
   expect(() => config({ repos: [{ name: "acme/web", maxInReview: "2" }] })).toThrow("repos[0] (acme/web).maxInReview: positive integer");
   expect(config({ defaults: { sandbox: "nono", maxInReview: 4 } }).repos["acme/web"]!.maxInReview).toBe(4);
-});
-
-test("maxInReview: a github listing that failed, lost its repo lookup or hit its cap is unknown, not short", async () => {
-  const page = JSON.stringify(Array.from({ length: 1000 }, (_, i) => ({ number: i + 1, labels: [{ name: "host:other" }] })));
-  const cases: [string, (a: string[]) => { code?: number; out?: string } | undefined][] = [
-    ["boom", (a) => (a[2] === "list" ? (a.includes("in-review") ? { code: 1 } : { out: "[]" }) : undefined)],
-    ["lookup failed", (a) => (a[1] === "repo" ? { code: 1 } : undefined)],
-    ["1000 issues listed", (a) => (a[2] === "list" ? { out: page } : undefined)],
-  ];
-  for (const [err, respond] of cases) {
-    canonCache.clear();
-    const tr = github(gh(), "box", fakeIo(respond).io, true, ["acme/web"]);
-    await expect(tr.listInReview(true)).rejects.toThrow(err);
-    expect(await tr.listInReview()).toEqual([]);
-  }
-});
-
-test("maxInReview: a linear listing that hit its page cap is unknown, not short", async () => {
-  const { io } = fakeIo();
-  let pages = 11;
-  io.fetch = (async (_url: string, init: any) => {
-    const p = Number(JSON.parse(init.body).variables.after ?? 0);
-    const nodes = Array.from({ length: 100 }, (_, i) => ({ id: `u${p * 100 + i}`, identifier: `ENG-${p * 100 + i + 1}`, labels: { nodes: [{ name: "host:other" }] } }));
-    return Response.json({ data: { issues: { nodes, pageInfo: { hasNextPage: p + 1 < pages, endCursor: String(p + 1) } } } });
-  }) as any;
-  await withLinearKey(async () => {
-    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), "box", io, true);
-    await expect(tr.listInReview(true)).rejects.toThrow("1000 issues listed");
-    expect(await tr.listInReview()).toEqual([]);
-    pages = 10;
-    expect(await tr.listInReview(true)).toEqual([]);
-  });
-});
-
-test("maxInReview: a linear listing whose project map failed is unknown, not short", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
-  const lio = fakeIo().io;
-  lio.fetch = (async () => Response.json({ data: { issues: { nodes: [{ id: "u1", identifier: "ENG-1", title: "t", url: "u", labels: { nodes: [{ name: "agent" }, { name: "host:box" }] }, project: { id: "p1", name: "Web" } }] } } })) as any;
-  await withLinearKey(async () => {
-    const tr = linear(l, "box", lio, false, [], () => Promise.reject(new Error("map down")));
-    await expect(tr.listInReview(true)).rejects.toThrow("map down");
-    expect((await tr.listInReview()).map((t) => [t.id, t.repo])).toEqual([["ENG-1", undefined]]);
-  });
 });

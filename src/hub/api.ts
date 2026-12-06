@@ -21,7 +21,7 @@ import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -325,6 +325,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const open = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ${inSet(HOLDING)}`).get(c.caller.identityId)!.n;
     if (open >= openClaims) throw new Limited(60, `${open} open claims; report or release one first`);
   };
+  // Read inside the write: a poll or webhook may change the task's labels at any time.
+  const covered = (c: Ctx) => {
+    if (!inScopes(db.query<Pick<Task, "kind" | "labels">, [number]>("SELECT kind, labels FROM tasks WHERE id = ?").get(c.task!.id)!, c.caller.scopes)) throw new HubError("scope_denied", 403, `this token does not cover T-${c.task!.id}'s kind or labels`);
+  };
   const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
 
   // A branch's ticket (`branchTicket`) as the ref of a task the hub has, else of a ticket one of its tracker sources routes.
@@ -403,7 +407,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks",
       action: "tasks:read",
       run: (c) => {
-        const repos = c.caller.scopes.repos;
+        const { repos, kinds, labels } = c.caller.scopes;
         const ticket = c.query.get("ticket");
         if (ticket !== null && ticket !== "none") throw bad("ticket must be none");
         const after = c.query.get("after");
@@ -416,10 +420,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const unknown = states?.find((x) => !(STATES as readonly string[]).includes(x));
         if (unknown !== undefined) throw bad(`state ${JSON.stringify(unknown)} is not one of ${STATES.join(", ")}`);
         const rows = db
-          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null]>(
-            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR t.reserved_for IS ?11) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
+          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null, string | null, string | null]>(
+            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR (t.reserved_for IS ?11 AND (NOT ${CLAIMABLE} OR ${IN_SCOPE("?12", "?13")}))) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
           )
-          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, c.caller.scopes.claim === "reserved" ? (c.caller.ownerId ?? null) : null);
+          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, c.caller.scopes.claim === "reserved" ? (c.caller.ownerId ?? null) : null, kinds ? JSON.stringify(kinds) : null, labels ? JSON.stringify(labels) : null);
         return { tasks: rows.map(wire) };
       },
     },
@@ -471,6 +475,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id/claim",
       action: "tasks:claim",
       run: (c) => {
+        covered(c);
         room(c);
         try {
           const declared = area(c);
@@ -491,11 +496,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (repo !== undefined) inScope(c.caller, repo);
         const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
-        const r = claimNext(db, c.at, c.caller.identityId, { repos: c.caller.scopes.repos, repo, kinds: kinds as string[] | undefined, reservedOnly: c.caller.scopes.claim === "reserved", pace, ticketHold });
+        const { kinds: scoped, labels } = c.caller.scopes;
+        const asked = kinds as string[] | undefined;
+        const r = claimNext(db, c.at, c.caller.identityId, { repos: c.caller.scopes.repos, repo, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly: c.caller.scopes.claim === "reserved", pace, ticketHold });
         return r ? granted(c.at, r) : NOTHING;
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/reserve", action: "tasks:claim", run: (c) => ({ task: wire(reserve(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved")) }) },
+    { method: "POST", path: "/v1/tasks/:id/reserve", action: "tasks:claim", run: (c) => (covered(c), { task: wire(reserve(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved")) }) },
     { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
     {
       method: "POST",

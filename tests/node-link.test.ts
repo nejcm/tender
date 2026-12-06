@@ -31,7 +31,7 @@ function setup(branch = "eng-123-foo", route: Route = eng) {
   ownerToken(hubDb, T0, "nejc");
   ownerToken(hubDb, T0, "eve");
   const eve = hubDb.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'eve'").get()!.id;
-  const laptop = redeem(hubDb, T0, newAgent(hubDb, T0, "laptop", "nejc", false, true)).token;
+  const laptop = redeem(hubDb, T0, newAgent(hubDb, T0, "laptop", "nejc", { interactive: true })).token;
   const cloud = createIdentity(hubDb, T0, "agent", "cloud", 1);
   const api = hub(hubDb, () => clock, [], () => {}, undefined, undefined, undefined, route);
   const dir = mkdtempSync(join(root, "s-"));
@@ -438,7 +438,7 @@ test("a presence read shows a session's task only within the reader's repos", as
   propose(h.hubDb, T0, 1, { repo: "acme/other", title: "elsewhere" });
   const post = (token: string, method: string, body?: object) => h.io.fetch(new Request("http://hub/v1/presence", { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": "k" }, body: body && JSON.stringify(body) }));
   await post(readFileSync(h.node.tokenFile, "utf8"), "POST", { sessions: [{ session_ref: "claude:s", state: "idle", task: "T-1" }] });
-  const scoped = redeem(h.hubDb, h.now(), newAgent(h.hubDb, h.now(), "laptop", "nejc", true, true, ["acme/web"])).token;
+  const scoped = redeem(h.hubDb, h.now(), newAgent(h.hubDb, h.now(), "laptop", "nejc", { force: true, interactive: true, repos: ["acme/web"] })).token;
   expect(((await (await post(scoped, "GET")).json()) as { sessions: { task: string | null }[] }).sessions).toEqual([expect.objectContaining({ session_ref: "claude:s", task: null })]);
 });
 
@@ -550,7 +550,7 @@ test("tend verifies a session's repo against its origin as it reads the branch, 
 
 test("a branch refused in one repo is proposed again once its origin moves to another", async () => {
   const h = setup();
-  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", false, true, ["acme/api"])).token);
+  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", { interactive: true, repos: ["acme/api"] })).token);
   await h.run();
   expect(h.row()).toMatchObject({ task: null });
   git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
@@ -579,7 +579,7 @@ test("a proposal whose answer was lost is not replayed under its key once the or
 
 test("a hook that re-registers the session under its new origin's repo between ticks drops the old repo's refusal", async () => {
   const h = setup();
-  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", false, true, ["acme/api"])).token);
+  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", { interactive: true, repos: ["acme/api"] })).token);
   await h.run();
   expect(h.row()).toMatchObject({ task: null });
   git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");

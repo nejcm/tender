@@ -40,13 +40,13 @@ export const withoutTrackerSecrets = (env: Record<string, string | undefined> = 
 };
 
 /** Builds `s`'s tracker; `repoTargets` lists each repo's `tracker.<system>` block for adapters that route by it. */
-export function makeTracker(s: Source, host: string, io: Io, defaultHost: boolean, repos: string[], repoTargets: Context["repoTargets"] = async () => [], bases: Record<string, string> = {}): Tracker {
+export function makeTracker(s: Source, io: Io, repos: string[], repoTargets: Context["repoTargets"] = async () => [], bases: Record<string, string> = {}): Tracker {
   const a = adapter(s.tracker);
   if (!a?.make) throw new Error(`source ${s.name}: tracker ${s.tracker} is not registered`);
-  return a.make(s, { host, io, defaultHost, repos, bases, repoTargets });
+  return a.make(s, { io, repos, bases, repoTargets });
 }
 
-const CORE = ["describe", "listReady", "listInProgress", "listInReview", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"] as const;
+const CORE = ["describe", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"] as const;
 
 /** Why a made tracker would break the core's calls, if it would. */
 export function invalidTracker(t: any) {
@@ -65,7 +65,7 @@ export function watches(cfg: Config, io: Io, repoTargets?: (system: string) => C
   const byRepo = new Map(Object.entries(cfg.repos).map(([k, r]) => [k.toLowerCase(), r.feedbackAuthors]));
   const authors = (repo: string) => byRepo.get(repo.toLowerCase()) ?? [];
   const ws = cfg.sources.map((s): Watch => {
-    const tracker = makeTracker(s, cfg.host, io, cfg.defaultHost, repos, repoTargets?.(s.tracker), bases);
+    const tracker = makeTracker(s, io, repos, repoTargets?.(s.tracker), bases);
     const why = invalidTracker(tracker);
     if (why) throw new Error(`source ${s.name}: ${why}`);
     if (!tracker.changes && !tracker.webhook) throw new Error(`source ${s.name}: tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
@@ -80,7 +80,7 @@ export function watches(cfg: Config, io: Io, repoTargets?: (system: string) => C
 export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
-  const tracker = (s: Source) => made.get(s) ?? made.set(s, makeTracker(s, cfg.host, io, cfg.defaultHost, repos)).get(s)!;
+  const tracker = (s: Source) => made.get(s) ?? made.set(s, makeTracker(s, io, repos)).get(s)!;
   const route = (system: string, externalId: string, site?: string): { tracker: Tracker; ticket: Ticket; label: string; site?: string } | undefined => {
     const a = adapter(system);
     for (const s of a ? cfg.sources.filter((x) => x.tracker === system) : []) {

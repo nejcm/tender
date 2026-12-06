@@ -71,8 +71,8 @@ test("a second join for an agent with a live session is refused unless its owner
   const firstId = authenticate(db, T0 + 1, first.token).tokenId;
 
   const other = ownerOf(db, ownerToken(db, T0, "mallory"));
-  expect(refusal(() => mintJoinCode(db, T0, other, first.agentId, true))).toBe("403 forbidden");
-  const forced = join(db, T0 + 2, mintJoinCode(db, T0, owner, first.agentId, true));
+  expect(refusal(() => mintJoinCode(db, T0, other, first.agentId, { force: true }))).toBe("403 forbidden");
+  const forced = join(db, T0 + 2, mintJoinCode(db, T0, owner, first.agentId, { force: true }));
   expect(refusal(() => authenticate(db, T0 + 2, first.token))).toBe("401 token_replaced");
   expect(authenticate(db, T0 + 2, forced.token)).toMatchObject({ identityId: first.agentId, kind: "agent", ownerId: owner });
   expect(db.query("SELECT json_extract(data, '$.replaced') AS r FROM events WHERE kind = 'agent.joined' ORDER BY id DESC LIMIT 1").get()).toEqual({ r: `[${firstId}]` });
@@ -177,12 +177,14 @@ test("hub link on the CLI: an unknown tracker or a bad user is refused after the
   expect(existsSync(hubFile(await loadConfig(path(root, "tender.json"))))).toBe(false);
 });
 
-test("agent new --repos scopes the joined token to those repos at issuance; the action set stays whole", () => {
+test("agent new --repos, --kinds and --labels scope the joined token at issuance; the action set stays whole", () => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
-  const scoped = join(db, T0, newAgent(db, T0, "laptop", "nejc", false, true, ["acme/web", "acme/api"]));
+  const scoped = join(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true, repos: ["acme/web", "acme/api"] }));
   expect(authenticate(db, T0, scoped.token).scopes).toEqual({ repos: ["acme/web", "acme/api"], actions: ["*"], claim: "reserved" });
-  const plain = join(db, T0, newAgent(db, T0, "vps", "nejc", false, false, ["acme/web"]));
+  const plain = join(db, T0, newAgent(db, T0, "vps", "nejc", { repos: ["acme/web"] }));
   expect(authenticate(db, T0, plain.token).scopes).toEqual({ repos: ["acme/web"], actions: ["*"] });
-  expect(authenticate(db, T0, join(db, T0, newAgent(db, T0, "box", "nejc", false, true)).token).scopes).toEqual({ repos: ["*"], actions: ["*"], claim: "reserved" });
+  expect(authenticate(db, T0, join(db, T0, newAgent(db, T0, "box", "nejc", { interactive: true })).token).scopes).toEqual({ repos: ["*"], actions: ["*"], claim: "reserved" });
+  const gpu = join(db, T0, newAgent(db, T0, "gpu", "nejc", { kinds: ["task"], labels: ["gpu"] }));
+  expect(authenticate(db, T0, gpu.token).scopes).toEqual({ repos: ["*"], actions: ["*"], kinds: ["task"], labels: ["gpu"] });
 });

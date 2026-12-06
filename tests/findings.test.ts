@@ -114,7 +114,7 @@ test("findings: malformed or oversized input files nothing; text is capped, stri
 test("findings: GitHub files a plain issue with no labels and no parent; Linear a team issue with no parent", async () => {
   const c = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
   const { io, cmds } = fakeIo((a) => (a[3] === "POST" ? { out: "https://github.com/acme/web/issues/9\n" } : undefined));
-  expect(await github(gh(), "box", io, false, ["acme/web"]).createTicket(ticket(1), "T", "B")).toBe("https://github.com/acme/web/issues/9");
+  expect(await github(gh(), io, ["acme/web"]).createTicket(ticket(1), "T", "B")).toBe("https://github.com/acme/web/issues/9");
   expect(cmds).toEqual(["gh api -X POST repos/acme/web/issues -f title=T -f body=B --jq .html_url"]);
   const inputs: any[] = [];
   io.fetch = (async (_u: string, init: any) => {
@@ -123,7 +123,7 @@ test("findings: GitHub files a plain issue with no labels and no parent; Linear 
     inputs.push(variables.i);
     return Response.json({ data: { issueCreate: { issue: { id: "u-9", url: "https://linear.app/x/ENG-9" } } } });
   }) as any;
-  expect(await withLinearKey(() => linear(lin(c), "box", io).createTicket({ ...ticket(1), ref: "u-1" }, "T", "B"))).toBe("https://linear.app/x/ENG-9");
+  expect(await withLinearKey(() => linear(lin(c), io).createTicket({ ...ticket(1), ref: "u-1" }, "T", "B"))).toBe("https://linear.app/x/ENG-9");
   expect(inputs).toEqual([{ teamId: "team-1", stateId: "s-todo", title: "T", description: "B" }]);
 });
 

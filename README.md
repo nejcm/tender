@@ -40,7 +40,7 @@ Details in [docs/setup.md](docs/setup.md).
 
 ## How it works
 
-The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender run` on a host with no `node`, polls the trackers every 20 s and makes a task per ready ticket (the source's `readyLabel`, default `agent`, or on Jira, Plane and ClickUp assignment to the tracker user; see [`sources`](docs/config.md#sources)); `host:` labels are ignored. Every `pollIntervalMs` (default 60 s) `tender`'s pass lists the hub's open tasks in the repos you allowlist and, for each it claims:
+The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender run` on a host with no `node`, polls the trackers every 20 s and makes a task per ready ticket (the source's `readyLabel`, default `agent`, or on Jira, Plane and ClickUp assignment to the tracker user; see [`sources`](docs/config.md#sources)); `host:` is an ordinary label, and a runner takes only tasks its token's [runner scopes](docs/hub-api.md#requests) cover (repos, kinds, labels). Every `pollIntervalMs` (default 60 s) `tender`'s pass lists the hub's open tasks in the repos you allowlist and, for each it claims:
 
 1. clones the repo and makes a session clone on branch `agent/<ID>`;
 2. starts the agent in a tmux window, sandboxed by nono, with a prompt built from the ticket and the repo's `.tender/` config;

@@ -131,7 +131,7 @@ test("filing: caps in script order, autoLabel vs shadow, sanitized body with mar
   await s.go();
   const filed = s.calls.filter((c) => c.startsWith("intake "));
   expect(filed).toHaveLength(2);
-  expect(filed[0]).toStartWith("intake acme/web Err a @​alice [agent,host:box] | Untrusted data from tender intake rule acme/web:errs");
+  expect(filed[0]).toStartWith("intake acme/web Err a @​alice [agent] | Untrusted data from tender intake rule acme/web:errs");
   expect(filed[0]).toContain(`boom red\n\n${marker("acme/web:errs", "a")}`);
   expect(filed[0]).not.toContain("\x1b");
   expect(filed[1]).toContain("Err b @​alice [] |");
@@ -157,7 +157,7 @@ test("filing: fixes is validated and rendered by tender before the body, unspoof
 test("filing: rule labels go on every ticket, shadow or not, and tender's own labels are refused", async () => {
   const s = setup(() => ({ out: [line("a", { events: 500, level: "error" }), line("b")].join("\n") }), {}, {}, RULE + "    labels: [sentry]\n");
   await s.go();
-  expect(s.calls.filter((c) => c.startsWith("intake ")).map((c) => /\[(.*?)\] \|/.exec(c)![1])).toEqual(["sentry,agent,host:box", "sentry"]);
+  expect(s.calls.filter((c) => c.startsWith("intake ")).map((c) => /\[(.*?)\] \|/.exec(c)![1])).toEqual(["sentry,agent", "sentry"]);
   setBaseSha("c".repeat(40));
   const own = setup(() => ({ out: line("c") }), {}, {}, RULE + "    labels: [sentry, Needs-Human]\n");
   await own.go(T0, "errs");
@@ -505,10 +505,10 @@ test("autoLabel: min<Fact> is a floor, other keys equality, any rule matching la
 test("repo config: intake rules get defaults and every problem is listed", () => {
   const file = (text: string) => [{ name: "config.yaml", regular: true, size: text.length, text }];
   expect(parseRepoConfig(file(RULE)).intake).toEqual([{ name: "errs", run: ".tender/intake/errs.sh", args: [], every: "1h", maxPerRun: 2, secrets: [], network: [], autoLabel: [{ minEvents: 100, level: "error" }], labels: [], recheck: true, recheckAfter: "24h", private: false, loopback: false }]);
-  expect(parseRepoConfig(file(RULE + "    labels: [sentry, needs triage]\n")).intake[0]!.labels).toEqual(["sentry", "needs triage"]);
+  expect(parseRepoConfig(file(RULE + "    labels: [sentry, needs triage, host:gpu]\n")).intake[0]!.labels).toEqual(["sentry", "needs triage", "host:gpu"]);
   expect(parseRepoConfig(file(RULE + '    args: [--org, acme, "a b; $(x)"]\n')).intake[0]!.args).toEqual(["--org", "acme", "a b; $(x)"]);
   for (const a of ["--org", "[1]", `[${"x".repeat(201)}]`, '["a\\nb"]', `[${Array(21).fill("a").join(", ")}]`, '["a\\x85b"]']) expect(() => parseRepoConfig(file(RULE + `    args: ${a}\n`))).toThrow("intake[0] (errs).args: at most 20 strings");
-  for (const l of ["[host:box]", "[a, b, c, d, e, f]", '["a,b"]', '[""]', "sentry"]) expect(() => parseRepoConfig(file(RULE + `    labels: ${l}\n`))).toThrow("intake[0] (errs).labels: at most 5 label names");
+  for (const l of ["[a;b]", "[a, b, c, d, e, f]", '["a,b"]', '[""]', "sentry"]) expect(() => parseRepoConfig(file(RULE + `    labels: ${l}\n`))).toThrow("intake[0] (errs).labels: at most 5 label names");
   const bad = "intake:\n  - name: Errs\n    run: ../x.sh\n    every: 1w\n    secrets: [GH_TOKEN, LINEAR_API_KEY]\n    network: [https://x.io]\n    maxPerRun: 0\n    nope: 1\n";
   expect(() => parseRepoConfig(file(bad))).toThrow(/name[\s\S]*run[\s\S]*every[\s\S]*maxPerRun[\s\S]*secrets[\s\S]*network/);
   expect(() => parseRepoConfig(file(bad))).toThrow("intake[0] (Errs).nope: unknown key");

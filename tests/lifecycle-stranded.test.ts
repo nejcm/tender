@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { memoryDb } from "../src/db";
-import { ownerToken } from "../src/hub/auth";
+import { authenticate, ownerToken } from "../src/hub/auth";
 import { answer, ask } from "../src/hub/asks";
 import { claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { fakeTracker, useTempRoot } from "./helpers";
@@ -79,4 +79,21 @@ test("an answer after its question's lease ran out, before the sweep, orphans th
   expect(stateOf(db)).toBe("orphaned");
   expect(kinds(db).slice(-2)).toEqual(["task.unblocked", "task.orphaned"]);
   expect(sweep(db, T0 + 3 * LEASE + 2).requeued).toEqual([1]);
+});
+
+test("a claim refused scope_denied, its task relabelled after the listing, is skipped and drops its key, so the task is claimed once its labels match again", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  h.db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["*"], actions: ["*"], labels: ["gpu"] }), authenticate(h.db, T0, a.token).tokenId]);
+  const relabel = (labels: string[]) => h.db.run("UPDATE tasks SET labels = ?", [JSON.stringify(labels)]);
+  const fetch0 = a.io.fetch;
+  let onClaim: () => unknown = () => relabel(["cpu"]);
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/claim") && onClaim(), fetch0(r))) as typeof fetch;
+  relabel(["gpu"]);
+  await a.run(fakeTracker({ ready: [t1(["gpu"])] }).tr);
+  expect([a.starts(), h.count("task.claimed"), a.ndb.query("SELECT * FROM claim_keys").all(), h.db.query("SELECT count(*) AS n FROM idempotency WHERE body LIKE '%scope_denied%'").get()]).toEqual([0, 0, [], { n: 1 }]);
+  onClaim = () => {};
+  relabel(["gpu"]);
+  await a.run(fakeTracker({ ready: [t1(["gpu"])] }).tr);
+  expect([a.starts(), h.count("task.claimed")]).toEqual([1, 1]);
 });

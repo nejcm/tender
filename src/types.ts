@@ -111,7 +111,6 @@ export type Check = (ok: unknown, msg: string) => unknown;
 
 export interface Config {
   host: string;
-  defaultHost: boolean;
   pollIntervalMs: number;
   workspaceRoot: string;
   reposRoot: string;
@@ -155,7 +154,7 @@ export interface Ticket {
   priority?: number;
   /** Who it is assigned to when that is not the tender user; unset when unassigned or assigned to it. */
   otherAssignee?: string;
-  /** Listed by listInReview from the Ready to merge status. */
+  /** The hub holds the task Ready to merge (`ready_head`); `toReview` moves the ticket back from that status. */
   readyToMerge?: boolean;
   /** An earlier attempt claimed its hub task. */
   attempted?: boolean;
@@ -183,13 +182,9 @@ export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId
 export interface Tracker {
   /** One-line summary for `tender status`. */
   describe(): string;
-  listReady(): Promise<Ticket[]>;
-  listInProgress(): Promise<Ticket[]>;
-  /** In Review and Ready to merge tickets; with `complete`, a listing that failed, filled its page or could not route a ticket throws instead of being skipped. */
-  listInReview(complete?: boolean): Promise<Ticket[]>;
   /** Done or deleted (cleanup), canceled (stop, keep data) or still open. */
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
-  /** The "picked up" write-back after a session starts, naming host `by` (default this one); on a node host the hub lease, not this, is the claim. */
+  /** The "picked up" write-back after a session starts, naming host `by` when given; the hub lease, not this, is the claim. */
   claim(t: Ticket, by?: string): Promise<void>;
   /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort; `go`, when given, runs right before the move is sent and throws to stop it. */
   toReview(t: Ticket, note: string, go?: () => void): Promise<void>;
@@ -231,6 +226,14 @@ export interface Tracker {
   /** A verified webhook request's delivery id, and a read of the changes it names: tickets read fresh, new comments from the body. */
   webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }
+
+/** The hub's tasks as the runner's pass lists them (`tenderTracker`); tracker adapters list nothing, the hub reads them through `changes` and `webhook`. */
+export type HubTracker = Tracker & {
+  listReady(): Promise<Ticket[]>;
+  listInProgress(): Promise<Ticket[]>;
+  /** In Review and Ready to merge tasks. */
+  listInReview(complete?: boolean): Promise<Ticket[]>;
+};
 
 /** Optional capability groups: a tracker has all of a group's members or none. */
 export const PHASES = ["createPhase", "listPhases", "setPhase"] as const;

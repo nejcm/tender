@@ -58,13 +58,13 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
     if (broken.has(n)) return { code: 1, err: "gh: Server Error (HTTP 502)" };
     if (n) return prs.has(n) ? { out: `${JSON.stringify(prs.get(n))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: o.prsOnly ? prFeed(fake.io, [o.watched ?? "acme/web"], o.bases) : github(gh(), "box", fake.io, true, [o.watched ?? "acme/web"], o.bases), forge: true });
+  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: o.prsOnly ? prFeed(fake.io, [o.watched ?? "acme/web"], o.bases) : github(gh(), fake.io, [o.watched ?? "acme/web"], o.bases), forge: true });
   // `twice`: a second GitHub source over the same repo, as two configured sources are.
   const ws = o.twice ? [source("web"), source("web2")] : [source("web")];
   const w = ws[0]!;
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
-  const token = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", false, true)).token;
+  const token = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true })).token;
   const laptop = db.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'laptop'").get()!.id;
   const worker = createIdentity(db, T0, "agent", "worker", 1);
   const logs: string[] = [];
@@ -963,12 +963,12 @@ test("with no GitHub source, the forge's github.prs feed polls and takes signed 
   expect([w.adapter, w.system, w.forge]).toEqual(["github.prs", "github", true]);
   const db = memoryDb();
   const cursor = () => db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()?.cursor;
-  const listing = (q: string) => `gh api --paginate repos/acme/web/issues?${q}&sort=updated&direction=asc&per_page=100 --jq .[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]} end`;
+  const listing = (q: string) => `gh api --paginate repos/acme/web/issues?${q}&sort=updated&direction=asc&per_page=100 --jq .[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name} end`;
   const read = (n: number) => `gh api repos/acme/web/pulls/${n} --jq {number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}`;
   const reads = () => f.cmds.splice(0).filter((c) => c.startsWith("gh api"));
   // A failed first listing is logged and leaves no place, so the next poll lists the PR already open.
   await poll(db, () => T0, w, () => {});
-  expect([reads(), f.logs.at(-1), cursor()]).toEqual([[listing("state=open")], "repo acme/web: changes skipped: gh api --paginate: gh: Server Error (HTTP 502)", "{}"]);
+  expect([reads(), f.logs.at(-1), cursor()]).toEqual([[listing("state=open")], "repo acme/web: changes skipped: gh api --paginate: gh: Server Error (HTTP 502)", ""]);
   down = false;
   // The place is the latest row's stamp, though an earlier row's PR is gone.
   rows.push(row(5, "2026-12-02T09:58:00Z"), row(7, stamp));
@@ -1008,7 +1008,7 @@ test("a PR read before a ticket that fails in the same listing is still applied"
     : a[2] === "repos/acme/web/pulls/7" ? { out: JSON.stringify(pr(7, "fix")) }
     : undefined);
   const db = memoryDb();
-  await poll(db, () => T0, { adapter: "web", system: "github", tracker: github(gh(), "box", f.io, true, ["acme/web"]), forge: true }, () => {});
+  await poll(db, () => T0, { adapter: "web", system: "github", tracker: github(gh(), f.io, ["acme/web"]), forge: true }, () => {});
   expect(f.logs.some((l) => l.startsWith("repo acme/web: changes skipped:"))).toBe(true);
   expect(db.query("SELECT url FROM prs").all()).toEqual([{ url: url(7) }]);
 });

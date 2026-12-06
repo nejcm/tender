@@ -5,8 +5,10 @@ import { userKey } from "../trackers";
 
 export type Kind = "human" | "agent" | "node" | "adapter";
 export type Trust = "owner" | "allowlisted" | "other";
-/** `claim: "reserved"`: the token claims only tasks reserved for its owner (an interactive node). */
-export type Scopes = { repos: string[]; actions: string[]; claim?: "reserved" };
+/** `claim: "reserved"`: the token claims only tasks reserved for its owner (an interactive node); `kinds` and `labels`: only tasks of one of those kinds, carrying one of those labels. */
+export type Scopes = { repos: string[]; actions: string[]; claim?: "reserved"; kinds?: string[]; labels?: string[] };
+/** How a join code's token is scoped: `force` replaces a live session, `interactive` claims only reserved tasks, the rest narrow `Scopes`. */
+export type Grant = { force?: boolean; interactive?: boolean; repos?: string[]; kinds?: string[]; labels?: string[] };
 export type Caller = { tokenId: number; identityId: number; kind: Kind; ownerId: number | null; scopes: Scopes; sessionKey: string | null };
 
 /** A refused hub request: `code` for clients, `status` for the HTTP answer. */
@@ -72,26 +74,28 @@ export function ownerToken(db: Database, at: number, name: string) {
   });
 }
 
-/** A single-use join code for agent `agentId`, minted by its owner; with `force` it replaces a live session, with `interactive` its token claims only reserved tasks, and `repos` limits the token to those repos. */
-export function mintJoinCode(db: Database, at: number, by: number, agentId: number, force = false, interactive = false, repos?: string[]) {
+/** A single-use join code for agent `agentId`, minted by its owner, its token scoped by `g`. */
+export function mintJoinCode(db: Database, at: number, by: number, agentId: number, g: Grant = {}) {
+  const { force = false, interactive = false, repos, kinds, labels } = g;
+  const narrow = { ...(repos && { repos }), ...(interactive && { claim: "reserved" }), ...(kinds && { kinds }), ...(labels && { labels }) };
   return tx(db, () => {
     const agent = identity(db, agentId);
     if (agent?.kind !== "agent" || agent.owner_id !== by) throw new HubError("forbidden", 403, `only the owner of agent ${agentId} can mint its join code`);
     const code = `tdj_${randomBytes(15).toString("base64url")}`;
-    db.run("INSERT INTO join_codes (code_hash, agent_id, created_by, force, expires_at, scopes) VALUES (?, ?, ?, ?, ?, ?)", [hash(code), agentId, by, force ? 1 : 0, at + JOIN_TTL, interactive || repos ? JSON.stringify({ ...ALL, ...(repos && { repos }), ...(interactive && { claim: "reserved" }) }) : null]);
-    append(db, { at, actorId: by, kind: "join_code.created", subjectType: "identity", subjectId: agentId, payload: { force, interactive, ...(repos && { repos }), expires_at: at + JOIN_TTL } });
+    db.run("INSERT INTO join_codes (code_hash, agent_id, created_by, force, expires_at, scopes) VALUES (?, ?, ?, ?, ?, ?)", [hash(code), agentId, by, force ? 1 : 0, at + JOIN_TTL, Object.keys(narrow).length ? JSON.stringify({ ...ALL, ...narrow }) : null]);
+    append(db, { at, actorId: by, kind: "join_code.created", subjectType: "identity", subjectId: agentId, payload: { force, interactive, ...(repos && { repos }), ...(kinds && { kinds }), ...(labels && { labels }), expires_at: at + JOIN_TTL } });
     return code;
   });
 }
 
 /** Local bootstrap on the hub host: a join code for agent `name` of `owner` (default: the only human), created if missing. */
-export function newAgent(db: Database, at: number, name: string, owner?: string, force = false, interactive = false, repos?: string[]) {
+export function newAgent(db: Database, at: number, name: string, owner?: string, g: Grant = {}) {
   return tx(db, () => {
     const humans = db.query<{ id: number; name: string }, []>("SELECT id, name FROM identities WHERE kind = 'human'").all();
     const match = owner === undefined ? humans : humans.filter((h) => h.name === owner);
     if (match.length !== 1) throw new HubError("bad_owner", 400, owner !== undefined ? `no owner named ${owner}` : humans.length ? "more than one owner; pass --owner <name>" : "no owner yet; run `tender hub owner-token <name>` first");
     const ownerId = match[0]!.id;
-    return mintJoinCode(db, at, ownerId, named(db, "agent", name, ownerId) ?? createIdentity(db, at, "agent", name, ownerId), force, interactive, repos);
+    return mintJoinCode(db, at, ownerId, named(db, "agent", name, ownerId) ?? createIdentity(db, at, "agent", name, ownerId), g);
   });
 }
 

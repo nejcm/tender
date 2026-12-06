@@ -66,25 +66,20 @@ test("plainText keeps fenced code and link URLs and drops emphasis and heading m
   expect(plainText(kept)).toBe("build (https://host.test/artifacts/**stable**), rel (/a/__b__) and https://host.test/_x_/y\n\n~~~js\nconst x = \"**keep**\";\n~~~\na\n````\n_open_");
 });
 
-test("clickup listings: one call per status group, delegated by the ready tag or the bot assignee, needs-human and other hosts left out", async () => {
-  const w = clickupWorld([{ n: 1 }, { n: 2, tags: ["agent", "needs-human"] }, { n: 3, tags: ["agent", "host:other"] }, { n: 4, tags: [], assignees: [CU_BOT] }, { n: 5, assignees: [NEJC] }, { n: 6, tags: [] }, { n: 7, status: "in progress" }, { n: 8, status: "in review", priority: 1 }, { n: 9, status: "ready to merge" }, { n: 10, custom: null }, { n: 11, custom: "OPS-11" }], {}, { [CU_BOT]: "tender", [NEJC]: "nejc" });
-  const tr = clickup(source({ readyToMerge: "ready to merge" }), "box", w.io, true);
-  const ready = await tr.listReady();
-  expect(ready.map((t) => [t.id, t.otherAssignee])).toEqual([["ENG-1", undefined], ["ENG-4", undefined], ["ENG-5", "nejc"]]);
-  expect(ready[0]).toMatchObject({ ref: w.id(1), externalId: "ENG-1", url: `https://app.clickup.com/t/${CU_TEAM}/ENG-1`, repo: "acme/web", priority: undefined, title: "Fix 1", body: "repo: acme/web" });
-  expect((await tr.listInProgress()).map((t) => t.id)).toEqual(["ENG-7"]);
-  expect((await tr.listInReview(true)).map((t) => [t.id, t.priority, !!t.readyToMerge])).toEqual([["ENG-8", 1, false], ["ENG-9", undefined, true]]);
-  expect(reads(w).sort()).toEqual([`list/${CU_LIST}`, `team/${CU_TEAM}/task`, `team/${CU_TEAM}/task`, `team/${CU_TEAM}/task`, "user"]);
-  expect(w.reqs.at(-1)!.path).toBe(`team/${CU_TEAM}/task?space_ids[]=${CU_SPACE}&list_ids[]=${CU_LIST}&subtasks=true&include_markdown_description=true&statuses[]=in%20review&statuses[]=ready%20to%20merge&page=0`);
-  const other = clickupWorld([{ n: 1 }, { n: 3, tags: ["agent", "host:box"] }]);
-  expect((await clickup(source(), "box", other.io, false).listReady()).map((t) => t.id)).toEqual(["ENG-3"]);
+test("clickup changes: delegated by the ready tag or the bot assignee; needs-human and another assignee are not ready; a task with no custom id is left out", async () => {
+  const w = clickupWorld([{ n: 1 }, { n: 2, tags: ["agent", "needs-human"] }, { n: 4, tags: [], assignees: [CU_BOT] }, { n: 5, assignees: [NEJC] }, { n: 6, tags: [] }, { n: 8, status: "in review", priority: 1 }, { n: 10, custom: null }, { n: 11, custom: "OPS-11" }], {}, { [CU_BOT]: "tender", [NEJC]: "nejc" });
+  const { tickets } = await clickup(source(), w.io, ["acme/web"]).changes!();
+  const by = (id: string) => tickets.find((t) => t.id === id)!;
+  expect(tickets.map((t) => [t.id, t.state, t.otherAssignee]).sort()).toEqual([["ENG-1", "ready", undefined], ["ENG-2", "open", undefined], ["ENG-4", "ready", undefined], ["ENG-5", "open", "nejc"], ["ENG-6", "open", undefined], ["ENG-8", "open", undefined]]);
+  expect(by("ENG-1")).toMatchObject({ ref: w.id(1), externalId: "ENG-1", url: `https://app.clickup.com/t/${CU_TEAM}/ENG-1`, repo: "acme/web", priority: undefined, title: "Fix 1", body: "repo: acme/web" });
+  expect(by("ENG-8").priority).toBe(1);
   const ids = clickupWorld([{ n: 1, custom: null }]);
-  expect((await clickup(source({ prefix: undefined }), "box", ids.io, true).listReady()).map((t) => [t.id, t.url])).toEqual([[ids.id(1), `https://app.clickup.com/t/${ids.id(1)}`]]);
+  expect((await clickup(source({ prefix: undefined }), ids.io, ["acme/web"]).changes!()).tickets.map((t) => [t.id, t.url])).toEqual([[ids.id(1), `https://app.clickup.com/t/${ids.id(1)}`]]);
 });
 
 test("clickup writes through an explicit ref only to a task in the source's space and lists, checked before the outbox fence", async () => {
   const w = clickupWorld([{ n: 1, list: "909999998" }, { n: 2, space: "99", custom: null }, { n: 3 }]);
-  const tr = clickup(source({ prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" }), "box", w.io, true);
+  const tr = clickup(source({ prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" }), w.io);
   const outside = (ref: string) => ({ id: ref, ref, title: "", body: "", url: "" });
   let fenced = 0;
   const go = () => void fenced++;
@@ -99,36 +94,36 @@ test("clickup writes through an explicit ref only to a task in the source's spac
   expect(clickupAdapter.ownsId(`ENG-${"1".repeat(62)}`)).toBe(false);
 });
 
-test("clickup checks each covered list's effective statuses at first use, on the pass and the hub poll, naming the list", async () => {
+test("clickup checks each covered list's effective statuses at first use, on a move and the hub poll, naming the list", async () => {
   const w = clickupWorld([{ n: 1 }]);
-  await expect(clickup(source({ inReview: "code review", done: ["complete", "merged"] }), "box", w.io, true).listReady()).rejects.toThrow(`clickup list ${CU_LIST}: no status "code review", "merged"`);
-  expect(reads(w)).toEqual([`list/${CU_LIST}`]);
+  const one = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };
+  await expect(clickup(source({ inReview: "code review", done: ["complete", "merged"] }), w.io).toReview(one, "n")).rejects.toThrow(`clickup list ${CU_LIST}: no status "code review", "merged"`);
+  expect(reads(w)).toEqual([`list/${CU_LIST}`, "task/ENG-1"]);
   w.state.listStatuses = ["to do", "in progress", "complete"];
-  const tr = clickup(source(), "box", w.io, true);
-  await expect(tr.listReady()).rejects.toThrow(`clickup list ${CU_LIST}: no status "in review"`);
-  await expect(tr.toReview({ id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" }, "n")).rejects.toThrow(`clickup list ${CU_LIST}: no status "in review"`);
+  const tr = clickup(source(), w.io);
+  await expect(tr.toReview(one, "n")).rejects.toThrow(`clickup list ${CU_LIST}: no status "in review"`);
   const poll = await tr.changes!("5,x=1");
   expect([poll.cursor, poll.tickets, w.logs.at(-1)]).toEqual(["5,x=1", [], `clickup space ${CU_SPACE}: changes skipped: clickup list ${CU_LIST}: no status "in review"`]);
   expect(w.writes()).toBe(0);
   // A space-wide source checks every list: a folderless one that overrides the space's statuses, and those in folders.
   const wide = clickupWorld([{ n: 1 }]);
   wide.state.listStatuses = ["to do", "in progress", "complete"];
-  await expect(clickup(source({ lists: undefined }), "box", wide.io, true).listReady()).rejects.toThrow(`clickup list ${CU_LIST}: no status "in review"`);
+  await expect(clickup(source({ lists: undefined }), wide.io).toReview(one, "n")).rejects.toThrow(`clickup list ${CU_LIST}: no status "in review"`);
   wide.state.listStatuses = undefined;
   wide.state.folders = [{ id: "77", lists: [{ id: "901234999", statuses: [{ status: "to do" }, { status: "in progress" }, { status: "complete" }] }] }];
-  await expect(clickup(source({ lists: undefined }), "box", wide.io, true).listReady()).rejects.toThrow(`clickup list 901234999: no status "in review"`);
+  await expect(clickup(source({ lists: undefined }), wide.io).toReview(one, "n")).rejects.toThrow(`clickup list 901234999: no status "in review"`);
   wide.state.folders = [];
   wide.reqs.length = 0;
-  expect(await clickup(source({ lists: undefined }), "box", wide.io, true).listReady()).toHaveLength(1);
+  expect((await clickup(source({ lists: undefined }), wide.io, ["acme/web"]).changes!()).tickets).toHaveLength(1);
   expect(reads(wide)).toEqual([`space/${CU_SPACE}/folder`, `space/${CU_SPACE}/list`, `space/${CU_SPACE}`, `team/${CU_TEAM}/task`]);
 });
 
 test("clickup claim assigns the bot and moves; park, parked, reopen and dry runs, by custom id", async () => {
   const tasks: ClickUpTask[] = [{ n: 1, assignees: [NEJC] }];
   const w = clickupWorld(tasks);
-  const tr = clickup(source(), "box", w.io, true);
+  const tr = clickup(source(), w.io);
   const t = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };
-  await tr.claim(t);
+  await tr.claim(t, "box");
   expect(tasks[0]).toMatchObject({ status: "in progress", assignees: [NEJC, CU_BOT] });
   const path = `task/ENG-1?custom_task_ids=true&team_id=${CU_TEAM}`;
   expect(w.reqs.filter((r) => r.method !== "GET")).toEqual([
@@ -147,14 +142,14 @@ test("clickup claim assigns the bot and moves; park, parked, reopen and dry runs
   expect(w.reqs.filter((r) => r.method !== "GET").slice(-2).map((r) => r.method)).toEqual(["DELETE", "PUT"]);
   const dry = clickupWorld([{ n: 1 }]);
   dry.io.dry = true;
-  await clickup(source(), "box", dry.io, true).park({ ...t, ref: dry.id(1) });
+  await clickup(source(), dry.io).park({ ...t, ref: dry.id(1) });
   expect(dry.writes()).toBe(0);
   expect(dry.logs).toEqual([`dry: clickup POST task/${dry.id(1)}/tag/needs-human`]);
 });
 
 test("clickup closed: a closed or done status is done unless listed as canceled, which is canceled at any type; ClickUp's deleted answer is deleted, any other 404 or a 401 kept", async () => {
   const w = clickupWorld([{ n: 1 }, { n: 2, status: "complete" }, { n: 3, status: "canceled" }, { n: 4, status: "shipped" }, { n: 5, status: "in review" }, { n: 6, status: "deleted" }]);
-  const tr = clickup(source({ canceled: ["canceled", "in review"] }), "box", w.io, true);
+  const tr = clickup(source({ canceled: ["canceled", "in review"] }), w.io);
   expect(await Promise.all(["ENG-1", "ENG-2", "ENG-3", "ENG-4", "ENG-5"].map((id) => tr.closed(id, "acme/web")))).toEqual([undefined, "done", "canceled", "done", "canceled"]);
   expect(await tr.closed("ENG-6", "acme/web")).toBe("deleted");
   expect(await tr.closed("ENG-9", "acme/web").catch((e) => [e.constructor.name, e.key])).toEqual(["Kept", `ENG-9: clickup 404: {"err":"Task not found","ECODE":"ITEM_013"}`]);
@@ -166,14 +161,14 @@ test("clickup closed: a closed or done status is done unless listed as canceled,
 
 test("clickup blockers: open tasks it depends on, not those waiting on it; a blocker that reads 404 throws, so the ticket waits", async () => {
   const w = clickupWorld([{ n: 1, dependsOn: [2, 3, 4], waitedOnBy: [5] }, { n: 2, status: "in progress" }, { n: 3, status: "complete" }, { n: 4, custom: null }, { n: 5 }, { n: 6, dependsOn: [3, 9] }]);
-  const tr = clickup(source(), "box", w.io, true);
+  const tr = clickup(source(), w.io);
   expect(await tr.blockers({ id: "ENG-1", ref: w.id(1), title: "", body: "", url: "" })).toEqual(["ENG-2", `https://app.clickup.com/t/${w.id(4)}`]);
   await expect(tr.blockers({ id: "ENG-6", ref: "ENG-6", title: "", body: "", url: "" })).rejects.toThrow("clickup 404:");
 });
 
 test("clickup files tickets with tags as Markdown, finds a marker by its exact line though ClickUp escapes its punctuation, and links a PR in its field", async () => {
   const w = clickupWorld([{ n: 1, markdown: "x\n\ntender-intake: errs:abc" }, { n: 2, status: "complete", markdown: "tender-intake: errs:ab" }, { n: 3, markdown: "tender-intake: my\\_rule:k\\*1" }]);
-  const tr = clickup(source({ prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" }), "box", w.io, true);
+  const tr = clickup(source({ prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" }), w.io);
   expect(await tr.fileTicket({ repo: "acme/web" }, "T", "**B**\n\nrepo: acme/web", ["needs-human", "agent"])).toBe(`https://app.clickup.com/t/${CU_TEAM}/ENG-101`);
   expect(w.reqs.filter((r) => r.method === "POST").map((r) => [r.path, r.body])).toEqual([[`list/${CU_LIST}/task`, { name: "T", markdown_content: "**B**\n\nrepo: acme/web", tags: ["needs-human", "agent"] }]]);
   expect(await tr.findMarker({ repo: "acme/web" }, "tender-intake: errs:ab")).toBe(`https://app.clickup.com/t/${CU_TEAM}/ENG-2`);
@@ -185,14 +180,14 @@ test("clickup files tickets with tags as Markdown, finds a marker by its exact l
   await tr.linkPr!(t, "https://github.com/acme/web/pull/5");
   await tr.linkPr!(t, "https://github.com/acme/web/pull/5");
   expect(w.fields[1]).toEqual({ "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c": "https://github.com/acme/web/pull/5" });
-  expect(clickup(source(), "box", w.io, true).linkPr).toBeUndefined();
-  await expect(clickup(source({ lists: undefined }), "box", w.io, true).fileTicket({ repo: "acme/web" }, "T", "B", [])).rejects.toThrow(`clickup space ${CU_SPACE}: filing a ticket needs lists set`);
+  expect(clickup(source(), w.io).linkPr).toBeUndefined();
+  await expect(clickup(source({ lists: undefined }), w.io).fileTicket({ repo: "acme/web" }, "T", "B", [])).rejects.toThrow(`clickup space ${CU_SPACE}: filing a ticket needs lists set`);
 });
 
 test("clickup phases: subtasks in the parent's list, listed with their bodies, moved by status", async () => {
   const tasks: ClickUpTask[] = [{ n: 1 }];
   const w = clickupWorld(tasks);
-  const tr = clickup(source(), "box", w.io, true);
+  const tr = clickup(source(), w.io);
   const parent = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };
   const ref = await tr.createPhase(parent, "Phase 1", "do it\n\ntender-phase: p1");
   expect(w.reqs.find((r) => r.method === "POST")!.body).toEqual({ name: "Phase 1", markdown_content: "do it\n\ntender-phase: p1", parent: w.id(1) });
@@ -200,7 +195,6 @@ test("clickup phases: subtasks in the parent's list, listed with their bodies, m
   await tr.setPhase(parent, ref, "in-progress");
   await tr.setPhase(parent, ref, "done");
   expect(tasks.find((t) => t.parent === 1)!.status).toBe("complete");
-  expect(await tr.listReady().then((ts) => ts.map((t) => t.id))).toEqual(["ENG-1"]);
 });
 
 test("clickup changes at the hub: one task per ready ticket, comments with trust by user id, cursor kept on failure", async () => {
@@ -220,7 +214,7 @@ test("clickup changes at the hub: one task per ready ticket, comments with trust
   const notes: Record<number, ClickUpNote[]> = {};
   const w = clickupWorld(tasks, notes);
   const logs: string[] = [];
-  const watch: Watch = { adapter: "clickup", system: "clickup", tracker: clickup(source(), "box", w.io, false, ["acme/web", "acme/api"]) as Watch["tracker"] };
+  const watch: Watch = { adapter: "clickup", system: "clickup", tracker: clickup(source(), w.io, ["acme/web", "acme/api"]) as Watch["tracker"] };
   const tick = () => poll(db, () => T0, watch, (m) => logs.push(m));
   expect(await tick()).toBe(3);
   for (let i = 0; i < 3; i++) expect(await tick()).toBe(0);
@@ -260,7 +254,7 @@ test("clickup changes: a failed comment read keeps the cursor, and replaying the
   const db = memoryDb();
   const tasks: ClickUpTask[] = [{ n: 1, updated: AT + 20_000 }, { n: 2, updated: AT + 30_000 }];
   const w = clickupWorld(tasks, { 1: [say("c-1", AT + 20_000)], 2: [say("c-2", AT + 30_000)] });
-  const watch: Watch = { adapter: "clickup", system: "clickup", tracker: clickup(source(), "box", w.io, false, ["acme/web"]) as Watch["tracker"] };
+  const watch: Watch = { adapter: "clickup", system: "clickup", tracker: clickup(source(), w.io, ["acme/web"]) as Watch["tracker"] };
   const cursor = () => (db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'clickup'").get() as { cursor: string } | null)?.cursor.split(",")[0];
   const setCursor = (c: string) => db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('clickup', ?, 0) ON CONFLICT DO UPDATE SET cursor = excluded.cursor", [c]);
   const said = () => db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.tracker_comment'").get();
@@ -281,7 +275,7 @@ test("clickup changes: a failed comment read keeps the cursor, and replaying the
 test("clickup changes: a quiet poll costs one request, as the cursor names the tasks in its window whose comments it read", async () => {
   const tasks: ClickUpTask[] = Array.from({ length: 20 }, (_, n) => ({ n: n + 1, updated: AT + 30_000 }));
   const w = clickupWorld(tasks, Object.fromEntries(tasks.map((t) => [t.n, [say(`c-${t.n}`, AT + 30_000)]])));
-  const tr = clickup(source(), "box", w.io, true, ["acme/web"]);
+  const tr = clickup(source(), w.io, ["acme/web"]);
   let { cursor } = await tr.changes!();
   const costs: number[] = [];
   const said: number[] = [];
@@ -299,7 +293,7 @@ test("clickup changes: a quiet poll costs one request, as the cursor names the t
 test("clickup changes: a save stamped behind the cursor but within the overlap is still read with its comments", async () => {
   const tasks: ClickUpTask[] = [{ n: 1, updated: AT + 30_000 }];
   const notes: Record<number, ClickUpNote[]> = {};
-  const tr = clickup(source(), "box", clickupWorld(tasks, notes).io, true, ["acme/web"]);
+  const tr = clickup(source(), clickupWorld(tasks, notes).io, ["acme/web"]);
   const a = await tr.changes!(String(AT));
   tasks.push({ n: 2, status: "complete", updated: AT + 25_000 });
   notes[2] = [say("c-late", AT + 25_000)];
@@ -310,7 +304,7 @@ test("clickup changes: a save stamped behind the cursor but within the overlap i
 test("clickup changes: an empty first poll stores a baseline, and a cold scan reports closures, so a hub task never stays open", async () => {
   const tasks: ClickUpTask[] = [];
   const notes: Record<number, ClickUpNote[]> = {};
-  const tr = clickup(source(), "box", clickupWorld(tasks, notes).io, true, ["acme/web"]);
+  const tr = clickup(source(), clickupWorld(tasks, notes).io, ["acme/web"]);
   const empty = await tr.changes!();
   expect(empty.cursor).toBe("0");
   tasks.push({ n: 1, updated: AT + 5000 });
@@ -329,7 +323,7 @@ test("clickup comments: pages of 25 newest first, keyed by the last comment, unt
   const tasks: ClickUpTask[] = [{ n: 1, updated: AT + 600_000 }];
   const notes = { 1: [...Array.from({ length: 60 }, (_, k) => say(`n-${k}`, AT + 300_000 - k)), say("c-old", AT - 3_600_000)] };
   const w = clickupWorld(tasks, notes);
-  const tr = clickup(source(), "box", w.io, true, ["acme/web"]);
+  const tr = clickup(source(), w.io, ["acme/web"]);
   const t = { id: "ENG-1", ref: w.id(1), title: "", body: "", url: "" };
   const all = await tr.comments(t, 0);
   expect([all.length, all[0]!.id, all.at(-1)!.id, all[0]!.authorId, all[0]!.createdAt]).toEqual([61, "n-0", "c-old", String(NEJC), new Date(AT + 300_000).toISOString()]);
@@ -342,14 +336,13 @@ test("clickup comments: pages of 25 newest first, keyed by the last comment, unt
 test("clickup API calls per hub poll and outbox moves stay under the 100 req/min limit", async () => {
   const tasks: ClickUpTask[] = [{ n: 1 }, { n: 2, status: "in progress" }, { n: 3, status: "in review" }, ...Array.from({ length: 150 }, (_, n) => ({ n: 10 + n, tags: [], status: "complete", updated: AT - 86_400_000 }))];
   const w = clickupWorld(tasks);
-  const cfg = config({ defaultHost: true, sources: [cuSrc()] });
-  const tr = clickup(cfg.sources[0] as ClickUpSource, "box", w.io, true, ["acme/web"]);
+  const tr = clickup(source(), w.io, ["acme/web"]);
   const start = w.reqs.length;
-  const { cursor } = await tr.changes!();
+  const { cursor, tickets } = await tr.changes!();
   const warm = w.reqs.length;
   await tr.changes!(cursor);
   const poll = w.reqs.length - warm;
-  const t = (await tr.listReady())[0]!;
+  const t = tickets.find((x) => x.state === "ready")!;
   const listed = w.reqs.length;
   await tr.claim(t);
   await tr.toReview(t, "PR opened");
@@ -362,7 +355,7 @@ test("clickup API calls per hub poll and outbox moves stay under the 100 req/min
 test("POST /v1/hooks/clickup verifies the raw body, reads the task fresh, dedupes by webhook and history item, and posts a comment once", async () => {
   const tasks: ClickUpTask[] = [{ n: 1 }, { n: 2, space: "90999999" }];
   const w = clickupWorld(tasks);
-  const watch: Watch = { adapter: "clickup", system: "clickup", tracker: clickup(source(), "box", w.io, true, ["acme/web"]) as Watch["tracker"] };
+  const watch: Watch = { adapter: "clickup", system: "clickup", tracker: clickup(source(), w.io, ["acme/web"]) as Watch["tracker"] };
   const db = memoryDb();
   linkHuman(db, T0, "nejc", "clickup", String(NEJC), "owner");
   const api = hub(db, () => T0, [watch], () => {});
@@ -398,7 +391,7 @@ test("POST /v1/hooks/clickup verifies the raw body, reads the task fresh, dedupe
 });
 
 test("clickup verifyWebhook signs the received bytes, not decoded text", async () => {
-  const tr = clickup(source(), "box", clickupWorld([]).io, true);
+  const tr = clickup(source(), clickupWorld([]).io);
   const body = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("{}")]);
   const sig = createHmac("sha256", "cw").update(body).digest("hex");
   expect(await tr.verifyWebhook!(new Request("http://hub/", { method: "POST", headers: { "x-signature": sig }, body }))).toBe(true);
@@ -406,8 +399,8 @@ test("clickup verifyWebhook signs the received bytes, not decoded text", async (
 
 test("clickup park and toReview send their write in the same tick as go, after every read", async () => {
   const w = clickupWorld([{ n: 1 }]);
-  const tr = clickup(source(), "box", w.io, true);
-  const t = (await tr.listReady())[0]!;
+  const tr = clickup(source(), w.io, ["acme/web"]);
+  const t = (await tr.changes!()).tickets[0]!;
   let at = -1;
   const go = () => void (at = w.reqs.length);
   await tr.park(t, go);
@@ -416,11 +409,9 @@ test("clickup park and toReview send their write in the same tick as go, after e
   expect(w.reqs.slice(at).map((r) => r.method)).toEqual(["PUT", "POST"]);
 });
 
-test.skipIf(process.env.TENDER_LIVE !== "clickup")("clickup live smoke: lists ready tickets and reads one back (TENDER_LIVE=clickup, CLICKUP_TEAM, CLICKUP_SPACE, CLICKUP_PREFIX)", async () => {
+test.skipIf(process.env.TENDER_LIVE !== "clickup")("clickup live smoke: reads ready tickets and reads one back (TENDER_LIVE=clickup, CLICKUP_TEAM, CLICKUP_SPACE, CLICKUP_PREFIX)", async () => {
   restore();
-  const tr = clickup(source({ team: process.env.CLICKUP_TEAM, space: process.env.CLICKUP_SPACE, lists: undefined, prefix: process.env.CLICKUP_PREFIX || undefined }), "box", { ...fakeIo().io, fetch }, true);
-  const ready = await tr.listReady();
-  const first = await tr.changes!();
-  expect(first.tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual(ready.map((t) => t.externalId!));
+  const tr = clickup(source({ team: process.env.CLICKUP_TEAM, space: process.env.CLICKUP_SPACE, lists: undefined, prefix: process.env.CLICKUP_PREFIX || undefined }), { ...fakeIo().io, fetch });
+  const ready = (await tr.changes!()).tickets.filter((t) => t.state === "ready");
   if (ready[0]) expect((await tr.view(ready[0])).open).toBe(true);
 });

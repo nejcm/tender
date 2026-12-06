@@ -1,7 +1,7 @@
 import type { PrFeed, SeenPr } from "../forges/forge";
-import { canonical, FIELDS, pollIssues, prFeed, sameRepo } from "../forges/github";
+import { FIELDS, pollIssues, prFeed, sameRepo } from "../forges/github";
 import type { Changes, Check, Io, Seen, Ticket, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, ours, read, write } from "../util";
+import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, read, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 
 export type GitHubSource = SourceBase & {
@@ -17,8 +17,6 @@ export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
   return s;
 }
 
-// gh issue list pages by 100 itself, so a short listing stays one call.
-const LIST_CAP = 1000;
 const COMMENT = ".[] | {id, body, created_at, updated_at, issue_url, user: .user.login, user_id: .user.id}";
 
 // Undefined when unreadable: only an absent field means none, so a truncated or malformed list never starts a ticket.
@@ -29,8 +27,12 @@ function openBlockers(b: any): string[] | undefined {
 }
 
 /** Its `changes`, `webhook` and `pr` also carry the forge's PRs, from the same issues listing, under the same cursor. */
-export function github(l: GitHubSource, host: string, io: Io, defaultHost: boolean, repos: string[], bases: Record<string, string> = {}): FullTracker & Pick<PrFeed, "pr"> {
-  const hostLabel = `host:${host}`;
+const typed = (labels: string[], type?: string) => {
+  const label = type && `type:${String(type).toLowerCase()}`;
+  return label && !hasLabel(labels, label) ? [...labels, label] : labels;
+};
+
+export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<string, string> = {}): FullTracker & Pick<PrFeed, "pr"> {
   let login: Promise<string> | undefined;
   const viewer = () =>
     (login ??= read(io, ["gh", "api", "user", "--jq", ".login"])
@@ -42,11 +44,10 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
         login = undefined;
         throw e;
       }));
-  const blockedBy = new WeakMap<Ticket, string[] | undefined>();
   // GitHub allows several assignees: a ticket is someone else's only while the tender user is not among them.
   const otherAssignee = async (logins: string[]) => (logins.length && !logins.map((x) => x.toLowerCase()).includes(await viewer()) ? logins.join(", ") : undefined);
   const seen = async (repo: string, i: any): Promise<Seen> => {
-    const labels: string[] = i.labels ?? [];
+    const labels = typed(i.labels ?? [], i.type);
     const t = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.html_url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(i.assignees ?? []) };
     const ready = i.state === "open" && hasLabel(labels, l.readyLabel) && !hasLabel(labels, l.needsHumanLabel) && !t.otherAssignee;
     return { ...t, state: i.state !== "open" ? "closed" : ready ? "ready" : "open" };
@@ -55,57 +56,10 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
   const feed = prFeed(io, repos, bases);
-  const listMine = (labels: string[], search?: string, complete = false) =>
-    defaultHost ? list(labels, search, complete).then((r) => r.filter((t) => ours(t, host, true))) : list([...labels, hostLabel], search, complete);
-  // A failed repo is left out; nothing treats a missing ticket as gone (cleanup asks `closed`, limits count windows).
-  const list = async (labels: string[], search?: string, complete = false): Promise<Ticket[]> => {
-    const all: Ticket[] = [];
-    for (const repo of repos) {
-      const name = await canonical(io, repo);
-      if (!name && complete) throw new Error(`repo ${repo}: lookup failed`);
-      if (!name || !sameRepo(name, repo)) continue;
-      const argv = ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", String(LIST_CAP)];
-      for (const x of labels) argv.push("--label", x);
-      if (search) argv.push("--search", search);
-      let issues: any[];
-      try {
-        issues = JSON.parse(await read(io, [...argv, "--json", "number,title,body,url,labels,assignees,issueType,blockedBy"]));
-      } catch (e) {
-        if (complete) throw e;
-        io.log(`repo ${repo}: issue list failed, skipped: ${(e as Error).message}`);
-        continue;
-      }
-      if (issues.length >= LIST_CAP) {
-        const msg = `repo ${repo}: ${LIST_CAP} issues listed, the rest unknown`;
-        if (complete) throw new Error(msg);
-        io.log(msg);
-      }
-      for (const i of issues)
-        if (Number.isInteger(i.number)) {
-          const labels: string[] = (i.labels ?? []).map((x: any) => x.name);
-          const type = i.issueType?.name && `type:${String(i.issueType.name).toLowerCase()}`;
-          if (type && !hasLabel(labels, type)) labels.push(type);
-          const assignees = (i.assignees ?? []).map((x: any) => String(x.login));
-          const t: Ticket = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(assignees) };
-          blockedBy.set(t, openBlockers(i.blockedBy));
-          all.push(t);
-        }
-    }
-    return all;
-  };
-  const skip = [l.inProgressLabel, l.inReviewLabel, l.readyToMergeLabel, l.needsHumanLabel];
   const edit = (t: Ticket, add: string, ...more: string[]) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--add-label", add, ...more]);
   const comment = async (t: Ticket, body: string) => { await write(io, ["gh", "issue", "comment", t.ref, "--repo", t.repo!, "--body", `tender: ${body}`]); };
   return {
     describe: () => "github (all repos)",
-    // Excluded server-side too: claimed tickets keep the ready label and would otherwise fill the list cap.
-    listReady: async () => (await listMine([l.readyLabel], skip.map((x) => `-label:${JSON.stringify(x)}`).join(" "))).filter((t) => !skip.some((x) => hasLabel(t.labels, x))),
-    listInProgress: () => listMine([l.readyLabel, l.inProgressLabel]),
-    // A ticket with both labels counts as Ready to merge.
-    listInReview: async (complete) => [
-      ...(await listMine([l.readyLabel, l.inReviewLabel], undefined, complete)).filter((t) => !hasLabel(t.labels, l.readyToMergeLabel)),
-      ...(await listMine([l.readyLabel, l.readyToMergeLabel], undefined, complete)).map((t) => ({ ...t, readyToMerge: true })),
-    ],
     async closed(id, repo) {
       const n = /^gh-(\d+)$/.exec(id)?.[1];
       if (!n) throw new Error(`not a github ticket id: ${id}`);
@@ -124,10 +78,10 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       const i = JSON.parse(r.out);
       if (i.state === "CLOSED") return ["NOT_PLANNED", "DUPLICATE"].includes(i.stateReason) ? "canceled" : "done";
     },
-    async claim(t, by = host) {
+    async claim(t, by) {
       await edit(t, l.inProgressLabel, "--add-assignee", "@me");
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note, go) {
       await go?.();
@@ -183,12 +137,11 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
       await write(io, ["gh", "issue", "reopen", t.ref, "--repo", t.repo!]);
     },
     async view(t) {
-      const i = JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "title,body,labels,state"]));
-      return { title: String(i.title ?? ""), body: String(i.body ?? ""), labels: (i.labels ?? []).map((x: any) => String(x.name)), open: i.state === "OPEN" };
+      const i = JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "title,body,labels,state,issueType"]));
+      return { title: String(i.title ?? ""), body: String(i.body ?? ""), labels: typed((i.labels ?? []).map((x: any) => String(x.name)), i.issueType?.name), open: i.state === "OPEN" };
     },
     async blockers(t) {
-      // A ticket not from a listing, as the hub routes one, is read fresh.
-      const b = blockedBy.has(t) ? blockedBy.get(t) : openBlockers(JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "blockedBy"])).blockedBy ?? null);
+      const b = openBlockers(JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "blockedBy"])).blockedBy ?? null);
       if (!b) throw new Error(`${t.id}: blocker list truncated or malformed`);
       return b;
     },
@@ -251,7 +204,7 @@ export const githubAdapter: Adapter<GitHubSource> = {
   system: "github",
   parse: parseGitHub,
   repoNative: true,
-  make: (s, c) => github(s, c.host, c.io, c.defaultHost, c.repos, c.bases),
+  make: (s, c) => github(s, c.io, c.repos, c.bases),
   ticket(_s, externalId) {
     const m = ISSUE_REF.exec(externalId);
     return m ? issue(m[1]!, m[2]!) : undefined;

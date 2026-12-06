@@ -1,6 +1,5 @@
 {
   "host": "laptop",
-  "defaultHost": true,
   "pollIntervalMs": 60000,
   "workspaceRoot": "~/agent-ws",
   "reposRoot": "~/agent-repos",

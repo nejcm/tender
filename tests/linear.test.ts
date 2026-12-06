@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { allowedRepo } from "../src/config/config";
-import { LINEAR_ISSUES, linear, linearTicket, linearUserId, type ProjectClaim, projectRepo } from "../src/trackers/linear";
+import { linear, linearTicket, linearUserId, type ProjectClaim, projectRepo } from "../src/trackers/linear";
 import { ticketRepo } from "../src/trackers/shared";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -12,30 +12,8 @@ import type { Config, Io, Tracker } from "../src/types";
 
 useTempRoot();
 
-test("linear adapter: defaultHost takes unlabelled tickets, not other hosts'", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
-  const node = (identifier: string, ...labels: string[]) => ({ id: identifier, identifier, title: "t", description: null, url: "u", labels: { nodes: labels.map((name) => ({ name })) } });
-  const bodies: any[] = [];
-  const { io } = fakeIo();
-  io.fetch = (async (_url: string, init: any) => {
-    bodies.push(JSON.parse(init.body));
-    return Response.json({ data: { issues: { nodes: [node("ENG-1", "agent"), node("ENG-2", "agent", "host:box"), node("ENG-3", "agent", "host:other")] } } });
-  }) as any;
-  const prev = process.env.LINEAR_API_KEY;
-  process.env.LINEAR_API_KEY = "k";
-  try {
-    expect((await linear(l, "box", io, true).listReady()).map((t) => t.id)).toEqual(["ENG-1", "ENG-2"]);
-  } finally {
-    if (prev === undefined) delete process.env.LINEAR_API_KEY;
-    else process.env.LINEAR_API_KEY = prev;
-  }
-  expect(bodies[0].query).toContain("labels { nodes { name parent { name } } }");
-  expect(bodies[0].query).toContain("project { id name }");
-  expect(JSON.stringify(bodies[0].variables)).not.toContain("host:");
-});
-
 test("linear adapter: phases become child issues that are never picked up as work", async () => {
-  const c = config({ defaultHost: true, sources: [src({ tracker: "linear", team: "ENG" })] });
+  const c = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
   const states = [
     { id: "s-todo", name: "Todo" },
     { id: "s-prog", name: "In Progress" },
@@ -59,22 +37,14 @@ test("linear adapter: phases become child issues that are never picked up as wor
       issues.find((i) => i.id === variables.id).state = states.find((s) => s.id === variables.i.stateId)!.name;
       return Response.json({ data: { issueUpdate: { success: true } } });
     }
-    if (query.includes("issues(")) {
-      const f = variables.f;
-      const want = f.and.map((x: any) => x.labels.some.name.eq);
-      const nodes = issues.filter((i) => i.state === f.state.name.eq && want.every((w: string) => i.labels.includes(w)));
-      return Response.json({ data: { issues: { nodes: nodes.map((i) => ({ ...i, labels: { nodes: i.labels.map((name: string) => ({ name })) } })) } } });
-    }
     return Response.json({ data: { viewer: { id: "me" } } });
   }) as any;
   const phases = (final?: true) => ({ phases: [phase("a", "in-progress"), phase("b", "done"), phase("c", "todo")], ...(final && { final }) });
   await withLinearKey(async () => {
-    const tr = linear(lin(c), "box", io, true);
-    const post = hubMirror(tr, (await tr.listInProgress())[0]!, "linear", "ENG-1");
+    const tr = linear(lin(c), io);
+    const post = hubMirror(tr, { id: "ENG-1", ref: "u-1", externalId: "ENG-1", title: "t", body: "", url: "u", labels: ["agent", "repo:acme/web"], repo: "acme/web" }, "linear", "ENG-1");
     await post(phases());
     await post(phases());
-    expect((await tr.listReady()).map((t) => t.id)).toEqual([]);
-    expect((await tr.listInProgress()).map((t) => t.id)).toEqual(["ENG-1"]);
     await post(phases(true));
   });
   expect(mutations).toEqual([
@@ -122,7 +92,7 @@ test("linear repo line: escapes stay literal when the description has a code fen
   expect(ticketRepo([], "use `x` here\r\nrepo: acme/my\\_repo \r\n")).toBe("acme/my_repo");
 });
 
-const issue = (identifier: string, labels: object[], description: string | null, project: object | null) => ({ id: identifier, identifier, title: "t", description, url: "u", labels: { nodes: labels }, project });
+const issue = (identifier: string, labels: object[], description: string | null, project: object | null) => ({ id: identifier, identifier, title: "t", description, url: "u", labels: { nodes: labels }, project, state: { name: "Todo", type: "unstarted" }, updatedAt: "2026-01-01T00:00:00Z" });
 const named = (...names: string[]) => names.map((name) => ({ name }));
 
 async function listed(nodes: object[], claims: ProjectClaim[], team = "ENG") {
@@ -130,7 +100,7 @@ async function listed(nodes: object[], claims: ProjectClaim[], team = "ENG") {
   io.fetch = (async () => Response.json({ data: { issues: { nodes } } })) as any;
   const asked: number[] = [];
   const l = lin(config({ sources: [src({ tracker: "linear", team })] }));
-  const got = await withLinearKey(() => linear(l, "box", io, true, [], async () => (asked.push(1), claims)).listReady());
+  const got = (await withLinearKey(() => linear(l, io, ["acme/web", "acme/api"], async () => (asked.push(1), claims)).changes!())).tickets;
   return { repos: got.map((t) => t.repo), logs, asked: asked.length };
 }
 
@@ -185,13 +155,12 @@ test("linear routing: a renamed project keeps the repo it resolved to while that
   expect(projectRepo([{ repo: "acme/web", project: "Storefront" }], "ENG", q("Storefront"), quiet)).toBe("acme/web");
   expect(projectRepo([{ repo: "acme/web", project: "storefront" }], "ENG", q("Shop"), quiet)).toBe("acme/web");
   expect(projectRepo([{ repo: "acme/web", project: "STOREFRONT" }, { repo: "acme/api", project: "Shop" }], "ENG", q("Shop"), quiet)).toBeUndefined();
-  expect(LINEAR_ISSUES).toContain("project { id name }");
 });
 
 // The hub's watch over `c`'s Linear source, its project map read from the repos' clones as a local hub reads it.
-const routed = (c: Config, io: Io) => withLinearKey(async () => (await (watches(c, io, projectMap(c, io))[0]!.tracker as Tracker).listReady()).map((t) => [t.id, t.repo]));
+const routed = (c: Config, io: Io) => withLinearKey(async () => (await (watches(c, io, projectMap(c, io))[0]!.tracker as Tracker).changes!()).tickets.map((t) => [t.id, t.repo]));
 
-test("a local hub's project map comes from every allowlisted repo's .tender/ on its base branch, read once per listing", async () => {
+test("a local hub's project map comes from every allowlisted repo's .tender/ on its base branch, read once per poll", async () => {
   const c = config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }, { name: "acme/old", path: join(root, "src-old") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
   const yaml: Record<string, string> = { [join(root, "src-web")]: "tracker:\n  linear:\n    project: Web app\n", [join(root, "src-api")]: "tracker:\n  linear:\n    project: API\n    team: ENG\n" };
   const ready = [issue("ENG-1", named("agent"), null, { id: "p-web2", name: "web APP" }), issue("ENG-2", named("agent"), null, { id: "p-api", name: "API" }), issue("ENG-3", named("agent"), null, { id: "p-none", name: "Nobody" })];
@@ -206,8 +175,8 @@ test("a local hub's project map comes from every allowlisted repo's .tender/ on 
     return a[5] === "--quiet" ? { code: 1 } : noPr(a);
   });
   io.fetch = (async (_url: string, init: any) => {
-    const { query, variables } = JSON.parse(init.body);
-    if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: variables.f.state.name.eq === "Todo" ? ready : [] } } });
+    const { query } = JSON.parse(init.body);
+    if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: ready } } });
     if (query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: [{ id: "s", name: "In Progress", team: { id: "t" } }] } } });
     if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ data: { issueUpdate: { success: true }, viewer: { id: "me" } } });
@@ -217,12 +186,12 @@ test("a local hub's project map comes from every allowlisted repo's .tender/ on 
   expect(cmds.filter((x) => / fetch origin main$/.test(x)).map((x) => x.split(" ")[2]).sort()).toEqual([join(root, "src-api"), join(root, "src-web")]);
 });
 
-test("while any repo's claims cannot be read, project-routed tickets wait; explicit ones are still listed", async () => {
+test("while any repo's claims cannot be read, project-routed tickets wait; explicit ones still arrive", async () => {
   const c = config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
   const yaml: Record<string, string> = { [join(root, "src-web")]: "tracker:\n  linear:\n    project: Shared\n", [join(root, "src-api")]: "tracker:\n  linear:\n    project: Shared\n" };
   const ready = [issue("ENG-1", named("agent"), null, { id: "p-shared2", name: "Shared" }), issue("ENG-2", named("agent", "repo:acme/web"), null, { id: "p-shared2", name: "Shared" })];
   let failApi: "fetch" | "yaml" | undefined = "fetch";
-  const { io, cmds, logs } = fakeIo((a) => {
+  const { io, logs } = fakeIo((a) => {
     if (a[0] === "git" && a[2] === join(root, "src-api") && failApi === "fetch" && a[3] === "fetch") return { code: 1, err: "network down" };
     const y = a[0] === "git" ? (failApi === "yaml" && a[2] === join(root, "src-api") ? "agent: gpt\n" : yaml[a[2]!]) : undefined;
     if (y !== undefined && a[3] === "ls-tree") return { out: a[4] === "-r" ? `100644 blob ${"1".repeat(40)} ${y.length}\t.tender/config.yaml\0` : `040000 tree ${"2".repeat(40)}\t.tender\0` };
@@ -231,8 +200,8 @@ test("while any repo's claims cannot be read, project-routed tickets wait; expli
     return a[5] === "--quiet" ? { code: 1 } : noPr(a);
   });
   io.fetch = (async (_url: string, init: any) => {
-    const { query, variables } = JSON.parse(init.body);
-    if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: variables.f.state.name.eq === "Todo" ? ready : [] } } });
+    const { query } = JSON.parse(init.body);
+    if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: ready } } });
     if (query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: [{ id: "s", name: "In Progress", team: { id: "t" } }] } } });
     if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ data: { issueUpdate: { success: true }, viewer: { id: "me" } } });
@@ -257,8 +226,8 @@ test("a failed project map waits for every clone it started, so no clone outlive
   const run = fake.io.run;
   fake.io.run = async (argv, cwd, secs) => (argv[1] === "repo" && argv[2] === "clone" && (await Bun.sleep(20)), run(argv, cwd, secs));
   fake.io.fetch = (async (_url: string, init: any) => {
-    const { query, variables } = JSON.parse(init.body);
-    if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: variables.f.state.name.eq === "Todo" ? ready : [] } } });
+    const { query } = JSON.parse(init.body);
+    if (query.includes("issues(")) return Response.json({ data: { issues: { nodes: ready } } });
     if (query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: [{ id: "s", name: "In Progress", team: { id: "t" } }] } } });
     if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ data: { issueUpdate: { success: true }, commentCreate: { success: true }, viewer: { id: "me" } } });
@@ -283,7 +252,7 @@ test("linear adapter: every comment starts with tender:", async () => {
     bodies.push(JSON.parse(init.body));
     return Response.json({ data: { commentCreate: { success: true } } });
   }) as any;
-  await withLinearKey(() => linear(l, "box", io, false).comment({ id: "ENG-1", ref: "u-1", title: "", body: "", url: "" }, "hi"));
+  await withLinearKey(() => linear(l, io).comment({ id: "ENG-1", ref: "u-1", title: "", body: "", url: "" }, "hi"));
   expect(bodies[0].variables.i).toEqual({ issueId: "u-1", body: "tender: hi" });
 });
 
@@ -291,7 +260,7 @@ test("linear adapter: a comment Linear reports as not successful throws", async 
   const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
   const { io } = fakeIo();
   io.fetch = (async () => Response.json({ data: { commentCreate: { success: false } } })) as any;
-  await expect(withLinearKey(() => linear(l, "box", io, false).comment({ id: "ENG-1", ref: "u-1", title: "", body: "", url: "" }, "hi"))).rejects.toThrow("not successful for ENG-1");
+  await expect(withLinearKey(() => linear(l, io).comment({ id: "ENG-1", ref: "u-1", title: "", body: "", url: "" }, "hi"))).rejects.toThrow("not successful for ENG-1");
 });
 
 test("linear adapter: comments parsed, author is the user email, none for a null user", async () => {
@@ -302,7 +271,7 @@ test("linear adapter: comments parsed, author is the user email, none for a null
     bodies.push(JSON.parse(init.body));
     return Response.json({ data: { issue: { comments: { nodes: [{ id: "c1", body: "ok", createdAt: "2026-01-01T10:00:00Z", user: { email: "a@b.c" } }, { id: "c2", body: "bot", createdAt: "2026-01-01T11:00:00Z", user: null }] } } } });
   }) as any;
-  const cs = await withLinearKey(() => linear(l, "box", io, false).comments({ id: "ENG-1", ref: "u-1", title: "", body: "", url: "" }, Date.parse("2026-01-01T09:00:00Z")));
+  const cs = await withLinearKey(() => linear(l, io).comments({ id: "ENG-1", ref: "u-1", title: "", body: "", url: "" }, Date.parse("2026-01-01T09:00:00Z")));
   expect(cs).toEqual([
     { id: "c1", body: "ok", createdAt: "2026-01-01T10:00:00Z", author: "a@b.c" },
     { id: "c2", body: "bot", createdAt: "2026-01-01T11:00:00Z", author: undefined },
@@ -324,13 +293,13 @@ test("linear adapter: comments are read across pages, so a marker past comment 1
     const nodes = Array.from({ length: n < pages ? 100 : 1 }, (_, i) => ({ id: `c${n}-${i}`, body: n === 2 ? "tender: x\n\ntender-findings aaaaaaaaaaaa" : "hi", createdAt: "", user: null }));
     return Response.json({ data: { issue: { comments: { nodes, pageInfo: { hasNextPage: n < pages, endCursor: `p${n}` } } } } });
   }) as any;
-  const cs = await withLinearKey(() => linear(l, "box", io, false).comments(t, 0));
+  const cs = await withLinearKey(() => linear(l, io).comments(t, 0));
   expect(cs).toHaveLength(101);
   expect(cs.at(-1)!.body).toContain("tender-findings aaaaaaaaaaaa");
   expect(afters).toEqual([null, "p1"]);
   afters.length = 0;
   pages = 99;
-  await expect(withLinearKey(() => linear(l, "box", io, false).comments(t, 0))).rejects.toThrow("more than 2000");
+  await expect(withLinearKey(() => linear(l, io).comments(t, 0))).rejects.toThrow("more than 2000");
   expect(afters).toHaveLength(20);
 });
 
@@ -351,8 +320,7 @@ test("linear adapter: park adds an ungrouped team or workspace label, fails clea
   }) as any;
   const t = { id: "ENG-1", ref: "u-1", title: "t", body: "", url: "u" };
   await withLinearKey(async () => {
-    const tr = linear(l, "box", io);
-    expect((await tr.listReady()).map((x) => x.id)).toEqual(["ENG-1"]);
+    const tr = linear(l, io);
     await tr.park(t);
     expect(bodies.at(-2).query).toContain("or: [{ team: { key: { eq: $t } } }, { team: { null: true } }]");
     expect(bodies.at(-2).variables).toEqual({ n: "needs-human", t: "ENG" });
@@ -375,7 +343,7 @@ test("linear adapter: only open blocks relations block, any team, by state type;
   let reply: object = {};
   const bodies: any[] = [];
   io.fetch = (async (_url: string, init: any) => (bodies.push(JSON.parse(init.body)), Response.json(reply))) as any;
-  const tr = linear(l, "box", io);
+  const tr = linear(l, io);
   const t = { id: "ENG-1", ref: "uuid-1", title: "", body: "", url: "" };
   const page = (nodes: unknown[], hasNextPage = false) => ({ data: { issue: { inverseRelations: { nodes, pageInfo: { hasNextPage } } } } });
   await withLinearKey(async () => {
@@ -398,7 +366,7 @@ test("linear adapter: a canceled-type state is canceled whatever its name, a don
   let state: object | null = null;
   const queries: string[] = [];
   io.fetch = (async (_url: string, init: any) => (queries.push(JSON.parse(init.body).query), Response.json({ data: { issue: { state } } }))) as any;
-  const tr = linear(l, "box", io);
+  const tr = linear(l, io);
   const cases: [object | null, string | undefined][] = [
     [{ name: "Canceled", type: "canceled" }, "canceled"],
     [{ name: "Won't do", type: "canceled" }, "canceled"],
@@ -432,15 +400,15 @@ test("linear adapter: claim survives a failed pickup comment; a move Linear repo
   io.fetch = respond;
   const t = { id: "ENG-1", ref: "u-1", title: "t", body: "", url: "u" };
   await withLinearKey(async () => {
-    await linear(l, "box", io).claim(t);
+    await linear(l, io).claim(t);
     expect(bodies.map((b) => b.query.match(/\{\s*(\w+)/)[1])).toEqual(["viewer", "workflowStates", "issueUpdate", "commentCreate"]);
     expect(bodies[2].variables).toEqual({ id: "u-1", i: { stateId: "s-ip", assigneeId: "user-me" } });
     expect(logs).toContain("ENG-1: picked-up comment failed: linear commentCreate: not successful for ENG-1");
     moved = false;
-    await expect(linear(l, "box", io).claim(t)).rejects.toThrow("linear issueUpdate: not successful for u-1");
+    await expect(linear(l, io).claim(t)).rejects.toThrow("linear issueUpdate: not successful for u-1");
     const dry = fakeIo(undefined, true).io;
     dry.fetch = respond;
-    await linear(l, "box", dry).claim(t);
+    await linear(l, dry).claim(t);
   });
 });
 
@@ -450,7 +418,7 @@ test("linear adapter: a trashed issue is deleted, one missing from the response 
   const queries: string[] = [];
   const { io } = fakeIo();
   io.fetch = (async (_url: string, init: any) => (queries.push(JSON.parse(init.body).query), Response.json({ data: { issue } }))) as any;
-  const tr = linear(l, "box", io);
+  const tr = linear(l, io);
   await withLinearKey(async () => {
     expect(await tr.closed("ENG-1", "acme/web")).toBe("canceled");
     issue = { trashed: true, state: { name: "In Progress", type: "started" } };
@@ -466,7 +434,7 @@ test("linear adapter: a permanently deleted issue throws Kept, keyed by ticket, 
   const { io } = fakeIo();
   io.fetch = (async () => Response.json({ data: null, errors: [{ message: "Entity not found: Issue", extensions: { code: "INPUT_ERROR" } }] })) as any;
   await withLinearKey(async () => {
-    const e = await linear(l, "box", io).closed("ENG-1", "acme/web").catch((e) => e);
+    const e = await linear(l, io).closed("ENG-1", "acme/web").catch((e) => e);
     expect(e).toBeInstanceOf(Kept);
     expect(e.key).toStartWith("ENG-1: linear 200: ");
   });
@@ -474,7 +442,7 @@ test("linear adapter: a permanently deleted issue throws Kept, keyed by ticket, 
 
 test("linear adapter: a ticket assigned to another user carries their name; unassigned or the viewer's does not; the viewer is read once", async () => {
   const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
-  const nodes = [{ ...issue("ENG-1", named("agent", "host:box"), null, null), assignee: null }, { ...issue("ENG-2", named("agent", "host:box"), null, null), assignee: { id: "user-me", name: "Me" } }, { ...issue("ENG-3", named("agent", "host:box"), null, null), assignee: { id: "user-al", name: "Alice" } }];
+  const nodes = [{ ...issue("ENG-1", named("agent"), null, null), assignee: null }, { ...issue("ENG-2", named("agent"), null, null), assignee: { id: "user-me", name: "Me" } }, { ...issue("ENG-3", named("agent"), null, null), assignee: { id: "user-al", name: "Alice" } }];
   const queries: string[] = [];
   const { io } = fakeIo();
   io.fetch = (async (_url: string, init: any) => {
@@ -482,13 +450,12 @@ test("linear adapter: a ticket assigned to another user carries their name; unas
     queries.push(query);
     return Response.json({ data: query.includes("viewer") ? { viewer: { id: "user-me" } } : { issues: { nodes } } });
   }) as any;
-  const tr = linear(l, "box", io);
+  const tr = linear(l, io);
   await withLinearKey(async () => {
-    expect((await tr.listReady()).map((t) => [t.id, t.otherAssignee])).toEqual([["ENG-1", undefined], ["ENG-2", undefined], ["ENG-3", "Alice"]]);
-    await tr.listInProgress();
+    expect((await tr.changes!()).tickets.map((t) => [t.id, t.otherAssignee])).toEqual([["ENG-1", undefined], ["ENG-2", undefined], ["ENG-3", "Alice"]]);
+    await tr.changes!();
   });
   expect(queries.filter((q) => q.includes("viewer"))).toHaveLength(1);
-  expect(LINEAR_ISSUES).toContain("assignee { id name }");
 });
 
 test("linear adapter: intake files with rule labels resolved by name, and a missing label files nothing", async () => {
@@ -503,7 +470,7 @@ test("linear adapter: intake files with rule labels resolved by name, and a miss
     return Response.json({ data: { issueCreate: { issue: { id: "i-1", url: "https://linear.app/acme/issue/ENG-1/t" } } } });
   }) as any;
   await withLinearKey(async () => {
-    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), "box", io);
+    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), io);
     expect(await tr.fileTicket({ repo: "acme/web" }, "T", "B", ["sentry", "agent"])).toBe("https://linear.app/acme/issue/ENG-1/t");
     expect(bodies.find((b) => b.query.includes("issueCreate")).variables.i.labelIds).toEqual(["l-sentry", "l-agent"]);
     bodies.length = 0;
@@ -524,7 +491,7 @@ test("linear adapter: createTicket runs go after its Todo lookup and refuses an 
     return Response.json({ data: { issueCreate: { issue: { id: "i-1", url } } } });
   }) as any;
   await withLinearKey(async () => {
-    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), "box", io);
+    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), io);
     const t = { id: "ENG-9", ref: "u-9", externalId: "ENG-9", title: "", body: "", url: "" };
     expect(await tr.createTicket!(t, "T", "B", () => seen.push("go"))).toBe("https://linear.app/acme/issue/ENG-1/t");
     expect(seen).toEqual(["states", "go", "create"]);
@@ -552,7 +519,7 @@ test("linear adapter: intake markers match whole lines only; reopen drops the re
   }) as any;
   const t = { id: "ENG-1", ref: "ENG-1", title: "t", body: "", url: "u" };
   await withLinearKey(async () => {
-    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), "box", io);
+    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), io);
     expect(await tr.findMarker({ repo: "acme/web" }, m)).toBe("u-a");
     more = true;
     await expect(tr.findMarker({ repo: "acme/web" }, m)).rejects.toThrow("cannot rule out a duplicate");
@@ -564,51 +531,6 @@ test("linear adapter: intake markers match whole lines only; reopen drops the re
     bodies.length = 0;
     await expect(tr.reopen(t)).rejects.toThrow("issueRemoveLabel: not successful");
     expect(bodies.some((b) => b.query.includes("issueUpdate"))).toBe(false);
-  });
-});
-
-test("linear adapter: defaultHost lists past 100 other-host tickets by cursor; at 10 pages it logs, or throws when complete", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
-  const node = (n: number, other: boolean) => ({ id: `u${n}`, identifier: `ENG-${n}`, title: "t", description: null, url: "u", labels: { nodes: [{ name: "agent" }, ...(other ? [{ name: "host:other" }] : [])] } });
-  const afters: unknown[] = [];
-  let pages = 2;
-  const { io, logs } = fakeIo();
-  io.fetch = (async (_url: string, init: any) => {
-    const { query, variables } = JSON.parse(init.body);
-    if (!query.includes("issues(")) return Response.json({ data: { viewer: { id: "me" } } });
-    afters.push(variables.after);
-    const p = variables.after ? Number(variables.after.slice(1)) : 0;
-    const nodes = p + 1 < pages ? Array.from({ length: 100 }, (_, i) => node(p * 100 + i + 1, true)) : [node(p * 100 + 1, false)];
-    return Response.json({ data: { issues: { nodes, pageInfo: { hasNextPage: p + 1 < pages, endCursor: `p${p + 1}` } } } });
-  }) as any;
-  await withLinearKey(async () => {
-    const tr = linear(l, "box", io, true);
-    expect((await tr.listReady()).map((t) => t.id)).toEqual(["ENG-101"]);
-    expect(afters).toEqual([null, "p1"]);
-    expect(logs).toEqual([]);
-    afters.length = 0;
-    pages = 99;
-    expect(await tr.listReady()).toEqual([]);
-    expect(afters).toHaveLength(10);
-    expect(logs).toEqual(["linear ENG Todo: 1000 issues listed, the rest unknown"]);
-    await expect(tr.listInReview(true)).rejects.toThrow("linear ENG In Review: 1000 issues listed, the rest unknown");
-  });
-});
-
-test("linear adapter: a failed later page keeps the rows already listed when best-effort, throws when complete", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
-  const { io, logs } = fakeIo();
-  io.fetch = (async (_url: string, init: any) => {
-    const { query, variables } = JSON.parse(init.body);
-    if (!query.includes("issues(")) return Response.json({ data: { viewer: { id: "me" } } });
-    if (variables.after) return Response.json({ errors: [{ message: "rate limited" }] }, { status: 429 });
-    return Response.json({ data: { issues: { nodes: [{ id: "u1", identifier: "ENG-1", labels: { nodes: [{ name: "agent" }] } }], pageInfo: { hasNextPage: true, endCursor: "p1" } } } });
-  }) as any;
-  await withLinearKey(async () => {
-    const tr = linear(l, "box", io, true);
-    expect((await tr.listReady()).map((t) => t.id)).toEqual(["ENG-1"]);
-    expect(logs[0]).toStartWith("linear ENG Todo: page 2 failed, 1 issues kept: linear 429");
-    await expect(tr.listInReview(true)).rejects.toThrow("linear 429");
   });
 });
 
@@ -639,7 +561,7 @@ test("linear changes: an empty first poll starts the cursor at the poll, so the 
     filters.push(variables.f);
     return Response.json({ data: query.includes("comments(") ? { comments: { nodes: [said] } } : { issues: { nodes: [] } } });
   }) as any;
-  const tr = linear(l, "box", io, true);
+  const tr = linear(l, io);
   const before = new Date().toISOString();
   const first = await withLinearKey(() => tr.changes!());
   expect(first.cursor >= before).toBe(true);

@@ -30,7 +30,7 @@ const setup = () => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = redeem(db, T0, newAgent(db, T0, "worker")).token;
-  const laptop = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", false, true)).token;
+  const laptop = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true })).token;
   const peer = redeem(db, T0, newAgent(db, T0, "peer")).token;
   const stranger = ownerToken(db, T0, "eve");
   const box = ownerToken(db, T0, "box");

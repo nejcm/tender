@@ -383,3 +383,15 @@ test("claimNext takes priority 1 before an older unprioritised task, then oldest
   expect(claimNext(db, T0, agent, { repos: ["*"] })).toBeUndefined();
   expect(claim(db, T0, owner, urgent).task.id).toBe(urgent);
 });
+
+test("claimNext with labels grants only a task carrying one of them, any case, and never one whose labels the hub has not read; kinds narrow it further", () => {
+  const { db, owner, agent } = hub();
+  const plain = task(db, owner, "Plain");
+  const gpu = propose(db, T0, owner, { repo: "acme/web", title: "Gpu", labels: ["GPU", "agent"] }).task.id;
+  const plan = propose(db, T0, owner, { repo: "acme/web", title: "Plan", kind: "planner", labels: ["gpu"] }).task.id;
+  db.run("UPDATE tasks SET labels = NULL WHERE id = ?", [plain]);
+  expect(claimNext(db, T0, agent, { repos: ["*"], labels: ["gpu"], kinds: ["planner"] })!.task.id).toBe(plan);
+  expect(claimNext(db, T0, agent, { repos: ["*"], labels: ["gpu"] })!.task.id).toBe(gpu);
+  expect(claimNext(db, T0, agent, { repos: ["*"], labels: ["gpu"] })).toBeUndefined();
+  expect(claimNext(db, T0, agent, { repos: ["*"] })!.task.id).toBe(plain);
+});

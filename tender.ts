@@ -47,7 +47,7 @@ import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 /** `tender status`'s sources: the built-in one of hub tasks with no ticket first, as the pass lists them. */
 export const sourceLines = (cfg: Config, io: Io) => [
   ...(runsNative(cfg) ? [`source ${NATIVE.name}  ${NATIVE_DESCRIBE}`] : []),
-  ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)).describe()}`),
+  ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, io, Object.keys(cfg.repos)).describe()}`),
 ];
 
 // A local hub that cannot start (a source without a feed, a bad App key) stops the command as `hub serve` would.
@@ -160,7 +160,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   check [path] [--config tender.json]
   doctor
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
-  agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>]
+  agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
   join <code> [--hub <url>]
   task new <owner/repo> <title> [--body <text> | --body-file <path>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me]
@@ -180,7 +180,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   hook ${AGENT_NAMES.join(" | ")} [--print]
   hook install ${AGENT_NAMES.join(" | ")}
   service run | intake | prs | hub | node | backup [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--kinds", "--labels", "--reply-to", "--mention"];
 export const CMD_FLAGS: Record<string, string[]> = {
   run: [],
   status: ["--json"],
@@ -194,7 +194,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   check: [],
   doctor: [],
   hub: [],
-  agent: ["--owner", "--force", "--interactive", "--repos"],
+  agent: ["--owner", "--force", "--interactive", "--repos", "--kinds", "--labels"],
   join: ["--hub"],
   task: [],
   "task new": ["--body", "--body-file", "--ticket", "--ref", "--for", "--areas", "--paths"],
@@ -319,6 +319,11 @@ export function parseArgs(argv: string[]) {
   if (!count(vals.get("--reply-to"), 1)) return fail("--reply-to must be a message id");
   const repos = vals.get("--repos")?.split(",");
   if (repos && !repos.every(validRepo)) return fail("--repos must be owner/repo,… with no spaces");
+  for (const f of ["--kinds", "--labels"]) {
+    const xs = vals.get(f)?.split(",").map((x) => x.trim());
+    if (xs?.some((x) => !x)) return fail(`${f} must be a comma-separated list with no empty entries`);
+    if (xs) vals.set(f, xs.join(","));
+  }
   if (cmd === "hook" && id === "install" && !(AGENT_NAMES as readonly string[]).includes(extra[0]!)) return fail(`usage: hook install ${AGENT_NAMES.join(" | ")}`);
   if (cmd === "hub" && id === "link") {
     const trust = extra[3];
@@ -459,7 +464,7 @@ async function main(argv: string[]) {
       const db = openHubDb(hubDb);
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
-        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force"), argv.includes("--interactive"), opts["--repos"]?.split(",")));
+        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, { force: argv.includes("--force"), interactive: argv.includes("--interactive"), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
       } finally {
         db.close();
       }

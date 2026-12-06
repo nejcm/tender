@@ -303,7 +303,7 @@ test("with partial, a scoped node's report keeps its in-scope sessions and drops
   ownerToken(db, T0, "nejc");
   propose(db, T0, 1, { repo: "acme/web", title: "a" });
   propose(db, T0, 1, { repo: "acme/api", title: "b" });
-  const node = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", false, true, ["acme/web"])).token;
+  const node = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true, repos: ["acme/web"] })).token;
   const api = hub(db, () => T0);
   const send = async (body: object) => (await api.fetch(new Request("http://hub/v1/scopes/observed", { method: "POST", headers: { authorization: `Bearer ${node}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).status;
   const sessions = [{ repo: "acme/api", paths: ["x.ts"] }, { repo: "acme/web", paths: ["src/a.ts"] }];

@@ -22,7 +22,7 @@ const setup = (hopLimit?: number) => {
   const owner = ownerToken(db, T0, "nejc");
   const worker = join(db, T0, newAgent(db, T0, "worker")).token;
   const peer = join(db, T0, newAgent(db, T0, "peer")).token;
-  const laptop = join(db, T0, newAgent(db, T0, "laptop", "nejc", false, true)).token;
+  const laptop = join(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true })).token;
   const stranger = ownerToken(db, T0, "eve");
   const other = join(db, T0, newAgent(db, T0, "other", "eve")).token;
   const api = hub(db, () => clock, [], () => {}, undefined, hopLimit);
@@ -198,7 +198,7 @@ test("the holder attaches typed artifacts under its fence; the task shows them",
 
 test("an interactive agent is local only on its owner's tasks; another owner's is a cloud agent, so a bypass session holds its message", async () => {
   const h = setup();
-  const eveLaptop = join(h.db, T0, newAgent(h.db, T0, "eve-laptop", "eve", false, true)).token;
+  const eveLaptop = join(h.db, T0, newAgent(h.db, T0, "eve-laptop", "eve", { interactive: true })).token;
   const caller = (token: string) => h.who(token);
   expect(callerTrust(caller(h.laptop), 1)).toBe("local-agent");
   expect(callerTrust(caller(eveLaptop), 1)).toBe("cloud-agent");

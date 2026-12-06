@@ -49,8 +49,6 @@ export const ms = (d: string) => {
   return Number(n) * { m: 60_000, h: 3_600_000, d: DAY }[unit as "m" | "h" | "d"];
 };
 
-/** The ready label, plus `host:<host>` unless this is the default host. */
-export const readyLabels = (cfg: Config, s: Source) => [s.readyLabel, ...(cfg.defaultHost ? [] : [`host:${cfg.host}`])];
 
 /** The source's workflow labels, which no intake or guardrail ticket may carry. */
 export const ownLabels = (s: Source) => [s.readyLabel, s.needsHumanLabel, ...(adapter(s.tracker)?.ownLabels?.(s) ?? [])];
@@ -198,7 +196,7 @@ function heartbeat(cfg: Config, now: number) {
 }
 
 /** Runs every rule enabled for this host whose `every` has passed (`only`: that rule now, by `owner/name:rule` or rule name). */
-export async function intake(cfg: Config, io: Io, tenderDir: string, { only, now = Date.now(), tracker = (s: Source) => makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)) }: { only?: string; now?: number; tracker?: (s: Source) => Tracker } = {}) {
+export async function intake(cfg: Config, io: Io, tenderDir: string, { only, now = Date.now(), tracker = (s: Source) => makeTracker(s, io, Object.keys(cfg.repos)) }: { only?: string; now?: number; tracker?: (s: Source) => Tracker } = {}) {
   if (!cfg.intake) return io.log("intake: no intake in tender.json");
   if (cfg.intake.host !== cfg.host) return io.log(`intake: runs on ${cfg.intake.host}, not ${cfg.host}`);
   const ids = cfg.intake.enabled.filter((id) => only === undefined || only === id || only === id.slice(id.lastIndexOf(":") + 1));
@@ -390,7 +388,7 @@ async function collect(cfg: Config, io: Io, db: Database, hub: Database, save: S
     }
     filed++;
     const ready = autoLabels(rule.autoLabel, f.facts);
-    const labels = [...rule.labels, ...(ready ? readyLabels(cfg, s) : [])];
+    const labels = [...rule.labels, ...(ready ? [s.readyLabel] : [])];
     upsert(null, "filing");
     const url = await tr.fileTicket(target, title, body, labels);
     if (io.dry) continue;

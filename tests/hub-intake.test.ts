@@ -34,7 +34,7 @@ function world(issues: Issue[], comments: Comment[] = [], blockedBy: Record<stri
   const lines = (xs: { updated_at: string }[], since?: string) => ({ out: xs.filter((x) => !since || x.updated_at >= since).map((x) => JSON.stringify(x)).join("\n") });
   const fake = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
-    if (a[1] === "issue" && a[2] === "view" && a[7] === "title,body,labels,state") {
+    if (a[1] === "issue" && a[2] === "view" && a[7] === "title,body,labels,state,issueType") {
       const i = issues.find((x) => String(x.number) === a[3])!;
       return { out: JSON.stringify({ title: i.title, body: i.body, labels: i.labels.map((name) => ({ name })), state: i.state.toUpperCase() }) };
     }
@@ -50,7 +50,7 @@ function world(issues: Issue[], comments: Comment[] = [], blockedBy: Record<stri
     if (url.pathname === "/repos/acme/web/issues") return lines(issues.filter((i) => url.searchParams.get("state") === "all" || i.state === "open"), since);
     return { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), fake.io, ["acme/web"]) as Watch["tracker"], forge: true };
   return { w, paths, logs: fake.logs, io: fake.io, cmds: fake.cmds };
 }
 
@@ -600,7 +600,7 @@ test("a failed listing keeps the cursor where it was", async () => {
   await tick(db, ok.w);
   const cursor = db.query("SELECT cursor FROM tracker_cursors").get();
   const fake = fakeIo((a) => (a[1] === "api" && a[2] === "--paginate" ? { code: 1, err: "gh: Bad credentials (HTTP 401)" } : undefined));
-  expect(await tick(db, { ...ok.w, tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"] }, 2)).toBe(0);
+  expect(await tick(db, { ...ok.w, tracker: github(gh(), fake.io, ["acme/web"]) as Watch["tracker"] }, 2)).toBe(0);
   expect(db.query("SELECT cursor FROM tracker_cursors").get()).toEqual(cursor);
   expect(fake.logs.some((l) => l.startsWith("repo acme/web: changes skipped: gh api --paginate"))).toBe(true);
 });
@@ -786,7 +786,7 @@ function linWorld(issues: LinIssue[], comments: LinComment[] = [], page = 100, c
     if (query.includes("inverseRelations")) return Response.json({ data: { issue: { inverseRelations: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     return Response.json({ errors: [{ message: `unexpected query ${query.slice(0, 60)}` }] });
   }) as any;
-  const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), "box", fake.io, true, ["acme/web", "acme/api"], claims) as Watch["tracker"] };
+  const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), fake.io, ["acme/web", "acme/api"], claims) as Watch["tracker"] };
   return { w, filters, logs: fake.logs };
 }
 const logged = (logs: string[]) => (m: string) => logs.push(m);
@@ -951,7 +951,7 @@ test("linear: a listing cut short resumes after its last issue, and a failed one
 
     const broken = fakeIo();
     broken.io.fetch = (async () => new Response("down", { status: 503 })) as any;
-    expect(await tick(db, { ...w, tracker: linear(lin(two(), 1), "box", broken.io, true, ["acme/web"]) as Watch["tracker"] }, 52)).toBe(0);
+    expect(await tick(db, { ...w, tracker: linear(lin(two(), 1), broken.io, ["acme/web"]) as Watch["tracker"] }, 52)).toBe(0);
     expect(cursor()).toBe(at(40));
     expect(broken.logs).toEqual(["linear ENG: changes skipped: linear 503: {}"]);
   }));

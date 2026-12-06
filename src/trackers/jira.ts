@@ -1,5 +1,5 @@
 import type { Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours } from "../util";
+import { hasLabel, hasMarker, Kept, nonEmpty } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { restJson, ticketRepo } from "./shared";
 
@@ -55,7 +55,7 @@ function rest(io: Io, site: string, method: string, path: string, body?: object,
   return restJson(io, "jira", `${site}/rest/api/2/`, path, { method, headers, body }, mutate);
 }
 
-export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, repos: string[] = []): FullTracker {
+export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
   const api = (method: string, path: string, body?: object, mutate?: boolean) => rest(io, l.site, method, path, body, mutate);
   const issue = (key: string) => `issue/${encodeURIComponent(key)}`;
   const url = (key: string) => key && `${l.site}/browse/${key}`;
@@ -88,19 +88,6 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     const t: Ticket = { id: i.key, ref: i.key, externalId: i.key, title: String(f.summary ?? ""), body: String(f.description ?? ""), url: url(i.key), labels, repo: ticketRepo(labels, f.description), priority: PRIORITY[String(f.priority?.name).toLowerCase()] };
     if (nonEmpty(f.assignee?.accountId) && f.assignee.accountId !== (await viewer())) t.otherAssignee = String(f.assignee.displayName || f.assignee.accountId);
     return t;
-  };
-  const hostLabel = `host:${host}`;
-  // Delegated by the ready label or by assigning the ticket to the API user.
-  const delegated = `(labels = ${jql(l.readyLabel)} OR assignee = currentUser())`;
-  const list = async (status: string, complete = false) => {
-    const { all, more } = await search(`project = ${l.project} AND status = ${jql(status)} AND ${delegated}${defaultHost ? "" : ` AND labels = ${jql(hostLabel)}`} ORDER BY key`);
-    if (more) {
-      const msg = `jira ${l.project} ${status}: ${all.length} issues listed, the rest unknown`;
-      if (complete) throw new Error(msg);
-      io.log(msg);
-    }
-    const ts = await Promise.all(all.filter((i) => KEY.test(i.key)).map(ticket));
-    return defaultHost ? ts.filter((t) => ours(t, host, true)) : ts;
   };
   // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo.
   const seen = async (i: any): Promise<Seen> => {
@@ -150,20 +137,17 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
   const fields = async (t: Ticket, names: string) => (await api("GET", `${issue(t.ref)}?fields=${names}`)).fields ?? {};
   return {
     describe: () => `jira ${l.project}`,
-    listReady: async () => (await list(l.todo)).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
-    listInProgress: () => list(l.inProgress),
-    listInReview: async (complete) => [...(await list(l.inReview, complete)), ...(l.readyToMerge ? (await list(l.readyToMerge, complete)).map((t) => ({ ...t, readyToMerge: true })) : [])],
     // Jira answers 404 for a deleted issue and for one out of reach alike, so neither counts as deleted.
     async closed(id) {
       const i = await api("GET", `${issue(id)}?fields=status`).catch((e) => Promise.reject(/^jira 404:/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e));
       if (!isDone(i)) return;
       return l.done.some((d) => same(i.fields.status.name, d)) ? "done" : "canceled";
     },
-    async claim(t, by = host) {
+    async claim(t, by) {
       await api("PUT", `${issue(t.ref)}/assignee`, { accountId: await viewer() });
       await move(t.ref, l.inProgress);
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note, go) {
       await move(t.ref, l.inReview, go);
@@ -251,7 +235,7 @@ export const jiraAdapter: Adapter<JiraSource> = {
   apiVersion: 1,
   system: "jira",
   parse: parseJira,
-  make: (s, c) => jira(s, c.host, c.io, c.defaultHost, c.repos),
+  make: (s, c) => jira(s, c.io, c.repos),
   ticket: (s, externalId) => (jiraAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
   ownsId: (id, s) => projectOf(id) !== undefined && (!s || projectOf(id) === s.project),
   issuePath: /^\/(?:[\w.-]+\/)*browse\/[A-Z][A-Z0-9_]*-\d+$/,

@@ -52,12 +52,14 @@ export function projectMap(cfg: Config, io: Io) {
 type Policy = { areasOf?: Parameters<typeof hub>[4]; pace?: Parameters<typeof hub>[6]; app?: Parameters<typeof hub>[8] };
 
 /** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. */
+export const webhookOnly = (system: string) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and give this host a "node" section`;
+
 export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node = false, now = Date.now, areasOf, pace, app }: Policy & { node?: boolean; now?: () => number } = {}) {
   let event: NonNullable<Io["event"]> = () => {};
   const tio: Io = { ...io, event: (...a) => event(...a) };
   const ws = watches(cfg, tio, projectMap(cfg, tio));
   const hooked = ws.find((w) => !w.tracker.changes);
-  if (hooked) throw new Error(`source ${hooked.adapter}: tracker ${hooked.system} takes only webhooks, and a local hub has no listener; run hub serve for it and give this host a "node" section`);
+  if (hooked) throw new Error(`source ${hooked.adapter}: ${webhookOnly(hooked.system)}`);
   const tickets = refRouter(cfg, tio);
   mkdirSync(dirname(hubFile(cfg)), { recursive: true });
   const db = openHubDb(hubFile(cfg));
@@ -82,7 +84,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
     return token;
   };
   kept(owner.tokenFile, () => ownerToken(db, now(), OWNER));
-  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, true)).token;
+  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, { force: true })).token;
   let nodeToken = node ? kept(self.tokenFile, mintNode) : undefined;
   const old = new Set<string>();
   const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, cfg.maxConcurrent);

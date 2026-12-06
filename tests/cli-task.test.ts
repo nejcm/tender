@@ -134,7 +134,7 @@ test("an interactive token claims only tasks reserved for its owner; --for me re
     };
   };
   const ana = as("ana", ownerToken(db, Date.now(), "ana"));
-  const laptop = as("laptop", redeem(db, Date.now(), newAgent(db, Date.now(), "laptop", "nejc", false, true)).token);
+  const laptop = as("laptop", redeem(db, Date.now(), newAgent(db, Date.now(), "laptop", "nejc", { interactive: true })).token);
   const vps = as("vps", redeem(db, Date.now(), newAgent(db, Date.now(), "vps", "nejc")).token);
   await run("new", ["acme/web", "Anyone"]);
   expect((await laptop("new", ["acme/web", "Mine"], { "--for": "me" })).task).toMatchObject({ id: "T-2", reserved_for: 1 });
@@ -182,7 +182,7 @@ test("feed --task prints one line per event of that task, and exits 3, 4 and 6 f
     revokeToken(db, Date.now(), 1, authenticate(db, Date.now(), revoked).tokenId);
     expect((await feedTask(revoked)).code).toBe(4);
     const first = redeem(db, Date.now(), newAgent(db, Date.now(), "claude"));
-    redeem(db, Date.now(), mintJoinCode(db, Date.now(), 1, first.agentId, true));
+    redeem(db, Date.now(), mintJoinCode(db, Date.now(), 1, first.agentId, { force: true }));
     expect((await feedTask(first.token)).code).toBe(6);
   } finally {
     await s.stop();
@@ -253,7 +253,7 @@ test("a node config needs no sources, with or without repos; without a node sect
   expect(parseConfig({ host: "laptop", repos, sources: [] }, root).node).toBeUndefined();
 });
 
-test("task status, msg and msg ls take an optional leading task; hook install and agent new --repos are checked", () => {
+test("task status, msg and msg ls take an optional leading task; hook install and agent new --repos, --kinds and --labels are checked", () => {
   expect(parseArgs(["task", "status", "halfway"])).toMatchObject({ cmd: "task", id: "status", args: ["halfway"] });
   expect(parseArgs(["task", "status", "T-2", "halfway"])).toMatchObject({ args: ["T-2", "halfway"] });
   expect(parseArgs(["task", "status", "x", "halfway"])).toEqual({ error: "x: a task is T-<n> or <system>:<external id>" });
@@ -273,6 +273,8 @@ test("task status, msg and msg ls take an optional leading task; hook install an
   expect(parseArgs(["hook", "install", "claude", "--print"])).toEqual({ error: "hook install does not take --print" });
   expect(parseArgs(["agent", "new", "laptop", "--interactive", "--repos", "acme/web,acme/api"])).toMatchObject({ opts: { "--repos": "acme/web,acme/api" } });
   expect(parseArgs(["agent", "new", "laptop", "--repos", "acme/web, acme/api"])).toEqual({ error: "--repos must be owner/repo,… with no spaces" });
+  expect(parseArgs(["agent", "new", "gpu-box", "--kinds", "task, planner", "--labels", " gpu ,High-Mem"])).toMatchObject({ opts: { "--kinds": "task,planner", "--labels": "gpu,High-Mem" } });
+  expect(parseArgs(["agent", "new", "gpu-box", "--labels", "gpu,,x"])).toEqual({ error: "--labels must be a comma-separated list with no empty entries" });
   expect(parseArgs(["join", "tdj_x", "--hub", "http://hub:7420"])).toMatchObject({ cmd: "join", id: "tdj_x", opts: { "--hub": "http://hub:7420" } });
   expect(parseArgs(["service", "node", "--print"])).toMatchObject({ cmd: "service", id: "node" });
 });
@@ -292,7 +294,7 @@ test("a developer's laptop: join --hub with no tender.json writes a node-only on
     expect((await tender("join", "tdj_bogus", "--hub", s.url.origin)).code).toBe(1);
     expect(existsSync(cfg)).toBe(false);
 
-    const joined = await tender("join", newAgent(db, Date.now(), "laptop", "nejc", false, true, ["acme/web"]), "--hub", s.url.origin);
+    const joined = await tender("join", newAgent(db, Date.now(), "laptop", "nejc", { interactive: true, repos: ["acme/web"] }), "--hub", s.url.origin);
     expect(joined).toMatchObject({ code: 0, err: expect.stringContaining(`wrote ${cfg}`) });
     expect(JSON.parse(readFileSync(cfg, "utf8"))).toEqual({ host: expect.any(String), node: { hub: s.url.origin, token: "file:node.token" } });
     expect(readFileSync(join(root, "node.token"), "utf8")).toStartWith("tdr_");
@@ -347,14 +349,14 @@ test("from a project directory, join --hub writes ~/.config/tender/tender.json a
       return { code, out, err };
     };
     const dir = join(root, ".config", "tender");
-    expect((await tender("join", newAgent(db, Date.now(), "laptop", "nejc", false, true), "--hub", s.url.origin)).code).toBe(0);
+    expect((await tender("join", newAgent(db, Date.now(), "laptop", "nejc", { interactive: true }), "--hub", s.url.origin)).code).toBe(0);
     expect(JSON.parse(readFileSync(join(dir, "tender.json"), "utf8")).node.token).toBe("file:node.token");
     const first = readFileSync(join(dir, "node.token"), "utf8");
     expect(statSync(join(dir, "node.token")).mode & 0o777).toBe(0o600);
     expect((await tender("task", "new", "acme/web", "From a project", "--for", "me")).code).toBe(0);
     expect(db.query("SELECT title FROM tasks").all()).toEqual([{ title: "From a project" }]);
 
-    const code = newAgent(db, Date.now(), "second", "nejc", false, true);
+    const code = newAgent(db, Date.now(), "second", "nejc", { interactive: true });
     const second = await tender("join", code, "--hub", s.url.origin, "--config", join(dir, "second.json"));
     expect(second).toMatchObject({ code: 1, err: expect.stringContaining("node.token exists") });
     expect(existsSync(join(dir, "second.json"))).toBe(false);
@@ -377,7 +379,7 @@ test("two concurrent joins into one directory: one claims node.token, the other 
       const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tender.ts"), "join", code, "--hub", s.url.origin, "--config", join(dir, cfg)], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
       return p.exited;
     };
-    const codes = [newAgent(db, Date.now(), "a", "nejc", false, true), newAgent(db, Date.now(), "b", "nejc", false, true)];
+    const codes = [newAgent(db, Date.now(), "a", "nejc", { interactive: true }), newAgent(db, Date.now(), "b", "nejc", { interactive: true })];
     const exits = await Promise.all([tender("a.json", codes[0]!), tender("b.json", codes[1]!)]);
     expect(exits.toSorted()).toEqual([0, 1]);
     const loser = exits[0] ? 0 : 1;

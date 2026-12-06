@@ -6,9 +6,7 @@ export type { Check, Io, Ticket, Tracker };
 export type SourceBase = { name: string; tracker: string; readyLabel: string; needsHumanLabel: string };
 
 export type Context = {
-  host: string;
   io: Io;
-  defaultHost: boolean;
   repos: string[];
   /** Repo to base branch, for repos that set one. */
   bases: Record<string, string>;

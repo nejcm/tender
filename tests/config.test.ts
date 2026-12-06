@@ -43,7 +43,7 @@ test("config: defaults applied and errors listed", () => {
   for (const tracker of ["gitlab", ["github"], { toString: null }, "toString"]) expect(err(raw({ host: "a b", sources: [src({ tracker })] }))).toContain(`sources[0] (web).tracker: "github" | "linear"`);
   const e3 = err(raw({ sources: [src({ name: "gh", team: "ENG", done: ["Done"], bogus: 1 }), src({ name: "lin", tracker: "linear", team: "ENG", inProgressLabel: "x" })] }));
   for (const k of ["sources[0] (gh).team: not a github source key", "sources[0] (gh).done: not a github source key", "sources[0] (gh).bogus: not a github source key", "sources[1] (lin).inProgressLabel: not a linear source key"]) expect(e3).toContain(k);
-  expect(err(raw({ defaultHost: "yes" }))).toMatch(/defaultHost/);
+  expect(err(raw({ defaultHost: true }))).toContain("defaultHost: unknown key");
 });
 
 test("a base clone inside a repo's workspace dir is rejected, also through a symlink", () => {

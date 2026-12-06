@@ -91,7 +91,7 @@ test("jira's status comment is not sent when the write was superseded, even with
     const go = () => {
       throw new Error("superseded");
     };
-    await expect(jira(s, "box", io, true).toReview({ ...t1(), id: "ENG-1", ref: "ENG-1" }, "pr", go)).rejects.toThrow("superseded");
+    await expect(jira(s, io).toReview({ ...t1(), id: "ENG-1", ref: "ENG-1" }, "pr", go)).rejects.toThrow("superseded");
   } finally {
     for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }
@@ -153,7 +153,7 @@ test("a Linear park whose attempt is replaced during its label lookup sends no m
     if (q.includes("labels")) return Response.json({ data: { issue: { labels: { nodes: [] } } } });
     return Response.json({ data: { issueAddLabel: { success: true } } });
   }) as any;
-  const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), "box", io, true);
+  const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), io);
   await withLinearKey(() => drain(db, () => T0, () => ({ tracker: tr, ticket: { ...t1(), ref: "u-1" } }), () => {}));
   expect(sent).not.toContain("mutation");
   expect(outcomes(db)).toEqual(["park:superseded"]);

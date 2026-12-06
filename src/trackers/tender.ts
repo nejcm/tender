@@ -1,7 +1,7 @@
 import { CLOSED, PLANNER, type State } from "../hub/tasks";
 import type { Wire } from "../node/cli";
 import type { Worker } from "../node/worker";
-import type { Config, Io, Source, Ticket, Tracker } from "../types";
+import type { Config, HubTracker, Io, Source, Ticket } from "../types";
 import { hasLabel, Kept, once, SAFE_ID } from "../util";
 import type { Adapter } from "./adapter";
 
@@ -34,7 +34,7 @@ const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned"];
 const parkedTask = (t: Task) => !!t.paused || (!!t.ticket?.label && hasLabel(t.labels ?? [], t.ticket.label));
 
 /** The hub's tasks in `repos`, read with `worker`'s token once per instance; a task with a ticket is named by its ticket's id, so its worktree and branch keep that name. State writes are the lease, the fenced report and the gate; ticket writes are queued on the hub. */
-export function tenderTracker(worker: Worker, repos: string[], io: Io): Tracker {
+export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTracker {
   const serves = (repo: string) => repos.some((k) => k.toLowerCase() === repo.toLowerCase());
   const ticket = (t: Task): Ticket => {
     const k = t.ticket;

@@ -80,7 +80,7 @@ case $sandboxes in
 esac
 
 [ "$github" = 1 ] && for repo in ${repos[@]+"${repos[@]}"}; do
-  for l in agent in-progress in-review ready-to-merge needs-human tender "host:$host"; do
+  for l in agent in-progress in-review ready-to-merge needs-human tender; do
     gh label create "$l" --repo "$repo" --force >/dev/null && echo "label $repo $l"
   done
 done
@@ -90,7 +90,7 @@ todo=0
 case $sandboxes in *" nono "*) bun -e 'import { checkLogin, readLogin } from "./src/agents/claude/auth"; try { const w = checkLogin(readLogin(process.env.HOME), Date.now()); if (w) console.log(`WARN: ${w}`) } catch (e) { console.log(`TODO: ${e.message}`); process.exit(1) }' || todo=1 ;; esac
 case $sandboxes in *" none "*) [ -s ~/.claude-tender/oauth-token ] || { todo=1; echo "TODO: claude setup-token, then save the token to ~/.claude-tender/oauth-token (chmod 600); needed by sandbox: \"none\" repos"; } ;; esac
 CODEX_HOME=~/.codex-tender codex login status >/dev/null 2>&1 || { todo=1; echo "TODO: CODEX_HOME=~/.codex-tender codex login"; }
-grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent, needs-human and host:$host in the team, and set LINEAR_API_KEY in .env."
+grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent and needs-human in the team, and set LINEAR_API_KEY in .env."
 grep -Eq '"tracker": *"plane"' tender.json && echo "Plane sources: set baseUrl, workspace and project in tender.json, PLANE_API_KEY in .env, and see docs/trackers/plane.md."
 grep -Eq '"tracker": *"clickup"' tender.json && echo "ClickUp sources: set team and space (and prefix, with Custom Task IDs) in tender.json, CLICKUP_API_KEY in .env, and see docs/trackers/clickup.md."
 case $sandboxes in *" nono "*) bun tender.ts doctor || { echo "WARN: tender doctor reported failures (exit $?)"; todo=1; } ;; esac

@@ -1,5 +1,5 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, With } from "../../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours, SAFE_ID, signed } from "../../util";
+import { hasLabel, hasMarker, Kept, nonEmpty, SAFE_ID, signed } from "../../util";
 import type { Adapter, SourceBase } from "../adapter";
 import { plainText, restJson, ticketRepo } from "../shared";
 
@@ -84,7 +84,7 @@ const cached = <T>(f: () => Promise<T>) => {
 
 type ClickUpTracker = With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "createPhase" | "listPhases" | "setPhase">;
 
-export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = false, repos: string[] = []): ClickUpTracker {
+export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUpTracker {
   const api = (method: string, path: string, body?: object) => rest(io, method, path, body);
   // A custom id needs the workspace named; every task route takes the same two parameters.
   const task = (ref: string, sub = "", q = "") => {
@@ -154,22 +154,6 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
     return t;
   };
   const delegated = async (i: any, t: Ticket) => hasLabel(t.labels, l.readyLabel) || assigned(i).includes(await me());
-  const list = async (names: string[], complete = false, reassigned = false) => {
-    await statuses();
-    const { all, more } = await pages(names.map((n): [string, unknown] => ["statuses[]", n]));
-    if (more) {
-      const msg = `clickup space ${l.space} ${names.join(", ")}: over ${all.length} tasks, the rest unknown`;
-      if (complete) throw new Error(msg);
-      io.log(msg);
-    }
-    const ts: Ticket[] = [];
-    for (const i of all.filter(named)) {
-      const t = await ticket(i);
-      if (l.readyToMerge && same(i.status?.status, l.readyToMerge)) t.readyToMerge = true;
-      if (((await delegated(i, t)) || (reassigned && t.otherAssignee)) && ours(t, host, defaultHost)) ts.push(t);
-    }
-    return ts;
-  };
   // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo.
   const seen = async (i: any): Promise<Seen> => {
     const t = await ticket(i);
@@ -224,20 +208,16 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
   };
   const tr: ClickUpTracker = {
     describe: () => `clickup space ${l.space}`,
-    listReady: async () => (await list([l.todo])).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
-    // A ticket delegated only by assignment drops out of `delegated` once reassigned; listed, the pass stops its session.
-    listInProgress: () => list([l.inProgress], false, true),
-    listInReview: (complete) => list([l.inReview, ...(l.readyToMerge ? [l.readyToMerge] : [])], complete, !complete),
     // Only an explicit "deleted" 404 counts as deleted; other 404s and 401s may be out of the token's reach.
     async closed(id) {
       const i = await item(id).catch((e) => (deletedTask(e) ? undefined : Promise.reject(/^clickup 40[14]:/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e)));
       return i ? closedOf(i) : "deleted";
     },
-    async claim(t, by = host) {
+    async claim(t, by) {
       const [bot] = await Promise.all([me(), statuses(), scope(t.ref)]);
       await api("PUT", task(t.ref), { status: l.inProgress, assignees: { add: [Number(bot)] } });
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, text, go) {
       await move(t.ref, l.inReview, go);
@@ -364,7 +344,7 @@ export const clickupAdapter: Adapter<ClickUpSource> = {
   apiVersion: 1,
   system: "clickup",
   parse: parseClickUp,
-  make: (s, c) => clickup(s, c.host, c.io, c.defaultHost, c.repos),
+  make: (s, c) => clickup(s, c.io, c.repos),
   ticket: (s, externalId) => (clickupAdapter.ownsId(externalId, s) ? idTicket(externalId) : undefined),
   ownsId: (id, s) => (!s ? isKey(id) || TASK_ID.test(id) : s.prefix ? isKey(id) && id.startsWith(`${s.prefix}-`) : TASK_ID.test(id)),
   issuePath: /^\/t\/(?:\d+\/)?[\w-]+\/?$/,

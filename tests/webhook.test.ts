@@ -39,7 +39,7 @@ function world() {
     const n = a[1] === "api" ? /^repos\/acme\/web\/issues\/(\d+)$/.exec(a[2]!)?.[1] : undefined;
     if (n) return issues.has(Number(n)) ? { out: `${JSON.stringify(issues.get(Number(n)))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), fake.io, ["acme/web"]) as Watch["tracker"], forge: true };
   const db = memoryDb();
   const api = hub(db, () => T0, [w], () => {});
   let n = 0;
@@ -89,7 +89,7 @@ test("a valid delivery creates or updates the task from a fresh read, and a repl
   const t = findTask(db, "github:acme/web#12")!;
   expect(t).toMatchObject({ title: "Fix 12", state: "open" });
   expect(db.query("SELECT role, kind FROM external_refs WHERE task_id = ?").all(t.id)).toEqual([{ role: "origin", kind: "ticket" }]);
-  expect(cmds).toContain(`gh api repos/acme/web/issues/12 --jq {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}`);
+  expect(cmds).toContain(`gh api repos/acme/web/issues/12 --jq {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name}`);
 
   const events = count(db, "events");
   const calls = cmds.length;
@@ -176,7 +176,7 @@ test("deliveries for one source are read and applied in turn, so an older snapsh
     if (++reads === 2) await stalled;
     return { code: 0, out: snap, err: "" };
   };
-  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), fake.io, ["acme/web"]) as Watch["tracker"], forge: true };
   const db = memoryDb();
   const api = hub(db, () => T0, [w], () => {});
   const send = (delivery: string, action: string) => {
@@ -199,7 +199,7 @@ test("a delivery is applied for every source of the system, each with its own la
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
     if (a[2] === "repos/acme/web/issues/12") return { out: JSON.stringify(issue(12, { labels: ["other-ready"] })) };
   });
-  const make = (adapter: string, readyLabel: string): Watch => ({ adapter, system: "github", tracker: github({ ...gh(), readyLabel }, "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true });
+  const make = (adapter: string, readyLabel: string): Watch => ({ adapter, system: "github", tracker: github({ ...gh(), readyLabel }, fake.io, ["acme/web"]) as Watch["tracker"], forge: true });
   const db = memoryDb();
   const api = hub(db, () => T0, [make("web", "agent"), make("other", "other-ready")], () => {});
   const body = JSON.stringify({ action: "labeled", issue: hooked(issue(12)), repository });
@@ -243,7 +243,7 @@ test("POST /v1/hooks/linear reads the named issue fresh, adds created comments w
         reads.push(variables.id);
         return issues.has(variables.id) ? Response.json({ data: { issue: issues.get(variables.id) } }) : Response.json({ errors: [{ message: "Entity not found: Issue" }] });
       }) as any;
-      const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), "box", fake.io, true, ["acme/web"]) as Watch["tracker"] };
+      const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), fake.io, ["acme/web"]) as Watch["tracker"] };
       const db = memoryDb();
       const api = hub(db, () => T0, [w], () => {});
       linkHuman(db, T0, "nejc", "linear", "u-nejc", "owner");

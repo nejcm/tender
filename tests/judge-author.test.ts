@@ -15,7 +15,7 @@ const marker = (author: string) => ({ id: author, body: "tender: judge (claude s
 test("github adapter: own comments are the gh user's, matched case-insensitively", async () => {
   const out = { comments: [marker("Mallory"), marker("Me")].map((c) => ({ ...c, author: { login: c.author } })) };
   const { io } = fakeIo((a) => (a[2] === "view" ? { out: JSON.stringify(out) } : a[1] === "api" ? { out: "me\n" } : undefined));
-  const own = await github(gh(), "box", io, false, ["acme/web"]).ownComments({ id: "gh-7", ref: "7", repo: "acme/web", title: "", body: "", url: "" }, 0);
+  const own = await github(gh(), io, ["acme/web"]).ownComments({ id: "gh-7", ref: "7", repo: "acme/web", title: "", body: "", url: "" }, 0);
   expect(own.map((c) => c.author)).toEqual(["Me"]);
 });
 

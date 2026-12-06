@@ -41,7 +41,7 @@ const setup = () => {
   const node = (name: string, interactive = false, over: object = {}) => {
     const ws = join(root, name);
     mkdirSync(ws, { recursive: true });
-    const token = redeem(db, T0, newAgent(db, T0, name, undefined, false, interactive)).token;
+    const token = redeem(db, T0, newAgent(db, T0, name, undefined, { interactive })).token;
     writeFileSync(join(ws, "token"), token);
     const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` }, ...over });
     const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false, view: undefined as object | undefined, files: "" };
@@ -501,10 +501,4 @@ test("a lost lease is not reported as exited while tmux cannot list windows", as
   a.live.listFail = false;
   await a.w.tick();
   expect([a.hold().state, a.cmds.includes("tmux kill-window -t @0")]).toEqual(["lost", true]);
-});
-
-test("defaultHost: on by default on a node host, where host labels only route", () => {
-  const node = { hub: "http://hub", token: "file:/t" };
-  expect(config({ node }).defaultHost).toBe(true);
-  expect(config().defaultHost).toBe(false);
 });

@@ -9,6 +9,7 @@ import { hubStatus } from "./ui/hub";
 import { cloned, nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo } from "./types";
 import { invalidTracker, makeTracker, secretEnv } from "./trackers";
+import { runsLocal, webhookOnly } from "./local";
 import { pluginLines } from "./trackers/plugins";
 import { findBun, GIT, quote, read } from "./util";
 
@@ -103,7 +104,7 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   return agents;
 }
 
-/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker lists its ready tickets, the forge login, each repo's clone or GitHub lookup, and the agents' host logins; true if none fail. */
+/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does, the forge login, each repo's clone or GitHub lookup, and the agents' host logins; true if none fail. */
 export async function preflight(cfg: Config, io: Io, say: (m: string) => void = console.log) {
   let ok = true;
   const fail = (m: string) => void ((ok = false), say(m));
@@ -114,10 +115,16 @@ export async function preflight(cfg: Config, io: Io, say: (m: string) => void = 
   if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
   for (const s of cfg.sources) {
     try {
-      const tr = makeTracker(s, cfg.host, { ...ro, log: (m) => say(`WARN source ${s.name}: ${m}`) }, cfg.defaultHost, Object.keys(cfg.repos));
+      const logged: string[] = [];
+      const tr = makeTracker(s, { ...ro, log: (m) => void logged.push(m) }, Object.keys(cfg.repos));
       const why = invalidTracker(tr);
       if (why) throw new Error(why);
-      await tr.listReady();
+      if (!tr.changes && !tr.webhook) throw new Error(`tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
+      if (!tr.changes && runsLocal(cfg)) throw new Error(webhookOnly(s.tracker));
+      const read = await tr.changes?.(undefined, Date.now());
+      // Adapters log and return no cursor when a whole read fails, so the hub would retry it forever.
+      if (read && !read.cursor && !read.tickets.length) throw new Error(logged.pop() ?? "its first changes read failed");
+      for (const m of logged) say(`WARN source ${s.name}: ${m}`);
     } catch (e) {
       fail(`source ${s.name} failed: ${(e as Error).message}`);
     }

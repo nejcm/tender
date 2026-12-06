@@ -7,7 +7,7 @@ import { nonoRun } from "./session/launcher";
 import { securityFact } from "./config/repo-config";
 import type { Config, IntakeRule, Io, Session, Source, Ticket, Tracker } from "./types";
 import { can, clean, findExe, hasLabel } from "./util";
-import { defang, readyLabels, ticketAt } from "./intake";
+import { defang, ticketAt } from "./intake";
 import { fromHub } from "./hub/outbox";
 import { adapter } from "./trackers";
 
@@ -122,7 +122,7 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, work: string,
     return t ? [{ row, t, facts: JSON.parse(row.facts ?? "{}") as Record<string, unknown> }] : [];
   });
   const judged = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL");
-  const ready = readyLabels(cfg, s);
+  const ready = [s.readyLabel];
   const label = (t: Ticket) => adapter(s.tracker)?.label(t) ?? t.id;
   for (const { row, t, facts } of open) {
     if (judged.get(r.key, t.id)) continue;

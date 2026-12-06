@@ -1,5 +1,5 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours, signed } from "../util";
+import { hasLabel, hasMarker, Kept, nonEmpty, signed } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { ticketRepo } from "./shared";
 
@@ -61,7 +61,6 @@ export function projectRepo(claims: ProjectClaim[], team: string, p: { id: strin
 // A label inside a Linear label group is named `<group>:<name>`, so a `repo` group holding `owner/name` reads `repo:owner/name`.
 const labelNames = (c: any): string[] => (c?.nodes ?? []).map((x: any) => (x.parent?.name ? `${x.parent.name}:${x.name}` : x.name));
 
-export const LINEAR_ISSUES = `query($f: IssueFilter, $after: String) { issues(filter: $f, first: 100, after: $after) { nodes { id identifier title description url priority labels { nodes { name parent { name } } } project { id name } assignee { id name } } pageInfo { hasNextPage endCursor } } }`;
 const LIST_PAGES = 10;
 const FIELDS = "id identifier title description url priority updatedAt trashed state { name type } team { key } labels { nodes { name parent { name } } } project { id name } assignee { id name }";
 export const LINEAR_CHANGED = `query($f: IssueFilter, $after: String) { issues(filter: $f, first: 100, after: $after, includeArchived: true, sort: [{ updatedAt: { order: Ascending } }]) { nodes { ${FIELDS} } pageInfo { hasNextPage endCursor } } }`;
@@ -99,7 +98,7 @@ export async function linearUserId(io: Io, email: string) {
   return nodes[0].id as string;
 }
 
-export function linear(l: LinearSource, host: string, io: Io, defaultHost = false, repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): FullTracker {
+export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): FullTracker {
   const gql = (query: string, variables: object, mutate = false) => graphql(io, query, variables, mutate);
   let states: Map<string, string> | undefined;
   let teamId = "";
@@ -129,46 +128,6 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       after = c.pageInfo.endCursor;
     }
     throw new Error(`linear comments: more than 2000 on ${t.id}`);
-  };
-  const unrouted = new WeakSet<Ticket>();
-  const list = async (state: string, labels: string[], complete = false): Promise<Ticket[]> => {
-    const filter = { team: { key: { eq: l.team } }, state: { name: { eq: state } }, and: labels.map((n) => ({ labels: { some: { name: { eq: n } } } })) };
-    const all: any[] = [];
-    let more = true;
-    for (let page = 0, after: string | null = null; more && page < LIST_PAGES; page++) {
-      const c: any = await gql(LINEAR_ISSUES, { f: filter, after }).then(
-        (d) => d.issues,
-        (e) => {
-          if (complete || !page) throw e;
-          io.log(`linear ${l.team} ${state}: page ${page + 1} failed, ${all.length} issues kept: ${e.message}`);
-          return { nodes: [] };
-        },
-      );
-      all.push(...c.nodes);
-      more = !!c.pageInfo?.hasNextPage;
-      after = c.pageInfo?.endCursor;
-    }
-    if (more) {
-      const msg = `linear ${l.team} ${state}: ${all.length} issues listed, the rest unknown`;
-      if (complete) throw new Error(msg);
-      io.log(msg);
-    }
-    const nodes = all.filter((i: any) => /^[A-Z0-9]+-\d+$/.test(i.identifier));
-    return Promise.all(
-      nodes.map(async (i: any) => {
-        const t = linearTicket(i);
-        if (typeof i.assignee?.id === "string" && i.assignee.id !== (await viewer())) t.otherAssignee = String(i.assignee.name || i.assignee.id);
-        if (t.repo === undefined && typeof i.project?.id === "string")
-          t.repo = await claims().then(
-            (c) => projectRepo(c, l.team, i.project, io.log),
-            (e) => {
-              if (complete) throw e;
-              return void unrouted.add(t);
-            },
-          );
-        return t;
-      }),
-    );
   };
   // A ready ticket naming no repo is routed by project claim, only where the repos' clones are (a local hub); undefined when the claims are unreadable.
   const seen = async (i: any, routes: () => Promise<ProjectClaim[] | undefined> = claims): Promise<Seen | undefined> => {
@@ -236,17 +195,8 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(name) }, true);
     if (!io.dry && !d.issueRemoveLabel?.success) throw new Error(`linear issueRemoveLabel: not successful for ${t.id}`);
   };
-  const hostLabel = `host:${host}`;
-  const listMine = (state: string, labels: string[], complete = false) => defaultHost ? list(state, labels, complete).then((r) => r.filter((t) => ours(t, host, true))) : list(state, [...labels, hostLabel], complete);
   return {
     describe: () => `linear ${l.team}`,
-    // Unrouted: some repo's claims could not be read, so the ticket waits rather than start elsewhere or be rejected.
-    listReady: async () => (await listMine(l.todo, [l.readyLabel])).filter((t) => !hasLabel(t.labels, l.needsHumanLabel) && !unrouted.has(t)),
-    listInProgress: () => listMine(l.inProgress, [l.readyLabel]),
-    listInReview: async (complete) => [
-      ...(await listMine(l.inReview, [l.readyLabel], complete)),
-      ...(l.readyToMerge ? (await listMine(l.readyToMerge, [l.readyLabel], complete)).map((t) => ({ ...t, readyToMerge: true })) : []),
-    ],
     async closed(id) {
       const i = (
         await gql(`query($id: String!) { issue(id: $id) { trashed state { name type } } }`, { id }).catch((e) => Promise.reject(/Entity not found/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e))
@@ -257,10 +207,10 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       const st = i.state;
       return st?.type === "canceled" || st?.type === "duplicate" ? "canceled" : l.done.includes(st?.name) ? "done" : undefined;
     },
-    async claim(t, by = host) {
+    async claim(t, by) {
       await move(t.ref, l.inProgress, { assigneeId: await viewer() });
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note, go) {
       await move(t.ref, l.inReview, {}, go);
@@ -396,7 +346,7 @@ export const linearAdapter: Adapter<LinearSource> = {
   system: "linear",
   parse: parseLinear,
   parseRepo: parseLinearRepo,
-  make: (s, c) => linear(s, c.host, c.io, c.defaultHost, c.repos, async () => (await c.repoTargets()).map(({ repo, target }) => ({ repo, ...(target as LinearRepo) }))),
+  make: (s, c) => linear(s, c.io, c.repos, async () => (await c.repoTargets()).map(({ repo, target }) => ({ repo, ...(target as LinearRepo) }))),
   // Linear takes an identifier wherever it takes an issue id.
   ticket: (s, externalId) => (linearAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
   ownsId: (id, s) => teamOf(id) !== undefined && (!s || teamOf(id) === s.team),

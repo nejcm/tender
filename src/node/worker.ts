@@ -23,7 +23,7 @@ const CALL_MS = 30_000;
 export const APP_REFRESH_MS = 20 * 60_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
 // The hub's own refusals of a claim (stored with its key, or before any grant); anything else may hide a lost grant.
-const CLAIM_REFUSED = ["not_claimable", "paused", "not_reserved", "reserved", "needs_open", "scope_conflict", "backpressure", "staggered", "idempotency_conflict", "not_configured"];
+const CLAIM_REFUSED = ["not_claimable", "paused", "not_reserved", "reserved", "needs_open", "scope_conflict", "backpressure", "staggered", "idempotency_conflict", "not_configured", "scope_denied"];
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** A worker node's hub claims in `node.db`: a session starts only under a lease, which `tick` renews; one that loses its lease is stopped. */
@@ -235,8 +235,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           return { area: r.area?.paths, taken: r.taken } as Bounds;
         } catch (e) {
           const status = (e as { status?: number }).status;
-          if (CLAIM_REFUSED.includes((e as { code?: string }).code ?? "")) forget();
-          if (status !== 404 && status !== 409 && status !== 429) throw e;
+          const code = (e as { code?: string }).code ?? "";
+          if (CLAIM_REFUSED.includes(code)) forget();
+          if (status !== 404 && status !== 409 && status !== 429 && code !== "scope_denied") throw e;
           if (status === 429) rateLimits++;
           return void io.log(`skip ${t.id}: not claimed: ${(e as Error).message}`), false;
         }

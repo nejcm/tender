@@ -18,7 +18,7 @@ import { lastSay, transcript } from "./ui/tail";
 import { adapter, withoutTrackerSecrets } from "./trackers";
 import { NATIVE, tenderTracker } from "./trackers/tender";
 import type { Worker } from "./node/worker";
-import type { Config, Io, Repo, Session, Source, Ticket, Tracker } from "./types";
+import type { Config, HubTracker, Io, Repo, Session, Source, Ticket } from "./types";
 import { agentBranch, TENDER_DIR, byPriority, clean, excerpt, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
@@ -110,7 +110,7 @@ function workRepo(cfg: Config, s: Source, t: Ticket) {
   return (owner === undefined ? !existsSync(join(repoDir(cfg, key), t.id)) : owner === s.name) ? key : undefined;
 }
 
-async function startReady(cfg: Config, s: Source, tr: Tracker, io: Io, t: Ticket, wins: Map<string, string>, running: (key: string) => number, reviewing: Map<string, number>, tenderDir: string, worker: Worker) {
+async function startReady(cfg: Config, s: Source, tr: HubTracker, io: Io, t: Ticket, wins: Map<string, string>, running: (key: string) => number, reviewing: Map<string, number>, tenderDir: string, worker: Worker) {
   if (!SAFE_ID.test(t.id)) return;
   const key = allowedRepo(cfg, t.repo);
   if (!key) return;
@@ -153,7 +153,7 @@ export const RESUME = "No activity in this session for a while. If a command or 
 
 // Transcript writes, not tmux activity: the agent's spinner redraws the pane while it is busy, even when stuck.
 // One resume prompt half way (`<ID>.resumed`, kept until it stops working); `<ID>.stall` holds the stamp reported, so one stall gets one comment.
-async function checkStall(cfg: Config, s: Source, t: Ticket, tr: Tracker, io: Io, dir: string, win: string, state: ReturnType<typeof liveStates>) {
+async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io: Io, dir: string, win: string, state: ReturnType<typeof liveStates>) {
   const now = Date.now();
   const wt = join(dir, t.id);
   const started = mtime(`${wt}.sh`) ?? mtime(wt) ?? now;
@@ -187,7 +187,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: Tracker, io: Io
 }
 
 // Returns the in-progress tickets whose hub task waits for a node, to start like ready ones.
-async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, sessions: Map<string, Promise<Session | undefined>>, room: (key: string) => boolean, tenderDir: string, parks: ParkPoll, worker: Worker) {
+async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, sessions: Map<string, Promise<Session | undefined>>, room: (key: string) => boolean, tenderDir: string, parks: ParkPoll, worker: Worker) {
   const free: Ticket[] = [];
   await step(io, "list in-progress", async () => {
     for (const t of await tr.listInProgress())
@@ -276,7 +276,7 @@ export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.t
 export const IN_REVIEW_FILE = ".in-review";
 
 // This host's In Review plus Ready to merge tickets per repo, only when a limit is set (else an empty map); undefined if a listing failed.
-async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: Tracker }, worker: Worker) {
+async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: HubTracker }, worker: Worker) {
   const counts = new Map<string, number>();
   if (cfg.maxInReview === undefined && Object.values(cfg.repos).every((r) => r.maxInReview === undefined)) return counts;
   try {
@@ -396,7 +396,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
   const running = (key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => Object.hasOwn(cfg.repos, k) && (key === undefined || k === key)).length;
   const room = (key: string) => running() < cfg.maxConcurrent && running(key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
   // Before new starts, so a session relaunched for PR feedback gets a slot ahead of new work.
-  const ready: { s: Source; io: Io; tr: Tracker; t: Ticket }[] = [];
+  const ready: { s: Source; io: Io; tr: HubTracker; t: Ticket }[] = [];
   try {
     for (const t of await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, parks, worker)) ready.push({ ...x, t });
   } catch (e) {

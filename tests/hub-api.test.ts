@@ -12,12 +12,12 @@ import { fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 
-const setup = (route?: Route) => {
+const setup = (route?: Route, openClaims?: number) => {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route);
+  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims);
   let n = 0;
   const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`) => {
     const headers: Record<string, string> = {};
@@ -376,4 +376,47 @@ test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its tick
   expect((await h.call(h.agent, "GET", `/v1/tasks/T-1/comments?attempt_id=99999999999999999999&fence=${fence}`)).body.error).toBe("bad_request");
   h.step(LEASE + 1);
   expect((await h.call(h.agent, "GET", url())).body.error).toBe("fence_stale");
+});
+
+test("a token scoped to labels and kinds is never granted a task outside them: claim-next skips it, the claimable listing hides it, a claim or reserve is refused scope_denied", async () => {
+  const h = setup();
+  h.scoped(h.agent, { repos: ["*"], actions: ["*"], kinds: ["task"], labels: ["gpu"] });
+  const plain = propose(h.db, T0, 1, { repo: "acme/web", title: "Plain", labels: ["agent"] }).task.id;
+  const plan = propose(h.db, T0, 1, { repo: "acme/web", title: "Plan", kind: "planner", labels: ["gpu"] }).task.id;
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Gpu", labels: ["gpu"] });
+  expect((await h.call(h.agent, "GET", "/v1/tasks?claimable=1")).body.tasks.map((t: { id: string }) => t.id)).toEqual(["T-3"]);
+  for (const id of [plain, plan]) for (const op of ["claim", "reserve"]) expect(await h.call(h.agent, "POST", `/v1/tasks/T-${id}/${op}`)).toMatchObject({ status: 403, body: { error: "scope_denied" } });
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", { kinds: ["task", "planner"] })).body.task.id).toBe("T-3");
+  expect((await h.call(h.agent, "POST", "/v1/claim-next")).status).toBe(204);
+  expect((await h.call(h.owner, "POST", `/v1/tasks/T-${plain}/claim`)).status).toBe(200);
+});
+
+test("scopes gate new grants only: a disjoint kinds ask gets none, an unread task is refused before the open-claim limit, and a held task relabelled out of scope stays listed for its holder until it is requeued", async () => {
+  const h = setup(undefined, 1);
+  h.scoped(h.agent, { repos: ["*"], actions: ["*"], kinds: ["task"], labels: ["gpu"] });
+  const gpu = propose(h.db, T0, 1, { repo: "acme/web", title: "Gpu", labels: ["gpu"] }).task.id;
+  const unread = propose(h.db, T0, 1, { repo: "acme/web", title: "Unread" }).task.id;
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", { kinds: ["planner"] })).status).toBe(204);
+  expect((await h.call(h.agent, "POST", "/v1/claim-next")).body.task.id).toBe(`T-${gpu}`);
+  for (const op of ["claim", "reserve"]) expect(await h.call(h.agent, "POST", `/v1/tasks/T-${unread}/${op}`)).toMatchObject({ status: 403, body: { error: "scope_denied" } });
+  h.db.run("UPDATE tasks SET labels = '[\"cpu\"]' WHERE id = ?", [gpu]);
+  const listed = async (state: string) => (await h.call(h.agent, "GET", `/v1/tasks?state=${state}&claimable=1`)).body.tasks.map((t: { id: string }) => t.id);
+  expect(await listed("open,claimed")).toEqual([`T-${gpu}`]);
+  h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = ?", [gpu]);
+  expect(await listed("in_review")).toEqual([`T-${gpu}`]);
+  h.db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 0 WHERE id = ?", [gpu]);
+  expect(await listed("orphaned")).toEqual([`T-${gpu}`]);
+  h.db.run("UPDATE tasks SET requeue_ok = 1 WHERE id = ?", [gpu]);
+  expect(await listed("open,orphaned")).toEqual([]);
+});
+
+test("a claim checks scopes on the task's labels as they stand when it writes, not as they were when the request arrived", async () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const agent = join(db, T0, newAgent(db, T0, "claude")).token;
+  db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["*"], actions: ["*"], labels: ["gpu"] }), authenticate(db, T0, agent).tokenId]);
+  const id = propose(db, T0, 1, { repo: "acme/web", title: "Gpu", labels: ["gpu"] }).task.id;
+  const api = hub(db, () => T0, [], () => {}, async () => (db.run("UPDATE tasks SET labels = '[\"cpu\"]' WHERE id = ?", [id]), { auth: ["src/auth/**"] }));
+  const res = await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${agent}`, "idempotency-key": "k" }, body: JSON.stringify({ areas: ["auth"] }) }));
+  expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([403, "scope_denied"]);
 });

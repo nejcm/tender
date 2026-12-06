@@ -33,7 +33,7 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered`);
-export const TOP_KEYS = ["host", "defaultHost", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify", "sshAliases"];
+export const TOP_KEYS = ["host", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile"];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
 export const SHARES: readonly Share[] = ["ticket-branch", "explicit"];
@@ -58,7 +58,7 @@ export async function loadConfig(path: string, plugins = false): Promise<Config>
     if (!p) continue;
     let why: string | undefined;
     try {
-      why = invalidTracker(makeTracker(s, cfg.host, PROBE_IO, cfg.defaultHost, Object.keys(cfg.repos)));
+      why = invalidTracker(makeTracker(s, PROBE_IO, Object.keys(cfg.repos)));
     } catch (e) {
       why = said(e);
     }
@@ -78,8 +78,6 @@ export function parseConfig(raw: any, base: string): Config {
   raw = obj(raw) ? raw : {};
   for (const k of Object.keys(raw)) check(TOP_KEYS.includes(k), `${k}: unknown key`);
   check(str(raw.host) && /^[A-Za-z0-9._-]+$/.test(raw.host), "host: required, [A-Za-z0-9._-]");
-  const defaultHost = raw.defaultHost ?? obj(raw.node);
-  check(typeof defaultHost === "boolean", "defaultHost: boolean");
   const pollIntervalMs = raw.pollIntervalMs ?? 60000;
   check(Number.isInteger(pollIntervalMs) && pollIntervalMs >= 5000, "pollIntervalMs: integer >= 5000");
   const tmuxSession = raw.tmuxSession ?? "tender";
@@ -241,7 +239,7 @@ export function parseConfig(raw: any, base: string): Config {
   check(raw.notify === undefined || (Array.isArray(raw.notify) && raw.notify.length > 0 && raw.notify.every(str)), "notify: non-empty array of non-empty strings, the command's argv");
   check(raw.sshAliases === undefined || (Array.isArray(raw.sshAliases) && raw.sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
-  return { host: raw.host, defaultHost, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: raw.maxInReview, stallMinutes, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
+  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: raw.maxInReview, stallMinutes, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(node.share && { share: node.share }) } }),
     ...(raw.notify && { notify: raw.notify }),

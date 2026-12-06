@@ -11,7 +11,7 @@ import { canonCache, labelCache, lookupFailed } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
-import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type Io, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
+import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
 import { repoDir } from "../src/config/config";
 import { memoryDb, tx } from "../src/db";
@@ -91,7 +91,7 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
   const calls: string[] = [];
   const subs: { ref: string; title: string; body?: string }[] = [];
   const asked: string[] = [];
-  const tr: FullTracker = {
+  const tr: FullTracker & HubTracker = {
     describe: () => "fake",
     listReady: async () => s.ready ?? [],
     listInProgress: async () => s.inProgress ?? [],
@@ -501,7 +501,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
     if (n) return n;
     mkdirSync(cfg.workspaceRoot, { recursive: true });
     const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") };
-    writeFileSync(self.tokenFile, redeem(db, Date.now(), newAgent(db, Date.now(), cfg.host, "nejc", true)).token);
+    writeFileSync(self.tokenFile, redeem(db, Date.now(), newAgent(db, Date.now(), cfg.host, "nejc", { force: true })).token);
     const dir = mkdtempSync(join(tmpdir(), "node-"));
     const ndb = nodeStore(join(dir, "node.db"));
     closers.push(() => rmSync(dir, { recursive: true, force: true }));

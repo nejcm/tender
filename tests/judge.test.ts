@@ -88,8 +88,8 @@ test("labels: only with the rule's judge block, both floors met, size not l and 
   for (const [judge, v, facts, labelled] of cases) {
     const s = setup({ rows: [1], judge, reply: () => verdict(v), facts: { 1: facts } });
     await s.go();
-    expect(s.calls.filter((c) => c.startsWith("label "))).toEqual(labelled ? ["label gh-1 [agent,host:box]"] : []);
-    expect(s.logs.includes(`judge ${ID} gh-1: labelled agent, host:box`)).toBe(labelled);
+    expect(s.calls.filter((c) => c.startsWith("label "))).toEqual(labelled ? ["label gh-1 [agent]"] : []);
+    expect(s.logs.includes(`judge ${ID} gh-1: labelled agent`)).toBe(labelled);
     expect(s.calls[0]).toStartWith("comment gh-1 judge (claude sonnet): worth 0.80, fixable 0.70");
     s.db.close();
   }

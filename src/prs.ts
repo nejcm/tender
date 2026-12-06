@@ -82,7 +82,7 @@ export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Conf
 }
 
 /** Sweeps open PRs in the allowlisted repos: closes orphan agent PRs (with `native`, hub tasks' too), reports the rest, rewrites `prs.digestIssue`; returns the report. */
-export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s: Source) => makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)), native = undefined as Ends | undefined } = {}) {
+export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s: Source) => makeTracker(s, io, Object.keys(cfg.repos)), native = undefined as Ends | undefined } = {}) {
   const trackers = new Map<string, Ends>(native ? [[NATIVE.name, native]] : []);
   const trackerOf = (s: Source) => trackers.get(s.name) ?? trackers.set(s.name, tracker(s)).get(s.name)!;
   const locked = <T>(fn: () => Promise<T>) => (io.dry ? fn() : passLocked(cfg, io.log, fn));

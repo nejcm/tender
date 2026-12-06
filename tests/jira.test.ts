@@ -90,25 +90,21 @@ test("jira config: defaults, and site and project are checked", () => {
   expect(err({ team: "ENG" })).toContain("(jira).team: not a jira source key");
 });
 
-test("jira listReady: delegated by the ready label or the bot assignee, needs-human and other hosts left out", async () => {
+test("jira changes: delegated by the ready label or the bot assignee; needs-human, another assignee and a bad key are not ready", async () => {
   const w = world([{ key: "ENG-1" }, { key: "ENG-2", labels: ["agent", "needs-human"] }, { key: "ENG-3", labels: ["agent", "host:other"] }, { key: "ENG-4", labels: [], assignee: "bot-1" }, { key: "ENG-5", assignee: "alice" }, { key: "eng-6" }]);
-  const ready = await jira(source(), "box", w.io, true).listReady();
-  expect(ready.map((t) => [t.id, t.otherAssignee])).toEqual([["ENG-1", undefined], ["ENG-4", undefined], ["ENG-5", "alice"]]);
-  expect(ready[0]).toMatchObject({ ref: "ENG-1", externalId: "ENG-1", url: `${SITE}/browse/ENG-1`, repo: "acme/web", priority: 3 });
-  expect(w.jql()).toEqual([`project = ENG AND status = "To Do" AND (labels = "agent" OR assignee = currentUser()) ORDER BY key`]);
-  const host = world([]);
-  await jira(source({ readyLabel: 'a"b' }), "box", host.io, false).listReady();
-  expect(host.jql()).toEqual([`project = ENG AND status = "To Do" AND (labels = "a\\"b" OR assignee = currentUser()) AND labels = "host:box" ORDER BY key`]);
+  const { tickets } = await jira(source(), w.io, ["acme/web"]).changes!();
+  expect(tickets.map((t) => [t.id, t.state, t.otherAssignee])).toEqual([["ENG-1", "ready", undefined], ["ENG-2", "open", undefined], ["ENG-3", "ready", undefined], ["ENG-4", "ready", undefined], ["ENG-5", "open", "alice"]]);
+  expect(tickets[0]).toMatchObject({ ref: "ENG-1", externalId: "ENG-1", url: `${SITE}/browse/ENG-1`, repo: "acme/web", priority: 3 });
 });
 
 test("jira claim assigns the bot, moves along the workflow and comments; a missing transition throws", async () => {
   const issues: Issue[] = [{ key: "ENG-1" }];
   const w = world(issues);
-  const tr = jira(source(), "box", w.io, true);
-  const [t] = await tr.listReady();
-  await tr.claim(t!);
+  const tr = jira(source(), w.io);
+  const t = { id: "ENG-1", ref: "ENG-1", externalId: "ENG-1", title: "", body: "", url: "", repo: "acme/web" };
+  await tr.claim(t, "box");
   expect(issues[0]).toMatchObject({ assignee: "bot-1", status: "In Progress" });
-  expect(w.reqs.filter((r) => r.method !== "GET" && r.path !== "search/jql")).toEqual([
+  expect(w.reqs.filter((r) => r.method !== "GET")).toEqual([
     { method: "PUT", path: "issue/ENG-1/assignee", body: { accountId: "bot-1" } },
     { method: "POST", path: "issue/ENG-1/transitions", body: { transition: { id: "11" } } },
     { method: "POST", path: "issue/ENG-1/comment", body: { body: "tender: picked up on box" } },
@@ -116,7 +112,7 @@ test("jira claim assigns the bot, moves along the workflow and comments; a missi
   const before = w.reqs.length;
   await tr.setPhase(t!, "ENG-1", "in-progress");
   expect(w.reqs.slice(before).map((r) => r.method)).toEqual(["GET"]);
-  await expect(jira(source({ inReview: "Code Review" }), "box", w.io, true).toReview(t!, "pr")).rejects.toThrow('jira ENG-1: no transition to "Code Review"');
+  await expect(jira(source({ inReview: "Code Review" }), w.io).toReview(t!, "pr")).rejects.toThrow('jira ENG-1: no transition to "Code Review"');
   await tr.toReview(t!, "pr");
   expect(issues[0]!.status).toBe("In Review");
   await tr.park(t!);
@@ -125,14 +121,14 @@ test("jira claim assigns the bot, moves along the workflow and comments; a missi
   expect(issues[0]).toMatchObject({ status: "To Do", labels: ["needs-human"], assignee: null });
   const dry = world([{ key: "ENG-1" }]);
   dry.io.dry = true;
-  await jira(source(), "box", dry.io, true).park(t!);
+  await jira(source(), dry.io).park(t!);
   expect(dry.reqs).toEqual([]);
   expect(dry.logs).toEqual([`dry: jira PUT issue/ENG-1 {"update":{"labels":[{"add":"needs-human"}]}}`]);
 });
 
 test("jira closed: done names are done, other done statuses canceled, a 404 is kept", async () => {
   const w = world([{ key: "ENG-1" }, { key: "ENG-2", status: "Done" }, { key: "ENG-3", status: "Won't Do" }, { key: "ENG-4", status: "In Review" }]);
-  const tr = jira(source(), "box", w.io, true);
+  const tr = jira(source(), w.io);
   expect(await Promise.all(["ENG-1", "ENG-2", "ENG-3", "ENG-4"].map((id) => tr.closed(id, "acme/web")))).toEqual([undefined, "done", "canceled", undefined]);
   const gone = await tr.closed("ENG-9", "acme/web").catch((e) => e);
   expect(gone).toBeInstanceOf(Kept);
@@ -142,7 +138,7 @@ test("jira closed: done names are done, other done statuses canceled, a 404 is k
 test("jira blockers: open inward Blocks links only; an unreadable blocker throws", async () => {
   const link = (type: string, dir: "inwardIssue" | "outwardIssue", key: string, st?: string) => ({ type: { name: type }, [dir]: { key, fields: st ? { status: status(st) } : {} } });
   const w = world([{ key: "ENG-1", links: [link("Blocks", "inwardIssue", "ENG-2", "In Progress"), link("Blocks", "inwardIssue", "OPS-3", "Done"), link("Blocks", "outwardIssue", "ENG-4", "To Do"), link("Relates", "inwardIssue", "ENG-5", "To Do")] }, { key: "ENG-6", links: [link("Blocks", "inwardIssue", "ENG-7")] }]);
-  const tr = jira(source(), "box", w.io, true);
+  const tr = jira(source(), w.io);
   const t = (id: string) => ({ id, ref: id, title: "", body: "", url: "" });
   expect(await tr.blockers(t("ENG-1"))).toEqual(["ENG-2"]);
   await expect(tr.blockers(t("ENG-6"))).rejects.toThrow("a blocker is unreadable");
@@ -150,7 +146,7 @@ test("jira blockers: open inward Blocks links only; an unreadable blocker throws
 
 test("jira files tickets and phases, and finds a marker by its exact line", async () => {
   const w = world([{ key: "ENG-1", description: "x\ntender-intake: errs:abc" }, { key: "ENG-2", description: "tender-intake: errs:ab" }]);
-  const tr = jira(source(), "box", w.io, true);
+  const tr = jira(source(), w.io);
   const parent = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };
   expect(await tr.fileTicket({ repo: "acme/web" }, "T", "B", ["shadow"])).toBe(`${SITE}/browse/ENG-100`);
   const gone: string[] = [];
@@ -187,7 +183,7 @@ test("jira changes at the hub: one task per ready ticket, reconciled, comments w
   const notes: Record<string, Note[]> = {};
   const w = world(issues, notes);
   const logs: string[] = [];
-  const watch: Watch = { adapter: "jira", system: "jira", tracker: jira(source(), "box", w.io, false, ["acme/web", "acme/api"]) as Watch["tracker"] };
+  const watch: Watch = { adapter: "jira", system: "jira", tracker: jira(source(), w.io, ["acme/web", "acme/api"]) as Watch["tracker"] };
   const tick = () => poll(db, () => T0, watch, (m) => logs.push(m));
   expect(await tick()).toBe(3);
   for (let i = 0; i < 10; i++) expect(await tick()).toBe(0);
@@ -223,12 +219,10 @@ test("jira changes at the hub: one task per ready ticket, reconciled, comments w
   expect(db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'jira'").get()).toEqual({ cursor: "2026-11-28T10:05:00.000Z" });
 });
 
-test.skipIf(process.env.TENDER_LIVE !== "jira")("jira live smoke: lists ready tickets and reads one back (TENDER_LIVE=jira, JIRA_SITE, JIRA_PROJECT)", async () => {
+test.skipIf(process.env.TENDER_LIVE !== "jira")("jira live smoke: reads ready tickets and reads one back (TENDER_LIVE=jira, JIRA_SITE, JIRA_PROJECT)", async () => {
   restore();
-  const tr = jira(source({ site: process.env.JIRA_SITE, project: process.env.JIRA_PROJECT }), "box", { ...fakeIo().io, fetch }, true);
-  const ready = await tr.listReady();
-  const first = await tr.changes!();
-  expect(first.tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual(ready.map((t) => t.externalId!));
+  const tr = jira(source({ site: process.env.JIRA_SITE, project: process.env.JIRA_PROJECT }), { ...fakeIo().io, fetch });
+  const ready = (await tr.changes!()).tickets.filter((t) => t.state === "ready");
   if (ready[0]) expect((await tr.view(ready[0])).open).toBe(true);
 });
 
@@ -236,7 +230,7 @@ test("jira changes: an empty first poll starts the cursor at the poll, so the ne
   const issues: Issue[] = [];
   const notes: Record<string, Note[]> = {};
   const w = world(issues, notes);
-  const tr = jira(source(), "box", w.io, false, ["acme/web"]);
+  const tr = jira(source(), w.io, ["acme/web"]);
   const before = new Date().toISOString();
   const first = await tr.changes!();
   expect(first.cursor >= before).toBe(true);

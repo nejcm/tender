@@ -308,11 +308,11 @@ test("a local run holds the store: a second run and hub serve are refused, and a
   }
 }, 30_000);
 
-test("with tracker sources and no node, a run is local: it holds the store, its hub polls the source, and no pass lists the tracker; doctor lists it and writes nothing", async () => {
+test("with tracker sources and no node, a run is local: it holds the store, its hub polls the source, and no pass lists the tracker; doctor reads its changes and writes nothing", async () => {
   const t = localCli([src()], "exit 0");
   expect(await t.done(t.tender("doctor"))).toMatchObject({ code: 1 });
   expect(t.written()).toEqual([]);
-  expect(t.gh()).toContain("issue list --repo acme/web");
+  expect(t.gh()).toContain("api --paginate repos/acme/web/issues?state=open");
   expect(t.gh()).not.toMatch(/clone|issue edit|-X POST/);
   rmSync(join(root, "gh.log"));
   expect(await t.done(t.tender("task", "new", "acme/web", "Native work"))).toMatchObject({ code: 0 });

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { loadConfig } from "../src/config/config";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb, tx } from "../src/db";
-import { checks } from "../src/doctor";
+import { checks, preflight } from "../src/doctor";
 import { hub } from "../src/hub/api";
 import { poll } from "../src/hub/intake";
 import { serve } from "../src/hub/serve";
@@ -173,7 +173,7 @@ test("trust covers the whole path: ancestors, every directory down to the entry,
 
 test("the tracker a plugin makes is checked at load, and a throw in its module or make names the file", async () => {
   for (const [i, [feed, why]] of ([
-    [', changes: async () => ({ tickets: [], comments: [], cursor: "c" }), listReady: undefined', "the tracker's listReady must be a function"],
+    [', changes: async () => ({ tickets: [], comments: [], cursor: "c" }), closed: undefined', "the tracker's closed must be a function"],
     [", webhook: async () => ({}), verifyWebhook: true", "the tracker's verifyWebhook must be a function"],
     [", changes: 1", "the tracker's changes must be a function"],
   ] as const).entries()) {
@@ -365,7 +365,7 @@ test("a local hub refuses a source whose tracker has neither changes nor webhook
   expect([existsSync(join(ws, "tender.db")), existsSync(join(ws, "owner.token"))]).toEqual([false, false]);
 });
 
-test("a local hub refuses a webhook-only source, which it has no listener for, before creating its store", async () => {
+test("a local hub, and doctor for one, refuse a webhook-only source, which it has no listener for, before creating its store", async () => {
   const ws = join(root, "hook-ws");
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
   const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: ws });
@@ -373,6 +373,9 @@ test("a local hub refuses a webhook-only source, which it has no listener for, b
   expect([r.code, r.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and give this host a "node" section`]);
   expect(existsSync(join(ws, "tender.db"))).toBe(false);
   expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["h", "github.prs"]);
+  const said: string[] = [];
+  await preflight(await loadConfig(path, true), fakeIo().io, (m) => said.push(m));
+  expect(said).toContain(`source h failed: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and give this host a "node" section`);
 });
 
 // The config check makes the tracker once; the second make is the local hub's.
@@ -423,7 +426,7 @@ test("the example plugin, copied beside a --config file, takes a ticket ready â†
     expect(stored().status).toBe("in-review");
     expect(stored().comments.map((c: { body: string }) => c.body)).toEqual([expect.stringMatching(/^PR: https:\/\/pr\/7\n\ntender-hub: T-1 /)]);
     writeFileSync(join(tickets, "8.json"), JSON.stringify({ title: "By hand", body: "", repo: "acme/web", status: "todo", labels: ["agent"] }));
-    const t = makeTracker(cfg.sources[0]!, cfg.host, io, cfg.defaultHost, ["acme/web"]);
+    const t = makeTracker(cfg.sources[0]!, io, ["acme/web"]);
     expect((await t.changes!()).tickets.map((x) => x.id)).toContain("file-8");
     for (const text of ['{"title": "By ha', "null", "[]", '{"title": 1}']) {
       writeFileSync(join(tickets, "8.json"), text);

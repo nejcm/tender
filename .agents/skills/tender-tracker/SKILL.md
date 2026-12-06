@@ -19,12 +19,11 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | Contract | <tracker> API |
 |---|---|
 | ids | `id`, `externalId`, `ref`; `id` must match `[A-Za-z0-9][A-Za-z0-9-]{0,63}` |
-| `listReady` / `listInProgress` / `listInReview` | the query or filter, and its paging |
 | `claim` / `toReview` / `done` | the status write; `toReview` and `park` call `go` right before it |
 | `park` / `parked` | the needs-human label |
 | `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
 | `comment` / `comments` | the comment endpoints and their author |
-| hub feed | `changes` (a cursor the API can list from), or `webhook` + `verifyWebhook` (the signature scheme); tickets and comments only, since PRs reach the hub through the forge |
+| hub feed | `changes` (a cursor the API can list from; no cursor means a first poll, which reads every open ticket), or `webhook` + `verifyWebhook` (the signature scheme); tickets and comments only, since PRs reach the hub through the forge |
 | phases | `PHASES` in `src/types.ts`; the hub calls them with a parent rebuilt by `ticket()`, as it does `blockers` and, for a filed finding, `createTicket`; `go` on `createPhase` and `createTicket` is optional for a plugin: the hub counts a plugin's create as maybe sent from the call on, so a lost answer or failed read ends `unconfirmed` rather than creating twice |
 | intake | `INTAKE` in `src/types.ts`, plus `fromUrl` on the adapter (`canFile` in `src/intake.ts`) |
 | judge | `ownComments` and `addLabels`, plus `fromUrl` (`judgeRule` in `src/judge.ts`) |
@@ -45,15 +44,15 @@ Write the default export, an `Adapter` with `apiVersion: 1` and `system` equal t
 Give `make` an `io` whose `fetch` answers like the tracker's API, as the Jira fixture in `<tender>/tests/tracker-contract.test.ts` does, with tickets that are ready, done and canceled.
 
 - **Built-in:** add a `trackerContract` and an `adapterContract` call for it to `tests/tracker-contract.test.ts`, and its own test file for the rest. Run `bun run typecheck` and `bun test` from `<tender>`.
-- **Plugin:** the contract suite is not exported yet. Write a `bun test` beside the plugin that checks what the suite checks: every listed ticket has a non-empty `externalId`, unique and stable across calls (a node skips a ticket without one), and `ticket(s, externalId)` routes back to the same `id` while another source's id is refused (`refRouter` in `src/trackers/index.ts` hands a ref to the first source that takes it), every ref `changes` returns routes back and its cursor is non-empty and can be passed back in, `changes` (if any) calls ready what `listReady` lists, `closed` tells done, canceled and open apart, a hub-marked comment comes back with its marker, `toReview` and `park` write nothing when `go` throws and run it right before their write, `park` awaits an async `go` and writes nothing while it is pending or after it rejects, `linkPr` and `verifyWebhook` hold where present, and `ticket`, `ownsId`, `label` and (when set) `fromUrl` agree on one ticket.
+- **Plugin:** the contract suite is not exported yet. Write a `bun test` beside the plugin that checks what the suite checks: every ticket `changes` calls ready has a non-empty `externalId`, unique and stable across calls (a node skips a ticket without one), and `ticket(s, externalId)` routes back to the same `id` while another source's id is refused (`refRouter` in `src/trackers/index.ts` hands a ref to the first source that takes it), every ref `changes` returns routes back and its cursor is non-empty and can be passed back in, `closed` tells done, canceled and open apart, a hub-marked comment comes back with its marker, `toReview` and `park` write nothing when `go` throws and run it right before their write, `park` awaits an async `go` and writes nothing while it is pending or after it rejects, `linkPr` and `verifyWebhook` hold where present, and `ticket`, `ownsId`, `label` and (when set) `fromUrl` agree on one ticket.
 
 ## 5. Validate
 
 For a plugin, `chmod go-w` the `trackers/` directory and the plugin's files, owned by the user running tender; `docs/tracker-plugins.md` "Trust" has the full rule. Add a source naming it to `<tender.json>`, `{ "name": "<source>", "tracker": "<name>", ...its own keys }`, then run:
 
 - `bun <tender>/tender.ts check --config <tender.json>`: prints `plugin <name>  <file>` on stderr, or fails naming the file and the refusal. Without `--config` no plugin loads.
-- `bun <tender>/tender.ts doctor --config <tender.json>`: the source's tracker must list its ready tickets (`source <name> failed: …` when it throws; its log lines print as `WARN`) and the plugin's `secretEnv` must not reach a session.
-- The feed: add the plugin to `<tender>/tests/tracker-contract.test.ts` as the `files` example is and run `bun test tests/tracker-contract.test.ts`; its `changes` case lists the feed. No CLI command reads `changes` short of running a hub; `tender doctor` checks only that the source lists its ready tickets.
+- `bun <tender>/tender.ts doctor --config <tender.json>`: the source's `changes` must read its open tickets from no cursor (`source <name> failed: …` when it throws or returns no cursor; its other log lines print as `WARN`) and the plugin's `secretEnv` must not reach a session.
+- The feed: add the plugin to `<tender>/tests/tracker-contract.test.ts` as the `files` example is and run `bun test tests/tracker-contract.test.ts`; its `changes` case lists the feed. No CLI command reads `changes` short of running a hub; `tender doctor` reads it once, as the hub's first poll does.
 
 `hub serve` refuses a source whose tracker has neither `changes` nor `webhook`; a local hub (no `node`) also refuses one with only `webhook`. Install the plugin on every host whose config names the source, the hub host included.
 

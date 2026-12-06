@@ -174,16 +174,16 @@ test("doctor: each tracker secret visible in the sandbox fails the env probe by 
   expect(SECRETS.filter((k) => seeded[0]![k] !== "tender-doctor")).toEqual([]);
 });
 
-test("preflight: reads only; fails on the gh login, a source whose tracker cannot list, a repo GitHub resolves elsewhere; a tracker's logged skip or cap only warns", async () => {
+test("preflight: reads only; fails on the gh login, a source whose tracker cannot read, a repo GitHub resolves elsewhere; a tracker's logged skip of some repos only warns, of every repo fails", async () => {
   const cfg = config({ defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src()] });
-  const capped = JSON.stringify(Array.from({ length: 1000 }, (_, i) => ({ number: i + 1, title: "t", body: "", url: "u", labels: [] })));
-  const good = fakeIo((a) => (a[1] === "issue" && a[2] === "list" ? { out: a.includes("acme/api") ? capped : "[]" } : undefined));
+  const good = fakeIo((a) => (a[1] === "api" && a[2] === "--paginate" ? (a[3]!.startsWith("repos/acme/api/") ? { code: 1, err: "HTTP 502" } : { out: "" }) : undefined));
   const lines: string[] = [];
   expect(await preflight(cfg, good.io, (m) => lines.push(m))).toBe(true);
-  expect(lines).toContain("WARN source web: repo acme/api: 1000 issues listed, the rest unknown");
+  expect(lines).toContainEqual(expect.stringMatching(/^WARN source web: repo acme\/api: changes skipped: .*HTTP 502/));
+  expect(good.cmds.filter((c) => c.includes("--paginate")).map((c) => c.split(" ")[3])).toEqual(["repos/acme/web/issues?state=open&sort=updated&direction=asc&per_page=100", "repos/acme/api/issues?state=open&sort=updated&direction=asc&per_page=100"]);
   expect(good.cmds.filter((c) => / clone |-X POST|issue edit/.test(c))).toEqual([]);
   expect(existsSync(join(root, "src-web"))).toBe(false);
-  const bad = fakeIo((a) => (a[1] === "auth" ? { code: 1, err: "You are not logged into any GitHub hosts" } : a[1] === "issue" ? { code: 1, err: "HTTP 401" } : a[1] === "repo" && a[2] === "view" && a.includes("acme/web") ? { out: JSON.stringify({ nameWithOwner: "other/web" }) } : undefined));
+  const bad = fakeIo((a) => (a[1] === "auth" ? { code: 1, err: "You are not logged into any GitHub hosts" } : a[1] === "api" ? { code: 1, err: "HTTP 401" } : a[1] === "repo" && a[2] === "view" && a.includes("acme/web") ? { out: JSON.stringify({ nameWithOwner: "other/web" }) } : undefined));
   const out: string[] = [];
   const key = process.env.LINEAR_API_KEY;
   delete process.env.LINEAR_API_KEY;
@@ -192,7 +192,7 @@ test("preflight: reads only; fails on the gh login, a source whose tracker canno
   } finally {
     if (key !== undefined) process.env.LINEAR_API_KEY = key;
   }
-  expect(out).toEqual(expect.arrayContaining(["github login failed: gh auth status: You are not logged into any GitHub hosts", expect.stringMatching(/^WARN source web: .*HTTP 401/), "source lin failed: LINEAR_API_KEY not set", "clone acme/web failed: GitHub resolves it to other/web, which is not in the allowlist"]));
+  expect(out).toEqual(expect.arrayContaining(["github login failed: gh auth status: You are not logged into any GitHub hosts", expect.stringMatching(/^source web failed: /), "source lin failed: linear ENG: changes skipped: LINEAR_API_KEY not set", "clone acme/web failed: GitHub resolves it to other/web, which is not in the allowlist"]));
 });
 
 test("preflight: on a host with node, one read-only hub call checks the hub's URL and token", async () => {

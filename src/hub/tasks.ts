@@ -333,13 +333,23 @@ function paced(db: Database, at: number, t: Task, pace: Pace) {
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
 }
 
-/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `repo` (else any of `repos`) and of one of `kinds`; undefined when none. */
-export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined }) {
+/** SQL: task `t` is of one of the JSON `kinds` and carries one of the JSON `labels` (any case); a NULL parameter allows any. */
+export const IN_SCOPE = (kinds: string, labels: string) =>
+  `(${kinds} IS NULL OR t.kind IN (SELECT value FROM json_each(${kinds}))) AND (${labels} IS NULL OR EXISTS (SELECT 1 FROM json_each(t.labels) l WHERE lower(l.value) IN (SELECT lower(value) FROM json_each(${labels}))))`;
+/** Whether a runner scoped to `kinds` and `labels` may claim `t`, as `IN_SCOPE` says; a task whose labels the hub has not read carries none. */
+export const inScopes = (t: Pick<Task, "kind" | "labels">, s: { kinds?: string[]; labels?: string[] }) => {
+  const has = (JSON.parse(t.labels ?? "[]") as string[]).map((l) => l.toLowerCase());
+  return (!s.kinds || s.kinds.includes(t.kind)) && (!s.labels || s.labels.some((l) => has.includes(l.toLowerCase())));
+};
+const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
+
+/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `repo` (else any of `repos`), of one of `kinds` and carrying one of `labels`; undefined when none. */
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined }) {
   const rows = db
-    .query<{ id: number; slug: string }, [string | null, number, string, string | null, number]>(
-      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND (?4 IS NULL OR t.kind IN (SELECT value FROM json_each(?4))) AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
+    .query<{ id: number; slug: string }, [string | null, number, string, string | null, number, string | null]>(
+      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
-    .all(o.repo ?? null, o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), o.kinds ? JSON.stringify(o.kinds) : null, o.reservedOnly ? 1 : 0);
+    .all(o.repo ?? null, o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels));
   const full = new Set<string>();
   for (const r of rows) {
     if (full.has(r.slug)) continue;

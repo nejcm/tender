@@ -1,5 +1,5 @@
-import type { Changes, Check, Io, Seen, Ticket, TicketComment, Tracker, With } from "../../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours, signed } from "../../util";
+import type { Changes, Check, Io, Seen, Ticket, TicketComment, With } from "../../types";
+import { hasLabel, hasMarker, Kept, nonEmpty, signed } from "../../util";
 import type { Adapter, SourceBase } from "../adapter";
 import { restJson, ticketRepo } from "../shared";
 
@@ -34,8 +34,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PRIORITY: Record<string, number> = { urgent: 1, high: 2, medium: 3, low: 4 };
 const EXPAND = "expand=state,labels,assignees";
 const LIST_PAGES = 10;
-// A listing is shared by the listings of one pass; any write drops it.
-const LIST_TTL = 30_000;
 // A poll looks back this far past its cursor, for an item that becomes visible after a newer one; a 19 s lag was seen, and the cursor's pairs make the re-listing cheap.
 const POLL_OVERLAP = 60_000;
 // A comment bumps its item's `updated_at` from Plane's Celery activity job, so the bump can land well after the comment; a backed-up worker queue takes minutes.
@@ -92,12 +90,8 @@ const cached = <T>(f: () => Promise<T>) => {
     }));
 };
 
-export function plane(l: PlaneSource, host: string, io: Io, defaultHost = false, repos: string[] = []): With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "linkPr"> {
-  let listing: { at: number; p: Promise<{ all: any[]; more: boolean }> } | undefined;
-  const api = (method: string, path: string, body?: object) => {
-    if (method !== "GET") listing = undefined;
-    return rest(io, l.baseUrl, method, path, body);
-  };
+export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "linkPr"> {
+  const api = (method: string, path: string, body?: object) => rest(io, l.baseUrl, method, path, body);
   const ws = `workspaces/${l.workspace}/`;
   const url = (key: string) => key && `${l.baseUrl}/${l.workspace}/browse/${key}/`;
   const key = (i: any) => `${l.project}-${i.sequence_id}`;
@@ -135,14 +129,6 @@ export function plane(l: PlaneSource, host: string, io: Io, defaultHost = false,
     }
     return { all, more: true, shifted: counts.size > 1 };
   };
-  const items = () => {
-    if (!listing || Date.now() - listing.at > LIST_TTL) listing = { at: Date.now(), p: pages() };
-    const mine = listing;
-    return mine.p.catch((e) => {
-      if (listing === mine) listing = undefined;
-      throw e;
-    });
-  };
   const item = async (ref: string) => api("GET", UUID.test(ref) ? `${await proj()}work-items/${ref}/?${EXPAND}` : `${ws}work-items/${ref}/?${EXPAND}`);
   const uuid = async (t: Ticket) => (UUID.test(t.ref) ? t.ref : String((await item(t.ref)).id));
   const raw = async (t: Ticket) => {
@@ -167,21 +153,6 @@ export function plane(l: PlaneSource, host: string, io: Io, defaultHost = false,
     return t;
   };
   const delegated = async (i: any, t: Ticket) => hasLabel(t.labels, l.readyLabel) || ids(i, "assignees").includes(await me());
-  const list = async (status: string, complete = false, reassigned = false) => {
-    const stateId = (await states())(status);
-    const { all, more } = await items();
-    if (more) {
-      const msg = `plane ${l.project}: over ${all.length} work items, the rest unknown`;
-      if (complete) throw new Error(msg);
-      io.log(msg);
-    }
-    const ts: Ticket[] = [];
-    for (const i of all.filter((x) => x.state?.id === stateId && Number.isInteger(x.sequence_id))) {
-      const t = await ticket(i);
-      if (((await delegated(i, t)) || (reassigned && t.otherAssignee)) && ours(t, host, defaultHost)) ts.push(t);
-    }
-    return ts;
-  };
   // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo.
   const seen = async (i: any): Promise<Seen> => {
     const t = await ticket(i);
@@ -241,21 +212,16 @@ export function plane(l: PlaneSource, host: string, io: Io, defaultHost = false,
   const closedOf = (i: any) => (i?.state?.group === "completed" ? "done" : i?.state?.group === "cancelled" ? "canceled" : undefined);
   const tr: ReturnType<typeof plane> = {
     describe: () => `plane ${l.project}`,
-    listReady: async () => (await list(l.todo)).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
-    // A ticket delegated only by assignment drops out of `delegated` once reassigned; listed, the pass stops its session.
-    listInProgress: () => list(l.inProgress, false, true),
-    // Reassigned ones too, as for listInProgress, except in the complete listing that counts tender's reviews.
-    listInReview: async (complete) => [...(await list(l.inReview, complete, !complete)), ...(l.readyToMerge ? (await list(l.readyToMerge, complete, !complete)).map((t) => ({ ...t, readyToMerge: true })) : [])],
     // Plane answers 404 alike for a deleted, archived, triage or draft item, one in an archived project, or one out of reach, so none counts as deleted.
     async closed(id) {
       const i = await item(id).catch((e) => Promise.reject(gone(e) ? new Kept(e.message, `${id}: ${e.message}`) : e));
       return closedOf(i);
     },
-    async claim(t, by = host) {
+    async claim(t, by) {
       const [r, state, bot] = await Promise.all([raw(t), states(), me()]);
       await api("PATCH", r.path, { state: state(l.inProgress), assignees: [...new Set([...r.assignees, bot])] });
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note, go) {
       await move(t, l.inReview, go);
@@ -370,7 +336,7 @@ export const planeAdapter: Adapter<PlaneSource> = {
   apiVersion: 1,
   system: "plane",
   parse: parsePlane,
-  make: (s, c) => plane(s, c.host, c.io, c.defaultHost, c.repos),
+  make: (s, c) => plane(s, c.io, c.repos),
   ticket: (s, externalId) => (planeAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
   ownsId: (id, s) => projectOf(id) !== undefined && (!s || projectOf(id) === s.project),
   issuePath: /^\/[\w-]+\/browse\/[A-Z][A-Z0-9]*-\d+\/?$/,

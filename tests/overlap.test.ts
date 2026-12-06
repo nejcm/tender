@@ -33,8 +33,8 @@ function hubOf() {
   ownerToken(db, T0, "alice");
   ownerToken(db, T0, "bob");
   const tokens = {
-    a: redeem(db, T0, newAgent(db, T0, "alice-laptop", "alice", false, true)).token,
-    b: redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", false, true)).token,
+    a: redeem(db, T0, newAgent(db, T0, "alice-laptop", "alice", { interactive: true })).token,
+    b: redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", { interactive: true })).token,
     w: redeem(db, T0, newAgent(db, T0, "bob-cloud", "bob")).token,
   };
   const task = (title: string, who = "alice") => propose(db, T0, id(db, who), { repo: "acme/web", title }).task.id;
@@ -329,7 +329,7 @@ test("a node re-joined with narrower repos no longer reads overlap events of a r
   const overlapsSeen = (token: string) => feed(h.db, authenticate(h.db, T0, token), 0).events.filter((e) => e.kind === "task.overlap").length;
   expect(overlapsSeen(h.tokens.a)).toBe(1);
   propose(h.db, T0, id(h.db, "alice"), { repo: "acme/api", title: "elsewhere" });
-  const narrow = redeem(h.db, T0, newAgent(h.db, T0, "alice-laptop", "alice", true, true, ["acme/api"])).token;
+  const narrow = redeem(h.db, T0, newAgent(h.db, T0, "alice-laptop", "alice", { force: true, interactive: true, repos: ["acme/api"] })).token;
   expect(overlapsSeen(narrow)).toBe(0);
 });
 
@@ -369,7 +369,7 @@ test("an owner's release of a held overlap is scoped to the repo too", async () 
   const t1 = h.task("login");
   const { ask_id } = hold(h.db, T0, id(h.db, "alice-laptop"), t1, "claude:s1", `<hub-message from="bob-laptop via bob" trust="cloud-agent" task="T-${t1}" kind="overlap">x</hub-message>`);
   propose(h.db, T0, id(h.db, "alice"), { repo: "acme/api", title: "elsewhere" });
-  const narrow = redeem(h.db, T0, newAgent(h.db, T0, "alice-laptop", "alice", true, true, ["acme/api"])).token;
+  const narrow = redeem(h.db, T0, newAgent(h.db, T0, "alice-laptop", "alice", { force: true, interactive: true, repos: ["acme/api"] })).token;
   answer(h.db, T0, id(h.db, "alice"), ask_id);
   expect(h.db.query("SELECT repo FROM events WHERE kind = 'hold.released'").get()).toEqual({ repo: "acme/web" });
   expect(feed(h.db, authenticate(h.db, T0, narrow), 0).events.filter((e) => e.kind === "hold.released")).toEqual([]);
@@ -499,8 +499,8 @@ test("a session that moves to another task while its paths are read reports them
   ownerToken(db, T0, "bob");
   ownerToken(db, T0, "eve");
   const eve = id(db, "eve");
-  const laptop = redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", false, true)).token;
-  const other = redeem(db, T0, newAgent(db, T0, "eve-laptop", "eve", false, true)).token;
+  const laptop = redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", { interactive: true })).token;
+  const other = redeem(db, T0, newAgent(db, T0, "eve-laptop", "eve", { interactive: true })).token;
   const eng: Route = (system, ref) => (system === "linear" && ref.startsWith("ENG-") ? ({ tracker: {} } as ReturnType<Route>) : undefined);
   const api = hub(db, () => clock, [], () => {}, undefined, undefined, undefined, eng);
   const t1 = propose(db, T0, eve, { repo: "acme/web", title: "login" }).task.id;

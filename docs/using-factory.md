@@ -8,13 +8,13 @@ The agents repo's factory preset (`presets/factory`: `setup-factory`, `automate-
 
 ```markdown
 - Executor: external (user, interview)
-- Hand-off labels: agent,host:laptop (user, interview)
+- Hand-off labels: agent (user, interview)
 - External branches: `agent/` (user, interview)
 - Run log: http://127.0.0.1:7420/v1/runs?schema=1, token env var `TENDER_HUB_TOKEN` (user, interview)
 ```
 
 - **Executor:** `external` makes `issue-pipeline` refuse its `fix` and `repro-only` flows, so it never opens a PR beside tender's; it must use flow `handoff`.
-- **Hand-off labels:** the labels that make a ticket ready for tender: the source's `readyLabel` (`agent` by default, see [Config reference](config.md#sources)). No `host:` label is needed: the hub's intake ignores it.
+- **Hand-off labels:** the labels that make a ticket ready for tender: the source's `readyLabel` (`agent` by default, see [Config reference](config.md#sources)). To send them to one machine, add a label its token's `--labels` scope names.
 - **External branches:** tender's PRs are on `agent/<ID>` branches. `pr-babysitting` leaves them alone, since tender delivers their feedback itself ([PR feedback](lifecycle.md#pr-feedback)).
 - **Run log:** optional, for the weekly analytics below. Leave it `none` without a hub.
 
@@ -66,7 +66,7 @@ intake:
     recheck: false
 ```
 
-`labels` comes from the spec's `Labels` line: scripts print no labels, and tender refuses its own (ready, `host:`) there. `autoLabel` on `kind: recurring` makes each ticket ready; leave it out to review each one first. Create the labels first (`gh label create factory-daily-test-coverage`), since tender files nothing with a missing label, and enable the rule on the intake host (`"intake": { "enabled": ["owner/repo:factory-daily-test-coverage"] }` in `tender.json`). `.factory/tickets/` is not a critical path by default; add `.factory/tickets/**` to `criticalPaths` if an agent PR must not change what tender files. Every tender ticket ends in a PR, so entries that end in a report stay factory jobs. Commit the spec to the base branch: intake reads it from a fresh clone, so an uncommitted spec fails every run.
+`labels` comes from the spec's `Labels` line: scripts print no labels, and tender refuses its ready label there. `autoLabel` on `kind: recurring` makes each ticket ready; leave it out to review each one first. Create the labels first (`gh label create factory-daily-test-coverage`), since tender files nothing with a missing label, and enable the rule on the intake host (`"intake": { "enabled": ["owner/repo:factory-daily-test-coverage"] }` in `tender.json`). `.factory/tickets/` is not a critical path by default; add `.factory/tickets/**` to `criticalPaths` if an agent PR must not change what tender files. Every tender ticket ends in a PR, so entries that end in a report stay factory jobs. Commit the spec to the base branch: intake reads it from a fresh clone, so an uncommitted spec fails every run.
 
 ## Weekly analytics
 
