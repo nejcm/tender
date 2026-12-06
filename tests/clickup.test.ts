@@ -27,7 +27,7 @@ const T0 = Date.UTC(2026, 10, 28, 10);
 const AT = 1764324000000;
 const NEJC = 81000002;
 const cuSrc = (over: object = {}) => src({ name: "clickup", tracker: "clickup", team: CU_TEAM, space: CU_SPACE, lists: [CU_LIST], prefix: "ENG", canceled: ["canceled"], ...over });
-const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], sources: [cuSrc(over)] }).sources[0] as ClickUpSource;
+const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], hub: { sources: [cuSrc(over)] } }).sources[0] as ClickUpSource;
 const reads = (w: ReturnType<typeof clickupWorld>) => w.reqs.filter((r) => r.method === "GET").map((r) => r.path.split("?")[0]);
 const say = (id: string, date: number, user = NEJC, text = "hi"): ClickUpNote => ({ id, text, date, user });
 
@@ -52,7 +52,7 @@ test("clickup config: defaults, and team, space, lists, prefix, canceled and prF
 });
 
 test("clickup config: two sources with one prefix, or two going by task ids, are refused, since their refs could be the same", () => {
-  const two = (a: object, b: object) => config({ sources: [cuSrc({ name: "a", ...a }), cuSrc({ name: "b", space: "90123457", ...b })] }).sources;
+  const two = (a: object, b: object) => config({ hub: { sources: [cuSrc({ name: "a", ...a }), cuSrc({ name: "b", space: "90123457", ...b })] } }).sources;
   expect(() => two({}, {})).toThrow("sources: a, b all own clickup key ENG");
   expect(() => two({ prefix: undefined }, { prefix: undefined })).toThrow("sources: a, b all own clickup key (task id)");
   expect(two({}, { prefix: "OPS" })).toHaveLength(2);

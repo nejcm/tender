@@ -112,7 +112,7 @@ test("findings: malformed or oversized input files nothing; text is capped, stri
 });
 
 test("findings: GitHub files a plain issue with no labels and no parent; Linear a team issue with no parent", async () => {
-  const c = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const c = config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } });
   const { io, cmds } = fakeIo((a) => (a[3] === "POST" ? { out: "https://github.com/acme/web/issues/9\n" } : undefined));
   expect(await github(gh(), io, ["acme/web"]).createTicket(ticket(1), "T", "B")).toBe("https://github.com/acme/web/issues/9");
   expect(cmds).toEqual(["gh api repos/acme/web --jq .full_name", "gh api -X POST repos/acme/web/issues -f title=T -f body=B --jq .html_url"]);

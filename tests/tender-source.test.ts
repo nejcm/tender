@@ -26,7 +26,7 @@ const setup = (route?: Route) => {
   const token = redeem(db, T0, newAgent(db, T0, "box")).token;
   const agent = authenticate(db, T0, token).identityId;
   writeFileSync(join(ws, "token"), token);
-  const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+  const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const { io, logs } = fakeIo();
   const gets: string[] = [];
   io.fetch = ((r: Request) => {

@@ -274,7 +274,7 @@ test("drain routes a registered tracker's ref through its adapter to the source 
     const hold = { taskId: task.id, attemptId: c.attemptId, fence: c.fence };
     trackerWrite(db, T0, agentId, { ...hold, op: "park" });
     trackerWrite(db, T0, agentId, { ...hold, op: "comment", body: "hi" });
-    const cfg = config({ sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] });
+    const cfg = config({ hub: { sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] } });
     expect(await drain(db, () => T0, refRouter(cfg, fakeIo().io), () => {})).toBe(2);
     expect(calls[0]).toBe("park odd-7");
     expect(calls[1]).toStartWith("comment odd-7 hi\n\ntender-hub");

@@ -144,7 +144,7 @@ test("the claim is released when the session ends, goes private or its branch le
 test("a private session is left out of presence and observed paths; an explicit repo's session reports but takes no task", async () => {
   const h = setup();
   writeFileSync(join(h.project, "src", "x.ts"), "b\n");
-  const cfg = config({ node: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
+  const cfg = config({ runner: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
   expect(presence(h.d)).toHaveLength(1);
   expect(await observe(cfg, h.io, h.d)).toEqual([{ repo: "acme/web", paths: ["src/x.ts"] }]);
   setShare(h.d, "private", self);
@@ -246,19 +246,19 @@ test("reserve: only an open, unclaimed task, by its human or their interactive a
   expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.reserved'").get()).toEqual({ n: 1 });
 });
 
-test("share is checked in .tender/config.yaml and in node.share", () => {
+test("share is checked in .tender/config.yaml and in dev.share", () => {
   expect(parseRepoConfig([{ name: "config.yaml", regular: true, size: 20, text: "share: explicit\n" }]).share).toBe("explicit");
   expect(() => parseRepoConfig([{ name: "config.yaml", regular: true, size: 20, text: "share: always\n" }])).toThrow("share: ticket-branch | explicit");
-  const node = (share: unknown) => () => config({ node: { hub: "http://hub", token: "file:t", share } });
+  const node = (share: unknown) => () => config({ runner: { hub: "http://hub", token: "file:t" }, dev: { share } });
   expect(node({ "acme/web": "explicit" })().node!.share).toEqual({ "acme/web": "explicit" });
-  for (const bad of [{ "acme/web": "private" }, { web: "explicit" }, ["acme/web"]]) expect(node(bad)).toThrow("node.share:");
+  for (const bad of [{ "acme/web": "private" }, { web: "explicit" }, ["acme/web"]]) expect(node(bad)).toThrow("dev.share:");
 });
 
 test("tender private and share take no arguments, and refuse outside a registered session", () => {
   expect(parseArgs(["private"])).toMatchObject({ cmd: "private" });
   expect(parseArgs(["share", "now"])).toEqual({ error: "unexpected argument now" });
   const cfg = join(root, "tender.json");
-  writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: root, node: { hub: "http://127.0.0.1:1", token: "file:t" } }));
+  writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: root, dev: { hub: "http://127.0.0.1:1", token: "file:t" } }));
   openNodeDb(join(root, NODE_DB)).close();
   const r = Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "private", "--config", cfg], { env: { ...process.env, HOME: root }, stderr: "pipe" });
   expect([r.exitCode, r.stderr.toString()]).toEqual([1, expect.stringContaining("no live registered session runs this command")]);
@@ -277,7 +277,7 @@ test("tender private while a link is in flight claims nothing; while git reads, 
 
   const g = setup();
   writeFileSync(join(g.project, "src", "x.ts"), "b\n");
-  const cfg = config({ node: { hub: "http://hub", token: `file:${g.node.tokenFile}` } });
+  const cfg = config({ runner: { hub: "http://hub", token: `file:${g.node.tokenFile}` } });
   const io = { ...g.io, run: (async (cmd: string[], o?: object) => (cmd.includes("status") && setShare(g.d, "private", self), spawnRun(cmd, o as never))) as typeof spawnRun };
   expect(await observe(cfg, io, g.d)).toEqual([]);
 });
@@ -403,7 +403,7 @@ test("a session that goes private while another checkout is read sends no paths"
   writeFileSync(join(h.project, "src", "x.ts"), "b\n");
   writeFileSync(join(other, "later.ts"), "c\n");
   register(h.d, h.now(), { cli: "codex", id: "o", address: null, repo: "acme/api", mode: "default", cwd: other }, { pid: 1, start: "x" });
-  const cfg = config({ node: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
+  const cfg = config({ runner: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
   const io = { ...h.io, run: (async (cmd: string[], o?: object) => (cmd.includes(other) && cmd.includes("status") && setShare(h.d, "private", self), spawnRun(cmd, o as never))) as typeof spawnRun };
   expect(await observe(cfg, io, h.d)).toEqual([{ repo: "acme/api", paths: ["later.ts"] }]);
 });
@@ -462,7 +462,7 @@ test("tender task claim run inside a session on its ticket's branch records the 
   try {
     const dir = join(h.node.tokenFile, "..");
     const cfg = join(dir, "tender.json");
-    writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: dir, node: { hub: `http://127.0.0.1:${server.port}`, token: `file:${h.node.tokenFile}` } }));
+    writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: dir, dev: { hub: `http://127.0.0.1:${server.port}`, token: `file:${h.node.tokenFile}` } }));
     const p = Bun.spawn([process.execPath, join(TENDER_DIR, "tender.ts"), "task", "claim", "T-1", "--config", cfg], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
     expect(await p.exited).toBe(0);
   } finally {
@@ -520,7 +520,7 @@ test("a bare key both a Linear and a Jira source take is proposed as the ref of 
   const sources = [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" }), src({ name: "lin", tracker: "linear", team: "ENG" })];
   const ops = src({ name: "ops", tracker: "jira", site: "https://acme.atlassian.net", project: "OPS" });
   for (const [order, system] of [[sources, "jira"], [[...sources].reverse(), "linear"], [[ops, ...[...sources].reverse()], "linear"]] as const) {
-    const h = setup("eng-7-fix", refRouter(config({ sources: order }), fakeIo().io));
+    const h = setup("eng-7-fix", refRouter(config({ hub: { sources: order } }), fakeIo().io));
     await h.run();
     expect(h.hubDb.query("SELECT system, external_id FROM external_refs").all()).toEqual([{ system, external_id: "ENG-7" }]);
   }

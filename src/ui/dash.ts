@@ -389,7 +389,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
   // The team read has its own guards, so a slow or failed local refresh never holds it back.
   const refresh = () => (void crewPane.tick(), local());
   const crewPane = teamPane(
-    (cancel) => (cfg.node ? team(io, cfg.node, cancel) : Promise.resolve({ error: "no node in tender.json" })),
+    (cancel) => (cfg.node ? team(io, cfg.node, cancel) : Promise.resolve({ error: "no dev.hub or runner.hub in tender.json" })),
     (t) => ((crew = t), paint()),
   );
   const startTimer = () => (timer = setInterval(refresh, interval * 1000));

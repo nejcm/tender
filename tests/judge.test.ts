@@ -25,7 +25,7 @@ function setup({ rows = [1, 2, 3], judge = { minWorth: 0.5, minFixable: 0.5 } as
   const { tr, calls } = fakeTracker({ views });
   tr.comments = async (t) => calls.filter((c) => c.startsWith(`comment ${t.id} `)).map((c, i) => ({ id: String(i), body: `tender: ${c.slice(`comment ${t.id} `.length)}`, createdAt: "" }));
   const prompts: string[] = [];
-  const cfg = config({ intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun } });
+  const cfg = config({ hub: { intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun } } });
   const rule = RULE(judge ?? undefined);
   const go = (budget = { left: cfg.judge!.maxPerRun }) =>
     judgeRule(cfg, io, db, join(root, ".intake"), TENDER_DIR, ID, { key: "acme/web" } as Session, rule, source(cfg), tr, budget, async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: JSON.parse(reply(p)) })));
@@ -155,12 +155,12 @@ test("judge argv: no tools, no MCP, no settings, schema output, the configured m
 
 test("config: host judge needs agent, model and intake; rule judge needs both floors in 0-1", () => {
   const intake = { enabled: [ID], host: "box" };
-  expect(config({ intake, judge: { agent: "codex", model: "gpt-5" } }).judge).toEqual({ agent: "codex", model: "gpt-5", maxPerRun: 10 });
-  expect(() => config({ intake, judge: { agent: "claude" } })).toThrow("judge.model: required");
-  expect(() => config({ intake, judge: { agent: "gpt", model: "x" } })).toThrow("judge.agent");
-  expect(() => config({ intake, judge: { agent: "claude", model: "--tools=Bash" } })).toThrow("judge.model");
-  expect(() => config({ intake, judge: { agent: "claude", model: "x", maxPerRun: 0 } })).toThrow("judge.maxPerRun");
-  expect(() => config({ judge: { agent: "claude", model: "x" } })).toThrow("judge: needs intake");
+  expect(config({ hub: { intake, judge: { agent: "codex", model: "gpt-5" } } }).judge).toEqual({ agent: "codex", model: "gpt-5", maxPerRun: 10 });
+  expect(() => config({ hub: { intake, judge: { agent: "claude" } } })).toThrow("judge.model: required");
+  expect(() => config({ hub: { intake, judge: { agent: "gpt", model: "x" } } })).toThrow("judge.agent");
+  expect(() => config({ hub: { intake, judge: { agent: "claude", model: "--tools=Bash" } } })).toThrow("judge.model");
+  expect(() => config({ hub: { intake, judge: { agent: "claude", model: "x", maxPerRun: 0 } } })).toThrow("judge.maxPerRun");
+  expect(() => config({ hub: { judge: { agent: "claude", model: "x" } } })).toThrow("hub.judge: needs hub.intake");
   const rule = (j: string) => parseRepoConfig([{ name: "config.yaml", regular: true, size: 1, text: `intake:\n  - name: errs\n    run: x.sh\n    judge: ${j}\n` }]);
   expect(rule("{ minWorth: 0.6, minFixable: 0 }").intake[0]!.judge).toEqual({ minWorth: 0.6, minFixable: 0 });
   for (const bad of ["{ minWorth: 0.6 }", "{ minWorth: 2, minFixable: 0 }", "{ minWorth: 0.5, minFixable: 0.5, x: 1 }", "true"]) expect(() => rule(bad)).toThrow("judge: { minWorth, minFixable }");
@@ -168,7 +168,7 @@ test("config: host judge needs agent, model and intake; rule judge needs both fl
 
 test("the reason is escaped by the tracker the judge comments on, and only by that one", async () => {
   const reply = () => verdict({ reason: "see https://linear.app/a/profiles/b" });
-  const linear = setup({ rows: [1], reply, link: (n) => `https://linear.app/acme/issue/ENG-${n}`, source: () => lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })) });
+  const linear = setup({ rows: [1], reply, link: (n) => `https://linear.app/acme/issue/ENG-${n}`, source: () => lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })) });
   await linear.go();
   expect(linear.calls[0]).toContain("see [linear[.]app link removed]");
   const github = setup({ rows: [1], reply });

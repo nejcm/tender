@@ -44,7 +44,7 @@ function setup({ lines = [{ id: 4, body: "use the typed client", created_at: "20
   if (!dry) io.event = ev;
   const { tr, calls } = fakeTracker({ markers });
   const prompts: string[] = [];
-  const cfg = config({ sources: [src(source)], repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], intake: { enabled: [], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun, guardrails: on } });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], hub: { sources: [src(source)], intake: { enabled: [], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun, guardrails: on } } });
   const go = (budget = { left: maxPerRun }) =>
     guardrails(cfg, io, db, join(root, ".intake"), TENDER_DIR, budget, () => tr, Date.now(), async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: reply() })));
   const decisions = () => db.query<{ ticket: string; data: string }, []>("SELECT ticket, data FROM events WHERE kind = 'guardrail' ORDER BY id").all().map((d) => ({ ticket: d.ticket, ...JSON.parse(d.data) }));
@@ -54,10 +54,10 @@ function setup({ lines = [{ id: 4, body: "use the typed client", created_at: "20
 
 test("config: judge.guardrails is opt-in and boolean", () => {
   const intake = { enabled: [], host: "box" };
-  expect(config({ intake, judge: { agent: "claude", model: "x" } }).judge!.guardrails).toBeUndefined();
-  expect(config({ intake, judge: { agent: "claude", model: "x", guardrails: true } }).judge!.guardrails).toBe(true);
-  expect(config({ intake, judge: { agent: "claude", model: "x", guardrails: false } }).judge!.guardrails).toBeUndefined();
-  expect(() => config({ intake, judge: { agent: "claude", model: "x", guardrails: "yes" } })).toThrow("judge.guardrails: true or false");
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "x" } } }).judge!.guardrails).toBeUndefined();
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "x", guardrails: true } } }).judge!.guardrails).toBe(true);
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "x", guardrails: false } } }).judge!.guardrails).toBeUndefined();
+  expect(() => config({ hub: { intake, judge: { agent: "claude", model: "x", guardrails: "yes" } } })).toThrow("judge.guardrails: true or false");
 });
 
 test("selection: merged agent PRs with a feedback round, in allowlisted repos, without a decision", () => {

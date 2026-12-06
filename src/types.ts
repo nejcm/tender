@@ -68,7 +68,7 @@ export interface RepoConfig {
   feedbackRounds?: number;
   /** The `scopes:` key: named areas, each a list of globs, that a claim may declare by name. */
   areas?: Record<string, string[]>;
-  /** Unset: `ticket-branch`; a developer's `node.share` or `tender share`/`private` wins over it. */
+  /** Unset: `ticket-branch`; a developer's `dev.share` or `tender share`/`private` wins over it. */
   share?: Share;
 }
 
@@ -117,8 +117,7 @@ export interface Config {
   tmuxSession: string;
   maxConcurrent: number;
   maxInReview?: number;
-  stallMinutes: number;
-  /** The top-level `profile`, or tender's `profile/`. */
+  /** `defaults.profile`, or tender's `profile/`. */
   profile: Profile;
   repos: Record<string, Repo>;
   sources: Source[];
@@ -128,10 +127,12 @@ export interface Config {
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
   prs: { staleDays: number; digestIssue?: string };
-  /** Set on the hub host: `tender hub serve` listens on `hostname:port`, keeps the hub in `db`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
-  hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
-  /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
-  /** `share`: this machine's sharing rule per repo, over the repo's own. */
+  /** The `hub` section, which `hub serve` and a runner's in-process hub use: `hub serve` listens on `hostname:port`, keeps the hub in `db`, runs the merge gate every `gateMs`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
+  hub?: { hostname: string; port: number; db: string; gateMs: number; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
+  /** The config has a `runner` section, so `run`, `open` and `resume` work here. */
+  runner?: true;
+  /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`): its base URL and the file that holds this machine's token. */
+  /** `share`: this machine's sharing rule per repo (`dev.share`), over the repo's own. */
   node?: { hub: string; tokenFile: string; share?: Record<string, Share> };
   /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
   notify?: string[];

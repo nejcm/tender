@@ -142,7 +142,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "cancel" || sub === "reopen" || sub === "park" || sub === "unpark")
     return show(
       await call(io, node, "POST", `${at(id)}/${sub}`).catch((e: Error & { code?: string }) => {
-        if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"node": {"token": "file:<it>"}\` in a second tender.json and run \`tender task ${sub} ${quote(id)} --config <that file>\``;
+        if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and run \`tender task ${sub} ${quote(id)} --config <that file>\``;
         throw e;
       }),
     );

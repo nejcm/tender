@@ -49,7 +49,7 @@ const world = () => {
   mkdirSync(ws, { recursive: true });
   const token = redeem(db, T0, newAgent(db, T0, "box")).token;
   writeFileSync(join(ws, "token"), token);
-  const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` }, repos });
+  const cfg = config({ workspaceRoot: ws, repos, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const live = { wins: [] as string[], pr: "" };
   const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
@@ -122,7 +122,7 @@ const nativeWorld = (o: { sources: boolean }) => {
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "box")).token);
-  const cfg = config({ workspaceRoot: ws, maxConcurrent: 4, node: { hub: "http://hub", token: `file:${join(ws, "token")}` }, repos, ...(!o.sources && { sources: [] }) });
+  const cfg = config({ workspaceRoot: ws, repos, ...(!o.sources && { hub: { sources: [] } }), runner: { maxConcurrent: 4, hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const live = { wins: [] as string[], opened: new Map<string, string>() };
   const node = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(live.wins);

@@ -332,7 +332,7 @@ test("a start uses the type the base branch's types pick from the host's profile
   const start = async (t: ReturnType<typeof ticket>) => {
     const { tr } = fakeTracker({ ready: [t] });
     const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
-    await pass(config({ profile: dir }), io, () => tr, "/tender");
+    await pass(config({ defaults: { sandbox: "nono", profile: dir } }), io, () => tr, "/tender");
     return readFileSync(join(root, `acme/web/${t.id}.prompt.md`), "utf8");
   };
   const prompt = await start({ ...ticket(1), labels: ["Bug"] });
@@ -452,7 +452,7 @@ test("tender check validates a working tree's .tender/ against a profile and pri
   writeFileSync(join(dir, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
   expect(check(root, (s) => out.push(s), (s) => out.push(s), loadProfile(dir))).toBe(false);
   expect(out[2]).toBe(`${join(root, ".tender")}: invalid:\n  types[0] (ui).instructions: "instructions/docs.md" is not a .md file in the profile ${dir}`);
-  const cfg = config({ profile: dir, repos: [{ name: "acme/web", path: join(root, "src-web"), profile: TENDER_DIR + "/profile" }, { name: "acme/api", path: join(root, "src-api") }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), profile: TENDER_DIR + "/profile" }, { name: "acme/api", path: join(root, "src-api") }], defaults: { sandbox: "nono", profile: dir } });
   const origin = (url: string) => Bun.spawnSync(["sh", "-c", `rm -rf .git && git init -q && git remote add origin ${url}`], { cwd: root });
   origin("git@github.com:ACME/web.git");
   expect(checkProfile(cfg, root).dir).toBe(join(TENDER_DIR, "profile"));

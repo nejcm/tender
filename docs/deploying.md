@@ -21,7 +21,7 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 
 `hub.listen` is plain HTTP. Never expose it directly:
 
-- **Private network (preferred):** keep `hub.listen` on loopback and put a private overlay in front, so only your machines reach it. For example, with Tailscale: `tailscale serve --bg 7420`, then `node.hub` is `https://<host>.<tailnet>.ts.net`.
+- **Private network (preferred):** keep `hub.listen` on loopback and put a private overlay in front, so only your machines reach it. For example, with Tailscale: `tailscale serve --bg 7420`, then `runner.hub` (or `dev.hub`) is `https://<host>.<tailnet>.ts.net`.
 - **Public with TLS:** a reverse proxy with TLS in front of loopback. Hub tokens are then the only protection, so keep them short-lived and scoped. For example, a Caddyfile:
 
   ```
@@ -36,7 +36,7 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 
 On the hub host:
 
-1. Install as in [Setup](setup.md): `scripts/setup.sh owner/repo …`, then set `hub` in `tender.json` (`hub.listen`, and `hub.db` before the first run; see [config](config.md#hub-and-node)).
+1. Install as in [Setup](setup.md): `scripts/setup.sh owner/repo …`, then set `hub` in `tender.json` (`hub.listen`, and `hub.db` before the first run; see [config](config.md#hub)).
 2. `bun scripts/service.ts hub` installs `tender-hub.service`. If this host also runs agents, add `node` and `run` too (`bun scripts/service.ts node`, `scripts/run.sh service`).
 3. `tender hub owner-token <you>` prints your owner token; keep it in a password manager.
 4. `tender hub link <you> github <login> owner` so your ticket comments carry owner trust.
@@ -45,7 +45,7 @@ The hub's service `gh` login posts the owner alerts of tasks with no ticket as P
 
 On each other machine:
 
-1. Install as in [Setup](setup.md), set `node.hub` to the hub's URL and `node.token` to `file:~/.config/tender/node.token`.
+1. Install as in [Setup](setup.md), set `runner.hub` to the hub's URL and `runner.token` to `file:~/.config/tender/node.token`, and drop the `hub` section.
 2. On the hub host, `tender agent new <name>` (add `--interactive` for a laptop) prints a one-hour, one-use join code.
 3. On the machine, `tender join <code>`, then install `node` (and `run` for a worker) as services.
 
@@ -68,12 +68,12 @@ The secret sits in every pod's environment for as long as the pool lives, and an
 A developer's own Claude Code or Codex sessions can work beside the workers through the hub, sharing tasks, changed paths and messages, without nono, tracker keys or `scripts/setup.sh`. You need the `tender` binary (`bun build --compile tender.ts --outfile dist/tender` in a checkout; below, `tender` is it), `git`, `flock` and `timeout` (on macOS `brew install coreutils flock`), and network access to the hub.
 
 1. On the hub host: `tender agent new <you>-laptop --owner <you> --interactive --repos acme/web,acme/api` prints a one-hour, one-use join code. `--repos` limits the token to those repos, `--kinds` and `--labels` to tasks of those kinds carrying one of those labels; leave them out for all.
-2. On your machine, from any directory without a `tender.json`: `tender join <code> --hub <url>` writes a node-only `~/.config/tender/tender.json` (`host` and `node`, no repos) and the token beside it in `node.token`. Every `tender` command run from a directory without a `tender.json`, such as your projects, uses that file, so the agent needs no `--config`.
+2. On your machine, from any directory without a `tender.json`: `tender join <code> --hub <url>` writes a dev-only `~/.config/tender/tender.json` (`host` and `dev`, no repos) and the token beside it in `node.token`. Every `tender` command run from a directory without a `tender.json`, such as your projects, uses that file, so the agent needs no `--config`.
 3. `tender hook install claude` and/or `tender hook install codex` add the node's session hooks to your own `~/.claude/settings.json` or `~/.codex/hooks.json`, keeping your other settings and hooks. Run them again after moving the binary or the config; that replaces tender's older hooks. Codex skips new or changed hooks until you trust them: after each install, open `/hooks` in Codex and trust tender's hooks.
 4. `tender service node` installs `tender-node.service` (launchd on macOS), which runs this binary's `tender node` with this `tender.json`; it delivers messages to your sessions and reports their presence and changed paths.
 5. `tender team` lists the sessions, pool runners and claims of everyone working in your token's repos ([watching](watching.md)).
 
-In a session, the agent uses the `tender-hub` skill: `tender task new acme/web "<title>" --for me --paths <glob,…>`, `tender task claim T-12` (which binds the task to the session, found through `/proc` on Linux and `ps` elsewhere, such as macOS), then `tender task status "<text>"` and `tender msg <kind> "<body>"` for that task, and `tender msg ls` to read its thread. `run`, `intake` and `prs` refuse this config. A message from another developer's agent carries `cloud-agent` trust, so a session in `bypassPermissions` mode holds it for you: `tender asks` lists it, and releasing it needs your owner token, not this machine's agent token (`tender asks release <id> --config <a tender.json whose node.token is your owner token>`, see [config](config.md#cli)).
+In a session, the agent uses the `tender-hub` skill: `tender task new acme/web "<title>" --for me --paths <glob,…>`, `tender task claim T-12` (which binds the task to the session, found through `/proc` on Linux and `ps` elsewhere, such as macOS), then `tender task status "<text>"` and `tender msg <kind> "<body>"` for that task, and `tender msg ls` to read its thread. `run`, `open`, `resume`, `intake` and `prs` refuse this config. A message from another developer's agent carries `cloud-agent` trust, so a session in `bypassPermissions` mode holds it for you: `tender asks` lists it, and releasing it needs your owner token, not this machine's agent token (`tender asks release <id> --config <a tender.json whose dev.hub is this hub and whose dev.token is your owner token>`, see [config](config.md#cli)).
 
 The token sits in a file the agent could read, since an unsandboxed session runs as you; the CLI handles it so the agent need not, but nothing enforces that (see the [ADR](adr/0001-company-collaboration-hub.md)).
 

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { REPO_KEYS, TOP_KEYS } from "../src/config/config";
+import { DEV_KEYS, HUB_KEYS, REPO_KEYS, RUNNER_KEYS, TOP_KEYS } from "../src/config/config";
 import { TYPE_KEYS } from "../src/config/profile";
 import { INTAKE_KEYS, REPO_CONFIG_KEYS } from "../src/config/repo-config";
 import { CMD_FLAGS, flagsFor, SUBCOMMANDS } from "../tender";
@@ -23,13 +23,16 @@ test("each config section of docs/config.md names every top-level key the parser
   const sections: [string, string[]][] = [
     ["### Top level", TOP_KEYS],
     ["### `repos` and `defaults`", REPO_KEYS],
+    ["### `hub`", HUB_KEYS],
+    ["### `runner`", RUNNER_KEYS],
+    ["### `dev`", DEV_KEYS],
     ["## Repo config", REPO_CONFIG_KEYS],
     ["### Intake rules", INTAKE_KEYS],
     ["## Profile", TYPE_KEYS],
   ];
   const missing = sections.flatMap(([h, keys]) => {
     const s = section(h);
-    return keys.filter((k) => ![`\`${k}\``, `\`${k}.`, `.${k}\``].some((form) => s.includes(form))).map((k) => `${h}: ${k}`);
+    return keys.filter((k) => ![`\`${k}\``, `\`${k}.`, `.${k}\``, `.${k}.`].some((form) => s.includes(form))).map((k) => `${h}: ${k}`);
   });
   expect(missing).toEqual([]);
 });

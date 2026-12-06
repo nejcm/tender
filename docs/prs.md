@@ -44,14 +44,14 @@ Every other PR, human or agent, is only reported, with one or more classes:
 
 Agent PRs also show `ticket <ID> state unknown` when the tracker lookup failed, and orphans show what happened to them. PRs with nothing to report are left out. Titles are cut to 120 characters, their Markdown and HTML characters escaped and bare URLs, `www.` names and emails broken with zero-width spaces around `:` and `.` so GitHub does not autolink them, and `@mentions` broken so the digest pings no one.
 
-The report is printed to stdout (the journal under the timer). With `prs.digestIssue` set, that issue's body is replaced with it on each run (cut at 30,000 characters).
+The report is printed to stdout (the journal under the timer). With `hub.prs.digestIssue` set, that issue's body is replaced with it on each run (cut at 30,000 characters).
 
 `--dry-run` reads GitHub and the trackers (on a worker host the hub too; on a local hub it opens no store, so hub tasks' PRs are not checked, and a ticketed clone's PR is checked through the configured source that owns its id) but closes, deletes, records and rewrites nothing; the report says `would close` and the log lists each command it skipped.
 
 ## Config
 
 ```json
-"prs": { "staleDays": 14, "digestIssue": "acme/web#42" }
+"hub": { "prs": { "staleDays": 14, "digestIssue": "acme/web#42" } }
 ```
 
 See [Config reference](config.md#prs). Without `prs`, `tender prs` runs with the defaults and no digest.

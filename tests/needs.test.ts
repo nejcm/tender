@@ -8,7 +8,7 @@ import type { AgentName } from "../src/agents";
 import type { Config } from "../src/types";
 import { Kept } from "../src/util";
 import { check } from "../tender";
-import { NODE, config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass } from "./helpers";
+import { BARE, config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass } from "./helpers";
 
 useTempRoot();
 
@@ -81,7 +81,7 @@ test("launcher: each assigned port is granted in nono and exported; services sta
   expect(s).toContain(`--read '${root}/src-web/.git/objects' --open-port '20001' --open-port '20002' -- claude`);
   expect(s).toContain("unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\n(cd / && exec '/b/bun' --no-env-file '/tender/src/session/needs.ts' '/ws/web/gh-1.compose') || exit 1\nexport TMPDIR=");
   expect(s).toContain("\nexport TENDER_PORT_0=20001 TENDER_PORT_1=20002\n");
-  const none = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE })), "/w", "/p", "u.scope", "/tender", "", [20001]);
+  const none = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE })), "/w", "/p", "u.scope", "/tender", "", [20001]);
   expect([none.includes("--open-port"), none.includes("TENDER_PORT_0=20001"), none.includes("needs.ts")]).toEqual([false, true, false]);
 });
 

@@ -29,7 +29,7 @@ const single = (at = T0) => {
   const ws = join(root, "ws");
   mkdirSync(ws, { recursive: true });
   const repos = [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }];
-  const cfg = config({ workspaceRoot: ws, maxConcurrent: 4, repos, sources: [] });
+  const cfg = config({ workspaceRoot: ws, repos, runner: { maxConcurrent: 4 }, hub: { sources: [] } });
   expect(cfg.node).toBeUndefined();
   const live = { wins: [] as string[], opened: new Map<string, string>() };
   const gh = { pr: { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/T-1", mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] } as Record<string, unknown>, merged: false };
@@ -164,7 +164,7 @@ test("a local hub's stop ends its feed, so a later message waits in the hub; one
   await Bun.sleep(50);
   expect(nodeStore(join(h.ws, NODE_DB)).query("SELECT text FROM ticket_inbox").all()).toEqual([]);
   const logs: string[] = [];
-  const bare = localHub(config({ workspaceRoot: join(root, "bare-ws"), repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [] }), (m) => logs.push(m), fakeIo().io);
+  const bare = localHub(config({ workspaceRoot: join(root, "bare-ws"), repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [] } }), (m) => logs.push(m), fakeIo().io);
   bare.start()();
   await Bun.sleep(20);
   expect(logs.filter((m) => m.startsWith("feed"))).toEqual([]);
@@ -203,7 +203,7 @@ test("a crash whose tmux session survived the lease: the restarted run renews be
 test("a local hub caps its runner's open claims at the host's maxConcurrent, not the hub's default", async () => {
   const ws = join(root, "cap-ws");
   const max = OPEN_CLAIMS + 2;
-  const cfg = config({ workspaceRoot: ws, maxConcurrent: max, repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [] });
+  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], runner: { maxConcurrent: max }, hub: { sources: [] } });
   const local = localHub(cfg, () => {}, fakeIo().io, { node: true });
   for (let i = 0; i <= max; i++) propose(local.db, Date.now(), 1, { repo: "acme/web", title: `t${i}` });
   const token = readFileSync(join(ws, "node.token"), "utf8").trim();
@@ -223,7 +223,7 @@ test("a second start reuses the store and both tokens", async () => {
 
 test("tender task without a run mints only the owner token, so it never revokes a running run's node token", () => {
   const ws = join(root, "task-ws");
-  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [] });
+  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [] } });
   localHub(cfg, () => {}, fakeIo().io);
   expect([existsSync(join(ws, "owner.token")), existsSync(join(ws, "node.token"))]).toEqual([true, false]);
 });
@@ -247,7 +247,7 @@ test("the node token survives past SESSION_LIFE: the route re-mints it, and a ca
 // The real CLI over the harness's workspace, with tmux, systemctl, codex and gh stubbed; tmux calls are logged.
 const cli = (h: ReturnType<typeof single>) => {
   const file = join(root, "tender.json");
-  writeFileSync(file, JSON.stringify(raw({ workspaceRoot: h.ws, maxConcurrent: 4, sources: [], repos: [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }] })));
+  writeFileSync(file, JSON.stringify(raw({ workspaceRoot: h.ws, repos: [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }], runner: { maxConcurrent: 4 }, hub: { sources: [] } })));
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   const tmuxLog = join(root, "tmux.log");
@@ -280,7 +280,7 @@ const inReview = async (h: ReturnType<typeof single>) => {
 
 test("the embedded hub posts an alert of a task with no ticket on its PR, with the configured mention", async () => {
   const h = single();
-  h.cfg.hub = { hostname: "127.0.0.1", port: 0, db: join(h.ws, "unused.db"), mention: { github: "@nejc" } };
+  h.cfg.hub = { hostname: "127.0.0.1", port: 0, db: join(h.ws, "unused.db"), gateMs: 60_000, mention: { github: "@nejc" } };
   await inReview(h);
   tx(h.local.db, () => alert(h.local.db, h.clock.at, 2, 1, "stall", { quiet_minutes: 30 }, "x"));
   const stop = h.local.start();
@@ -443,7 +443,7 @@ test("tender prs on a worker host whose hub refuses its token, cannot be reached
 test("tender prs on a worker host whose hub token is missing logs it once, leaves hub tasks' PRs open and still sweeps the rest", () => {
   const h = single(Date.now());
   const c = cli(h);
-  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ workspaceRoot: h.ws, defaults: { sandbox: "none" }, node: { hub: "http://127.0.0.1:9", token: "file:missing.token" }, repos: [{ name: "acme/web", path: join(root, "src-web") }] })));
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ workspaceRoot: h.ws, defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: undefined, runner: { hub: "http://127.0.0.1:9", token: "file:missing.token", maxConcurrent: 1 } })));
   const gh = prsGh(join(root, "bin"), [{ number: 1, headRefName: "agent/T-1" }, { number: 2, headRefName: "agent/T-2" }, { number: 3, headRefName: "feat/x" }]);
   const r = c.out("prs");
   expect([r.code, r.out.split("\n").filter((l) => l.includes("not checked")).map((l) => l.slice(l.indexOf(" ") + 1))]).toEqual([0, [`hub tasks' PRs not checked: no hub token at ${join(root, "missing.token")}; run \`tender join <code>\`, or save an owner token there`]]);
@@ -460,7 +460,7 @@ test("a local hub given a GitHub App mints a claim's repo token through the rout
     return Response.json({ message: "Not Found" }, { status: 404 });
   };
   const ws = join(root, "app-ws");
-  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [] });
+  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [] } });
   const local = localHub(cfg, () => {}, fakeIo().io, { app: { id: 123, key: privateKey, fetch: github } });
   const { agentId, token } = redeem(local.db, Date.now(), newAgent(local.db, Date.now(), "box"));
   const { task } = propose(local.db, Date.now(), agentId, { repo: "acme/web", title: "Native work" });
@@ -476,7 +476,7 @@ test("with tracker sources the local hub polls them into one task per ready tick
   const tr = { ...f.tr, view: (t: Ticket) => (views.push(t.id), f.tr.view(t)), changes: async () => ({ tickets: seen, comments: [], cursor: "c" }) };
   await withOdd(async () => {
     const ws = join(root, "odd-ws");
-    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }], sources: [src({ name: "odd", tracker: "odd", space: "x" })] });
+    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }], hub: { sources: [src({ name: "odd", tracker: "odd", space: "x" })] } });
     const hubIo = fakeIo((a) => (a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify({ number: 1, url: PR, state: "OPEN", headRefName: "agent/odd-7", isCrossRepository: false, statusCheckRollup: [ok], labels: [] }) } : undefined));
     const local = localHub(cfg, () => {}, hubIo.io);
     const { agentId } = redeem(local.db, Date.now(), newAgent(local.db, Date.now(), "box"));
@@ -504,7 +504,7 @@ test("with tracker sources the local hub polls them into one task per ready tick
 
 test("a local hub routes a ready Linear ticket by the project a repo's .tender/ claims, as the pass did", async () => {
   const ws = join(root, "lin-ws");
-  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } });
   const yaml: Record<string, string> = { [join(root, "src-web")]: "tracker:\n  linear:\n    project: Web app\n", [join(root, "src-api")]: "tracker:\n  linear:\n    project: API\n" };
   const hubIo = fakeIo((a) => {
     const y = a[0] === "git" ? yaml[a[2]!] : undefined;
@@ -538,7 +538,7 @@ test("a local hub routes a ready Linear ticket by the project a repo's .tender/ 
 test("a local hub refuses a source whose tracker has neither changes nor webhook before creating its store or tokens", async () => {
   await withOdd(() => {
     const ws = join(root, "bad-src-ws");
-    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [src({ name: "odd", tracker: "odd", space: "x" })] });
+    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [src({ name: "odd", tracker: "odd", space: "x" })] } });
     expect(() => localHub(cfg, () => {}, fakeIo().io, { node: true })).toThrow("has neither changes nor webhook");
     expect([existsSync(hubFile(cfg)), existsSync(join(ws, "owner.token")), existsSync(join(ws, "node.token"))]).toEqual([false, false, false]);
   });
@@ -548,7 +548,7 @@ test("tender run on a local hub reads hub.githubApp's key and refuses a bad one 
   const file = join(root, "tender.json");
   const ws = join(root, "bad-ws");
   writeFileSync(join(root, "app.pem"), "not a key\n");
-  writeFileSync(file, JSON.stringify(raw({ workspaceRoot: ws, sources: [], hub: { githubApp: { id: 1, key: `file:${join(root, "app.pem")}` } }, repos: [{ name: "acme/web", path: join(root, "src-web") }] })));
+  writeFileSync(file, JSON.stringify(raw({ workspaceRoot: ws, hub: { githubApp: { id: 1, key: `file:${join(root, "app.pem")}` }, sources: [] }, repos: [{ name: "acme/web", path: join(root, "src-web") }] })));
   const p = Bun.spawnSync(["bun", resolve(import.meta.dir, "../tender.ts"), "run", "--config", file], { env: { ...process.env, HOME: root }, timeout: 10_000 });
   expect(p.exitCode).toBe(1);
   expect(existsSync(join(ws, "tender.db"))).toBe(false);

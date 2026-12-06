@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Check, checks, doctor, preflight, script, verdicts } from "../src/doctor";
-import { NODE, config, fakeIo, repoFiles, root, SECRETS, src, useTempRoot } from "./helpers";
+import { BARE, config, fakeIo, repoFiles, root, SECRETS, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
 useTempRoot();
@@ -70,7 +70,7 @@ test("doctor: the probe script's lines parse back through real bash; unsandboxed
 });
 
 test("doctor: every repo on sandbox none, or macOS, prints no sandbox and the manual checks that still apply, and passes", async () => {
-  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" }, node: NODE }), "linux"], [config(), "darwin"]] as const) {
+  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" }, ...BARE }), "linux"], [config(), "darwin"]] as const) {
     const { io, cmds } = fakeIo();
     const lines: string[] = [];
     expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), platform)).toBe(true);
@@ -175,7 +175,7 @@ test("doctor: each tracker secret visible in the sandbox fails the env probe by 
 });
 
 test("preflight: reads only; fails on the gh login, a source whose tracker cannot read, a repo GitHub resolves elsewhere; a tracker's logged skip of some repos only warns, of every repo fails", async () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src()] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], hub: { sources: [src()] } });
   const good = fakeIo((a) => (a[1] === "api" && a[2] === "--paginate" ? (a[3]!.startsWith("repos/acme/api/") ? { code: 1, err: "HTTP 502" } : { out: "" }) : undefined));
   const lines: string[] = [];
   expect(await preflight(cfg, good.io, (m) => lines.push(m))).toBe(true);
@@ -188,7 +188,7 @@ test("preflight: reads only; fails on the gh login, a source whose tracker canno
   const key = process.env.LINEAR_API_KEY;
   delete process.env.LINEAR_API_KEY;
   try {
-    expect(await preflight({ ...cfg, sources: [...cfg.sources, ...config({ sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] }).sources] }, bad.io, (m) => out.push(m))).toBe(false);
+    expect(await preflight({ ...cfg, sources: [...cfg.sources, ...config({ hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } }).sources] }, bad.io, (m) => out.push(m))).toBe(false);
   } finally {
     if (key !== undefined) process.env.LINEAR_API_KEY = key;
   }
@@ -198,7 +198,7 @@ test("preflight: reads only; fails on the gh login, a source whose tracker canno
 test("preflight: on a host with node, one read-only hub call checks the hub's URL and token", async () => {
   const tokenFile = join(root, "node.token");
   writeFileSync(tokenFile, "tok");
-  const cfg = config({ defaults: { sandbox: "none" }, repos: [], sources: [], node: { hub: "http://hub", token: `file:${tokenFile}` } });
+  const cfg = config({ repos: [], hub: undefined, runner: undefined, dev: { hub: "http://hub", token: `file:${tokenFile}` } });
   const seen: string[] = [];
   for (const [status, ok] of [[200, true], [401, false]] as const) {
     const { io } = fakeIo();

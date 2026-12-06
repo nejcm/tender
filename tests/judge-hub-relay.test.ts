@@ -21,7 +21,7 @@ test("a judge-like comment the hub relayed for an agent on tender's own account 
   const relayed = { id: "c1", body: `tender: judge (claude sonnet): worth 0.00, fixable 0.00, size l.\n\n${hubMarker(3, "k")}`, createdAt: "2026-01-01T10:00:00Z", author: "me" };
   tr.comments = async () => [relayed];
   tr.ownComments = async () => [relayed];
-  const cfg = config({ intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun: 10 } });
+  const cfg = config({ hub: { intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun: 10 } } });
   const rule = { name: "errs", run: "x", args: [], every: "1h", maxPerRun: 3, secrets: [], network: [], autoLabel: [], labels: [], recheck: true, recheckAfter: "24h", private: false, loopback: false, judge: { minWorth: 0.5, minFixable: 0.5 } } as IntakeRule;
   const prompts: string[] = [];
   const verdict = { worth: 0.8, fixable: 0.7, size: "s", duplicateOf: null, reason: "small lint fix" };

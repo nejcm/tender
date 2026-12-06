@@ -145,6 +145,23 @@ test("resume refuses a ticket not handed off, ended meanwhile, still windowed or
   await expect(resume(config(), tmux([]).io, { key: "acme/api", id: "gh-1" }, "/tender")).rejects.toThrow("not in tender.json");
 });
 
+test("resume takes a free session slot: with A handed off and B running at maxConcurrent 1, in this repo or one since dropped from repos, it mints nothing and opens no window", async () => {
+  clone();
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
+  for (const b of ["acme/web/gh-2", "acme/gone/gh-9"]) {
+    const { io, cmds } = tmux([b, "bash"]);
+    let calls = 0;
+    const held = async (open: () => Promise<unknown>) => (calls++, await open(), true);
+    await expect(resume(config({ runner: { maxConcurrent: 1 } }), io, { key: "acme/web", id: "gh-1" }, "/tender", held, async () => calls++)).rejects.toThrow("no free session slot");
+    expect(calls).toBe(0);
+    expect(cmds.some((c) => c.startsWith("tmux new-window"))).toBe(false);
+    expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(true);
+  }
+  writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "Original task\n");
+  await resume(config({ runner: { maxConcurrent: 1 } }), tmux(["bash"]).io, { key: "acme/web", id: "gh-1" }, "/tender");
+  expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
+});
+
 test("resume starts a new window in the same clone with a continue note before the original prompt, claims nothing and clears the hand-off", async () => {
   clone();
   const promptFile = join(root, "acme/web/gh-1.prompt.md");

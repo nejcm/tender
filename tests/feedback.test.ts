@@ -34,7 +34,7 @@ function setup(o: { agent?: string; waiter?: boolean; authors?: string[]; open?:
     : a[0] === "sh" ? { out: log.split("\n").slice(-80).join("\n") }
     : a[0] === "systemctl" && a[2] === "show" ? { out: "/app.slice/s.scope\n" }
     : a[0] === "pgrep" ? { code: o.waiter ? 0 : 1 } : undefined), o.dry);
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: o.authors ?? ["op"], feedback: o.feedback }], ...(o.max && { maxConcurrent: o.max }) });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: o.authors ?? ["op"], feedback: o.feedback }], ...(o.max && { runner: { maxConcurrent: o.max } }) });
   let state: State = "idle";
   let seeded = false;
   // The hub fake seeds each In Review ticket by reporting its PR, which the hub mirrors as a move to review.

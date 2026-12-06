@@ -24,7 +24,7 @@ afterEach(restore);
 
 const SITE = "https://acme.atlassian.net";
 const T0 = Date.UTC(2026, 10, 28, 10);
-const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], sources: [src({ name: "jira", tracker: "jira", site: SITE, project: "ENG", ...over })] }).sources[0] as JiraSource;
+const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], hub: { sources: [src({ name: "jira", tracker: "jira", site: SITE, project: "ENG", ...over })] } }).sources[0] as JiraSource;
 
 // Shaped like Jira Cloud REST v2 answers; the fake ignores JQL, which the tests read from `reqs`.
 type Issue = { key: string; description?: string; labels?: string[]; status?: string; assignee?: string; updated?: string; links?: object[] };

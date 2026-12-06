@@ -14,7 +14,7 @@ import { nodeHooks } from "../src/agents/agent";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { NODE, config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
+import { BARE, config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -182,7 +182,7 @@ test("a registered interactive session's uncommitted changes refuse an overlappi
   for (const title of ["api", "web"]) propose(hubDb, T0, 1, { repo: "acme/web", title });
   const api = hub(hubDb, () => clock);
   writeFileSync(join(root, "token"), laptop);
-  const cfg = config({ node: { hub: "http://hub", token: `file:${join(root, "token")}` } });
+  const cfg = config({ runner: { hub: "http://hub", token: `file:${join(root, "token")}` } });
   const project = join(root, "web");
   mkdirSync(join(project, "src", "api"), { recursive: true });
   writeFileSync(join(project, "src", "api", "x.ts"), "a\n");
@@ -211,7 +211,7 @@ test("a registered interactive session's uncommitted changes refuse an overlappi
 });
 
 test("observed paths: a held worker clone is read under the tender-check profile on nono lanes, plain on others; over the cap a session reports directories, then the repo", async () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }], node: NODE });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }], ...BARE });
   const d = db();
   for (const [repo, ticket] of [["acme/web", "gh-1"], ["acme/api", "gh-2"], ["acme/web", "gh-3"]]) {
     mkdirSync(join(root, repo!, ticket!, ".git"), { recursive: true });
@@ -291,7 +291,7 @@ test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX
   expect(installHooks(file, "c")).toBe(true);
   expect(installHooks(file, "c")).toBe(false);
   const cfgFile = join(root, "tender.json");
-  writeFileSync(cfgFile, JSON.stringify(raw({ node: { hub: "http://h:1", token: `file:${join(root, "t")}` } })));
+  writeFileSync(cfgFile, JSON.stringify(raw({ runner: { hub: "http://h:1", token: `file:${join(root, "t")}` } })));
   const env = { ...process.env, HOME: root, CLAUDE_CONFIG_DIR: join(root, "cc"), CODEX_HOME: join(root, "cx") };
   const run = (cli: string) => Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "hook", "install", cli, "--config", cfgFile], { env, stdout: "pipe", stderr: "pipe" });
   for (const [cli, out] of [["claude", join(root, "cc", "settings.json")], ["codex", join(root, "cx", "hooks.json")]] as const) {
@@ -311,7 +311,7 @@ test("the node's observed report asks the hub to drop sessions outside its token
   const bodies: unknown[] = [];
   const fetch = (async (r: Request) => (bodies.push(await r.json()), Response.json({ ok: true }))) as typeof globalThis.fetch;
   writeFileSync(join(root, "t"), "tdr_x");
-  const cfg = config({ node: { hub: "http://h:1", token: `file:${join(root, "t")}` } });
+  const cfg = config({ runner: { hub: "http://h:1", token: `file:${join(root, "t")}` } });
   await reportObserved(cfg as Config & { node: NonNullable<Config["node"]> }, { ...fakeIo().io, fetch }, db());
   expect(bodies).toEqual([{ sessions: [], partial: true }]);
 });

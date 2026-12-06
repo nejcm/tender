@@ -124,7 +124,7 @@ test("with TENDER_CONFIG, the config check and its recheck use the repo's profil
   writeFileSync(join(profile, "instructions/default.md"), "D");
   writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
   const host = join(profile, "tender.json");
-  writeFileSync(host, JSON.stringify({ host: "h", defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(profile, "web"), profile }], sources: [{ name: "gh", tracker: "github" }] }));
+  writeFileSync(host, JSON.stringify({ host: "h", defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(profile, "web"), profile }], hub: { sources: [{ name: "gh", tracker: "github" }] }, runner: {} }));
   Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "https://github.com/acme/web.git"]);
   config("types:\n  - { name: ui, match: { labels: [ui] }, instructions: instructions/ui.md }\n");
   const prev = process.env.TENDER_CONFIG;
@@ -152,7 +152,7 @@ test("only --config loads the tracker plugins beside its tender.json; TENDER_CON
   const tracker = `{ ${["describe", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"].map((f) => `${f}: () => {}`).join(", ")} }`;
   writeFileSync(join(host, "trackers/plug.ts"), `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "1");\nexport default { apiVersion: 1, system: "plug", parse: () => ({}), make: () => (${tracker}), ticket: () => undefined, ownsId: () => false, label: (t) => t.id, secretEnv: [] };\n`);
   const cfg = join(host, "tender.json");
-  writeFileSync(cfg, JSON.stringify({ host: "h", defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(host, "web") }], sources: [{ name: "p", tracker: "plug" }] }));
+  writeFileSync(cfg, JSON.stringify({ host: "h", defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(host, "web") }], hub: { sources: [{ name: "p", tracker: "plug" }] }, runner: {} }));
   config(YAML);
   for (const f of ["src/db/a.ts", "migrations/1.sql", "docs/x.md"]) put(f);
   writeFileSync(join(dir, ".env"), `TENDER_CONFIG=${cfg}\n`);

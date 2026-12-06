@@ -28,7 +28,7 @@ test("a judge comment another user posted is not a verdict", async () => {
   const { tr } = fakeTracker({});
   tr.comments = async () => [marker("mallory")];
   tr.ownComments = async () => [];
-  const cfg = config({ intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun: 10 } });
+  const cfg = config({ hub: { intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun: 10 } } });
   const rule = { name: "errs", run: "x", args: [], every: "1h", maxPerRun: 3, secrets: [], network: [], autoLabel: [], labels: [], recheck: true, recheckAfter: "24h", private: false, loopback: false, judge: { minWorth: 0.5, minFixable: 0.5 } } as IntakeRule;
   const prompts: string[] = [];
   const verdict = { worth: 0.8, fixable: 0.7, size: "s", duplicateOf: null, reason: "small lint fix" };

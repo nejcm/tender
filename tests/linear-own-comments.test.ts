@@ -5,7 +5,7 @@ import { config, fakeIo, lin, src, useTempRoot, withLinearKey } from "./helpers"
 useTempRoot();
 
 test("linear adapter: own comments are the viewer's by user id, also when a comment has no email", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const { io } = fakeIo();
   io.fetch = (async (_url: string, init: any) => {
     const { query } = JSON.parse(init.body);

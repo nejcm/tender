@@ -85,7 +85,7 @@ try {
   writeFileSync(join(dir, "bin", "gh"), `#!/bin/sh\n[ "$1" = repo ] && echo '{"nameWithOwner":"soak/app"}'\nexit 0\n`);
   chmodSync(join(dir, "bin", "gh"), 0o755);
   const env = { ...process.env, HOME: dir, PATH: `${join(dir, "bin")}:${process.env.PATH}` };
-  writeFileSync(cfg, JSON.stringify({ host: "soak", workspaceRoot: join(dir, "ws"), defaults: { sandbox: "none" }, repos: [{ name: "soak/app", path: join(dir, "app") }], sources: [{ name: "gh", tracker: "github" }], hub: { listen: `127.0.0.1:${port}`, db: join(dir, "hub.db") }, node: { hub, token: `file:${nodeToken}` } }));
+  writeFileSync(cfg, JSON.stringify({ host: "soak", workspaceRoot: join(dir, "ws"), defaults: { sandbox: "nono" }, repos: [{ name: "soak/app", path: join(dir, "app") }], hub: { listen: `127.0.0.1:${port}`, db: join(dir, "hub.db"), sources: [{ name: "gh", tracker: "github" }] }, dev: { hub, token: `file:${nodeToken}` } }));
   const tender = (...args: string[]) => {
     const r = Bun.spawnSync([BIN, ...args, "--config", cfg], { env });
     if (r.exitCode !== 0) throw new Error(`tender ${args.join(" ")}: ${r.stderr.toString().trim()}`);

@@ -200,7 +200,7 @@ test("the needs-human label of the source a ticket routes to holds runner claims
   const twelve = issue(12, { labels: ["ready-b", "pause-a"] });
   const thirteen = issue(13, { labels: ["ready-b"] });
   const { io } = world([twelve, thirteen]);
-  const cfg = config({ sources: [src({ name: "a", readyLabel: "ready-a", needsHumanLabel: "pause-a" }), src({ name: "b", readyLabel: "ready-b", needsHumanLabel: "pause-b" })] });
+  const cfg = config({ hub: { sources: [src({ name: "a", readyLabel: "ready-a", needsHumanLabel: "pause-a" }), src({ name: "b", readyLabel: "ready-b", needsHumanLabel: "pause-b" })] } });
   const b = watches(cfg, io)[1]!;
   const route = refRouter(cfg, io);
   const as = claimer(db, route);
@@ -673,7 +673,7 @@ function rule(out: string, over: object = {}) {
   repoFiles["config.yaml"] = RULE;
   const { io, logs } = fakeIo((a) => (a.some((x) => x.endsWith("/clone/.tender/intake/errs.sh")) ? { out } : undefined));
   const { tr, calls } = fakeTracker({});
-  const cfg = config({ intake: { enabled: ["acme/web:errs"], host: "box" }, ...over });
+  const cfg = config({ ...over, hub: { intake: { enabled: ["acme/web:errs"], host: "box" }, ...(over as { hub?: object }).hub } });
   return { logs, filed: () => calls.filter((c) => c.startsWith("intake ")), go: (min: number) => intake(cfg, io, TENDER_DIR, { now: T0 + min * 60_000, only: "errs", tracker: () => tr }) };
 }
 const intakeTasks = (db: Database) =>
@@ -721,7 +721,7 @@ test("intake: a rule whose key names the period creates one task per period acro
   repoFiles["config.yaml"] = RULE;
   const { io } = fakeIo((a) => (a.some((x) => x.endsWith("/clone/.tender/intake/errs.sh")) ? { out: finding(week) } : undefined));
   const { tr } = fakeTracker({});
-  const cfg = config({ intake: { enabled: ["acme/web:errs"], host: "box" }, hub: { db: file } });
+  const cfg = config({ hub: { db: file, intake: { enabled: ["acme/web:errs"], host: "box" } } });
   const go = (min: number) => intake(cfg, io, TENDER_DIR, { now: T0 + min * 60_000, only: "errs", tracker: () => tr });
   const restart = async () => {
     const db = openHubDb(file);

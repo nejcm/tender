@@ -13,7 +13,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { NODE, claudeFile, config, envOf, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases } from "./helpers";
+import { BARE, NODE, claudeFile, config, envOf, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases } from "./helpers";
 
 useTempRoot();
 
@@ -43,7 +43,7 @@ test("launcher: claude under nono drops any inherited token and gets only TENDER
 });
 
 test("launcher: codex without sandbox keeps the daemon", () => {
-  const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE });
+  const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE });
   const s = launcher(ses(c, "codex"), "/ws/web/gh-2", "/ws/web/gh-2.prompt.md", unit("gh-2"), "/tender", "");
   expect(s).toContain("export CODEX_HOME='/ws/web/gh-2'.codex");
   expect(s).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-2")}' -- codex --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/web/gh-2' "$(cat '/ws/web/gh-2.prompt.md')"`);
@@ -66,7 +66,7 @@ export CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME
 `;
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
-  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], node: NODE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "");
+  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "");
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN
 export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' TENDER_BUN='/b/it'\''s/bun'
@@ -85,7 +85,7 @@ export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' 
 });
 
 test("launcher: without systemd the agent is exec'd directly, no scope and no expand probe", () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], node: NODE });
+  const cfg = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE });
   const s = launcher(ses(cfg, "codex"), "/ws/gh-2", "/ws/gh-2.prompt.md", "u.scope", "/tender", "", [], undefined, false);
   expect(s).not.toContain("systemd-run");
   expect(s).not.toContain("expand");
@@ -97,7 +97,7 @@ test("launcher: systemd-run gets --expand-environment=no only where it knows the
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(root, "p.md"), "a$$b ${HOME}");
   writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\n[ "$1" = --help ] && { [ -n "$FAIL" ] && exit 1; [ -n "$NEW" ] && echo "  --expand-environment=BOOL"; exit 0; }\nprintf '%s\\n' "$@"\n`, { mode: 0o755 });
-  const script = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "");
+  const script = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "");
   const run = (env: Record<string, string>) => Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } }).stdout.toString().split("\n");
   const now = run({ NEW: "1" });
   expect(now.slice(0, 6)).toEqual(["--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--unit"]);
@@ -118,7 +118,7 @@ test("a failed window listing skips the pass: no start, no ended notice", async 
 });
 
 test("starts ready tickets up to maxConcurrent", async () => {
-  const c = config({ maxConcurrent: 2 });
+  const c = config({ runner: { maxConcurrent: 2 } });
   const { tr, calls } = fakeTracker({ ready: [ticket(1), ticket(2), ticket(3)] });
   mkdirSync(join(root, "acme/web/gh-1.tmpdir"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1.tmpdir/stale"), "");
@@ -165,7 +165,7 @@ test("a start cuts a long ticket body and keeps placeholders in it literal; a pr
   writeFileSync(join(profile, "instructions/default.md"), "{{body}}");
   writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
   setBaseSha("c".repeat(40));
-  const big = await run("\u20ac".repeat(30_000), { profile });
+  const big = await run("\u20ac".repeat(30_000), { defaults: { sandbox: "nono", profile } });
   expect(big.calls).toEqual([]);
   expect(big.logs.some((l) => /gh-1: prompt is 1\d\d KiB, over 120 KiB/.test(l))).toBe(true);
   expect(big.cmds.some((c) => c.startsWith("tmux new-window") || c.includes(" clone "))).toBe(false);
@@ -571,7 +571,7 @@ test("a codex start seeds the ticket's own auth.json, 0600, without the refresh 
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
   const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   repoFiles["config.yaml"] = "agent: codex\n";
-  await pass(config({ defaults: { sandbox: "none" }, node: NODE }), io, () => tr, "/tender");
+  await pass(config({ defaults: { sandbox: "none" }, ...BARE }), io, () => tr, "/tender");
   expect(calls).toEqual(["claim gh-1"]);
   expect(logs.join("\n")).toContain(codexHooksWarning(root)!);
   const f = join(root, "acme/web/gh-1.codex/auth.json");
@@ -655,7 +655,7 @@ test.each([
   breakToken();
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], node: NODE }), io, () => tr, "/tender");
+  await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], ...BARE }), io, () => tr, "/tender");
   expect(calls).toEqual([]);
   expect(cmds.filter((c) => / clone -q | worktree add | new-window /.test(c))).toEqual([]);
   expect(logs.join("\n")).toContain(`${root}/.claude-tender/oauth-token is missing or empty: run \`claude setup-token\``);
@@ -892,7 +892,7 @@ test("deleted: stops the session and removes the clone through the done checks, 
 });
 
 test("a failed start releases the task, which starts in its kept clone next poll", async () => {
-  const c = config({ maxConcurrent: 1 });
+  const c = config({ runner: { maxConcurrent: 1 } });
   const { tr, calls } = fakeTracker({ ready: [ticket(1), ticket(2)] });
   let tmuxDown = true;
   const { io, logs } = fakeIo((a) => (a[1] === "new-window" && tmuxDown ? { code: 1 } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
@@ -1007,7 +1007,7 @@ test("concurrency: per-repo limit and global limit both apply", async () => {
 
 test("concurrency: a pull asks for no more than each capped repo's free slots, also beside an uncapped repo, so a repo cap gives nothing back", async () => {
   for (const repos of [[{ name: "acme/web", maxConcurrent: 1 }], [{ name: "acme/web", maxConcurrent: 1 }, { name: "acme/api" }]]) {
-    const c = config({ maxConcurrent: 4, repos });
+    const c = config({ repos, runner: { maxConcurrent: 4 } });
     const h = fakeTracker({ ready: [ticket(1), ticket(2), ticket(3), ticket(4)] });
     const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
     await pass(c, io, () => h.tr, "/tender");
@@ -1019,7 +1019,7 @@ test("blockers: the hub holds a blocked ticket and one whose blockers are unknow
   const blocked: Record<string, string[] | Error> = { "gh-41": ["#43", "#42"], "gh-44": new Error("blocker list truncated or malformed") };
   const { tr, calls } = fakeTracker({ ready: [ticket(41), ticket(44), ticket(46)], blocked });
   const { io, cmds } = fakeIo(tmuxed());
-  await pass(config({ maxConcurrent: 1 }), io, () => tr, "/tender");
+  await pass(config({ runner: { maxConcurrent: 1 } }), io, () => tr, "/tender");
   expect(calls).toEqual(["claim gh-46"]);
   expect(cmds.filter((x) => x.includes("new-window"))).toHaveLength(1);
   blocked["gh-41"] = [];
@@ -1234,10 +1234,10 @@ test("stall: a window whose launcher pane was swapped out is parked without capt
 });
 
 test("stall: the repo's stallMinutes overrides the top-level one", async () => {
-  const later = stall({ cfg: config({ stallMinutes: 20, repos: [{ name: "acme/web", path: join(root, "src-web"), stallMinutes: 60 }] }) });
+  const later = stall({ cfg: config({ repos: [{ name: "acme/web", path: join(root, "src-web"), stallMinutes: 60 }], defaults: { sandbox: "nono", stallMinutes: 20 } }) });
   await later.run();
   expect(later.calls).toEqual([]);
-  const sooner = stall({ cfg: config({ stallMinutes: 60, repos: [{ name: "acme/web", path: join(root, "src-web"), stallMinutes: 30 }] }) });
+  const sooner = stall({ cfg: config({ repos: [{ name: "acme/web", path: join(root, "src-web"), stallMinutes: 30 }], defaults: { sandbox: "nono", stallMinutes: 60 } }) });
   await sooner.run();
   expect(sooner.calls[0]).toBe("park gh-1");
 });
@@ -1318,7 +1318,7 @@ test("a session gets its own clone sharing the base's objects; cleanup deletes i
   };
   const run = async (t: ReturnType<typeof fakeTracker>) => {
     const { io, cmds, logs } = fakeIo((x) => (x[0] === "git" || x[0] === "nono" || x[0] === "rm" ? real(x) : noPr(x)));
-    await pass(config({ maxConcurrent: 7 }), io, () => t.tr, "/tender");
+    await pass(config({ runner: { maxConcurrent: 7 } }), io, () => t.tr, "/tender");
     return { cmds, logs };
   };
   const refsBefore = baseRefs();
@@ -1371,7 +1371,7 @@ test("cleanup keeps work the session's own config or refs would hide: untracked 
   };
   const run = async (t: ReturnType<typeof fakeTracker>) => {
     const { io, logs } = fakeIo((x) => (x[0] === "git" || x[0] === "nono" || x[0] === "rm" ? real(x) : noPr(x)));
-    await pass(config({ maxConcurrent: 12 }), io, () => t.tr, "/tender");
+    await pass(config({ runner: { maxConcurrent: 12 } }), io, () => t.tr, "/tender");
     return logs;
   };
   const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -1440,7 +1440,7 @@ test("cleanup keeps a clone holding a nested repository, node_modules included, 
   const late = (x: string[]) => x.at(-1) === "verify" && x.includes(`--work-tree=${wt6}`) && !existsSync(join(wt6, "late")) && git(wt6, "init", "-q", "late");
   const run = async (t: ReturnType<typeof fakeTracker>) => {
     const { io, logs } = fakeIo((x) => (x[0] === "git" || x[0] === "nono" || x[0] === "rm" ? (late(x), real(x)) : noPr(x)));
-    await pass(config({ maxConcurrent: 7 }), io, () => t.tr, "/tender");
+    await pass(config({ runner: { maxConcurrent: 7 } }), io, () => t.tr, "/tender");
     return logs.filter((l) => l.includes("left in place"));
   };
   await run(fakeTracker({ ready: ids.map((n) => ticket(n)) }));
@@ -1672,7 +1672,7 @@ test("a fresh start drops the last run's PR file and its record", async () => {
 
 test("launcher: session commits are authored as tender with the agent and model, in both sandbox modes", () => {
   for (const sandbox of ["nono", "none"]) {
-    const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], node: NODE });
+    const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], ...BARE });
     expect(launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid\n");
     expect(launcher(ses(c, "codex"), "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Codex' GIT_AUTHOR_EMAIL=tender@tender.invalid\n");
   }
@@ -1702,7 +1702,7 @@ test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruc
   writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
-  await pass(config({ profile }), io, () => tr, "/tender");
+  await pass(config({ defaults: { sandbox: "nono", profile } }), io, () => tr, "/tender");
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
   expect(prompt).toContain("Literal {{mirror}} {{filing}} for gh-1.");
   expect(prompt).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.");
@@ -1741,7 +1741,7 @@ test("wip push: each phase moving to done pushes the session branch once, under 
 });
 
 test("wip push: a refused push is logged and tried again next pass; the session keeps running", async () => {
-  const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE });
+  const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE });
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
   let refuse = true;
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a.includes("push") && refuse ? { code: 1, err: "tender: outside this task's declared area" } : noPr(a)));
@@ -1797,7 +1797,7 @@ test("wip push: a fresh clone forgets the keys pushed for an earlier one", async
 test("wip push: refreshes the claim's token only when a push is due; refuses a clone whose .git is not a directory; on a none lane uses the claim's App token file", async () => {
   const dir = join(root, "acme/web");
   const t = { ...ticket(1), repo: "acme/web" };
-  const r = config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE }).repos["acme/web"]!;
+  const r = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }).repos["acme/web"]!;
   const fresh: string[] = [];
   const worker = { fresh: async (repo: string, id: string) => void fresh.push(`${repo}/${id}`) };
   const envs: Record<string, string>[] = [];
@@ -1828,7 +1828,7 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
 });
 
 test("a none lane's session script gives git the claim's App token file as its only github.com credential; no file keeps the host's, an empty one fails the start", () => {
-  const none = ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE }));
+  const none = ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }));
   const wt = join(root, "it's");
   const script = () => launcher(none, wt, join(root, "p.md"), "u.scope", "/tender", "", [], undefined, false);
   expect(script()).not.toContain("GIT_CONFIG");

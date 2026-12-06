@@ -8,7 +8,7 @@ import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, handedOff, nonoRun, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
+import { claim, handedOff, hasRoom, nonoRun, running, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { reviewRound } from "./review/round";
 import { readPhases, syncPhases } from "./review/phases";
@@ -409,7 +409,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     }
   }
 
-  const room = (key: string) => running(cfg, wins) < cfg.maxConcurrent && running(cfg, wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
+  const room = (key: string) => hasRoom(cfg, wins, key);
   // Before new starts, so a session relaunched for PR feedback gets a slot ahead of new work.
   await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, parks, worker).catch((e) => x.io.log(`source failed: ${(e as Error).message}`));
   await parks.reread();
@@ -417,17 +417,14 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
   if (reviewing) await pull(cfg, x, worker, wins, reviewing, tenderDir);
 }
 
-// Live windows per configured repo, or in all of them: read from `wins` each time, so a start, relaunch or stop counts at once.
-const running = (cfg: Config, wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => Object.hasOwn(cfg.repos, k) && (key === undefined || k === key)).length;
-
 // What a claim-next may grant this host: up to its free slots, and in each capped repo up to that repo's free slots, in the repos below their own caps that resolve on their forge (cached), so an outage grants nothing to give back.
 async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>) {
-  const free = cfg.maxConcurrent - running(cfg, wins);
+  const free = cfg.maxConcurrent - running(wins);
   if (free <= 0 || [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity)) return;
-  const open = Object.values(cfg.repos).filter((r) => running(cfg, wins, r.key) < (r.maxConcurrent ?? Infinity) && (reviewing.get(r.key) ?? 0) < (r.maxInReview ?? Infinity)).map((r) => r.key);
+  const open = Object.values(cfg.repos).filter((r) => running(wins, r.key) < (r.maxConcurrent ?? Infinity) && (reviewing.get(r.key) ?? 0) < (r.maxInReview ?? Infinity)).map((r) => r.key);
   const repos: string[] = [];
   for (const key of open) if (forgeOf(key).sameRepo((await forgeOf(key).canonical(io, key)) ?? "", key)) repos.push(key);
-  const limits = Object.fromEntries(repos.flatMap((k) => (cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, cfg.repos[k]!.maxConcurrent! - running(cfg, wins, k)]])));
+  const limits = Object.fromEntries(repos.flatMap((k) => (cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, cfg.repos[k]!.maxConcurrent! - running(wins, k)]])));
   const slots = repos.reduce((n, k) => n + (limits[k] ?? Infinity), 0);
   return repos.length ? { max: Math.min(free, slots), repos, ...(Object.keys(limits).length && { limits }) } : undefined;
 }
@@ -438,7 +435,7 @@ async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[],
   for (const g of grants) {
     const open = wins.size;
     // A throw escapes startGrant only before its claim is held, so the grant is still this host's to give back.
-    const why = await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => running(cfg, wins, key), reviewing, tenderDir, worker).catch((e: Error) => `start failed: ${e.message}`);
+    const why = await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => running(wins, key), reviewing, tenderDir, worker).catch((e: Error) => `start failed: ${e.message}`);
     if (wins.size > open) {
       started++;
       continue;

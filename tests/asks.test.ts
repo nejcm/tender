@@ -145,7 +145,7 @@ test("trust is decided once at intake: a feedbackAuthors handle is allowlisted a
   tx(h.db, () => apply(h.db, h.now(), { adapter: "github", system: "github", authors: () => ["Octocat"] }, { tickets: [], comments: [c("c1", "mallory", "Use Mongo"), c("c2", "octocat", "Use Postgres")] }, () => {}));
   const trust = h.db.query<{ t: string }, []>("SELECT json_extract(data, '$.trust') AS t FROM events WHERE kind = 'task.tracker_comment' ORDER BY id").all().map((r) => r.t);
   expect([trust, h.ask(1)]).toEqual([["other", "allowlisted"], { state: "answered", answer: "Use Postgres" }]);
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], sources: [src({ name: "gh" }), src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" }), src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], hub: { sources: [src({ name: "gh" }), src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" }), src({ name: "lin", tracker: "linear", team: "ENG" })] } });
   expect(watches(cfg, fakeIo().io).map((w) => [w.adapter, w.authors?.("acme/web")])).toEqual([["gh", ["op"]], ["jira", undefined], ["lin", ["op"]]]);
 });
 
@@ -182,7 +182,7 @@ test("a worker session's question opens a hub ask; the owner's hub answer unbloc
   const panes = (a: string[]) => (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined);
   const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : panes(a) ?? noPr(a)));
   io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
-  const cfg = config({ node: { hub: node.hub, token: `file:${node.tokenFile}` }, repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: [] }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: [] }], runner: { hub: node.hub, token: `file:${node.tokenFile}` } });
   const w = worker({ ...cfg, node: cfg.node! }, io, nodeStore(join(root, NODE_DB)));
   await claimFor(w, io, node, "T-1", "acme/web", "gh-1");
   w.started("acme/web", "gh-1");
@@ -274,7 +274,7 @@ test("a ticket comment by a runner-only feedback author (not in the hub's feedba
   const panes = (a: string[]) => (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined);
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : panes(a) ?? noPr(a)));
   io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
-  const cfg = config({ node: { hub: node.hub, token: `file:${node.tokenFile}` }, repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["mallory"] }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["mallory"] }], runner: { hub: node.hub, token: `file:${node.tokenFile}` } });
   const w = worker({ ...cfg, node: cfg.node! }, io, nodeStore(join(root, NODE_DB)));
   await claimFor(w, io, node, "T-1", "acme/web", "gh-1");
   w.started("acme/web", "gh-1");

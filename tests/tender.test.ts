@@ -246,20 +246,20 @@ test("--ticket: a key a registered tracker takes passes as written, even with a 
 test("status lists the built-in tender source first on a host with repos, a node host or a local hub, and only there", () => {
   const node = { hub: "http://h:1", token: "file:node.token" };
   const { io } = fakeIo();
-  expect(sourceLines(config({ node }), io)).toEqual(["source tender  hub tasks in the repos this host serves", "source web  github (all repos)"]);
+  expect(sourceLines(config({ runner: node }), io)).toEqual(["source tender  hub tasks in the repos this host serves", "source web  github (all repos)"]);
   expect(sourceLines(config(), io)).toEqual(["source tender  hub tasks in the repos this host serves", "source web  github (all repos)"]);
-  expect(sourceLines(config({ node, repos: [], sources: [] }), io)).toEqual([]);
+  expect(sourceLines(config({ repos: [], hub: undefined, runner: undefined, dev: node }), io)).toEqual([]);
 });
 
 test("status lists the built-in tender source on a host with repos and no sources, its local hub", () => {
   const { io } = fakeIo();
-  expect(sourceLines(config({ sources: [] }), io)).toEqual(["source tender  hub tasks in the repos this host serves"]);
+  expect(sourceLines(config({ hub: { sources: [] } }), io)).toEqual(["source tender  hub tasks in the repos this host serves"]);
 });
 
 const LOCAL_FILES = ["tender.db", "owner.token", "node.token", ".lock", "tender.db.lock"];
 const localCli = (sources: object[] = [], tmux = "exit 1") => {
   const cfg = join(root, "tender.json");
-  writeFileSync(cfg, JSON.stringify(raw({ sources, hub: {} })));
+  writeFileSync(cfg, JSON.stringify(raw({ hub: { sources } })));
   mkdirSync(join(root, "src-web"));
   Bun.spawnSync(["git", "init", "-q", join(root, "src-web")]);
   // No tmux or gh reaches the real ones; gh logs its calls and, with sources, names each repo itself.
@@ -275,6 +275,19 @@ const localCli = (sources: object[] = [], tmux = "exit 1") => {
   const gh = () => (existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "");
   return { tender, done, written, gh };
 };
+
+test("a hub-only host: check names the store for hub serve, status shows no runner cap", async () => {
+  const t = localCli();
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [] } })));
+  const check = await t.done(t.tender("check"));
+  expect(check.err).toContain(`hub local  for tender hub serve, store ${join(root, "tender.db")}`);
+  expect(check.err).not.toContain("tender run");
+  const p = t.tender("status");
+  expect(await p.exited).toBe(0);
+  const out = await new Response(p.stdout).text();
+  expect(out).toContain("hub local  for tender hub serve");
+  expect(out).not.toContain("sessions");
+}, 20_000);
 
 test("with no sources, doctor writes no store, token or lock, and fails on the gh login", async () => {
   const t = localCli();

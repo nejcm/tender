@@ -46,7 +46,7 @@ const setup = () => {
     mkdirSync(ws, { recursive: true });
     const token = redeem(db, T0, newAgent(db, T0, name, undefined, { interactive })).token;
     writeFileSync(join(ws, "token"), token);
-    const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` }, ...over });
+    const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` }, ...over });
     const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false, view: undefined as object | undefined, files: "", noForge: false };
     const f = fakeIo((a) => {
       if (a[1] === "repo" && a[2] === "view" && live.noForge) return { code: 1, err: "gh: HTTP 502" };
@@ -1851,7 +1851,7 @@ test("a prompt with room for the task but not the session tender's note starts o
 
 test("a local hub's claim gets no session token file: its session goes through the runner's files", async () => {
   const h = setup();
-  const a = h.node("a", false, { node: { hub: "http://tender.local", token: `file:${join(root, "a", "token")}` } });
+  const a = h.node("a", false, { runner: { hub: "http://tender.local", token: `file:${join(root, "a", "token")}` } });
   const dir = join(root, "a", "acme/web");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "gh-1.hubtoken"), JSON.stringify({ hub: "http://hub", task: "T-1", token: "tdr_stale" }));

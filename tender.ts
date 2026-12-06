@@ -62,7 +62,7 @@ const opened = <T>(path: string, f: () => T): T => {
   }
 };
 
-const localLine = (cfg: Config) => `hub local  in-process with tender run, store ${hubFile(cfg)}`;
+const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
 
 // `hub serve`'s and a local hub's named areas, claim pacing and GitHub App; the App's key is parsed now, so a bad one stops the start instead of failing every mint.
 const hubPolicy = (cfg: Config, io: Io) => {
@@ -85,7 +85,7 @@ async function status(cfg: Config, io: Io) {
   const full = reviewLimit(cfg);
   const [hub, rows] = await Promise.all([cfg.node && hubStatus(io, cfg.node), snapshot(cfg, io)]);
   return [
-    `max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`,
+    ...(cfg.runner ? [`max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`] : []),
     ...(full ? [full] : []),
     ...sourceLines(cfg, io),
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
@@ -391,7 +391,7 @@ async function main(argv: string[]) {
     return secret;
   };
   if (cmd === "join" && opts["--hub"] !== undefined && !existsSync(path)) {
-    const raw = { host: hostname().split(".")[0]!.replace(/[^A-Za-z0-9_-]/g, "-") || "node", node: { hub: opts["--hub"], token: "file:node.token" } };
+    const raw = { host: hostname().split(".")[0]!.replace(/[^A-Za-z0-9_-]/g, "-") || "node", dev: { hub: opts["--hub"], token: "file:node.token" } };
     try {
       const node = parseConfig(raw, dirname(path)).node!;
       const agent = await joinHub({ fetch }, node, await credential(), { path, text: `${JSON.stringify(raw, null, 2)}\n` }, raw.host);
@@ -406,12 +406,16 @@ async function main(argv: string[]) {
     cfg = await loadConfig(path, plugins);
   } catch (e) {
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
-    console.error(missing ? `${path}: not found; run from the directory with tender.json, keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a node-only one" : ""}` : `${path}: ${(e as Error).message}`);
+    console.error(missing ? `${path}: not found; run from the directory with tender.json, keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a developer one" : ""}` : `${path}: ${(e as Error).message}`);
     process.exit(1);
   }
   const job = cmd === "service" ? id! : cmd;
-  if (!Object.keys(cfg.repos).length && ["run", "intake", "prs"].includes(job)) {
-    console.error(`${path}: ${job} needs repos; this config only joins a hub (a "node" section and no repos)`);
+  if (!Object.keys(cfg.repos).length && ["intake", "prs"].includes(job)) {
+    console.error(`${path}: ${job} needs repos; this config only joins a hub (a "dev" section and no repos)`);
+    process.exit(1);
+  }
+  if (!cfg.runner && ["run", "open", "resume"].includes(job)) {
+    console.error(`${path}: ${job} needs a "runner" section`);
     process.exit(1);
   }
   if (cmd === "check") {
@@ -473,7 +477,7 @@ async function main(argv: string[]) {
     }
     const route = refRouter(cfg, io);
     const { areasOf, pace, app } = hubPolicy(cfg, io);
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, pace, app, io).url}, store ${hubDb}`);
+    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.hub.gateMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, pace, app, io).url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {
@@ -526,7 +530,7 @@ async function main(argv: string[]) {
     const fetch = hub ? hub.route(globalThis.fetch) : globalThis.fetch;
     const node = cfg.node ?? hub?.owner;
     if (!node) {
-      console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file`);
+      console.error(`${path}: ${cmd} needs a hub URL: dev.hub and dev.token, or runner.hub and runner.token; only task, asks and msg reach a local hub`);
       process.exit(1);
     }
     try {
@@ -624,7 +628,7 @@ async function main(argv: string[]) {
   const solo = runsLocal(cfg);
   const local = solo && (cmd === "run" || cmd === "open" || cmd === "resume");
   if (local && cmd === "run" && !holdLock(`${hubDb}.lock`)) {
-    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or add a "node" section to work that hub's tasks`);
+    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or set runner.hub to work that hub's tasks`);
     process.exit(1);
   }
   if (local && cmd !== "run" && !holdLock(`${hubDb}.admin.lock`, true)) {

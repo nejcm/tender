@@ -1,11 +1,7 @@
 {
   "host": "laptop",
-  "pollIntervalMs": 60000,
   "workspaceRoot": "~/agent-ws",
   "reposRoot": "~/agent-repos",
-  "tmuxSession": "tender",
-  "maxConcurrent": 2,
-  "maxInReview": 5,
   "defaults": {
     "sandbox": "nono",
     "autoMerge": "off"
@@ -18,41 +14,54 @@
       "maxConcurrent": 1,
       "maxInReview": 2,
       "autoMerge": "intelligent",
-      "criticalPaths": ["src/billing/**"],
-      "feedbackAuthors": ["octocat", "lead@acme.com"]
+      "criticalPaths": [
+        "src/billing/**"
+      ],
+      "feedbackAuthors": [
+        "octocat",
+        "lead@acme.com"
+      ]
     }
   ],
-  "sources": [
-    {
-      "name": "gh",
-      "tracker": "github",
-      "readyLabel": "agent",
-      "inProgressLabel": "in-progress",
-      "inReviewLabel": "in-review",
-      "readyToMergeLabel": "ready-to-merge"
-    },
-    {
-      "name": "eng",
-      "tracker": "linear",
-      "team": "ENG",
-      "todo": "Todo",
-      "inProgress": "In Progress",
-      "inReview": "In Review",
-      "readyToMerge": "Ready to merge",
-      "done": ["Done"]
-    },
-    {
-      "name": "plane",
-      "tracker": "plane",
-      "baseUrl": "https://plane.example.com",
-      "workspace": "acme",
-      "project": "WEB"
-    },
-    {
-      "name": "clickup",
-      "tracker": "clickup",
-      "team": "9012345",
-      "space": "90123456"
-    }
-  ]
+  "hub": {
+    "sources": [
+      {
+        "name": "gh",
+        "tracker": "github",
+        "readyLabel": "agent",
+        "inProgressLabel": "in-progress",
+        "inReviewLabel": "in-review",
+        "readyToMergeLabel": "ready-to-merge"
+      },
+      {
+        "name": "eng",
+        "tracker": "linear",
+        "team": "ENG",
+        "todo": "Todo",
+        "inProgress": "In Progress",
+        "inReview": "In Review",
+        "readyToMerge": "Ready to merge",
+        "done": ["Done"]
+      },
+      {
+        "name": "plane",
+        "tracker": "plane",
+        "baseUrl": "https://plane.example.com",
+        "workspace": "acme",
+        "project": "WEB"
+      },
+      {
+        "name": "clickup",
+        "tracker": "clickup",
+        "team": "9012345",
+        "space": "90123456"
+      }
+    ]
+  },
+  "runner": {
+    "pollIntervalMs": 60000,
+    "tmuxSession": "tender",
+    "maxConcurrent": 2,
+    "maxInReview": 5
+  }
 }

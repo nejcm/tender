@@ -16,7 +16,7 @@ import type { Config, Io, Session } from "./types";
 
 const OWNER = "owner";
 
-/** A host with no node runs hub tasks on its own local hub, which alone reads and writes its tracker sources. */
+/** A host with no hub URL runs hub tasks on its own local hub, which alone reads and writes its tracker sources. */
 export const runsLocal = (cfg: Config) => !cfg.node;
 
 /** Each repo's `tracker.<system>` block from its `.tender/` at its freshly fetched base commit; any repo unread fails it all. */
@@ -50,14 +50,14 @@ export function projectMap(cfg: Config, io: Io) {
 type Policy = { areasOf?: Parameters<typeof hub>[4]; pace?: Parameters<typeof hub>[6]; app?: Parameters<typeof hub>[8] };
 
 /** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. */
-export const webhookOnly = (system: string) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and give this host a "node" section`;
+export const webhookOnly = (system: string, runner = true) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and ${runner ? "set runner.hub" : "reach it through a tender.json whose dev.hub and dev.token name it"}`;
 
 export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node = false, now = Date.now, areasOf, pace, app }: Policy & { node?: boolean; now?: () => number } = {}) {
   let event: NonNullable<Io["event"]> = () => {};
   const tio: Io = { ...io, event: (...a) => event(...a) };
   const ws = watches(cfg, tio, projectMap(cfg, tio));
   const hooked = ws.find((w) => !w.tracker.changes);
-  if (hooked) throw new Error(`source ${hooked.adapter}: ${webhookOnly(hooked.system)}`);
+  if (hooked) throw new Error(`source ${hooked.adapter}: ${webhookOnly(hooked.system, node)}`);
   const tickets = refRouter(cfg, tio);
   mkdirSync(dirname(hubFile(cfg)), { recursive: true });
   const db = openHubDb(hubFile(cfg));
@@ -106,7 +106,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   // Gate bounces and `tender msg` reach a run session's inbox only through the feed, which `tender node` follows on a worker host.
   const start = () => {
     const hio = { ...io, fetch: route(io.fetch), event: hubEvents(db, cfg.host, log) };
-    const stop = loops(db, api, log, tickets, ws, () => gate(db, now, cfg, hio, tickets), cfg.pollIntervalMs, cfg.hub?.mention ?? {}, now, hio);
+    const stop = loops(db, api, log, tickets, ws, () => gate(db, now, cfg, hio, tickets), cfg.hub?.gateMs ?? 60_000, cfg.hub?.mention ?? {}, now, hio);
     if (!node) return stop;
     const ndb = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
     const ended = new AbortController();

@@ -73,7 +73,7 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
     mkdirSync(ws, { recursive: true });
     const token = redeem(db, T0, newAgent(db, T0, name)).token;
     writeFileSync(join(ws, "token"), token);
-    const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+    const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
     const live = { wins: [] as string[], pr: "", drop: "", down: false, onClone: undefined as (() => void | Promise<void>) | undefined };
     const f = fakeIo((a) => {
       if (a[1] === "list-windows") return windowsOut(live.wins);

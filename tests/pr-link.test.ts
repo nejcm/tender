@@ -935,7 +935,7 @@ test("a developer's PR in review does not count toward a repo's maxInReview", as
 });
 
 test("a hub with no GitHub source still reads its repos' PRs, and only PRs", async () => {
-  const cfg = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const cfg = config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } });
   expect(watches(cfg, fakeIo().io).map((w) => [w.adapter, w.system])).toEqual([["web", "linear"], ["github.prs", "github"]]);
   const h = world({ prsOnly: true });
   const t = h.task("Login loops");
@@ -958,7 +958,7 @@ test("with no GitHub source, the forge's github.prs feed polls and takes signed 
     : a[2] === "repos/acme/web/pulls/8" ? { code: 1, err: "gh: Server Error (HTTP 502)" }
     : a[2] === "repos/acme/web/pulls/5" ? { code: 1, err: "gh: Not Found (HTTP 404)" }
     : undefined);
-  const cfg = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const cfg = config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } });
   const w = watches(cfg, f.io).at(-1)!;
   expect([w.adapter, w.system, w.forge]).toEqual(["github.prs", "github", true]);
   const db = memoryDb();

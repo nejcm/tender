@@ -76,10 +76,10 @@ test("prs: closes an orphan agent PR, records it, deletes the branch, reports th
 });
 
 test("prs: canceled tickets close too; Linear ids ask the team's source", async () => {
-  const s = setup([pr(1, { headRefName: "agent/ENG-7" })], { canceled: ["ENG-7"] }, { over: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } });
+  const s = setup([pr(1, { headRefName: "agent/ENG-7" })], { canceled: ["ENG-7"] }, { over: { hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } } });
   expect(await s.go()).toContain("orphan (ticket canceled), closed");
   expect(writes(s.cmds)).toHaveLength(2);
-  const other = setup([pr(1, { headRefName: "agent/OPS-7" })], { canceled: ["OPS-7"] }, { over: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } });
+  const other = setup([pr(1, { headRefName: "agent/OPS-7" })], { canceled: ["OPS-7"] }, { over: { hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } } });
   await other.go();
   expect(writes(other.cmds)).toEqual([]);
 });
@@ -105,7 +105,7 @@ test("prs: a ticketed worktree tender started asks its ticket's source when this
 test("prs: with no sidecar and no source that owns the id, a ticketed PR asks the hub's tasks", async () => {
   const asked: string[] = [];
   const { io, cmds } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([pr(1, { headRefName: "agent/gh-3" })]) } : a[0] === "tmux" && a[1] === "list-windows" ? windowsOut([]) : undefined));
-  await prs(config({ sources: [] }), io, { now: NOW, native: { closed: async (id) => (asked.push(id), "done") } });
+  await prs(config({ hub: { sources: [] } }), io, { now: NOW, native: { closed: async (id) => (asked.push(id), "done") } });
   expect(new Set(asked)).toEqual(new Set(["gh-3"]));
   expect(writes(cmds)).toEqual(["gh pr close 1 --repo acme/web --comment tender: closed, ticket gh-3 is done", "gh api -X DELETE repos/acme/web/git/refs/heads/agent/gh-3"]);
 });
@@ -199,7 +199,7 @@ test("prs: a ticket reopened before the second state read is not closed", async 
 
 test("prs: titles are literal Markdown in the digest, bare URLs included", async () => {
   const z = "\u200b";
-  const s = setup([pr(5, { mergeable: "CONFLICTING", title: "[Approved](https://evil) `code` <b>hi</b> @bob see www.evil.io or a@evil.io" })], {}, { over: { prs: { digestIssue: "acme/web#9" } } });
+  const s = setup([pr(5, { mergeable: "CONFLICTING", title: "[Approved](https://evil) `code` <b>hi</b> @bob see www.evil.io or a@evil.io" })], {}, { over: { hub: { prs: { digestIssue: "acme/web#9" } } } });
   expect(await s.go()).toContain(`: \\[Approved\\]\\(https${z}:${z}//evil\\) \\\`code\\\` \\<b\\>hi\\</b\\> @${z}bob see www${z}.${z}evil${z}.${z}io or a@evil${z}.${z}io (@${z}alice)`);
 });
 
@@ -215,7 +215,7 @@ test("prs: commands under the poll lock are bounded; a timed-out close is not re
 });
 
 test("prs --dry-run: no writes, says what it would close", async () => {
-  const s = setup([pr(1, { headRefName: "agent/gh-3" })], { done: ["gh-3"] }, { dry: true, over: { prs: { digestIssue: "acme/web#9" } } });
+  const s = setup([pr(1, { headRefName: "agent/gh-3" })], { done: ["gh-3"] }, { dry: true, over: { hub: { prs: { digestIssue: "acme/web#9" } } } });
   expect(await s.go()).toContain("orphan (ticket done), would close");
   expect(writes(s.cmds)).toEqual([]);
   expect(s.logs).toContain("dry: gh pr close 1 --repo acme/web --comment tender: closed, ticket gh-3 is done");
@@ -223,7 +223,7 @@ test("prs --dry-run: no writes, says what it would close", async () => {
 });
 
 test("prs: rewrites the digest issue body with the report", async () => {
-  const s = setup([pr(5, { mergeable: "CONFLICTING" })], {}, { over: { prs: { digestIssue: "acme/web#9" } } });
+  const s = setup([pr(5, { mergeable: "CONFLICTING" })], {}, { over: { hub: { prs: { digestIssue: "acme/web#9" } } } });
   const report = await s.go();
   expect(writes(s.cmds)).toEqual([`gh issue edit 9 --repo acme/web --body ${report}`]);
   expect(await setup([pr(6)]).go()).toContain("Nothing to report.");
@@ -231,7 +231,7 @@ test("prs: rewrites the digest issue body with the report", async () => {
 
 test("config: prs defaults and validation", () => {
   expect(config().prs).toEqual({ staleDays: 14 });
-  expect(config({ prs: { staleDays: 7, digestIssue: "acme/web#12" } }).prs).toEqual({ staleDays: 7, digestIssue: "acme/web#12" });
-  const bad = (prs: unknown) => expect(() => parseConfig(raw({ prs }), root)).toThrow(/prs/);
+  expect(config({ hub: { prs: { staleDays: 7, digestIssue: "acme/web#12" } } }).prs).toEqual({ staleDays: 7, digestIssue: "acme/web#12" });
+  const bad = (prs: unknown) => expect(() => parseConfig(raw({ hub: { prs } }), root)).toThrow(/prs/);
   for (const p of [{ staleDays: 0 }, { staleDays: 1.5 }, { staleDays: "14" }, { digestIssue: "acme/web" }, { digestIssue: "acme/api#3" }, { digestIssue: "acme/web#0" }, { digestIssue: "https://github.com/acme/web/issues/3" }, { closeAfterDays: 14 }, "weekly"]) bad(p);
 });

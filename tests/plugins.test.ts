@@ -17,7 +17,7 @@ import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trac
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../tender";
-import { NODE, fakeIo, raw, root, src, useTempRoot } from "./helpers";
+import { fakeIo, raw, root, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
@@ -36,7 +36,7 @@ function setup(files: Record<string, string>, sources: object[] = [{ name: "p", 
     mkdirSync(dirname(join(dir, "trackers", f)), { recursive: true });
     writeFileSync(join(dir, "trackers", f), text);
   }
-  writeFileSync(join(dir, "tender.json"), JSON.stringify(raw({ sources, ...over })));
+  writeFileSync(join(dir, "tender.json"), JSON.stringify(raw({ ...over, hub: { sources } })));
   return join(dir, "tender.json");
 }
 const refused = (path: string) => loadConfig(path, true).then(() => "loaded", (e: Error) => e.message);
@@ -73,13 +73,12 @@ test("the CLI imports plugins for --config and the user config, never for a cwd 
   expect(cli(["check"], cwd).err).not.toContain("plugin plug");
   expect(existsSync(marker())).toBe(false);
 
-  const none = { repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], node: NODE };
-  const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"), none);
+  const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"));
   mkdirSync(join(root, "cfg-less"));
   const fromHome = cli(["doctor"], join(root, "cfg-less"));
   expect(fromHome.out).toContain(`plugin plug  ${join(realpathSync(dirname(user)), "trackers/plug.ts")}`);
 
-  const configured = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"), none);
+  const configured = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"));
   const file = join(realpathSync(join(root, "cfg/trackers")), "plug.ts");
   expect(cli(["check", "--config", configured], cwd).err).toContain(`plugin plug  ${file}`);
   const doc = cli(["doctor", "--config", configured], cwd);
@@ -126,7 +125,7 @@ test("each refusal fails config load with the file named, and the trust checks r
 
 test("generated hooks and services keep a config found in the cwd without plugins, the user-config dir as cwd included", () => {
   const cwd = join(root, "cwd");
-  const path = setup({ "plug.ts": plugin("plug") }, [src()], cwd, { repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], node: NODE });
+  const path = setup({ "plug.ts": plugin("plug") }, [src()], cwd);
   expect(cli(["hook", "codex", "--print"], cwd).out).toContain(" --no-plugins");
   expect(cli(["hook", "codex", "--print", "--config", path], cwd).out).not.toContain("--no-plugins");
   expect(cli(["service", "run", "--print"], cwd).out).toContain('"--config" "' + path + '" "--no-plugins"');
@@ -370,12 +369,22 @@ test("a local hub, and doctor for one, refuse a webhook-only source, which it ha
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
   const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: ws });
   const r = cli(["run", "--config", path], root);
-  expect([r.code, r.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and give this host a "node" section`]);
+  expect([r.code, r.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and set runner.hub`]);
   expect(existsSync(join(ws, "tender.db"))).toBe(false);
   expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["h", "github.prs"]);
   const said: string[] = [];
   await preflight(await loadConfig(path, true), fakeIo().io, (m) => said.push(m));
-  expect(said).toContain(`source h failed: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and give this host a "node" section`);
+  expect(said).toContain(`source h failed: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and set runner.hub`);
+  const t = cli(["task", "ls", "--config", path], root);
+  expect([t.code, t.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and reach it through a tender.json whose dev.hub and dev.token name it`]);
+});
+
+test("doctor passes a webhook-only source on a hub-only host, which hub serve listens for", async () => {
+  const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
+  const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: join(root, "hub-ws"), runner: undefined });
+  const said: string[] = [];
+  await preflight(await loadConfig(path, true), fakeIo().io, (m) => said.push(m));
+  expect(said.filter((m) => m.includes("source h"))).toEqual([]);
 });
 
 // The config check makes the tracker once; the second make is the local hub's.

@@ -25,7 +25,7 @@ afterEach(restore);
 const T0 = Date.UTC(2026, 10, 28, 10);
 const NEJC = "00000000-0000-4000-8000-00000000000e";
 const planeSrc = (over: object = {}) => src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "ENG", ...over });
-const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], sources: [planeSrc(over)] }).sources[0] as PlaneSource;
+const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], hub: { sources: [planeSrc(over)] } }).sources[0] as PlaneSource;
 
 test("plane config: defaults, and baseUrl, workspace and project are checked", () => {
   expect(source()).toEqual({ name: "plane", tracker: "plane", readyLabel: "agent", needsHumanLabel: "needs-human", baseUrl: PLANE, workspace: "acme", project: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", readyToMerge: undefined, done: ["Done"] });
@@ -46,7 +46,7 @@ test("plane config: defaults, and baseUrl, workspace and project are checked", (
 });
 
 test("plane config: two sources with one project key are refused, even in different workspaces, since their refs would be the same", () => {
-  const two = (b: object) => config({ sources: [planeSrc({ name: "a" }), planeSrc({ name: "b", ...b })] }).sources;
+  const two = (b: object) => config({ hub: { sources: [planeSrc({ name: "a" }), planeSrc({ name: "b", ...b })] } }).sources;
   expect(() => two({ workspace: "other" })).toThrow("sources: a, b all own plane key ENG; hub refs carry no workspace, so give each a project of its own key");
   expect(() => two({})).toThrow("sources: a, b all own plane key ENG");
   expect(two({ workspace: "other", project: "OPS" })).toHaveLength(2);

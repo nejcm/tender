@@ -3,6 +3,30 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
+host=$(hostname -s)
+export PATH="$HOME/.local/bin:$PATH"
+# ${repos[@]+...}: before Bash 4.4 (macOS ships 3.2), set -u fails on an empty array.
+github=0 linear=0 plane=0 clickup=0 sandbox=nono repos=()
+for a in "$@"; do
+  case $a in
+    --github) github=1 ;;
+    --linear) linear=1 ;;
+    --plane) plane=1 ;;
+    --clickup) clickup=1 ;;
+    --sandbox=none) sandbox=none ;;
+    -*) echo "usage: $0 [--github] [--linear] [--plane] [--clickup] [--sandbox=none] [owner/repo ...]"; exit 1 ;;
+    *) repos+=("$a") ;;
+  esac
+done
+
+if [ "$sandbox" = none ] && [ ! -e tender.json ]; then
+  list=; for r in ${repos[@]+"${repos[@]}"}; do list+="${list:+, }\"$r\""; done
+  echo "REFUSED: --sandbox=none runs as a runner of a hub served elsewhere, one session at a time; this script writes no such tender.json. Write one, then run setup again:"
+  echo "  { \"host\": \"$host\", \"defaults\": { \"sandbox\": \"none\" }, \"repos\": [${list:-\"owner/repo\"}], \"runner\": { \"hub\": \"https://<hub>\", \"token\": \"file:node.token\", \"maxConcurrent\": 1 } }"
+  echo "then tender join <code> from the hub's tender agent new (docs/deploying.md)."
+  exit 1
+fi
+
 link() {
   if [ -L "$2" ]; then echo "ok   $2"; return; fi
   if [ -e "$2" ]; then echo "skip $2 (exists, not a symlink)"; return; fi
@@ -32,22 +56,6 @@ else
 fi
 scripts/codex-hooks.sh ~/.codex-tender/config.toml
 
-host=$(hostname -s)
-export PATH="$HOME/.local/bin:$PATH"
-# ${repos[@]+...}: before Bash 4.4 (macOS ships 3.2), set -u fails on an empty array.
-github=0 linear=0 plane=0 clickup=0 sandbox=nono repos=()
-for a in "$@"; do
-  case $a in
-    --github) github=1 ;;
-    --linear) linear=1 ;;
-    --plane) plane=1 ;;
-    --clickup) clickup=1 ;;
-    --sandbox=none) sandbox=none ;;
-    -*) echo "usage: $0 [--github] [--linear] [--plane] [--clickup] [--sandbox=none] [owner/repo ...]"; exit 1 ;;
-    *) repos+=("$a") ;;
-  esac
-done
-
 for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout flock || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c"; exit 1; }; done
 gh auth status >/dev/null 2>&1 || { echo "MISSING: gh login (gh auth login)"; exit 1; }
 for c in claude codex; do command -v "$c" >/dev/null && echo "ok   $c" || echo "WARN: $c not on PATH; sessions that use it cannot start"; done
@@ -61,13 +69,12 @@ if [ ! -e tender.json ]; then
     const c = await Bun.file("tender.example.json").json();
     Object.assign(c, { host, defaults: { ...c.defaults, sandbox } }, repos.length && { repos });
     c.repos = c.repos.map((r) => ({ ...(typeof r === "string" ? { name: r } : r), feedbackAuthors: login ? [login] : [] }));
-    c.sources = c.sources.filter((s) => (s.tracker === "github" && github === "1") || (s.tracker === "linear" && linear === "1") || (s.tracker === "plane" && plane === "1") || (s.tracker === "clickup" && clickup === "1"));
+    c.hub.sources = c.hub.sources.filter((s) => (s.tracker === "github" && github === "1") || (s.tracker === "linear" && linear === "1") || (s.tracker === "plane" && plane === "1") || (s.tracker === "clickup" && clickup === "1"));
     await Bun.write("tender.json", JSON.stringify(c, null, 2) + "\n");
   ' "$host" "$sandbox" "$github" "$linear" "$plane" "$clickup" "$login" ${repos[@]+"${repos[@]}"}
   echo "write tender.json (check repos and sources)"
   [ -n "$login" ] || echo "WARN: gh api user failed; feedbackAuthors left empty in tender.json: add your GitHub login, or answers and PR comments never reach sessions"
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
-  [ "$sandbox" = nono ] || echo "TODO: sandbox none needs a \"node\" section and no \"hub\" one in tender.json (tender join <code>, see docs/deploying.md): a host that runs a hub must use nono"
 fi
 
 sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log([...Object.values(c.repos).map((r) => r.sandbox), c.intake?.host === c.host && "intake"].filter(Boolean).join(" "))' 2>/dev/null || echo nono none) "

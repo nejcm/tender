@@ -26,7 +26,7 @@ intake:
 It runs only when the host enables it in `tender.json`, and only on the host named there, so two hosts never both file:
 
 ```json
-"intake": { "enabled": ["owner/repo:shortcuts"], "host": "laptop" }
+"hub": { "intake": { "enabled": ["owner/repo:shortcuts"], "host": "laptop" } }
 ```
 
 Run it by hand with `bun tender.ts intake [owner/repo:rule | rule] [--dry-run]`; naming a rule runs it now, whatever its `every`. On the intake host, `scripts/run.sh intake-service` installs the `tender-intake` timer (launchd on macOS) through oncue, which runs `tender intake` every 15 minutes, on the quarter hour. `--dry-run` still clones and runs the scripts and searches the tracker, in a throwaway temp dir with a copy of the state file, and does not open `tender.db` at all, so it files, comments and writes nothing and never touches a live run's clone. Without the history it may over-report: keys already filed show as filed again unless the tracker's marker search finds them, every rule runs whatever its `every`, and no recheck is previewed.
@@ -277,7 +277,7 @@ The script runs from `baseBranch`, so an auto-merged agent PR could change it. `
 An opt-in LLM pass that scores shadow tickets. It is off until the host's `tender.json` has a `judge` block:
 
 ```json
-"judge": { "agent": "claude", "model": "sonnet", "maxPerRun": 10 }
+"hub": { "judge": { "agent": "claude", "model": "sonnet", "maxPerRun": 10 } }
 ```
 
 `agent` is `claude` or `codex`, `model` is required (there is no default: pick one your login can use, e.g. `sonnet` or `haiku` for Claude, `gpt-5.6-luna` for Codex), and `maxPerRun` (default 10) caps agent calls per `tender intake` run across all rules.
@@ -296,7 +296,7 @@ An opt-in LLM pass that scores shadow tickets. It is off until the host's `tende
 Turn each correction into a check. With `"guardrails": true` in the `judge` block, `tender intake` also asks the judge, once per merged agent PR that had feedback, for one ticket proposing a lint rule, type, test or API change that would have caught what the reviewer corrected:
 
 ```json
-"judge": { "agent": "claude", "model": "sonnet", "maxPerRun": 10, "guardrails": true }
+"hub": { "judge": { "agent": "claude", "model": "sonnet", "maxPerRun": 10, "guardrails": true } }
 ```
 
 - **When:** inside `tender intake`, after every rule and its judging, under `.intake.lock`, from the intake timer, on every run of the whole intake (not `tender intake <rule>`). Its calls come out of the same `maxPerRun`, after the rules' judging. Nothing runs in the poll loop.

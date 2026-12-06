@@ -19,7 +19,7 @@ const hm = (t: number) => new Date(t).toTimeString().slice(0, 5);
 function setup(over: object = {}) {
   repoFiles["config.yaml"] = RULES;
   const { io, cmds, logs } = fakeIo((a) => (a[3] === "symbolic-ref" ? { out: "origin/main\n" } : undefined));
-  const cfg = config({ intake: { enabled: ["acme/web:errs", "acme/web:deps"], host: "box" }, ...over });
+  const cfg = config({ ...over, hub: { intake: { enabled: ["acme/web:errs", "acme/web:deps"], host: "box" }, ...(over as { hub?: object }).hub } });
   return { io, cmds, logs, cfg, info: () => intakeInfo(cfg, io, NOW) };
 }
 const beat = (t: number) => (writeFileSync(join(root, ".intake.beat"), ""), utimesSync(join(root, ".intake.beat"), t / 1000, t / 1000));
@@ -38,7 +38,7 @@ test("nextRun: never ran is due at the next tick; every less the slack, rounded 
 });
 
 test("info: rules with mode, last run, error, next, counts; not-enabled rules listed; local git only", async () => {
-  const s = setup({ judge: { agent: "claude", model: "opus", maxPerRun: 5 } });
+  const s = setup({ hub: { judge: { agent: "claude", model: "opus", maxPerRun: 5 } } });
   beat(NOW - 5 * MIN);
   db((d) => {
     d.run("INSERT INTO intake_runs (rule, ran_at, error) VALUES ('acme/web:errs', ?, 'boom\x1b[31m')", [at(NOW - 30 * MIN)]);
@@ -76,7 +76,7 @@ test("info: a still-empty db is no history; one of another version is a db probl
 });
 
 test("info: another intake host shows definitions, never the local db", async () => {
-  const s = setup({ intake: { enabled: ["acme/web:errs"], host: "other" } });
+  const s = setup({ hub: { intake: { enabled: ["acme/web:errs"], host: "other" } } });
   beat(NOW);
   db((d) => d.run("INSERT INTO intake_runs (rule, ran_at, error) VALUES ('acme/web:errs', ?, 'x')", [at(NOW)]));
   const i = (await s.info())!;

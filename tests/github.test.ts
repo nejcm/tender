@@ -151,7 +151,7 @@ test("trackers: done closes the GitHub issue, moves the Linear ticket to the fir
     bodies.push(b);
     return Response.json({ data: b.query.includes("workflowStates") ? { workflowStates: { nodes: [{ id: "s-done", name: "Done", team: { id: "t" } }] } } : { issueUpdate: { success: true } } });
   }) as any;
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   await withLinearKey(() => linear(l, { ...fakeIo().io, fetch: f }).done({ ...ticket(1), ref: "uuid-1" }));
   expect(bodies.at(-1).variables).toEqual({ id: "uuid-1", i: { stateId: "s-done" } });
 });

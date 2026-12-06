@@ -23,7 +23,7 @@ function setup(rewrite: (standing: unknown) => unknown) {
   const ws = join(root, "vps");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "vps")).token);
-  const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+  const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const f = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : undefined));
   const seen: unknown[] = [];
   f.io.fetch = (async (r: Request) => {

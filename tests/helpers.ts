@@ -77,16 +77,16 @@ export function useTempRoot() {
 export const gh = (c: Config = config()) => c.sources[0] as GitHubSource;
 export const lin = (c: Config, i = 0) => c.sources[i] as LinearSource;
 export const src = (over: object = {}) => ({ name: "web", tracker: "github", ...over });
-/** A `node` section: a host with one may run sessions with `sandbox: "none"`. */
+/** `runner.hub` and `runner.token`: a runner of a remote hub. */
 export const NODE = { hub: "http://hub", token: "file:node.token" };
-export const raw = (over: object = {}) => ({
-  host: "box",
-  workspaceRoot: root,
-  defaults: { sandbox: "nono" },
-  repos: [{ name: "acme/web", path: join(root, "src-web") }],
-  sources: [src()],
-  ...over,
-});
+/** What `sandbox: "none"` needs: a remote hub, no `hub` section and one session at a time. */
+export const BARE = { hub: undefined, runner: { ...NODE, maxConcurrent: 1 } };
+/** A solo host; a `hub` or `runner` in `over` merges into its section, `undefined` drops it. */
+export const raw = (over: Record<string, any> = {}) => {
+  const r: Record<string, any> = { host: "box", workspaceRoot: root, defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [src()] }, runner: {} };
+  for (const [k, v] of Object.entries(over)) r[k] = (k === "hub" || k === "runner") && v?.constructor === Object ? { ...r[k], ...v } : v;
+  return r;
+};
 export const config = (over: object = {}): Config => parseConfig(raw(over), TENDER_DIR);
 export const web = (c: Config) => c.repos["acme/web"]!;
 export const ticket = (n: number, repo = "acme/web"): Ticket => ({ id: `gh-${n}`, ref: String(n), title: `Fix thing ${n}`, body: "body; rm -rf ~ $(whoami)", url: `https://x/${n}`, repo });
@@ -255,7 +255,7 @@ export const windowsOut = (names: string[], at = Math.floor(Date.now() / 1000)) 
 export const noPr = (argv: string[]) => (argv[1] === "pr" ? { out: "[]" } : undefined);
 
 export const two = (over: object = {}) =>
-  config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), ...over }], sources: [src({ name: "gh" }), src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  config({ runner: { maxConcurrent: 4 }, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), ...over }], hub: { sources: [src({ name: "gh" }), src({ name: "lin", tracker: "linear", team: "ENG" })] } });
 
 export const statusRow = (over: Partial<Row> = {}): Row => ({
   id: "PER-1",

@@ -21,7 +21,7 @@ tender runs no tests itself: CI gates every merge, and a medium or large change 
 
 ## 3. Find type overrides
 
-Without `types`, tender uses the host profile's types (the `profile` in `<tender.json>`, else tender's own `<tender>/profile/` with `planned`, `bug`, `docs` and `default`). Read the profile's `types.yaml` and propose an override, under the same name, only where the repo gives evidence for one:
+Without `types`, tender uses the host profile's types (`defaults.profile` in `<tender.json>`, else tender's own `<tender>/profile/` with `planned`, `bug`, `docs` and `default`). Read the profile's `types.yaml` and propose an override, under the same name, only where the repo gives evidence for one:
 
 - **Labels:** `gh label list` shows the repo marks bugs or docs with a label the profile type does not match (`bug`, `documentation`): replace that type with `match.labels` holding the repo's label and the profile's own.
 - **Ports and services:** the app serves something a session has to start to check its work (a dev server, an API), or needs a database it brings up with a Compose file: give `default` and `bug` `needs: { ports: <n> }`, and `compose: <file>` when there is one, so the session gets `TENDER_PORT_0…` and tender starts the services.
@@ -81,10 +81,6 @@ Get `owner/name` from `git remote get-url origin`, and print the entry for the u
 - `"owner/name"`, which takes the host's `defaults`; or
 - `{ "name": "owner/name", "autoMerge": "<mode>" }`, with the mode chosen in step 2, to set this repo's ceiling to that mode.
 
-With no tracker, also print the `sources` it needs:
-
-```json
-"sources": []
-```
+With no tracker, `tender.json` needs nothing more: a hub's `sources` default to none, and a runner of a remote hub has no `hub` section to add them to.
 
 Then tell the user to commit `.tender/` (and `.agents/skills/verify-*/`, if written) and push it to the base branch, through a PR if the branch is protected. tender never auto-merges changes to `.tender/**`.

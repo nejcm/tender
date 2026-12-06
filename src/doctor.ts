@@ -120,7 +120,7 @@ export async function preflight(cfg: Config, io: Io, say: (m: string) => void = 
       const why = invalidTracker(tr);
       if (why) throw new Error(why);
       if (!tr.changes && !tr.webhook) throw new Error(`tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
-      if (!tr.changes && runsLocal(cfg)) throw new Error(webhookOnly(s.tracker));
+      if (!tr.changes && cfg.runner && runsLocal(cfg)) throw new Error(webhookOnly(s.tracker));
       const read = await tr.changes?.(undefined, Date.now());
       // Adapters log and return no cursor when a whole read fails, so the hub would retry it forever.
       if (read && !read.cursor && !read.tickets.length) throw new Error(logged.pop() ?? "its first changes read failed");

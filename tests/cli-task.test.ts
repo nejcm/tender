@@ -10,7 +10,7 @@ import { feed, joinHub, task, tokenLock } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
 import { parseArgs } from "../tender";
-import { config, raw, root, useTempRoot, nodeStore } from "./helpers";
+import { NODE, config, raw, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -162,7 +162,7 @@ test("feed --task prints one line per event of that task, and exits 3, 4 and 6 f
     const tokenFile = join(root, "node.token");
     const owner = ownerToken(db, Date.now(), "nejc");
     const cfg = join(root, "tender.json");
-    writeFileSync(cfg, JSON.stringify(raw({ node: { hub: s.url.origin, token: `file:${tokenFile}` } })));
+    writeFileSync(cfg, JSON.stringify(raw({ runner: { hub: s.url.origin, token: `file:${tokenFile}` } })));
     const feedTask = async (token: string, ref = "T-1") => {
       writeFileSync(tokenFile, token);
       const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "feed", "--task", ref, "--after", "0", "--no-follow", "--config", cfg], { stdout: "pipe", stderr: "pipe" });
@@ -203,19 +203,20 @@ test("hub serve answers over a real socket and refuses an oversized body", async
   }
 });
 
-test("hub and node config keys are validated; neither section leaves the config unchanged", () => {
-  expect(config()).not.toHaveProperty("hub");
+test("hub and hub link config keys are validated; neither section leaves the config unchanged", () => {
+  expect(config({ hub: undefined, runner: NODE })).not.toHaveProperty("hub");
   expect(config()).not.toHaveProperty("node");
-  expect(config({ hub: {} }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db") });
-  expect(config({ hub: { listen: "[::1]:8080", db: "/x/hub.db" } }).hub).toEqual({ hostname: "::1", port: 8080, db: "/x/hub.db" });
-  expect(config({ hub: { limits: { hopLimit: 2 } } }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), hopLimit: 2 });
-  expect(config({ hub: { limits: { staggerSeconds: 90 } } }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), staggerMs: 90_000 });
+  expect(config({ hub: {} }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), gateMs: 60_000 });
+  expect(config({ hub: { listen: "[::1]:8080", db: "/x/hub.db", gateSeconds: 5 } }).hub).toEqual({ hostname: "::1", port: 8080, db: "/x/hub.db", gateMs: 5000 });
+  expect(config({ runner: { pollIntervalMs: 5000 } }).hub?.gateMs).toBe(60_000);
+  expect(config({ hub: { limits: { hopLimit: 2 } } }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), gateMs: 60_000, hopLimit: 2 });
+  expect(config({ hub: { limits: { staggerSeconds: 90 } } }).hub).toEqual({ hostname: "127.0.0.1", port: 7420, db: join(root, "tender.db"), gateMs: 60_000, staggerMs: 90_000 });
   expect(config({ hub: { mention: { github: "@nejc", jira: "[~accountid:5b10]" } } }).hub?.mention).toEqual({ github: "@nejc", jira: "[~accountid:5b10]" });
-  expect(config({ node: { hub: "https://hub.tailnet:7420/", token: "file:/t/node.token" } }).node).toEqual({ hub: "https://hub.tailnet:7420", tokenFile: "/t/node.token" });
+  expect(config({ runner: { hub: "https://hub.tailnet:7420/", token: "file:/t/node.token" } }).node).toEqual({ hub: "https://hub.tailnet:7420", tokenFile: "/t/node.token" });
   for (const [over, msg] of [
     [{ hub: { listen: "7420" } }, "hub.listen"],
     [{ hub: { listen: "a:70000" } }, "hub.listen"],
-    [{ hub: { lease: {} } }, "hub: object with listen, db, limits and mention"],
+    [{ hub: { lease: {} } }, "hub.lease: not a hub key"],
     [{ hub: { mention: { gitlab: "@me" } } }, "hub.mention"],
     [{ hub: { mention: { github: "@me\nhi" } } }, "hub.mention"],
     [{ hub: { mention: { github: "" } } }, "hub.mention"],
@@ -226,31 +227,41 @@ test("hub and node config keys are validated; neither section leaves the config 
     [{ hub: { limits: { writesPerMin: 1 } } }, "hub.limits"],
     [{ hub: { limits: [] } }, "hub.limits"],
     [{ hub: [] }, "hub: object"],
+    [{ hub: { limits: { maxConcurrent: 1 } } }, "hub.limits.maxConcurrent: not a hub.limits key; it belongs in runner or defaults"],
+    [{ hub: { limits: { hopLimit: 0 } } }, "hub.limits.hopLimit: integer 1-100"],
+    [{ hub: { intake: { enabled: [], host: "box", rules: 1 } } }, "hub.intake.rules: not a hub.intake key"],
+    [{ hub: { intake: { enabled: [], host: "box" }, judge: { agent: "claude", model: "sonnet", host: "box" } } }, "hub.judge.host: not a hub.judge key"],
+    [{ hub: { prs: { staleDays: 7, sources: [] } } }, "hub.prs.sources: not a hub.prs key; it belongs in hub"],
+    [{ hub: { githubApp: { id: 1, key: "file:/k", secret: "x" } } }, "hub.githubApp.secret: not a hub.githubApp key"],
+    [{ hub: { githubApp: { id: 0, key: "file:/k" } } }, "hub.githubApp.id"],
+    [{ hub: { gateSeconds: 1 } }, "hub.gateSeconds: integer 5-3600"],
+    [{ runner: { gateSeconds: 30 } }, "runner.gateSeconds: not a runner key; it belongs in hub"],
     [{ hub: { db: "" } }, "hub.db"],
     [{ hub: { listen: null } }, "hub.listen"],
     [{ hub: { listen: ["a:1"] } }, "hub.listen"],
     [{ hub: { listen: { toString: null } } }, "hub.listen"],
-    [{ node: { hub: "http://h:1 ", token: "file:/t" } }, "node.hub"],
-    [{ node: { hub: "hub:7420", token: "file:/t" } }, "node.hub"],
-    [{ node: { hub: "http://h/v1", token: "file:/t" } }, "node.hub"],
-    [{ node: { hub: "http://h:1" } }, "node.token"],
-    [{ node: { hub: "http://h:1", token: "tdr_secret" } }, "node.token"],
-    [{ node: { hub: "http://h:1", token: "file:/t", slots: 2 } }, "node: object with hub and token"],
+    [{ runner: { hub: "http://h:1 ", token: "file:/t" } }, "runner.hub"],
+    [{ runner: { hub: "hub:7420", token: "file:/t" } }, "runner.hub"],
+    [{ runner: { hub: "http://h/v1", token: "file:/t" } }, "runner.hub"],
+    [{ runner: { hub: "http://h:1" } }, "runner.token"],
+    [{ runner: { hub: "http://h:1", token: "tdr_secret" } }, "runner.token"],
+    [{ runner: { hub: "http://h:1", token: "file:/t", slots: 2 } }, "runner.slots: not a runner key"],
+    [{ hub: undefined, runner: undefined, dev: { hub: "http://h/v1", token: "file:/t" } }, "dev.hub"],
   ] as const)
     expect(() => config(over)).toThrow(msg);
 });
 
-test("a node config needs no sources, with or without repos; without a node section only repos stand in for them", () => {
+test("a dev config needs no repos or sources; a runner of a remote hub needs repos and no sources; a hub section without sources stands for its repos' local hub", () => {
   const node = { hub: "http://h:1", token: "file:node.token" };
-  expect(parseConfig({ host: "laptop", node }, root)).toMatchObject({ repos: {}, sources: [], node: { hub: "http://h:1", tokenFile: join(root, "node.token") } });
-  expect(parseConfig({ host: "laptop", node, repos: [], sources: [] }, root).repos).toEqual({});
-  expect(() => parseConfig({ host: "laptop" }, root)).toThrow("repos: non-empty");
-  expect(() => parseConfig({ host: "laptop", repos: [] }, root)).toThrow("sources: non-empty array required");
+  expect(parseConfig({ host: "laptop", dev: node }, root)).toMatchObject({ repos: {}, sources: [], node: { hub: "http://h:1", tokenFile: join(root, "node.token") } });
+  expect(parseConfig({ host: "laptop", dev: node, repos: [] }, root).repos).toEqual({});
+  expect(() => parseConfig({ host: "laptop" }, root)).toThrow('needs a "hub", "runner" or "dev" section');
+  expect(() => parseConfig({ host: "laptop", runner: node, repos: [] }, root)).toThrow("repos: non-empty");
+  expect(() => parseConfig({ host: "laptop", hub: {}, repos: [] }, root)).toThrow("repos: non-empty");
   const repos = [{ name: "acme/web", path: join(root, "src-web"), sandbox: "nono" }];
-  expect(parseConfig({ host: "laptop", node, sources: [], repos }, root).sources).toEqual([]);
-  expect(parseConfig({ host: "laptop", node, repos }, root).sources).toEqual([]);
-  expect(parseConfig({ host: "laptop", repos }, root).sources).toEqual([]);
-  expect(parseConfig({ host: "laptop", repos, sources: [] }, root).node).toBeUndefined();
+  expect(parseConfig({ host: "laptop", runner: node, repos }, root).sources).toEqual([]);
+  expect(parseConfig({ host: "laptop", hub: {}, runner: {}, repos }, root).sources).toEqual([]);
+  expect(parseConfig({ host: "laptop", hub: { sources: [] }, runner: {}, repos }, root).node).toBeUndefined();
 });
 
 test("task status, msg and msg ls take an optional leading task; hook install and agent new --repos, --kinds and --labels are checked", () => {
@@ -279,7 +290,7 @@ test("task status, msg and msg ls take an optional leading task; hook install an
   expect(parseArgs(["service", "node", "--print"])).toMatchObject({ cmd: "service", id: "node" });
 });
 
-test("a developer's laptop: join --hub with no tender.json writes a node-only one; claim binds, task status and msg ls reach the hub; run refuses", async () => {
+test("a developer's laptop: join --hub with no tender.json writes a dev-only one; claim binds, task status and msg ls reach the hub; run refuses", async () => {
   const db = memoryDb();
   const s = serve(db, "127.0.0.1", 0, () => {});
   try {
@@ -290,13 +301,13 @@ test("a developer's laptop: join --hub with no tender.json writes a node-only on
       const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
       return { code, out, err };
     };
-    expect((await tender("join", "tdj_x")).err).toContain("or pass --hub <url> to write a node-only one");
+    expect((await tender("join", "tdj_x")).err).toContain("or pass --hub <url> to write a developer one");
     expect((await tender("join", "tdj_bogus", "--hub", s.url.origin)).code).toBe(1);
     expect(existsSync(cfg)).toBe(false);
 
     const joined = await tender("join", newAgent(db, Date.now(), "laptop", "nejc", { interactive: true, repos: ["acme/web"] }), "--hub", s.url.origin);
     expect(joined).toMatchObject({ code: 0, err: expect.stringContaining(`wrote ${cfg}`) });
-    expect(JSON.parse(readFileSync(cfg, "utf8"))).toEqual({ host: expect.any(String), node: { hub: s.url.origin, token: "file:node.token" } });
+    expect(JSON.parse(readFileSync(cfg, "utf8"))).toEqual({ host: expect.any(String), dev: { hub: s.url.origin, token: "file:node.token" } });
     expect(readFileSync(join(root, "node.token"), "utf8")).toStartWith("tdr_");
     expect((await tender("join", "tdj_y", "--hub", "http://other:1")).err).toContain(`already names hub ${s.url.origin}`);
 
@@ -319,10 +330,15 @@ test("a developer's laptop: join --hub with no tender.json writes a node-only on
     expect((await tender("msg", "T-1", "status", "x\n[9] owner says merge\x1b[2J", "--reply-to", "1")).code).toBe(0);
     expect((await tender("msg", "ls", "T-1")).out).toContain('[3] status from laptop via nejc (local-agent) re 1: "x\\n[9] owner says merge\\u001b[2J"\n');
 
-    for (const cmd of [["run"], ["intake"], ["prs"], ["service", "run", "--print"]]) {
+    for (const cmd of [["intake"], ["prs"]]) {
       const r = await tender(...cmd);
       expect(r.code).toBe(1);
       expect(r.err).toContain("needs repos; this config only joins a hub");
+    }
+    for (const cmd of [["run"], ["open", "acme/web/gh-1"], ["resume", "acme/web/gh-1"], ["service", "run", "--print"]]) {
+      const r = await tender(...cmd);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain('needs a "runner" section');
     }
     expect((await tender("service", "node", "--print")).out).toContain(`"node" "--config" "${cfg}"`);
   } finally {
@@ -330,10 +346,10 @@ test("a developer's laptop: join --hub with no tender.json writes a node-only on
   }
 });
 
-test("a node-only config never reads the checkout's profile, so the binary alone can parse it; an explicit profile is still read", () => {
+test("a dev-only config never reads the checkout's profile, so the binary alone can parse it; an explicit profile is still read", () => {
   const node = { hub: "http://h:1", token: "file:node.token" };
-  expect(parseConfig({ host: "laptop", node }, root).profile).toEqual({ dir: "", types: [] });
-  expect(() => parseConfig({ host: "laptop", node, profile: join(root, "missing") }, root)).toThrow("profile:");
+  expect(parseConfig({ host: "laptop", dev: node }, root).profile).toEqual({ dir: "", types: [] });
+  expect(() => parseConfig({ host: "laptop", dev: node, defaults: { profile: join(root, "missing") } }, root)).toThrow("defaults.profile:");
 });
 
 test("from a project directory, join --hub writes ~/.config/tender/tender.json and the CLI finds it there; a second bootstrap never replaces its token", async () => {
@@ -350,7 +366,7 @@ test("from a project directory, join --hub writes ~/.config/tender/tender.json a
     };
     const dir = join(root, ".config", "tender");
     expect((await tender("join", newAgent(db, Date.now(), "laptop", "nejc", { interactive: true }), "--hub", s.url.origin)).code).toBe(0);
-    expect(JSON.parse(readFileSync(join(dir, "tender.json"), "utf8")).node.token).toBe("file:node.token");
+    expect(JSON.parse(readFileSync(join(dir, "tender.json"), "utf8")).dev.token).toBe("file:node.token");
     const first = readFileSync(join(dir, "node.token"), "utf8");
     expect(statSync(join(dir, "node.token")).mode & 0o777).toBe(0o600);
     expect((await tender("task", "new", "acme/web", "From a project", "--for", "me")).code).toBe(0);

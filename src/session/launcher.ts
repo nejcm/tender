@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, type AgentName, recordedAgentConfig } from "../agents";
 import { tmpHome } from "../agents/agent";
-import { repoDir } from "../config/config";
+import { repoDir, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
@@ -120,6 +120,10 @@ export async function stopSession(cfg: Config, io: Io, key: string, id: string, 
 
 // Only tmux's own "no server" or "no session" answer proves there is no window; a timeout or any other error does not.
 export const NO_SESSION = /^(can't find session|no server running on |error connecting to .* \(No such file or directory\))/;
+
+// Live session windows in one repo, or in any repo, configured or not (one dropped from repos still runs): read from `wins` each time, so a start, relaunch or stop counts at once.
+export const running = (wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => (key === undefined ? validRepo(k) : k === key)).length;
+export const hasRoom = (cfg: Config, wins: Map<string, string>, key: string) => running(wins) < cfg.maxConcurrent && running(wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
 
 /** Window ids by name; `activity` is each window's last pane output in epoch seconds, as the tmux server saw it; `listed` only if every row parsed; `absent` when tmux confirmed there is no session. */
 export async function windows(cfg: Config, io: Io, secs?: number) {
@@ -259,6 +263,7 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   const wins = await windows(cfg, io);
   if (!wins.listed) throw new Error("tmux windows unknown; not resumed");
   if (wins.has(winName(key, id))) throw new Error(`${key}/${id} already has a tmux window`);
+  if (!hasRoom(cfg, wins, key)) throw new Error(`${key}/${id}: no free session slot (runner.maxConcurrent, or the repo's maxConcurrent); not resumed`);
   const r = await loadSession(io, host, SLOW_SECS);
   if (!r) throw new Error(`${key}'s .tender/ on its base branch is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
   await mint?.();

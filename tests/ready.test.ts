@@ -148,15 +148,15 @@ test("github: moves to and from Ready to merge swap the labels", async () => {
     "gh issue edit 8 --repo acme/web --add-label in-review --remove-label in-progress",
     "gh issue comment 8 --repo acme/web --body tender: PR: x",
   ]);
-  const custom = config({ sources: [src({ readyToMergeLabel: "rtm" })] });
+  const custom = config({ hub: { sources: [src({ readyToMergeLabel: "rtm" })] } });
   expect(gh(custom).readyToMergeLabel).toBe("rtm");
 });
 
 test("linear: readyToMerge unset keeps tickets in review; set, it is a state moves go to and back from", async () => {
-  const bare = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const bare = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   expect(linear(bare, fakeIo().io).toReadyToMerge).toBeUndefined();
-  expect(() => config({ sources: [src({ tracker: "linear", team: "ENG", readyToMerge: "" })] })).toThrow("readyToMerge: non-empty string");
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG", readyToMerge: "Ready to merge" })] }));
+  expect(() => config({ hub: { sources: [src({ tracker: "linear", team: "ENG", readyToMerge: "" })] } })).toThrow("readyToMerge: non-empty string");
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG", readyToMerge: "Ready to merge" })] } }));
   const bodies: any[] = [];
   const { io } = fakeIo();
   io.fetch = (async (_url: string, init: any) => {
@@ -189,7 +189,7 @@ test("maxInReview: host-wide and per repo, counting this node's in-review ticket
   expect(perRepo.claims).toEqual(["claim gh-3", "claim gh-4"]);
   const capped = await run({}, { maxInReview: 2 }, [ticket(1, "acme/api"), ticket(2, "acme/api")]);
   expect(capped).toMatchObject({ claims: ["claim gh-3"], limit: "maxInReview reached, no new starts: 2/2 in acme/api" });
-  expect(() => config({ maxInReview: 0 })).toThrow("maxInReview: positive integer");
+  expect(() => config({ runner: { maxInReview: 0 } })).toThrow("maxInReview: positive integer");
   expect(() => config({ repos: [{ name: "acme/web", maxInReview: "2" }] })).toThrow("repos[0] (acme/web).maxInReview: positive integer");
   expect(config({ defaults: { sandbox: "nono", maxInReview: 4 } }).repos["acme/web"]!.maxInReview).toBe(4);
 });

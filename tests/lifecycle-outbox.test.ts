@@ -101,7 +101,7 @@ test("jira's status comment is not sent when the write was superseded, even with
   const env = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
   Object.assign(process.env, { JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt" });
   try {
-    const s = config({ sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] }).sources[0] as JiraSource;
+    const s = config({ hub: { sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] } }).sources[0] as JiraSource;
     const go = () => {
       throw new Error("superseded");
     };
@@ -167,7 +167,7 @@ test("a Linear park whose attempt is replaced during its label lookup sends no m
     if (q.includes("labels")) return Response.json({ data: { issue: { labels: { nodes: [] } } } });
     return Response.json({ data: { issueAddLabel: { success: true } } });
   }) as any;
-  const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), io);
+  const tr = linear(lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })), io);
   await withLinearKey(() => drain(db, () => T0, () => ({ tracker: tr, ticket: { ...t1(), ref: "u-1" } }), () => {}));
   expect(sent).not.toContain("mutation");
   expect(outcomes(db)).toEqual(["park:superseded"]);

@@ -13,7 +13,7 @@ import type { Config, Io, Tracker } from "../src/types";
 useTempRoot();
 
 test("linear adapter: phases become child issues that are never picked up as work", async () => {
-  const c = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const c = config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } });
   const states = [
     { id: "s-todo", name: "Todo" },
     { id: "s-prog", name: "In Progress" },
@@ -99,7 +99,7 @@ async function listed(nodes: object[], claims: ProjectClaim[], team = "ENG") {
   const { io, logs } = fakeIo();
   io.fetch = (async () => Response.json({ data: { issues: { nodes } } })) as any;
   const asked: number[] = [];
-  const l = lin(config({ sources: [src({ tracker: "linear", team })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team })] } }));
   const got = (await withLinearKey(() => linear(l, io, ["acme/web", "acme/api"], async () => (asked.push(1), claims)).changes!())).tickets;
   return { repos: got.map((t) => t.repo), logs, asked: asked.length };
 }
@@ -161,7 +161,7 @@ test("linear routing: a renamed project keeps the repo it resolved to while that
 const routed = (c: Config, io: Io) => withLinearKey(async () => (await (watches(c, io, projectMap(c, io))[0]!.tracker as Tracker).changes!()).tickets.map((t) => [t.id, t.repo]));
 
 test("a local hub's project map comes from every allowlisted repo's .tender/ on its base branch, read once per poll", async () => {
-  const c = config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }, { name: "acme/old", path: join(root, "src-old") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  const c = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }, { name: "acme/old", path: join(root, "src-old") }], runner: { maxConcurrent: 4 }, hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } });
   const yaml: Record<string, string> = { [join(root, "src-web")]: "tracker:\n  linear:\n    project: Web app\n", [join(root, "src-api")]: "tracker:\n  linear:\n    project: API\n    team: ENG\n" };
   const ready = [issue("ENG-1", named("agent"), null, { id: "p-web2", name: "web APP" }), issue("ENG-2", named("agent"), null, { id: "p-api", name: "API" }), issue("ENG-3", named("agent"), null, { id: "p-none", name: "Nobody" })];
   mkdirSync(join(root, "src-api"));
@@ -187,7 +187,7 @@ test("a local hub's project map comes from every allowlisted repo's .tender/ on 
 });
 
 test("while any repo's claims cannot be read, project-routed tickets wait; explicit ones still arrive", async () => {
-  const c = config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  const c = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], runner: { maxConcurrent: 4 }, hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } });
   const yaml: Record<string, string> = { [join(root, "src-web")]: "tracker:\n  linear:\n    project: Shared\n", [join(root, "src-api")]: "tracker:\n  linear:\n    project: Shared\n" };
   const ready = [issue("ENG-1", named("agent"), null, { id: "p-shared2", name: "Shared" }), issue("ENG-2", named("agent", "repo:acme/web"), null, { id: "p-shared2", name: "Shared" })];
   let failApi: "fetch" | "yaml" | undefined = "fetch";
@@ -219,7 +219,7 @@ test("while any repo's claims cannot be read, project-routed tickets wait; expli
 });
 
 test("a failed project map waits for every clone it started, so no clone outlives it", async () => {
-  const c = config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  const c = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], runner: { maxConcurrent: 4 }, hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } });
   mkdirSync(join(root, "src-api"));
   const ready = [issue("ENG-1", named("agent"), null, { id: "p-race", name: "Race" }), issue("ENG-2", named("agent", "repo:acme/web"), null, null)];
   const fake = fakeIo((a) => (a[0] === "git" && a[2] === join(root, "src-api") && a[3] === "fetch" ? { code: 1, err: "network down" } : a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
@@ -245,7 +245,7 @@ test("linear repo: label groups read as group:name", () => {
 });
 
 test("linear adapter: every comment starts with tender:", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const bodies: any[] = [];
   const { io } = fakeIo();
   io.fetch = (async (_url: string, init: any) => {
@@ -257,14 +257,14 @@ test("linear adapter: every comment starts with tender:", async () => {
 });
 
 test("linear adapter: a comment Linear reports as not successful throws", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const { io } = fakeIo();
   io.fetch = (async () => Response.json({ data: { commentCreate: { success: false } } })) as any;
   await expect(withLinearKey(() => linear(l, io).comment({ id: "ENG-1", ref: "u-1", title: "", body: "", url: "" }, "hi"))).rejects.toThrow("not successful for ENG-1");
 });
 
 test("linear adapter: comments parsed, author is the user email, none for a null user", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const bodies: any[] = [];
   const { io } = fakeIo();
   io.fetch = (async (_url: string, init: any) => {
@@ -281,7 +281,7 @@ test("linear adapter: comments parsed, author is the user email, none for a null
 });
 
 test("linear adapter: comments are read across pages, so a marker past comment 100 is seen; past 20 pages it throws", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const t = { id: "ENG-1", ref: "u-1", title: "", body: "", url: "" };
   const afters: unknown[] = [];
   const { io } = fakeIo();
@@ -304,7 +304,7 @@ test("linear adapter: comments are read across pages, so a marker past comment 1
 });
 
 test("linear adapter: park adds an ungrouped team or workspace label, fails clearly otherwise; parked reads fresh labels", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   let labels: any[] = [{ id: "l-eng", parent: null }];
   let success = true;
   const bodies: any[] = [];
@@ -337,7 +337,7 @@ test("linear adapter: park adds an ungrouped team or workspace label, fails clea
 });
 
 test("linear adapter: only open blocks relations block, any team, by state type; a page past 50, a missing issue or GraphQL errors throw", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const { io } = fakeIo();
   const rel = (type: string, identifier: string, stateType: string, trashed = false) => ({ type, issue: { identifier, trashed, state: { type: stateType } } });
   let reply: object = {};
@@ -361,7 +361,7 @@ test("linear adapter: only open blocks relations block, any team, by state type;
 });
 
 test("linear adapter: a canceled-type state is canceled whatever its name, a done name is done", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG", done: ["Done", "Canceled"] })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG", done: ["Done", "Canceled"] })] } }));
   const { io } = fakeIo();
   let state: object | null = null;
   const queries: string[] = [];
@@ -385,7 +385,7 @@ test("linear adapter: a canceled-type state is canceled whatever its name, a don
 });
 
 test("linear adapter: claim survives a failed pickup comment; a move Linear reports as not successful throws", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   let moved = true;
   const bodies: any[] = [];
   const respond = (async (_url: string, init: any) => {
@@ -413,7 +413,7 @@ test("linear adapter: claim survives a failed pickup comment; a move Linear repo
 });
 
 test("linear adapter: a trashed issue is deleted, one missing from the response canceled", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   let issue: object | null = null;
   const queries: string[] = [];
   const { io } = fakeIo();
@@ -430,7 +430,7 @@ test("linear adapter: a trashed issue is deleted, one missing from the response 
 });
 
 test("linear adapter: a permanently deleted issue throws Kept, keyed by ticket, so polling logs it once", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const { io } = fakeIo();
   io.fetch = (async () => Response.json({ data: null, errors: [{ message: "Entity not found: Issue", extensions: { code: "INPUT_ERROR" } }] })) as any;
   await withLinearKey(async () => {
@@ -441,7 +441,7 @@ test("linear adapter: a permanently deleted issue throws Kept, keyed by ticket, 
 });
 
 test("linear adapter: a ticket assigned to another user carries their name; unassigned or the viewer's does not; the viewer is read once", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const nodes = [{ ...issue("ENG-1", named("agent"), null, null), assignee: null }, { ...issue("ENG-2", named("agent"), null, null), assignee: { id: "user-me", name: "Me" } }, { ...issue("ENG-3", named("agent"), null, null), assignee: { id: "user-al", name: "Alice" } }];
   const queries: string[] = [];
   const { io } = fakeIo();
@@ -470,7 +470,7 @@ test("linear adapter: intake files with rule labels resolved by name, and a miss
     return Response.json({ data: { issueCreate: { issue: { id: "i-1", url: "https://linear.app/acme/issue/ENG-1/t" } } } });
   }) as any;
   await withLinearKey(async () => {
-    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), io);
+    const tr = linear(lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })), io);
     expect(await tr.fileTicket({ repo: "acme/web" }, "T", "B", ["sentry", "agent"])).toBe("https://linear.app/acme/issue/ENG-1/t");
     expect(bodies.find((b) => b.query.includes("issueCreate")).variables.i.labelIds).toEqual(["l-sentry", "l-agent"]);
     bodies.length = 0;
@@ -491,7 +491,7 @@ test("linear adapter: createTicket runs go after its Todo lookup and refuses an 
     return Response.json({ data: { issueCreate: { issue: { id: "i-1", url } } } });
   }) as any;
   await withLinearKey(async () => {
-    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), io);
+    const tr = linear(lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })), io);
     const t = { id: "ENG-9", ref: "u-9", externalId: "ENG-9", title: "", body: "", url: "" };
     expect(await tr.createTicket!(t, "T", "B", () => seen.push("go"))).toBe("https://linear.app/acme/issue/ENG-1/t");
     expect(seen).toEqual(["states", "go", "create"]);
@@ -519,7 +519,7 @@ test("linear adapter: intake markers match whole lines only; reopen drops the re
   }) as any;
   const t = { id: "ENG-1", ref: "ENG-1", title: "t", body: "", url: "u" };
   await withLinearKey(async () => {
-    const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), io);
+    const tr = linear(lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })), io);
     expect(await tr.findMarker({ repo: "acme/web" }, m)).toBe("u-a");
     more = true;
     await expect(tr.findMarker({ repo: "acme/web" }, m)).rejects.toThrow("cannot rule out a duplicate");
@@ -552,7 +552,7 @@ test("linearUserId resolves an email to exactly one user id", () =>
   }));
 
 test("linear changes: an empty first poll starts the cursor at the poll, so the next poll reads comments", async () => {
-  const l = lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] }));
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const { io } = fakeIo();
   const filters: any[] = [];
   const said = { id: "c1", body: "hi", createdAt: new Date(Date.now() + 1000).toISOString(), user: { id: "u1", email: "a@x.test" }, issue: { identifier: "ENG-1" } };

@@ -204,7 +204,7 @@ trackerContract("linear", () => {
 // Shaped like Jira Cloud REST v2 answers.
 const JIRA_ISSUE = (n: number) => ({ id: String(10000 + n), key: `ENG-${n}`, fields: { summary: `Fix ${n}`, description: "repo: acme/web", labels: ["agent"], status: { name: "To Do", statusCategory: { key: "new" } }, assignee: null, priority: { name: "High" }, updated: `2026-11-28T10:0${n % 10}:00.000+0000` } });
 const JIRA_STATUS: Record<string, object> = { "ENG-12": { name: "To Do", statusCategory: { key: "new" } }, "ENG-15": { name: "To Do", statusCategory: { key: "new" } }, "ENG-13": { name: "Done", statusCategory: { key: "done" } }, "ENG-14": { name: "Won't Do", statusCategory: { key: "done" } } };
-const jiraConfig = () => config({ sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] });
+const jiraConfig = () => config({ hub: { sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] } });
 trackerContract("jira", () => {
   const comments: object[] = [];
   const links = new Map<string, object>();
@@ -247,14 +247,14 @@ test("refRouter maps allowlisted GitHub refs, configured Linear teams and config
 
 type Half = { system: string; s: Source; externalId: string; id: string; url: string; repo: string; label: string; foreign: string };
 
-const planeConfig = () => config({ sources: [src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "ENG" })] });
+const planeConfig = () => config({ hub: { sources: [src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "ENG" })] } });
 trackerContract("plane", () => {
   const w = planeWorld([{ seq: 12 }, { seq: 15 }, { seq: 13, state: "Done" }, { seq: 14, state: "Cancelled" }]);
   const c = planeConfig();
   return { tr: plane(c.sources[0] as PlaneSource, w.io, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "plane", cfg: c, sign: (b, s = ENV.PLANE_WEBHOOK_SECRET) => ({ "x-plane-signature": hmac(s, b) }), writes: w.writes };
 });
 
-const clickupConfig = () => config({ sources: [src({ name: "clickup", tracker: "clickup", team: CU_TEAM, space: CU_SPACE, lists: [CU_LIST], prefix: "ENG", canceled: ["canceled"], prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" })] });
+const clickupConfig = () => config({ hub: { sources: [src({ name: "clickup", tracker: "clickup", team: CU_TEAM, space: CU_SPACE, lists: [CU_LIST], prefix: "ENG", canceled: ["canceled"], prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" })] } });
 trackerContract("clickup", () => {
   const w = clickupWorld([{ n: 12 }, { n: 15 }, { n: 13, status: "complete" }, { n: 14, status: "canceled" }]);
   const c = clickupConfig();
@@ -306,7 +306,7 @@ describe("files example plugin, loaded from beside a --config file", () => {
     mkdirSync(tickets());
     for (const [n, st] of [[12, "todo"], [15, "todo"], [13, "done"], [14, "canceled"]] as const) put(n, st);
     copyFileSync(join(import.meta.dir, "../docs/examples/trackers/files.ts"), join(root, "cfg/trackers/files.ts"));
-    writeFileSync(join(root, "cfg/tender.json"), JSON.stringify(raw({ sources: [{ name: "local", tracker: "files" }] })));
+    writeFileSync(join(root, "cfg/tender.json"), JSON.stringify(raw({ hub: { sources: [{ name: "local", tracker: "files" }] } })));
     prev = process.env.FILES_TRACKER_DIR;
     process.env.FILES_TRACKER_DIR = tickets();
     cfg = await loadConfig(join(root, "cfg/tender.json"), true);
