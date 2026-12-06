@@ -8,12 +8,12 @@ import { seedClaude } from "../src/agents/claude";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
 import { type AgentName, recordedAgentConfig } from "../src/agents";
-import { pass as runPass, RESUME } from "../src/pass";
+import { pass as runPass, pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { NODE, claudeFile, config, envOf, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { NODE, claudeFile, config, envOf, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases } from "./helpers";
 
 useTempRoot();
 
@@ -34,7 +34,7 @@ test("launcher: claude under nono drops any inherited token and gets only TENDER
   const c = config();
   const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun");
   expect(s).not.toContain("oauth-token");
-  expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\nunset CLAUDE_CODE_OAUTH_TOKEN\nexport GH_CONFIG_DIR='/ws/web/gh-1'.gh XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' TENDER_BUN='/b/bun'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
+  expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\nunset CLAUDE_CODE_OAUTH_TOKEN\nexport GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' TENDER_BUN='/b/bun'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(s).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
@@ -69,7 +69,7 @@ export CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME
   const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], node: NODE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "");
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN
-export GH_CONFIG_DIR='/ws/it'\''s'.gh XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' TENDER_BUN='/b/it'\''s/bun'
+export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' TENDER_BUN='/b/it'\''s/bun'
 `;
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' `;
   const probe = "expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n";
@@ -768,7 +768,7 @@ test("done: kills window, removes the session clone, files and config dir; keeps
   const c = config();
   for (const id of ["gh-1", "gh-2", "gh-3"]) {
     mkdirSync(join(root, "acme/web", id, ".git"), { recursive: true });
-    for (const ext of [".prompt.md", ".sh", ".ended", ".pr", ".question", ".findings", ".handoff"]) writeFileSync(join(root, "acme/web", id + ext), "");
+    for (const ext of [".prompt.md", ".sh", ".ended", ".pr", ".question", ".findings", ".handoff", ".pushed"]) writeFileSync(join(root, "acme/web", id + ext), "");
     writeFileSync(join(root, "acme/web", `${id}.source`), "tender\n");
     mkdirSync(join(root, "acme/web", `${id}.claude/projects/p`), { recursive: true });
     mkdirSync(join(root, "acme/web", `${id}.codex/sessions`), { recursive: true });
@@ -796,6 +796,7 @@ test("done: kills window, removes the session clone, files and config dir; keeps
   expect(existsSync(join(root, "acme/web/gh-1.question"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.findings"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
+  expect(existsSync(join(root, "acme/web/gh-1.pushed"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.claude"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.codex"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.tmpdir"))).toBe(false);
@@ -1470,24 +1471,29 @@ test("a session clone that fails half-way is removed, not reused next poll", asy
 });
 
 test("sandbox profiles deny host Unix sockets", () => {
-  for (const a of ["claude", "codex"]) {
+  for (const a of ["claude", "codex", "push"]) {
     const p = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8"));
     expect([a, p.linux?.af_unix_mediation, Object.keys(p.filesystem).filter((k) => k.startsWith("unix_socket"))]).toEqual([a, "pathname", []]);
   }
 });
 
 test("sandbox profiles pass GH_CONFIG_DIR through, or gh reads the unreadable real config", () => {
-  for (const a of ["claude", "codex"]) expect(JSON.stringify(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")))).toContain('"GH_CONFIG_DIR"');
+  for (const a of ["claude", "codex", "push"]) expect(JSON.stringify(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")))).toContain('"GH_CONFIG_DIR"');
 });
 
 test("no sandbox profile grants /dev/pts, so a session cannot open another terminal", () => {
-  for (const a of ["claude", "codex", "check"]) {
+  for (const a of ["claude", "codex", "check", "push"]) {
     const p = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8"));
     expect(p.groups.exclude).toEqual(expect.arrayContaining(["system_read_linux_core", "system_write_linux"]));
     expect(JSON.stringify(p.filesystem)).not.toContain("/dev/pts");
-    // Cleanup's git filters must not reach the terminal tender itself runs in.
-    if (a === "check") expect(JSON.stringify(p.filesystem)).not.toContain("/dev/tty");
+    // Cleanup's git filters and the WIP push's hook must not reach the terminal tender itself runs in.
+    if (a === "check" || a === "push") expect(JSON.stringify(p.filesystem)).not.toContain("/dev/tty");
   }
+});
+
+test("the WIP push profile reaches only github.com with only the git credential", () => {
+  const p = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", "tender-push.json"), "utf8"));
+  expect([p.network.allow_domain, p.network.credentials, Object.keys(p.network.custom_credentials), Object.keys(p.credential_capture), p.network.network_profile]).toEqual([["github.com"], ["github_git"], ["github_git"], ["github_git"], undefined]);
 });
 
 test("each pass kills this workspace's scopes that hold none of its panes, whatever the ticket's state", async () => {
@@ -1698,4 +1704,128 @@ test("a full tracker's prompt still promises phase mirroring and findings filing
   await pass(config(), io, () => tr, "/tender");
   expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("did not touch. A tool outside this session files each one once as a new,\nunlabelled ticket and links them from gh-1; nobody works on them automatically. At most 5 entries,");
   expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
+});
+
+test("wip push: each phase moving to done pushes the session branch once, under the push profile with the clone's credential", async () => {
+  const c = config();
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  const envs: (Record<string, string> | undefined)[] = [];
+  const run = io.run;
+  io.run = (argv, cwd, secs, opts) => (argv.includes("push") && envs.push(opts?.env), run(argv, cwd, secs, opts));
+  const wt = join(root, "acme/web/gh-1");
+  const push = `nono run --no-rollback-prompt --profile /tender/nono/tender-push.json --allow ${wt} --read ${root}/src-web/.git/objects -- ${GIT.join(" ")} -c core.hooksPath=${wt}/.git/hooks --git-dir=${wt}/.git --work-tree=${wt} -C ${wt} push origin refs/heads/agent/gh-1:refs/heads/agent/gh-1`;
+  const pushes = () => cmds.filter((x) => x.includes(" push ")).length;
+  writePhases("gh-1", [phase("a", "in-progress"), phase("b", "todo")]);
+  await pass(c, io, () => tr, "/tender");
+  expect(pushes()).toBe(0);
+  writePhases("gh-1", [phase("a", "done"), phase("b", "todo")]);
+  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, "/tender");
+  expect(cmds.filter((x) => x.includes(" push "))).toEqual([push]);
+  expect(envs[0]!.GH_CONFIG_DIR).toBe(`${wt}.gh`);
+  writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
+  await pass(c, io, () => tr, "/tender");
+  expect(pushes()).toBe(2);
+  expect(JSON.parse(readFileSync(`${wt}.pushed`, "utf8"))).toEqual(["a", "b"]);
+});
+
+test("wip push: a refused push is logged and tried again next pass; the session keeps running", async () => {
+  const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE });
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  let refuse = true;
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a.includes("push") && refuse ? { code: 1, err: "tender: outside this task's declared area" } : noPr(a)));
+  writePhases("gh-1", [phase("a", "done")]);
+  await pass(c, io, () => tr, "/tender");
+  expect(logs.some((l) => l.includes("push gh-1 failed: ") && l.includes("outside this task's declared area"))).toBe(true);
+  expect(existsSync(join(root, "acme/web/gh-1.pushed"))).toBe(false);
+  expect(cmds.some((x) => x.startsWith("tmux kill-window"))).toBe(false);
+  refuse = false;
+  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, "/tender");
+  const pushes = cmds.filter((x) => x.includes(" push "));
+  expect(pushes).toHaveLength(2);
+  expect(pushes[0]).toStartWith("git -c core.hooksPath=");
+});
+
+test("wip push: skipped while parked or handed off, and once a PR exists or was just opened", async () => {
+  const c = config();
+  const { tr } = fakeTracker({ inProgress: [{ ...ticket(1), labels: ["Needs-Human"] }, ticket(2), ticket(3), ticket(4)] });
+  const wins = ["gh-1", "gh-2", "gh-3", "gh-4"].map((id) => `acme/web/${id}`);
+  const { io, cmds } = fakeIo((a) => {
+    if (a[1] === "list-windows") return windowsOut(wins);
+    if (a[1] === "pr") return { out: a.join(" ").includes("gh-3") ? '[{"url":"https://github.com/acme/web/pull/3","state":"OPEN"}]' : "[]" };
+    if (a[0] === "gh" && a.includes("repos/acme/web/pulls")) return { out: JSON.stringify({ html_url: "https://github.com/acme/web/pull/4" }) };
+    if (a.includes("ls-remote")) return { out: "abc\trefs/heads/agent/gh-4\n" };
+  });
+  for (const id of ["gh-1", "gh-2", "gh-3", "gh-4"]) writePhases(id, [phase("a", "done")]);
+  writeFileSync(join(root, "acme/web/gh-2.handoff"), "editor\n");
+  writeFileSync(join(root, "acme/web/gh-4/.tender/run/pr.md"), "Title\n\nbody");
+  await pass(c, io, () => tr, "/tender");
+  expect(cmds.some((x) => x.includes("repos/acme/web/pulls"))).toBe(true);
+  expect(cmds.filter((x) => x.includes(" push "))).toEqual([]);
+});
+
+test("wip push: tracker secrets stay out of the push's env", async () => {
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  writePhases("gh-1", [phase("a", "done")]);
+  const [env, ...more] = await envOf((a) => a.includes("push"), (io) => pass(config(), io, () => tr, "/tender"), io);
+  expect(more).toEqual([]);
+  for (const k of SECRETS) expect(env).not.toHaveProperty(k);
+});
+
+test("wip push: a fresh clone forgets the keys pushed for an earlier one", async () => {
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  mkdirSync(join(root, "acme/web"), { recursive: true });
+  writeFileSync(join(root, "acme/web/gh-1.pushed"), '["a"]');
+  await pass(config(), fakeIo(noPr).io, () => tr, "/tender");
+  expect(existsSync(join(root, "acme/web/gh-1"))).toBe(true);
+  expect(existsSync(join(root, "acme/web/gh-1.pushed"))).toBe(false);
+});
+
+test("wip push: refreshes the claim's token only when a push is due; refuses a clone whose .git is not a directory; on a none lane uses the claim's App token file", async () => {
+  const dir = join(root, "acme/web");
+  const t = { ...ticket(1), repo: "acme/web" };
+  const r = config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE }).repos["acme/web"]!;
+  const fresh: string[] = [];
+  const worker = { fresh: async (repo: string, id: string) => void fresh.push(`${repo}/${id}`) };
+  const envs: Record<string, string>[] = [];
+  const { io, cmds } = fakeIo();
+  const run = io.run;
+  io.run = (argv, cwd, secs, opts) => (envs.push(opts!.env as Record<string, string>), run(argv, cwd, secs, opts));
+  writePhases("gh-1", [phase("a", "todo")]);
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect([fresh, cmds]).toEqual([[], []]);
+  writePhases("gh-1", [phase("a", "done")]);
+  rmSync(join(dir, "gh-1/.git"), { recursive: true, force: true });
+  writeFileSync(join(dir, "gh-1/.git"), "gitdir: /elsewhere/.git\n");
+  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow(".git is not a directory");
+  rmSync(join(dir, "gh-1/.git"));
+  mkdirSync(join(dir, "gh-1/.git"));
+  writeFileSync(join(dir, "gh-1.ghtoken"), "");
+  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("the hub refused this claim a GitHub token");
+  expect(cmds).toEqual([]);
+  writeFileSync(join(dir, "gh-1.ghtoken"), "ghs_x");
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect(fresh).toEqual(["acme/web/gh-1", "acme/web/gh-1"]);
+  expect(envs[0]).toMatchObject({ GIT_CONFIG_COUNT: "4", GIT_CONFIG_KEY_0: "credential.https://github.com.helper", GIT_CONFIG_VALUE_0: "", GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_2: "git@github.com:" });
+  expect(envs[0]!.GIT_CONFIG_VALUE_1).toContain(`cat '${dir}/gh-1.ghtoken'`);
+  rmSync(join(dir, "gh-1.ghtoken"));
+  writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect(envs[1]).not.toHaveProperty("GIT_CONFIG_VALUE_1");
+});
+
+test("a none lane's session script gives git the claim's App token file as its only github.com credential; no file keeps the host's, an empty one fails the start", () => {
+  const none = ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE }));
+  const wt = join(root, "it's");
+  const script = () => launcher(none, wt, join(root, "p.md"), "u.scope", "/tender", "", [], undefined, false);
+  expect(script()).not.toContain("GIT_CONFIG");
+  writeFileSync(`${wt}.ghtoken`, "ghs_x");
+  const env = script().split("\n").find((l) => l.startsWith("export GIT_CONFIG_COUNT='4'"))!;
+  const p = Bun.spawnSync(["bash", "-c", `${env}\nprintf 'protocol=https\\nhost=github.com\\n\\n' | git -c credential.helper='!echo password=HOST; true' credential fill`], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  expect(p.stdout.toString()).toBe("protocol=https\nhost=github.com\nusername=x-access-token\npassword=ghs_x\n");
+  writeFileSync(`${wt}.ghtoken`, "");
+  expect(script).toThrow("the hub refused this claim a GitHub token");
 });

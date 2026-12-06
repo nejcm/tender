@@ -11,7 +11,11 @@ import { gate } from "../src/hub/gate";
 import { cancel, claim, exited, findTask, follow, LEASE, propose, release, report, sweep } from "../src/hub/tasks";
 import { globRe } from "../src/review/merge";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+import { pushPhases } from "../src/pass";
+import type { Io } from "../src/types";
+import { agentBranch } from "../src/util";
+import { spawnRun } from "../tender";
+import { config, fakeIo, fakeTracker, NODE, phase, root, ticket, useTempRoot, writePhases } from "./helpers";
 
 useTempRoot();
 
@@ -311,4 +315,43 @@ test("with partial, a scoped node's report keeps its in-scope sessions and drops
   expect(await send({ sessions })).toBe(403);
   expect(await send({ sessions, partial: true })).toBe(200);
   expect(db.query("SELECT r.slug, a.paths FROM areas a JOIN repos r ON r.id = a.repo_id").all()).toEqual([{ slug: "acme/web", paths: '["/src/a.ts"]' }]);
+});
+
+test("pre-push: the WIP push, run by real git, runs the clone's pre-push area hook, and pushes once it passes", async () => {
+  const dir = join(root, "acme/web");
+  const remote = join(root, "remote.git");
+  const wt = join(dir, "gh-1");
+  const sh = (cwd: string, ...a: string[]) => {
+    const p = Bun.spawnSync(a, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    if (p.exitCode) throw new Error(p.stderr.toString());
+    return p.stdout.toString();
+  };
+  mkdirSync(wt, { recursive: true });
+  sh(root, "git", "init", "-q", "--bare", "-b", "main", remote);
+  sh(wt, "git", "init", "-q", "-b", "main");
+  sh(wt, "git", "remote", "add", "origin", remote);
+  writeFileSync(join(wt, "README.md"), "x");
+  sh(wt, "git", "add", "README.md");
+  sh(wt, "git", "commit", "-qm", "base");
+  sh(wt, "git", "push", "-q", "origin", "main");
+  sh(wt, "git", "fetch", "-q", "origin");
+  sh(wt, "git", "checkout", "-qb", agentBranch("gh-1"));
+  mkdirSync(join(wt, "src"));
+  writeFileSync(join(wt, "src/a.ts"), "a");
+  sh(wt, "git", "add", "src/a.ts");
+  sh(wt, "git", "commit", "-qm", "wip");
+  writeFileSync(join(wt, ".git/hooks/pre-push"), prePush("main", { area: ["docs/**"], taken: [] }), { mode: 0o755 });
+  writePhases("gh-1", [phase("a", "done")]);
+  const logs: string[] = [];
+  // Lets the test's local remote through GIT's protocol.file=never.
+  const local = (argv: string[]) => argv.filter((x, i) => x !== "protocol.file.allow=never" && argv[i + 1] !== "protocol.file.allow=never");
+  const io: Io = { dry: false, home: root, fetch: (() => Promise.reject(new Error("no network"))) as any, log: (m) => logs.push(m), run: (argv, ...rest) => spawnRun(local(argv), ...rest) };
+  const r = config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE }).repos["acme/web"]!;
+  const t = { ...ticket(1), repo: "acme/web" };
+  const worker = { fresh: async () => {} };
+  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("outside this task's declared area");
+  expect(sh(root, "git", "--git-dir", remote, "branch", "--list", agentBranch("gh-1"))).toBe("");
+  writeFileSync(join(wt, ".git/hooks/pre-push"), prePush("main", { area: ["src/**"], taken: [] }), { mode: 0o755 });
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect(sh(root, "git", "--git-dir", remote, "rev-parse", agentBranch("gh-1"))).toBe(sh(wt, "git", "rev-parse", "HEAD"));
 });

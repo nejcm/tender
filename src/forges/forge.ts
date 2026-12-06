@@ -134,8 +134,8 @@ export interface Forge {
   /** How a session finds its PR, with `{{repo}}`, `{{owner}}` and `{{branch}}` left for the prompt to fill. */
   prLookup: string;
   noPrCreate: string;
-  /** The env assignment a sandboxed session's script exports. */
-  sessionEnv(wt: string): string;
+  /** The forge env a session and its WIP push run with: nono's capture dir, or on a `none` lane a git credential from the claim's App token file; throws when the hub refused the claim a token. */
+  sessionEnv(wt: string, nono: boolean): Record<string, string>;
   /** CLIs the service job needs on its PATH. */
   tools: string[];
   /** What the sandbox check expects of the host's CLI. */

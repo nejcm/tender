@@ -77,7 +77,8 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, sessionGrants(wt, l.path, ports), quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // A private XDG cache: the host's ~/.cache (the agent CLIs' caches included) stays out of the sandbox.
-  const box = nono ? `unset ${agentSecrets().join(" ")}\nexport ${forgeOf().sessionEnv(wt)} XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : "";
+  const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
+  const box = nono ? `unset ${agentSecrets().join(" ")}\nexport ${forgeEnv} XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : forgeEnv && `export ${forgeEnv}\n`;
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
   const expand = !systemd ? "" : `expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
@@ -297,7 +298,10 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   }
   const fresh = !existsSync(wt);
   if (!fresh) io.log(`reuse ${wt}`);
-  else await cloneSession(io, r, wt, branch);
+  else {
+    remove(io, join(dir, `${id}.pushed`));
+    await cloneSession(io, r, wt, branch);
+  }
   // After the clone: a lone `<ID>.source` would route a non-repo-native ticket to this repo with nothing to clean it up.
   if (source !== undefined) {
     put(io, join(dir, `${id}.source`), source);

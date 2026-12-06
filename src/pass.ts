@@ -11,7 +11,7 @@ import { BadPr } from "./forges/forge";
 import { claim, handedOff, nonoRun, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { reviewRound } from "./review/round";
-import { syncPhases } from "./review/phases";
+import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
 import { lastSay, transcript } from "./ui/tail";
@@ -77,6 +77,27 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
   } catch (e) {
     throw e instanceof Kept ? e : new Kept((e as Error).message, `${t.repo}/${t.id}:pr:${(e as Error).message}`);
   }
+}
+
+/** Pushes `agent/<ID>` from the host once per phase the agent marks done, keys recorded in `<ID>.pushed`; a failed push throws and is tried again next pass. */
+export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, tenderDir: string, worker: Pick<Worker, "fresh">) {
+  const phases = readPhases(join(dir, t.id));
+  if (!phases) return;
+  const file = join(dir, `${t.id}.pushed`);
+  const pushed = new Set<string>(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : []);
+  const due = phases.filter((p) => p.status === "done" && !pushed.has(p.key));
+  if (!due.length) return;
+  const wt = join(dir, t.id);
+  if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${wt}/.git is not a directory`);
+  await worker.fresh(t.repo, t.id);
+  const ref = `refs/heads/${agentBranch(t.id)}`;
+  // The session controls this .git, so the push runs where the session's own would: its sandbox and credential, its pre-push hook.
+  const nono = r.sandbox === "nono";
+  const box = nono ? nonoRun("tender-push", tenderDir, [["--allow", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
+  const env = { ...withoutTrackerSecrets(), ...forgeOf(t.repo).sessionEnv(wt, nono) };
+  await write(io, [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, "push", "origin", `${ref}:${ref}`], undefined, undefined, { env });
+  for (const p of due) pushed.add(p.key);
+  put(io, file, JSON.stringify([...pushed]));
 }
 
 const SCAN_CAP = 100_000;
@@ -213,6 +234,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
             }
           });
         await step(io, `phases ${t.id}`, () => syncPhases(w, io, dir, !!pr, worker));
+        if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker));
         if (pr) {
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));

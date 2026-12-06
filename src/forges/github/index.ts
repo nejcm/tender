@@ -181,7 +181,17 @@ const clone = (io: Io, repo: string, dest: string) => write(io, ["gh", "repo", "
 
 // gh exits if it cannot read its config dir; <ID>.gh is never created, so gh runs on defaults plus nono's GH_TOKEN.
 // nono's capture reads the App token at `${GH_CONFIG_DIR}token` (`appTokenFile`): keep the two in step.
-const sessionEnv = (wt: string) => `GH_CONFIG_DIR=${quote(wt)}.gh`;
+const INSTEAD_OF = ["git@github.com:", "ssh://git@github.com/"];
+// A none lane's git reads the claim's App token file at each use, so a refreshed one is picked up; the empty helper drops the host's own.
+function sessionEnv(wt: string, nono: boolean): Record<string, string> {
+  if (nono) return { GH_CONFIG_DIR: `${wt}.gh` };
+  const file = `${wt}.ghtoken`;
+  if (!existsSync(file)) return {};
+  if (!readFileSync(file, "utf8")) throw new Error("the hub refused this claim a GitHub token");
+  const helper = `!f() { test "$1" = get && printf 'username=x-access-token\\npassword=%s\\n' "$(cat ${quote(file)})"; }; f`;
+  const entries = [["credential.https://github.com.helper", ""], ["credential.https://github.com.helper", helper], ...INSTEAD_OF.map((v) => ["url.https://github.com/.insteadOf", v])];
+  return { GIT_CONFIG_COUNT: String(entries.length), ...Object.fromEntries(entries.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])) };
+}
 
 const parsePr = (url: string) => {
   const [, repo, n] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url) ?? [];
