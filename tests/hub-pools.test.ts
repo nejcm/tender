@@ -185,6 +185,32 @@ test("enrolling an instance again replaces only its runner token: its session to
   expect(JSON.parse(joined.replaced)).toEqual([db.query<{ id: number }, [string]>("SELECT id FROM tokens WHERE hash = ?").get(hash(first.token))!.id]);
 });
 
+test("an instance enrolled again revives its claim's session token with its first renew; eviction and revocation refuse it at once", async () => {
+  const claimed = async () => {
+    const { db, secret } = setup(1);
+    const api = hub(db, () => T0);
+    const send = async (token: string, method: string, path: string, body?: object) => (await api.fetch(new Request(`http://hub${path}`, { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: body && JSON.stringify(body) }))).json();
+    const first = enroll(db, T0, secret, "pod-a");
+    propose(db, T0, first.agentId, { repo: "acme/web", title: "One", kind: "code" });
+    const c = await send(first.token, "POST", "/v1/tasks/T-1/claim", {});
+    const s = (await send(first.token, "POST", "/v1/tasks/T-1/session-token", { attempt_id: c.attempt_id, fence: c.fence })).token as string;
+    return { db, secret, send, c, s };
+  };
+  const re = await claimed();
+  const again = enroll(re.db, T0 + 1, re.secret, "pod-a");
+  expect((await re.send(re.s, "GET", "/v1/tasks/T-1")).error).toBe("token_revoked");
+  await re.send(again.token, "POST", "/v1/renew", { holds: [{ task: "T-1", attempt_id: re.c.attempt_id, fence: re.c.fence }] });
+  expect((await re.send(re.s, "GET", "/v1/tasks/T-1")).task.id).toBe("T-1");
+
+  const evicted = await claimed();
+  enroll(evicted.db, T0 + GONE + 1, evicted.secret, "pod-b");
+  expect(refusal(() => authenticate(evicted.db, T0 + GONE + 1, evicted.s))).toBe("401 token_revoked");
+
+  const revoked = await claimed();
+  revokePool(revoked.db, T0, "pods", "pod-a");
+  expect(refusal(() => authenticate(revoked.db, T0, revoked.s))).toBe("401 token_revoked");
+});
+
 test("an instance sees only the instances of pools whose repos meet its own; a human sees every pool it owns", async () => {
   const { db, owner, secret } = setup();
   const payroll = newPool(db, T0, "payroll", undefined, { max: 1, repos: ["acme/payroll"] });
@@ -282,7 +308,7 @@ test("a pool secret never rides argv, and an enrolled token that could not be sa
 test("a claim's session token never keeps its instance live in the pool", () => {
   const { db, secret } = setup(1);
   const a = enroll(db, T0, secret, "pod-a");
-  issue(db, T0, a.agentId, { idle: LEASE, ttl: LEASE }, null, { repos: ["acme/web"], actions: ["*"] }, { attemptId: 1, by: authenticate(db, T0, a.token).tokenId });
+  issue(db, T0, a.agentId, { idle: LEASE, ttl: LEASE }, null, { repos: ["acme/web"], actions: ["*"] }, 1);
   revokeToken(db, T0, a.agentId, authenticate(db, T0, a.token).tokenId);
   expect(refusal(() => enroll(db, T0 + 1, secret, "pod-b"))).toBe("accepted");
 });

@@ -2,6 +2,7 @@ import { expect, setSystemTime, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
+import { authenticate, join as redeem, mintJoinCode } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { cancel, exited, LAUNCH_MARGIN, LEASE, propose } from "../src/hub/tasks";
 import { handoff, nodePark } from "../src/session/handoff";
@@ -100,6 +101,30 @@ test("a resume past a lapsed or swept lease revives the claim and still gives it
     expect([h.state(), a.starts(), existsSync(join(dir, "gh-1.hubtoken"))]).toEqual(["working", 2, true]);
     expect(readFileSync(join(dir, "gh-1.sh"), "utf8")).toContain("TENDER_SESSION");
     expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).toContain("hub for gh-1 only");
+  }
+});
+
+test("a resume racing a forced join ends with a live session token, once the new token mints or renews the claim", async () => {
+  for (const when of ["before", "during"] as const) {
+    const { a, h } = await handedOff(when);
+    const dir = repoDir(a.cfg, "acme/web");
+    const rejoin = () => {
+      const r = authenticate(h.db, h.now(), a.token, false);
+      writeFileSync(join(a.ws, "token"), redeem(h.db, h.now(), mintJoinCode(h.db, h.now(), r.ownerId!, r.identityId, { force: true })).token);
+    };
+    const asSession = async () => {
+      const { token } = JSON.parse(readFileSync(join(dir, "gh-1.hubtoken"), "utf8"));
+      return (await h.api.fetch(new Request("http://hub/v1/tasks/T-1", { headers: { authorization: `Bearer ${token}` } }))).status;
+    };
+    if (when === "before") rejoin();
+    await resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, "/tender", async (open) => (when === "during" && rejoin(), a.w.resumed("acme/web", "gh-1", open)), () => a.w.seated("acme/web", "gh-1"));
+    expect(a.starts()).toBe(2);
+    if (when === "during") {
+      expect(await asSession()).toBe(401);
+      a.live.wins = [winName("acme/web", "gh-1")];
+      await a.w.tick();
+    }
+    expect([when, await asSession()]).toEqual([when, 200]);
   }
 });
 

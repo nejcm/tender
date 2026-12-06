@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Config, Io } from "../types";
 import { quote } from "../util";
 import { ticketArg, ticketRefs } from "../trackers";
@@ -105,7 +105,8 @@ export const tokenLock = (tokenFile: string) => {
   const xdg = process.env.XDG_STATE_HOME;
   const dir = join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "state"), "tender");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const real = existsSync(tokenFile) ? realpathSync(tokenFile) : join(realpathSync(dirname(tokenFile)), basename(tokenFile));
+  // A missing directory holds no token yet: the run's own check then says so.
+  const real = existsSync(tokenFile) ? realpathSync(tokenFile) : existsSync(dirname(tokenFile)) ? join(realpathSync(dirname(tokenFile)), basename(tokenFile)) : resolve(tokenFile);
   return join(dir, `.token-${createHash("sha256").update(real).digest("hex").slice(0, 16)}.lock`);
 };
 

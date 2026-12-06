@@ -68,6 +68,12 @@ test("a run through a token symlink takes its target's lock, the one a join of t
   });
 });
 
+test("a run whose token's directory does not exist yet says it has no token", async () => {
+  const token = join(root, "missing", "node.token");
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ node: { hub: "http://127.0.0.1:9", token: `file:${token}` } })));
+  expect(await tender("run")).toMatchObject({ code: 1, err: expect.stringContaining(`no hub token at ${token}`) });
+});
+
 test("a token on a read-only mount, such as a Kubernetes Secret, is locked in the workspace: the run gets past the lock", async () => {
   mkdirSync(join(root, "secret"));
   writeFileSync(join(root, "secret", "node.token"), "tdr_x\n");

@@ -49,7 +49,7 @@ On each other machine:
 2. On the hub host, `tender agent new <name>` (add `--interactive` for a laptop) prints a one-hour, one-use join code.
 3. On the machine, `tender join <code>`, then install `node` (and `run` for a worker) as services.
 
-A joined token expires 30 days after the join (or after a day unused). When it does, `tender run` stops its sessions and exits 3, like a pool runner whose token is refused, and `tender join` is refused while that run lives. Before day 30: on the hub host, `tender agent new <name> --force` (a code without `--force` gets `409 session_live` while the old token lives); on the machine, stop `tender run`, `tender join` with that code, then start the worker again; tmux sessions survive the restart and its startup call lists them.
+A joined token expires 30 days after the join (or after a day unused). When it does, `tender run` stops its sessions and exits 3, like a pool runner whose token is refused, and `tender join` is refused while that run lives. Before day 30: on the hub host, `tender agent new <name> --force` (a code without `--force` gets `409 session_live` while the old token lives); on the machine, stop `tender run`, `tender join` with that code, then start the worker again; tmux sessions survive the restart and its startup call lists them; their session `tender` is refused from the join until the new run's first renew, about a minute.
 
 ## Runner pools
 

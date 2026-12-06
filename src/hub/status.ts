@@ -18,7 +18,7 @@ function current(db: Database, at: number, scope: Scope, holders: number[]) {
   return overlapsOf(db, at, holders, repoIds);
 }
 
-/** What `tender status` adds from the hub: the caller's and its owned agents' nodes (`following`: a feed long poll open now; a pool instance only while its token lives, with its `pool`), active areas, open asks, the unsent outbox and, when any, their sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
+/** What `tender status` adds from the hub: the caller's and its owned agents' nodes (`following`: a feed long poll open now; a pool instance only while its token lives and it was heard from within `GONE`, with its `pool`), active areas, open asks, the unsent outbox and, when any, their sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
 export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>) {
   const scope = scoped(c.scopes.repos);
   const nodes = db

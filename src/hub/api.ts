@@ -653,7 +653,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const h = hold(c);
           holding(db, c.at, c.caller.identityId, h);
           db.run("UPDATE tokens SET revoked_at = ? WHERE attempt_id = ? AND revoked_at IS NULL", [c.at, h.attemptId]);
-          const t = issue(db, c.at, c.caller.identityId, SESSION_TOKEN_LIFE, null, { repos: [slug(c.task.repo_id)], actions: ["*"] }, { attemptId: h.attemptId, by: c.caller.tokenId });
+          // The session token lives while the claim's keeper does: the minting token now, whichever token renews it later.
+          db.run("UPDATE attempts SET token_id = ? WHERE id = ?", [c.caller.tokenId, h.attemptId]);
+          const t = issue(db, c.at, c.caller.identityId, SESSION_TOKEN_LIFE, null, { repos: [slug(c.task.repo_id)], actions: ["*"] }, h.attemptId);
           return { token: t.token, task: `T-${h.taskId}` };
         }),
     },
