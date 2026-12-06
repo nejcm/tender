@@ -16,7 +16,7 @@ const count = (db: Database) => db.query<{ n: number }, []>("SELECT count(*) AS 
 test("a new db is created at the current schema in WAL mode, and one at another version is refused", () => {
   const db = openDb(file());
   expect(version(db)).toBe(SCHEMA.version);
-  expect(tables(db)).toEqual(["areas", "artifacts", "asks", "attempts", "events", "external_identities", "external_refs", "idempotency", "identities", "intake_runs", "intake_seen", "join_codes", "mentions", "messages", "outbox", "presence", "prs", "read_positions", "repos", "task_needs", "tasks", "tokens", "tracker_cursors"]);
+  expect(tables(db)).toEqual(["areas", "artifacts", "asks", "attempts", "events", "external_identities", "external_refs", "idempotency", "identities", "intake_runs", "intake_seen", "join_codes", "mentions", "messages", "outbox", "pools", "presence", "prs", "read_positions", "repos", "task_needs", "tasks", "tokens", "tracker_cursors"]);
   expect(db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("wal");
   expect(db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('intake_runs')").all().map((r) => r.name)).toEqual(["rule", "ran_at", "error"]);
   db.close();

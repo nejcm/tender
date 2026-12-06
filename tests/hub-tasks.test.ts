@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub as api } from "../src/hub/api";
-import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, createIdentity, HubError, issue, join as redeem, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
 import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
@@ -132,7 +132,7 @@ test("renew takes a lapsed lease until the sweep requeues the task: an orphan of
   expect(refusal(() => renew(db, T0 + 2 * START_LEASE + 2, agent, h(started, s)))).toBe("409 fence_stale");
 });
 
-test("an expired lease orphans the task; it is requeued only by proof of exit or 2·L without a heartbeat, with a higher fence", () => {
+test("an expired lease orphans the task; it is requeued only by proof of exit or 2·L without a heartbeat of its token, with a higher fence", () => {
   const { db, owner, agent, other } = hub();
   const working = (id: number) => {
     const c = claim(db, T0, agent, id);
@@ -157,8 +157,10 @@ test("an expired lease orphans the task; it is requeued only by proof of exit or
 
   const beating = task(db, owner, "Beat");
   const held = working(beating);
+  const tok = issue(db, T0, agent, SESSION_LIFE);
+  db.run("UPDATE attempts SET token_id = ? WHERE id = ?", [tok.id, held.attemptId]);
   sweep(db, T0 + LEASE);
-  heartbeat(db, T0 + 2 * LEASE, agent);
+  authenticate(db, T0 + 2 * LEASE, tok.token);
   expect(sweep(db, T0 + 3 * LEASE).requeued).toEqual([]);
   expect(sweep(db, T0 + 4 * LEASE - 1).requeued).toEqual([]);
   expect(sweep(db, T0 + 4 * LEASE).requeued).toEqual([beating]);

@@ -66,7 +66,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") };
   const live = (token: string | undefined) => {
     try {
-      return !!token && !!authenticate(db, now(), token);
+      return !!token && !!authenticate(db, now, token);
     } catch {
       return false;
     }

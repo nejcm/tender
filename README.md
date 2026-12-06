@@ -36,7 +36,7 @@ Details in [docs/setup.md](docs/setup.md).
 - **[Checks](docs/setup.md#first-run-checklist):** `doctor` probes the sandbox boundaries in a throwaway nono sandbox (PASS, FAIL or SKIP per checklist line), and `scripts/setup.sh` runs it; `check [path]` validates a repo's `.tender/` against your profile.
 - **[PR sweep](docs/prs.md):** `prs` closes orphan `agent/<ID>` PRs weekly and reports conflicting, failing, stale and ready-but-unmerged ones.
 - **[Intake](docs/intake.md):** repo scripts that print JSON lines become deduped, sanitized tickets, ready only once `autoLabel` trusts them, rechecked after Done; [recurring tickets](docs/intake.md#recurring-tickets) too.
-- **[Hub and nodes](docs/config.md#hub-and-node):** `hub serve` coordinates several machines (leases, areas, merge gate, tracker writes); `hub backup` and `hub restore` copy and swap its store; `join`, `task`, `feed` and `asks` on each node ([Hub API](docs/hub-api.md), [Deploying a hub](docs/deploying.md), [factory](docs/using-factory.md)).
+- **[Hub and nodes](docs/config.md#hub-and-node):** `hub serve` coordinates several machines (leases, areas, merge gate, tracker writes); `hub backup` and `hub restore` copy and swap its store; `pool new` mints a secret autoscaled runners [enroll](docs/deploying.md#runner-pools) with; `join`, `task`, `feed` and `asks` on each node ([Hub API](docs/hub-api.md), [Deploying a hub](docs/deploying.md), [factory](docs/using-factory.md)).
 
 ## How it works
 

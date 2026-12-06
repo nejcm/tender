@@ -7,7 +7,7 @@ import { HubError } from "./auth";
 export const COMMENTS_PAGE = 500;
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.
-const ORPHAN_GRACE = 2 * LEASE;
+export const ORPHAN_GRACE = 2 * LEASE;
 /** How much lease a `holds` answer leaves a node to open its window in; the node refuses an answer slower than this. */
 export const LAUNCH_MARGIN = 60_000;
 /** A runner's lease from its claim until it reports `working`: room for a missed renewal, so a grant nobody starts still goes back soon. */
@@ -300,7 +300,7 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
 }
 
 /** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, an unreserved task is also reserved for the caller's owner (as `reserve` checks), only if the claim is granted. */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false, ticketHold?: (t: Task) => HubError | undefined) {
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false, ticketHold?: (t: Task) => HubError | undefined, tokenId: number | null = null) {
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
@@ -345,7 +345,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
       db.run("UPDATE tasks SET reserved_for = ? WHERE id = ?", [reservedFor, taskId]);
       event(db, at, actor, "task.reserved", taskId, { reserved_for: reservedFor });
     }
-    const attemptId = Number(db.run("INSERT INTO attempts (task_id, fence, agent_id, started_at) VALUES (?, ?, ?, ?)", [taskId, won.fence, actor, at]).lastInsertRowid);
+    const attemptId = Number(db.run("INSERT INTO attempts (task_id, fence, agent_id, token_id, started_at) VALUES (?, ?, ?, ?, ?)", [taskId, won.fence, actor, tokenId, at]).lastInsertRowid);
     db.run("UPDATE tasks SET attempt_id = ? WHERE id = ?", [attemptId, taskId]);
     if (session) db.run("UPDATE attempts SET session = 1 WHERE id = ?", [attemptId]);
     if (area) holdArea(db, seen.repo_id, taskId, attemptId, won.fence, area);
@@ -377,7 +377,7 @@ export const inScopes = (t: Pick<Task, "kind" | "labels">, s: { kinds?: string[]
 const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
 
 /** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners`; undefined when none. */
-export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined }) {
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
   const rows = db
     .query<{ id: number; slug: string }, [string | null, number, string, string | null, number, string | null, string, number, string]>(
       `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
@@ -387,7 +387,7 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
   for (const r of rows) {
     if (full.has(r.slug)) continue;
     try {
-      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold);
+      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold, o.tokenId);
     } catch (e) {
       if (!(e instanceof HubError) || e.status !== 409) throw e;
       if (e.code === "backpressure") full.add(r.slug);
@@ -411,11 +411,13 @@ export function reserve(db: Database, at: number, actor: number, taskId: number,
 }
 
 /** Extends the holder's lease to `at + LEASE`, or `at + START_LEASE` while a runner's claim has not reported `working`; a lapsed lease is renewable until the sweep requeues the task, and an orphan goes back to the state it held. */
-export function renew(db: Database, at: number, actor: number, h: Hold) {
+export function renew(db: Database, at: number, actor: number, h: Hold, tokenId: number | null = null) {
   return tx(db, () => {
     const s = standing(db, at, actor, h);
     const t = accepted(s, actor, h, s.as === "holder" || (s.as === "orphan" && !s.ended));
     if (s.as === "orphan") revive(db, at, actor, t);
+    // The token that renews a claim is the one whose heartbeat keeps it and whose startup may free it.
+    if (tokenId !== null) db.run("UPDATE attempts SET token_id = ? WHERE id = ?", [tokenId, h.attemptId]);
     const until = at + (t.state === "claimed" && !free(db, h.attemptId) ? START_LEASE : LEASE);
     // No event: one a minute per held slot would grow the log without bound, and the lease is on the task.
     db.run("UPDATE tasks SET lease_expires_at = ?, updated_at = ? WHERE id = ?", [until, at, h.taskId]);
@@ -613,25 +615,44 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
   });
 }
 
-/** A node heartbeat: while its identity keeps beating, an orphaned task it held waits for proof of exit. */
+/** A node heartbeat: when its identity was last heard, for a pool's eviction and the hub's listings. */
 export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ?1 WHERE id = ?2 AND ifnull(last_seen_at, 0) < ?1", [at, actor]);
 
 // The holder recorded a `stall` run event for the task after this attempt's claim, by event order, not clock.
 const stalled = (db: Database, t: Task) =>
   db.query("SELECT 1 FROM events e JOIN attempts a ON a.id = ?1 WHERE e.kind = 'stall' AND e.subject_type = 'run' AND e.subject_id = a.task_id AND e.actor_id = a.agent_id AND e.id > (SELECT max(c.id) FROM events c WHERE c.kind = 'task.claimed' AND c.subject_type = 'task' AND c.subject_id = a.task_id AND json_extract(c.data, '$.attempt_id') = a.id)").get(t.attempt_id) !== null;
 
-/** A runner's startup: each claim of `actor` it does not list in `holds` is requeued at once, one never reported `working` as a give-back, else as `session_dead`. Answers the tasks moved. */
-export function startup(db: Database, at: number, actor: number, holds: Hold[]) {
+/** A runner's startup: each claim of `actor` last taken or renewed under its token `tokenId` that it does not list in `holds` is requeued at once, one never reported `working` as a give-back, else as `session_dead`; one under another token (a replaced pod's) keeps its deadline. Answers the tasks moved. */
+export function startup(db: Database, at: number, actor: number, holds: Hold[], tokenId: number | null = null) {
   return tx(db, () => {
     const listed = new Set(holds.map((h) => `${h.taskId}:${h.attemptId}:${h.fence}`));
     const mine = db.query<Task, [number]>(`SELECT * FROM tasks WHERE claimed_by = ? AND (state IN ${inSet(HOLDING)} OR ${AWAITING} OR (state = 'orphaned' AND requeue_ok = 0)) AND NOT ${FREE("tasks.attempt_id")} ORDER BY id`).all(actor);
-    const moved = mine.filter((t) => !listed.has(`${t.id}:${t.attempt_id}:${t.fence}`));
+    const moved = mine.filter((t) => !listed.has(`${t.id}:${t.attempt_id}:${t.fence}`) && db.query("SELECT 1 FROM attempts WHERE id = ? AND token_id IS ?").get(t.attempt_id, tokenId));
     for (const t of moved) t.state === "claimed" ? givenBack(db, at, actor, t, "not held at runner startup") : requeue(db, at, actor, t, "session_dead");
     return moved.map((t) => t.id);
   });
 }
 
-/** Takes back each claim whose lease expired by `at` once its `grace` passed: an expired `session` claim (a developer's session's, not a worker run's) reopens, reserved for the holder's owner and listed as requeued, so their node claims it again; a runner's claim still starting is requeued (or, its retries spent, blocked); any other is orphaned, then requeued or blocked once `ORPHAN_GRACE` passed since its expiry and its holder's last heartbeat. */
+const orphan = (db: Database, at: number, t: Task) => {
+  db.run("UPDATE tasks SET state = 'orphaned', updated_at = ? WHERE id = ?", [at, t.id]);
+  event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence });
+  return t.id;
+};
+
+// The claim's heartbeat is its own token's last use, so another token of the identity (a replacement pod's) never holds it.
+const due = (db: Database, at: number) =>
+  db
+    .query<Task, [number, number]>(
+      "SELECT t.* FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.state = 'orphaned' AND t.requeue_ok = 0 AND ?1 >= max(t.lease_expires_at, ifnull((SELECT last_used_at FROM tokens WHERE id = a.token_id), 0)) + ?2",
+    )
+    .all(at, ORPHAN_GRACE);
+
+/** Orphans now, as `sweep` would at their expiry, the claims of `holder` that have a `grace`, for a holder whose credentials were revoked; their requeue deadline stays. */
+export function fence(db: Database, at: number, holder: number) {
+  return tx(db, () => db.query<Task, [number]>(`SELECT * FROM tasks WHERE claimed_by = ? AND (state IN ${inSet(HOLDING)} OR ${AWAITING})`).all(holder).filter((t) => grace(db, t)).map((t) => orphan(db, at, t)));
+}
+
+/** Takes back each claim whose lease expired by `at` once its `grace` passed: an expired `session` claim (a developer's session's, not a worker run's) reopens, reserved for the holder's owner and listed as requeued, so their node claims it again; a runner's claim still starting is requeued (or, its retries spent, blocked); any other is orphaned, then requeued or blocked once `ORPHAN_GRACE` passed since its expiry and the last use of the token that last renewed it. */
 export function sweep(db: Database, at: number) {
   return tx(db, () => {
     const reopened: number[] = [];
@@ -639,11 +660,8 @@ export function sweep(db: Database, at: number) {
     const blocked: number[] = [];
     const orphaned: number[] = [];
     for (const t of db.query<Task & { owner: number }, [number]>(`SELECT tasks.*, (SELECT ifnull(owner_id, id) FROM identities WHERE id = claimed_by) AS owner FROM tasks WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at <= ?1`).all(at)) {
-      if (grace(db, t)) {
-        db.run("UPDATE tasks SET state = 'orphaned', updated_at = ? WHERE id = ?", [at, t.id]);
-        event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence });
-        orphaned.push(t.id);
-      } else if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(t.attempt_id)) {
+      if (grace(db, t)) orphaned.push(orphan(db, at, t));
+      else if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(t.attempt_id)) {
         db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, reserved_for = ?, updated_at = ? WHERE id = ?", [t.reserved_for ?? t.owner, at, t.id]);
         endAttempt(db, at, t.attempt_id, "lease_lost");
         event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence, reopened: true });
@@ -652,10 +670,7 @@ export function sweep(db: Database, at: number) {
         reopened.push(t.id);
       } else (requeue(db, at, null, t, "never_started") ? requeued : blocked).push(t.id);
     }
-    const due = db
-      .query<Task, [number, number]>("SELECT * FROM tasks WHERE state = 'orphaned' AND requeue_ok = 0 AND ?1 >= max(lease_expires_at, ifnull((SELECT last_seen_at FROM identities WHERE id = claimed_by), 0)) + ?2")
-      .all(at, ORPHAN_GRACE);
-    for (const t of due) (requeue(db, at, null, t, "lease_lost") ? requeued : blocked).push(t.id);
+    for (const t of due(db, at)) (requeue(db, at, null, t, "lease_lost") ? requeued : blocked).push(t.id);
     return { orphaned, requeued: [...reopened, ...requeued], blocked };
   });
 }

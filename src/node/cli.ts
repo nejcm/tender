@@ -1,6 +1,7 @@
-import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { Config, Io } from "../types";
 import { quote } from "../util";
 import { ticketArg, ticketRefs } from "../trackers";
@@ -57,26 +58,29 @@ export const save = (file: string, text: string) => {
   }
 };
 
-/** Trades a join code for a session token and saves it to `node.tokenFile`, holding `<tokenFile>.lock`; with `config`, a first join that also writes that new config. Returns the agent id. */
-export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, config?: { path: string; text: string }) {
+/** Trades a join code, or a pool secret (`tdp_…`) for instance `name`, for a token and saves it to `node.tokenFile`, holding its `tokenLock`; with `config`, a first join that also writes that new config. Returns the agent id. */
+export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, config?: { path: string; text: string }, name = "") {
   mkdirSync(dirname(node.tokenFile), { recursive: true, mode: 0o700 });
   // One real path per token, so every alias of it takes the same lock.
   const file = join(realpathSync(dirname(node.tokenFile)), basename(node.tokenFile));
   if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${node.tokenFile} is a symlink; point node.token at the file itself`);
   if (config && join(realpathSync(dirname(config.path)), basename(config.path)) === file) throw new Error(`${config.path} is the token file; pass another --config`);
-  const lock = `${file}.lock`;
   try {
-    closeSync(openSync(lock, "wx"));
+    accessSync(dirname(file), constants.W_OK);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${lock} exists: another join is running; remove it if none is`);
-    throw e;
+    throw new Error(`${dirname(file)} is not writable (${(e as Error).message}); join needs a writable node.token, and a token mounted read-only, such as a Kubernetes Secret, is the runner's input, not join's`);
   }
+  const held = tokenLock(file);
+  const lock = openSync(held, "a");
   try {
+    if (!flock(lock)) throw new Error(`a tender run or another join holds ${held}; stop it first`);
     for (const f of config ? [config.path, file] : []) if (existsSync(f)) throw new Error(`${f} exists; join from another directory or pass another --config`);
-    const r = await call(io, node, "POST", "/v1/join", { code }, "");
+    const r = code.startsWith("tdp_") ? await call(io, node, "POST", "/v1/enroll", { secret: code, name }, "") : await call(io, node, "POST", "/v1/join", { code }, "");
     try {
       save(file, `${r.token}\n`);
     } catch (e) {
+      // A pool's runner logs stderr, so its long-lived token never goes there: enrolling again replaces it.
+      if (code.startsWith("tdp_")) throw new Error(`the instance is enrolled but its token was not saved (${(e as Error).message}); make ${quote(dirname(file))} writable and enroll again, which replaces that token`);
       throw new Error(`the code is spent but the token was not saved (${(e as Error).message}); save it yourself: umask 077; echo ${r.token} > ${quote(file)}`);
     }
     try {
@@ -86,9 +90,22 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, c
     }
     return r.agent_id as number;
   } finally {
-    rmSync(lock, { force: true });
+    closeSync(lock);
   }
 }
+
+/** Kernel flock on open file `fd`, released when the process holding it dies or closes the fd; false if another holds it. */
+export const flock = (fd: number, shared = false) => Bun.spawnSync(["flock", "-n", ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exitCode === 0;
+
+/** A token file's lock in the user's state dir, named by the token's real path (a symlink's target's, as join refuses a symlink), which a run holds and every join of that token takes, whatever config names it; the token may sit on a read-only mount. */
+export const tokenLock = (tokenFile: string) => {
+  // The XDG spec ignores a relative base dir; one would split the lock by working directory.
+  const xdg = process.env.XDG_STATE_HOME;
+  const dir = join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "state"), "tender");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const real = existsSync(tokenFile) ? realpathSync(tokenFile) : join(realpathSync(dirname(tokenFile)), basename(tokenFile));
+  return join(dir, `.token-${createHash("sha256").update(real).digest("hex").slice(0, 16)}.lock`);
+};
 
 const bodyOf = (opts: Opts) => {
   const file = opts["--body-file"];

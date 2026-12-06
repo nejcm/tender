@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { join, resolve } from "node:path";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
 import { serve } from "../src/hub/serve";
 import { parseConfig } from "../src/config/config";
-import { feed, joinHub, task } from "../src/node/cli";
+import { feed, joinHub, task, tokenLock } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
 import { parseArgs } from "../tender";
@@ -402,15 +402,36 @@ test("a join holds the token's lock through saving it: a second join to the same
   const held = { fetch: (async (r: Request) => (await gate, io.fetch(r))) as typeof fetch };
   const [a, b] = [newAgent(db, Date.now(), "a"), newAgent(db, Date.now(), "b")];
   const first = joinHub(held, node, a, config);
-  await expect(joinHub(io, node, b, config)).rejects.toThrow("node.token.lock exists: another join is running");
+  await expect(joinHub(io, node, b, config)).rejects.toThrow(/another join holds \S+\.token-[0-9a-f]{16}\.lock/);
   release();
   expect(await first).toBeGreaterThan(0);
   expect(readFileSync(config.path, "utf8")).toBe("{}\n");
   expect(statSync(config.path).mode & 0o777).toBe(0o600);
   expect(statSync(node.tokenFile).mode & 0o777).toBe(0o600);
-  expect(existsSync(`${node.tokenFile}.lock`)).toBe(false);
   await expect(joinHub(io, node, b, config)).rejects.toThrow("tender.json exists");
   expect(await joinHub(io, node, b)).toBeGreaterThan(0);
+});
+
+test("a join to a read-only token directory, such as a Secret mount, is refused before it spends the code", async () => {
+  const { db, io } = setup();
+  const dir = join(root, "mounted");
+  mkdirSync(dir, { mode: 0o500 });
+  let calls = 0;
+  const counted = { fetch: ((r: Request) => (calls++, io.fetch(r))) as typeof fetch };
+  try {
+    await expect(joinHub(counted, { hub: "http://hub.test", tokenFile: join(dir, "node.token") }, newAgent(db, Date.now(), "a"))).rejects.toThrow("is not writable");
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  expect(calls).toBe(0);
+});
+
+test("a lock file left by a killed join does not block the next: the flock died with it", async () => {
+  const { db, io } = setup();
+  const node = { hub: "http://hub.test", tokenFile: join(root, "stale", "node.token") };
+  mkdirSync(dirname(node.tokenFile), { recursive: true });
+  writeFileSync(tokenLock(node.tokenFile), "");
+  expect(await joinHub(io, node, newAgent(db, Date.now(), "a"))).toBeGreaterThan(0);
 });
 
 test("a save that fails after the code is spent says how to recover: the token itself, or the config text", async () => {
@@ -419,7 +440,6 @@ test("a save that fails after the code is spent says how to recover: the token i
   const node = { hub: "http://hub.test", tokenFile: join(dir, "node.token") };
   mkdirSync(node.tokenFile, { recursive: true });
   await expect(joinHub(io, node, newAgent(db, Date.now(), "a"))).rejects.toThrow(/the code is spent but the token was not saved .*echo tdr_\S+ > /);
-  expect(existsSync(`${node.tokenFile}.lock`)).toBe(false);
   expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
   const other = { ...node, tokenFile: join(dir, "t2") };
   const locked = join(dir, "locked");
@@ -443,7 +463,7 @@ test("a bootstrap whose --config is the token file is refused unspent; a symlink
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
   const first = joinHub({ fetch: (async (r: Request) => (await gate, io.fetch(r))) as typeof fetch }, node, code);
-  await expect(joinHub(io, { ...node, tokenFile: join(root, "alias", "node.token") }, newAgent(db, Date.now(), "b"))).rejects.toThrow("lock exists: another join is running");
+  await expect(joinHub(io, { ...node, tokenFile: join(root, "alias", "node.token") }, newAgent(db, Date.now(), "b"))).rejects.toThrow("another join holds");
   release();
   expect(await first).toBeGreaterThan(0);
   expect(readFileSync(node.tokenFile, "utf8")).toStartWith("tdr_");

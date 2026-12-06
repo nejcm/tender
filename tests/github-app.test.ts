@@ -204,3 +204,22 @@ test("the capture reads the file the worker writes, under the GH_CONFIG_DIR the 
   writeFileSync(file, "");
   expect(run().exitCode).not.toBe(0);
 });
+
+test("a GitHub token minted while its claimant's token is revoked is not returned", async () => {
+  const gh = fakeGithub();
+  let h: ReturnType<typeof setup>;
+  h = setup({ fetch: (r) => (h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = ?", [T0, h.agentId]), gh.fetch(r)) });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id);
+  const got = await h.mint({ attempt_id: c.attemptId, fence: c.fence });
+  expect([got.status, got.body.error, got.body.token]).toEqual([401, "token_revoked", undefined]);
+  expect(gh.mints()).toBe(1);
+});
+
+test("a GitHub token minted while its attempt lost its standing is not returned", async () => {
+  const gh = fakeGithub();
+  let h: ReturnType<typeof setup>;
+  h = setup({ fetch: (r) => (h.db.run("UPDATE tasks SET fence = fence + 1 WHERE id = ?", [h.task.id]), gh.fetch(r)) });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id);
+  const got = await h.mint({ attempt_id: c.attemptId, fence: c.fence });
+  expect([got.status, got.body.error, got.body.token]).toEqual([409, "fence_stale", undefined]);
+});

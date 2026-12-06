@@ -494,7 +494,7 @@ export async function idle(cfg: Config, io: Io, worker: Worker, wait: number, te
         throw e;
       });
   } finally {
-    // Nothing started (a throw, a refusal, an unreachable hub, no free slot, a grant given back) waits out the rest, so the loop never spins.
-    if (!started && Date.now() < until) await Bun.sleep(until - Date.now());
+    // Nothing started (a throw, a refusal, an unreachable hub, no free slot, a grant given back) waits out the rest, so the loop never spins; a refused token goes straight to its shutdown.
+    if (!started && !worker.refusedToken() && Date.now() < until) await Bun.sleep(until - Date.now());
   }
 }

@@ -43,8 +43,8 @@ test("status: the owner's nodes, active areas, open asks and unsent outbox, cut 
   const all = { repos: ["*"], actions: ["*"] };
   const s = status(h.db, T0 + MIN, { identityId: h.ownerId, scopes: all }, new Set([h.agentId]));
   expect(s.nodes).toEqual([
-    { name: "claude", last_seen_at: T0, sessions: 1, following: true },
-    { name: "spare", last_seen_at: null, sessions: 0, following: false },
+    { name: "claude", pool: null, last_seen_at: T0, sessions: 1, following: true },
+    { name: "spare", pool: null, last_seen_at: null, sessions: 0, following: false },
   ]);
   expect(s.areas).toEqual([
     { repo: "acme/web", task: "T-1", holder: "claude", paths: ["src/**"], mode: "exclusive", source: "declared", expires_at: null },
@@ -56,7 +56,7 @@ test("status: the owner's nodes, active areas, open asks and unsent outbox, cut 
   expect(s.outbox).toBe(2);
 
   const later = status(h.db, T0 + 10 * MIN, { identityId: h.agentId, scopes: { repos: ["acme/api"], actions: ["*"] } }, new Set());
-  expect(later).toEqual({ nodes: [{ name: "claude", last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
+  expect(later).toEqual({ nodes: [{ name: "claude", pool: null, last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
 });
 
 test("status and the dashboard read it over GET /v1/status; an unreachable hub is one line, not a failure", async () => {

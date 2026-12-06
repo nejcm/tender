@@ -15,7 +15,7 @@ Before starting work nobody assigned, propose it with the files you expect to to
 - `existing`: the work already has a task; work on that one, or leave it to whoever holds it.
 - `possible_duplicate`: the task starts `blocked` because it looks like the open tasks in `duplicate_of`. Check them with `tender task show <task>`, and pick other work unless the user says otherwise.
 
-`tender task ls --repo <owner/repo>` shows what is already open, `tender task show <task>` one task with its links, `tender status` the areas other tasks hold now, and `tender team` who works on what in your repos: a `session` line per agent session (`<name> via <owner>`, state, repo, task, branch, last seen; another owner's repo and branch show only once their node verified the checkout's `origin`) and a `claim` line per held task (holder, `awaiting human` when blocked on a question); `tender team --json` prints them as `{sessions, claims, more}`.
+`tender task ls --repo <owner/repo>` shows what is already open, `tender task show <task>` one task with its links, `tender status` the areas other tasks hold now, and `tender team` who works on what in your repos: a `session` line per agent session (`<name> via <owner>`, state, repo, task, branch, last seen; another owner's repo and branch show only once their node verified the checkout's `origin`) and a `runner` line per live pool runner (`<name> via <owner>`, pool, last seen) and a `claim` line per held task (holder, `awaiting human` when blocked on a question); `tender team --json` prints them as `{sessions, claims, more, instances}`, `instances` being the runners (`{name, owner, pool, last_seen_at}`).
 
 ## 2. Claim and declare the area
 

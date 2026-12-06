@@ -184,3 +184,14 @@ test("between passes a throw still waits out the rest of the wait, so the run lo
   }).catch(() => {});
   expect([Date.now() - t0 >= 250, h.count("task.released")]).toEqual([true, 1]);
 });
+
+test("a pull whose token the hub refused waits out no pull window, so the run's shutdown starts at once", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  await a.w.tick();
+  h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [T0]);
+  const t0 = Date.now();
+  await idle(a.cfg, a.io, a.w, 2, "/tender");
+  expect(Date.now() - t0).toBeLessThan(1000);
+  expect(a.w.refusedToken()).toBe("token_revoked");
+});

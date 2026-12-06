@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openHubDb } from "../src/db";
 import { backup } from "../src/hub/backup";
+import { tokenLock } from "../src/node/cli";
 import { raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -31,7 +32,7 @@ test("hub restore and the store's admin writes, and open or resume, never overla
   openHubDb(store).close();
   backup(store);
   await holding(`${store}.admin.lock`, true, async () => {
-    expect(await tender("hub", "restore", `${store}.bak`)).toEqual({ code: 1, err: `a hub owner-token, agent new or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${store}.admin.lock; let it finish first\n` });
+    expect(await tender("hub", "restore", `${store}.bak`)).toEqual({ code: 1, err: `a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${store}.admin.lock; let it finish first\n` });
   });
   await holding(`${store}.admin.lock`, false, async () => {
     expect(await tender("hub", "owner-token", "nejc")).toEqual({ code: 1, err: `hub restore is replacing ${store}; run this again after it\n` });
@@ -42,4 +43,73 @@ test("hub restore and the store's admin writes, and open or resume, never overla
   });
   expect((await tender("hub", "owner-token", "nejc")).code).toBe(0);
   expect((await tender("hub", "restore", `${store}.bak`)).code).toBe(0);
+});
+
+test("a join and a run of one token exclude each other by the token's lock; the workspace run lock alone blocks no join", async () => {
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ node: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
+  const lock = tokenLock(join(root, "node.token"));
+  await holding(lock, false, async () => {
+    expect(await tender("join", "tdj_x")).toEqual({ code: 1, err: `a tender run or another join holds ${lock}; stop it first\n` });
+    expect(await tender("run")).toEqual({ code: 1, err: `a tender join or another run holds ${lock}; stop it first\n` });
+  });
+  await holding(join(root, ".lock"), false, async () => {
+    expect((await tender("join", "tdj_x")).err).not.toContain("holds");
+  });
+});
+
+test("a run through a token symlink takes its target's lock, the one a join of the target takes", async () => {
+  mkdirSync(join(root, "secret"));
+  writeFileSync(join(root, "secret", "node.token"), "tdr_x\n");
+  symlinkSync(join(root, "secret", "node.token"), join(root, "node.token"));
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ node: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
+  const lock = tokenLock(join(root, "secret", "node.token"));
+  await holding(lock, false, async () => {
+    expect(await tender("run")).toEqual({ code: 1, err: `a tender join or another run holds ${lock}; stop it first\n` });
+  });
+});
+
+test("a token on a read-only mount, such as a Kubernetes Secret, is locked in the workspace: the run gets past the lock", async () => {
+  mkdirSync(join(root, "secret"));
+  writeFileSync(join(root, "secret", "node.token"), "tdr_x\n");
+  chmodSync(join(root, "secret"), 0o500);
+  symlinkSync(join(root, "secret", "node.token"), join(root, "node.token"));
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ node: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
+  try {
+    const lock = tokenLock(join(root, "secret", "node.token"));
+    await holding(lock, false, async () => {
+      expect(await tender("run")).toEqual({ code: 1, err: `a tender join or another run holds ${lock}; stop it first\n` });
+    });
+  } finally {
+    chmodSync(join(root, "secret"), 0o700);
+  }
+});
+
+test("a join through a config with another workspace still meets the run's lock of the same token, and sends the hub nothing", async () => {
+  let calls = 0;
+  const hub = Bun.serve({ port: 0, fetch: () => (calls++, Response.json({ error: "join_code_invalid" }, { status: 401 })) });
+  try {
+    const token = join(root, "shared", "node.token");
+    mkdirSync(join(root, "shared"));
+    for (const [cfg, ws] of [["tender.json", "ws-a"], ["other.json", "ws-b"]]) writeFileSync(join(root, cfg), JSON.stringify(raw({ workspaceRoot: join(root, ws), node: { hub: hub.url.origin, token: `file:${token}` } })));
+    const lock = tokenLock(token);
+    await holding(lock, false, async () => {
+      const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "join", "tdj_x", "--config", join(root, "other.json")], { stdout: "ignore", stderr: "pipe" });
+      const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+      expect({ code, err }).toEqual({ code: 1, err: `a tender run or another join holds ${lock}; stop it first\n` });
+    });
+    expect(calls).toBe(0);
+  } finally {
+    hub.stop(true);
+  }
+});
+
+test("a relative XDG_STATE_HOME is ignored: the same token's lock is the home state dir's from any working directory", () => {
+  const token = join(root, "node.token");
+  const lockIn = (cwd: string) => {
+    mkdirSync(join(root, cwd), { recursive: true });
+    const p = Bun.spawnSync(["bun", "-e", `console.log(require(${JSON.stringify(resolve(import.meta.dir, "../src/node/cli.ts"))}).tokenLock(${JSON.stringify(token)}))`], { cwd: join(root, cwd), env: { ...process.env, HOME: join(root, "home"), XDG_STATE_HOME: "state" } });
+    return p.stdout.toString().trim();
+  };
+  expect(lockIn("srv")).toStartWith(join(root, "home", ".local", "state", "tender", ".token-"));
+  expect(lockIn("op")).toBe(lockIn("srv"));
 });

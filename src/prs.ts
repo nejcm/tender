@@ -3,7 +3,7 @@ import { forgeOf } from "./forges";
 import type { OpenPr } from "./forges/forge";
 import { unmention } from "./review/findings";
 import { adapter, makeTracker } from "./trackers";
-import { handedOff, windows, winName } from "./session/launcher";
+import { handedOff, NO_SESSION, windows, winName } from "./session/launcher";
 import { sourceOf } from "./pass";
 import { call, token, type Wire } from "./node/cli";
 import { NATIVE } from "./trackers/tender";
@@ -140,8 +140,6 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
 // Zero-width spaces around each ":" and "." break the "scheme:", "www." and domain matches of GitHub's autolinker.
 const literal = (s: string, max: number) => unmention(clean(s, max)).replace(/[:.]/g, "\u200b$&\u200b").replace(/[\\`*_[\]()<>!|~&#]/g, "\\$&");
 
-// Only tmux's own "no server" or "no session" answer proves there is no window; a timeout or any other error does not.
-const NO_SESSION = /^(can't find session|no server running on |error connecting to .* \(No such file or directory\))/;
 
 async function blocker(cfg: Config, io: Io, key: string, id: string) {
   if (handedOff(repoDir(cfg, key), id)) return "handed off";

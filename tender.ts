@@ -11,12 +11,13 @@ import { localHub, runsLocal } from "./src/local";
 import { notifying } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
+import { newPool, pools, revokePool } from "./src/hub/pools";
 import { backup, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
-import { asks, feed, joinHub, say, thread, TOKEN_EXIT, task } from "./src/node/cli";
+import { asks, feed, flock, joinHub, say, thread, TOKEN_EXIT, task, tokenLock } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
@@ -37,7 +38,7 @@ import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/trackers/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { hubLines, hubStatus, inbox, team, teamLines } from "./src/ui/hub";
-import { reviewLimit, snapshot, table } from "./src/ui/status";
+import { dur, reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
 import { pluginLines, said } from "./src/trackers/plugins";
@@ -145,7 +146,24 @@ export const execHandoff = (wt: string, argv: string[], env: Record<string, stri
 export function holdLock(file: string, shared = false) {
   mkdirSync(dirname(file), { recursive: true });
   // flock locks the open file description, which this process keeps open (close-on-exec) after the child exits.
-  return Bun.spawnSync(["flock", "-n", ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", openSync(file, "a")] }).exitCode === 0;
+  return flock(openSync(file, "a"), shared);
+}
+
+/** `tender pool <sub>` on the hub's store: prints what to keep on stdout and returns the note for stderr. */
+function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, instance: string | undefined, owner: string | undefined, opts: Record<string, string>) {
+  if (sub === "new") {
+    console.log(newPool(db, at, name, owner, { max: Number(opts["--max"]), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
+    return `pool secret for ${name}; shown once; enrolls up to ${opts["--max"]} live runners`;
+  }
+  if (sub === "revoke") {
+    revokePool(db, at, name, instance);
+    return instance === undefined ? `pool ${name} and its instances revoked` : `instance ${instance} of pool ${name} revoked`;
+  }
+  for (const p of pools(db, at)) {
+    console.log([p.name, `${p.instances.length}/${p.max} live`, `owner ${p.owner}`, `repos ${p.scopes.repos.join(",")}`, ...(p.scopes.kinds ? [`kinds ${p.scopes.kinds.join(",")}`] : []), ...(p.scopes.labels ? [`labels ${p.scopes.labels.join(",")}`] : [])].join("\t"));
+    for (const i of p.instances) console.log(`  ${i.name}\tseen ${i.last_seen_at === null ? "never" : `${dur(Math.max(0, at - i.last_seen_at))} ago`}`);
+  }
+  return "";
 }
 
 const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
@@ -162,7 +180,10 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   doctor
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
-  join <code> [--hub <url>]
+  pool new <name> --max <n> [--owner <name>] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
+  pool ls
+  pool revoke <name> [<instance>]
+  join (<code> | --pool) [--hub <url>]
   task new <owner/repo> <title> [--body <text> | --body-file <path>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me]
   task show | cancel | reopen | park | unpark <T-12 | system:id>
@@ -181,7 +202,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   hook ${AGENT_NAMES.join(" | ")} [--print]
   hook install ${AGENT_NAMES.join(" | ")}
   service run | intake | prs | hub | node | backup [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--kinds", "--labels", "--reply-to", "--mention"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--max", "--repos", "--kinds", "--labels", "--reply-to", "--mention"];
 export const CMD_FLAGS: Record<string, string[]> = {
   run: [],
   status: ["--json"],
@@ -196,7 +217,9 @@ export const CMD_FLAGS: Record<string, string[]> = {
   doctor: [],
   hub: [],
   agent: ["--owner", "--force", "--interactive", "--repos", "--kinds", "--labels"],
-  join: ["--hub"],
+  pool: [],
+  "pool new": ["--owner", "--max", "--repos", "--kinds", "--labels"],
+  join: ["--hub", "--pool"],
   task: [],
   "task new": ["--body", "--body-file", "--ticket", "--ref", "--for", "--areas", "--paths"],
   "task claim": ["--areas", "--paths"],
@@ -221,6 +244,7 @@ const TASK = ["<task>"];
 export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
+  pool: { new: ["<name>"], ls: [], revoke: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, park: TASK, unpark: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
   hook: { ...Object.fromEntries(AGENT_NAMES.map((n) => [n, []])), install: ["<cli>"] },
   asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
@@ -280,12 +304,15 @@ export function parseArgs(argv: string[]) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (!a.startsWith("-")) pos.push(a);
-    else if (!FLAGS.includes(a)) return fail(`unknown flag ${a}`);
+    // Its name only: an inline value may be a secret.
+    else if (!FLAGS.includes(a)) return fail(`unknown flag ${a.replace(/=.*/s, "")}`);
     else if (!VALUED.includes(a)) vals.set(a, "");
     else if (!argv[i + 1]) return fail(`${a} needs a value`);
     else vals.set(a, argv[++i]!);
   }
   const [cmd, id, ...extra] = pos;
+  // Before any diagnostic that echoes an argument: on join anything like a pool secret, elsewhere an issued one.
+  if (argv.some((a) => (cmd === "join" ? /(^|=)tdp_/ : /(^|=)tdp_[\w-]{32}$/).test(a))) return fail("a pool secret is never an argument: pass it in TENDER_POOL_SECRET or on stdin to tender join --pool");
   if (!cmd) return fail("missing <command>");
   if (!CMD_FLAGS[cmd]) return fail(`unknown command ${cmd}`);
   // A bare `asks` lists them.
@@ -294,9 +321,10 @@ export function parseArgs(argv: string[]) {
   const allowed = flagsFor(cmd, id)!;
   const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config" && f !== "--no-plugins");
   if (wrong) return fail(`${want || CMD_FLAGS[`${cmd} ${id}`] ? `${cmd} ${id}` : cmd} does not take ${wrong}`);
-  if (TARGETED[cmd] && id === undefined) return fail(`${cmd} needs ${TARGETED[cmd]}`);
+  if (cmd === "join" && vals.has("--pool") && id !== undefined) return fail("join --pool reads the pool secret from TENDER_POOL_SECRET or stdin, never an argument");
+  if (TARGETED[cmd] && id === undefined && !(cmd === "join" && vals.has("--pool"))) return fail(`${cmd} needs ${TARGETED[cmd]}`);
   if (subs && (!want || extra.length < want.length)) return fail(`usage: ${want ? [cmd, id, ...want].join(" ") : Object.entries(subs).map(([s, a]) => [cmd, s, ...a].join(" ")).join(" | ")}`);
-  const stray = want ? extra[want.length + (cmd === "task" && id === "status" ? 1 : 0)] : cmd === "msg" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
+  const stray = want ? extra[want.length + ((cmd === "task" && id === "status") || (cmd === "pool" && id === "revoke") ? 1 : 0)] : cmd === "msg" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
   if (stray !== undefined) return fail(`unexpected argument ${stray}`);
   if (cmd === "task") {
     const [target, outcome] = extra;
@@ -317,6 +345,7 @@ export function parseArgs(argv: string[]) {
     if (all.length < max - 1 || all.length > max) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
     if (all.length === max && !TASK_REF.test(all[0]!)) return fail(`${all[0]}: a task is T-<n> or <system>:<external id>`);
   }
+  if (cmd === "pool" && id === "new" && !(vals.has("--max") && count(vals.get("--max"), 1))) return fail("pool new needs --max <n>, 1 or more");
   if (!count(vals.get("--reply-to"), 1)) return fail("--reply-to must be a message id");
   const repos = vals.get("--repos")?.split(",");
   if (repos && !repos.every(validRepo)) return fail("--repos must be owner/repo,… with no spaces");
@@ -354,11 +383,18 @@ async function main(argv: string[]) {
   }
   const { cmd, id, interval, n, days, tool, name, owner, args: rest, opts, path, configured, plugins } = args;
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
+  // Off argv, where any process on the host could read it.
+  const credential = async () => {
+    if (opts["--pool"] === undefined) return id!;
+    const secret = (process.env.TENDER_POOL_SECRET ?? (process.stdin.isTTY ? "" : await Bun.stdin.text())).trim();
+    if (!secret.startsWith("tdp_")) throw new Error("join --pool needs the pool secret (tdp_…) in TENDER_POOL_SECRET or on stdin");
+    return secret;
+  };
   if (cmd === "join" && opts["--hub"] !== undefined && !existsSync(path)) {
     const raw = { host: hostname().split(".")[0]!.replace(/[^A-Za-z0-9_-]/g, "-") || "node", node: { hub: opts["--hub"], token: "file:node.token" } };
     try {
       const node = parseConfig(raw, dirname(path)).node!;
-      const agent = await joinHub({ fetch }, node, id!, { path, text: `${JSON.stringify(raw, null, 2)}\n` });
+      const agent = await joinHub({ fetch }, node, await credential(), { path, text: `${JSON.stringify(raw, null, 2)}\n` }, raw.host);
       return console.error(`joined as agent ${agent}; token saved to ${node.tokenFile}; wrote ${path}`);
     } catch (e) {
       console.error(`${path}: ${(e as Error).message}`);
@@ -444,7 +480,7 @@ async function main(argv: string[]) {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender run holds ${hubDb}.lock; stop it first`);
-      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${hubDb}.admin.lock; let it finish first`);
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${hubDb}.admin.lock; let it finish first`);
       for (const [what, lock] of [["run", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["open or resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
@@ -455,8 +491,9 @@ async function main(argv: string[]) {
       process.exit(1);
     }
   }
-  if (cmd === "hub" || cmd === "agent") {
+  if (cmd === "hub" || cmd === "agent" || cmd === "pool") {
     let user = rest[2];
+    let note = "";
     try {
       const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
       if (id === "link") user = await linkUser(io, rest[1]!, user!);
@@ -465,6 +502,7 @@ async function main(argv: string[]) {
       const db = openHubDb(hubDb);
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
+        else if (cmd === "pool") note = poolCommand(db, Date.now(), id!, name!, rest[1], owner, opts);
         else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, { force: argv.includes("--force"), interactive: argv.includes("--interactive"), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
       } finally {
         db.close();
@@ -473,6 +511,7 @@ async function main(argv: string[]) {
       console.error((e as Error).message);
       process.exit(1);
     }
+    if (cmd === "pool") return note && console.error(note);
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
   if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "private" || cmd === "share") {
@@ -492,7 +531,7 @@ async function main(argv: string[]) {
     }
     try {
       if (cmd === "join" && opts["--hub"] !== undefined && opts["--hub"].replace(/\/$/, "") !== node.hub) throw new Error(`${path} already names hub ${node.hub}; edit it or pass another --config`);
-      if (cmd === "join") return console.error(`joined as agent ${await joinHub({ fetch }, node, id!)}; token saved to ${node.tokenFile}`);
+      if (cmd === "join") return console.error(`joined as agent ${await joinHub({ fetch }, node, await credential(), undefined, cfg.host)}; token saved to ${node.tokenFile}`);
       if (cmd === "node") {
         const held = join(cfg.workspaceRoot, ".node.lock");
         if (!holdLock(held)) throw new Error(`another tender node holds ${held}`);
@@ -574,6 +613,11 @@ async function main(argv: string[]) {
   const lock = join(cfg.workspaceRoot, ".lock");
   if (cmd === "run" && !holdLock(lock)) {
     console.error(`another tender run holds ${lock}; stop it first`);
+    process.exit(1);
+  }
+  // A run reads its token per call: a join swapping it underneath would read as that token refused and end the run.
+  if (cmd === "run" && cfg.node && !holdLock(tokenLock(cfg.node.tokenFile))) {
+    console.error(`a tender join or another run holds ${tokenLock(cfg.node.tokenFile)}; stop it first`);
     process.exit(1);
   }
   // open and resume work the local hub as a node host's do; their node token is minted only when dead, which a live run never lets it be.
@@ -699,8 +743,21 @@ async function main(argv: string[]) {
   mkdirSync(cfg.workspaceRoot, { recursive: true });
   const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
   // Renewing first finds a claim lost while tender was down before reconcile writes anything for it.
-  const tick = () => node.tick().catch((e) => io.log(`renew failed: ${e.message}`));
-  const poll = async () => (await tick(), passLocked(cfg, io.log, () => pass(cfg, io, node)));
+  // A refused token ends the run, its held sessions stopped, so a supervisor's restart can join again.
+  let ending: Promise<never> | undefined;
+  const ended = () => {
+    const code = node.refusedToken();
+    // Exits only once every session is stopped, holding up passes and pulls meanwhile: a revoked instance cannot rejoin to retry.
+    return code
+      ? (ending ??= node.stopAll().then(() => {
+          console.error(`the hub refused this node's token (${code}); sessions stopped`);
+          return process.exit(TOKEN_EXIT[code]);
+        }))
+      : undefined;
+  };
+  const tick = () => ending ?? node.tick().catch((e) => io.log(`renew failed: ${e.message}`)).then(ended);
+  // Checked again under the lock: a token refused while this waited for it starts no pass.
+  const poll = async () => (await tick(), await passLocked(cfg, io.log, async () => (node.refusedToken() ? undefined : pass(cfg, io, node))), ended());
   // Its own timer: a pass can block for minutes, longer than a host login's 5-minute refresh window.
   for (const refresh of refreshes) setInterval(refresh, 60_000);
   // Off the pass for the same reason: a lease is 5 minutes.
@@ -708,7 +765,7 @@ async function main(argv: string[]) {
   for (;;) {
     await poll();
     for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; )
-      await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`));
+      await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`)).then(ended);
   }
 }
 

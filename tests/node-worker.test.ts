@@ -1,5 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/config";
 import { canonCache } from "../src/forges/github";
@@ -25,6 +25,7 @@ const NEW = "tmux new-window -d -t =tender: -n acme/web/gh-1";
 const setup = () => {
   let clock = T0;
   let renewed = 0;
+  let beats = 0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const cur = { tr: undefined as Tracker | undefined };
@@ -60,8 +61,10 @@ const setup = () => {
     // `drop`: the hub handles the call and its answer is lost; `down`: the hub is unreachable.
     f.io.fetch = (async (r: Request) => {
       if (live.down) throw new Error("connection refused");
+      const renew = new URL(r.url).pathname.endsWith("/renew") && ((await r.clone().json()) as { holds: unknown[] }).holds.length;
       const res = await api.fetch(r);
-      if (res.status === 200 && new URL(r.url).pathname.endsWith("/renew")) renewed++;
+      // An empty renew is an idle runner's heartbeat, not a renew.
+      if (res.status === 200 && renew !== false) renew ? renewed++ : beats++;
       if (live.drop && new URL(r.url).pathname.endsWith(live.drop)) throw new Error("timeout: answer lost");
       return res;
     }) as typeof fetch;
@@ -81,8 +84,9 @@ const setup = () => {
   };
   const count = (kind: string) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(kind)!.n;
   const renews = () => renewed;
+  const heartbeats = () => beats;
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
-  return { db, owner, send, node, count, renews, state, step: (ms: number) => (clock += ms), sweep: () => sweep(db, clock) };
+  return { db, owner, send, node, count, renews, heartbeats, state, step: (ms: number) => (clock += ms), sweep: () => sweep(db, clock) };
 };
 
 test("two worker nodes racing for one ready ticket start exactly one session, every run", async () => {
@@ -1295,15 +1299,22 @@ test("a session is stopped STOP_MS before the hub may requeue its claim, by its 
   a.live.wins = ["acme/web/gh-1"];
   const real = a.io.fetch;
   let first = true;
+  let over = false;
+  const hung: (() => void)[] = [];
   a.io.fetch = (async (r: Request) => {
     if (first && new URL(r.url).pathname.endsWith("/renew")) return (first = false), Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" }] });
-    return first ? real(r) : new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)));
+    if (over) throw new Error("test over");
+    return first ? real(r) : new Promise((_, no) => (hung.push(() => no(new Error("test over"))), r.signal.addEventListener("abort", () => no(r.signal.reason))));
   }) as typeof fetch;
   await a.w.tick();
   expect(a.cmds).not.toContain("tmux kill-window -t @0");
-  void a.w.tick();
+  const hanging = a.w.tick();
   await Bun.sleep(300);
   expect(a.cmds).toContain("tmux kill-window -t @0");
+  // Ends the hanging tick here, before this test's stores close under it.
+  over = true;
+  for (const f of hung) f();
+  await hanging;
 }, 10_000);
 
 test("a tick renews every held claim and pending grant in one request, and one claim the hub refuses stops only its own session", async () => {
@@ -1440,3 +1451,342 @@ test("a due claim's renew is aborted at the retry timeout, so a slow hub never e
   expect(a.cmds).toContain("tmux kill-window -t @0");
   expect(lease()).toBe(before);
 }, 30_000);
+
+test("a node whose token the hub revoked stops its held session at once and ends its run's claims; only a 401 counts as that refusal", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  const fetch = a.io.fetch;
+  a.io.fetch = (async () => ((a.io.fetch = fetch), Response.json({ error: "token_revoked", message: "proxy" }, { status: 503 }))) as unknown as typeof fetch;
+  await a.w.tick();
+  expect(a.w.refusedToken()).toBeUndefined();
+  expect(a.hold().state).toBe("held");
+  h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [T0]);
+  a.live.kill = 1;
+  await a.w.tick();
+  expect(a.w.refusedToken()).toBe("token_revoked");
+  expect(a.hold().state).toBe("held");
+  expect(await a.w.halt()).toBe(false);
+  a.live.kill = 0;
+  expect(await a.w.halt()).toBe(true);
+  expect(a.hold().state).toBe("lost");
+});
+
+const revoke = async (h: ReturnType<typeof setup>, a: ReturnType<ReturnType<typeof setup>["node"]>) => {
+  h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [T0]);
+  await a.w.tick();
+  expect(a.w.refusedToken()).toBe("token_revoked");
+};
+
+test("a refused token's halt also stops a review session and clears its App token; the hub's review state stays", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://pr/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect([a.hold().state, h.state()]).toEqual(["ended", "in_review"]);
+  const app = join(root, "a", "acme/web", "gh-1.ghtoken");
+  writeFileSync(app, "ghs_x");
+  await revoke(h, a);
+  a.live.kill = 1;
+  expect(await a.w.halt()).toBe(false);
+  a.live.kill = 0;
+  expect(await a.w.halt()).toBe(true);
+  expect(a.cmds.filter((c) => c === "tmux kill-window -t @0")).toHaveLength(2);
+  expect(readFileSync(app, "utf8")).toBe("");
+  expect([a.hold().state, h.state()]).toEqual(["ended", "in_review"]);
+});
+
+test("a refused token's halt counts tmux's own no-server answer as stopped, and a stopped session's leftover files do not hold up the exit", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  a.live.listFail = true;
+  await revoke(h, a);
+  expect(a.hold().state).toBe("held");
+  const app = join(root, "a", "acme/web", "gh-1.ghtoken");
+  rmSync(app, { force: true });
+  mkdirSync(join(app, "x"), { recursive: true });
+  const io = a.io.run;
+  a.io.run = (async (argv: string[], ...rest: unknown[]) => (argv[1] === "list-windows" ? { code: 1, out: "", err: "no server running on /tmp/tmux-1000/default" } : (io as (...x: unknown[]) => unknown)(argv, ...rest))) as typeof io;
+  expect(await a.w.halt()).toBe(true);
+  expect(a.hold().state).toBe("lost");
+  expect(a.logs.some((l) => l.includes("stopped, but its files were not cleared"))).toBe(true);
+});
+
+test("a refused token's halt stops a review session's scope though its window is gone, then clears its App token", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://pr/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect(a.hold().state).toBe("ended");
+  const app = join(root, "a", "acme/web", "gh-1.ghtoken");
+  writeFileSync(app, "ghs_x");
+  a.live.wins = [];
+  await revoke(h, a);
+  const before = a.cmds.length;
+  expect(await a.w.halt()).toBe(true);
+  expect(a.cmds.slice(before).some((c) => c.startsWith("systemctl --user kill --signal=KILL") && c.includes(":acme:web:gh-1.scope"))).toBe(true);
+  expect(readFileSync(app, "utf8")).toBe("");
+});
+
+test("a held session's App token is cleared on a refused token's stop even when its parked marker cannot be", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  a.live.listFail = true;
+  await revoke(h, a);
+  a.live.listFail = false;
+  const app = join(root, "a", "acme/web", "gh-1.ghtoken");
+  writeFileSync(app, "ghs_x");
+  const stuck = join(root, "a", "acme/web", "gh-1.parked", "x");
+  mkdirSync(stuck, { recursive: true });
+  writeFileSync(join(stuck, "y"), "");
+  chmodSync(stuck, 0o500);
+  try {
+    expect(await a.w.halt()).toBe(true);
+  } finally {
+    chmodSync(stuck, 0o700);
+  }
+  expect(readFileSync(app, "utf8")).toBe("");
+});
+
+test("a refused token's halt stops every session before it sends an exit proof, and waits on an unanswered proof only briefly", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://pr/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  const t2 = { ...ticket(2), externalId: "acme/web#2" };
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Two", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  await a.run(fakeTracker({ ready: [t2] }).tr);
+  a.live.wins = ["acme/web/gh-1", "acme/web/gh-2"];
+  const rows = () => a.ndb.query("SELECT ticket, state FROM attempts ORDER BY ticket").all();
+  a.live.listFail = true;
+  await revoke(h, a);
+  a.live.listFail = false;
+  expect(rows()).toEqual([{ ticket: "gh-1", state: "ended" }, { ticket: "gh-2", state: "held" }]);
+  const fetch = a.io.fetch;
+  let killsAtProof = -1;
+  a.io.fetch = (async (r: Request) => {
+    if (!new URL(r.url).pathname.endsWith("/exited")) return fetch(r);
+    killsAtProof = a.cmds.filter((c) => c.startsWith("tmux kill-window")).length;
+    return new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)));
+  }) as typeof fetch;
+  const started = Date.now();
+  expect(await a.w.halt()).toBe(true);
+  expect(killsAtProof).toBe(2);
+  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(rows()).toEqual([{ ticket: "gh-1", state: "ended" }, { ticket: "gh-2", state: "lost" }]);
+}, 20_000);
+
+test("a tick that meets a refused token goes straight to shutdown: both sessions stop though the hub answers nothing after the 401", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://pr/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  const t2 = { ...ticket(2), externalId: "acme/web#2" };
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Two", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  await a.run(fakeTracker({ ready: [t2] }).tr);
+  a.live.wins = ["acme/web/gh-1", "acme/web/gh-2"];
+  h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [T0]);
+  const real = a.io.fetch;
+  let refusals = 0;
+  let over = false;
+  const hung: (() => void)[] = [];
+  const calls: string[] = [];
+  a.io.fetch = (async (r: Request) => {
+    if (over) throw new Error("test over");
+    if (refusals) return calls.push(new URL(r.url).pathname), new Promise((_, no) => (hung.push(() => no(new Error("test over"))), r.signal.addEventListener("abort", () => no(r.signal.reason))));
+    const res = await real(r);
+    if (res.status === 401) refusals++;
+    return res;
+  }) as typeof fetch;
+  const started = Date.now();
+  await a.w.tick();
+  expect(a.w.refusedToken()).toBe("token_revoked");
+  await a.w.stopAll(async () => {
+    throw new Error("no retry expected");
+  });
+  over = true;
+  for (const f of hung) f();
+  expect(a.cmds.filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
+  expect(calls).toEqual(["/v1/tasks/T-2/exited"]);
+  expect(Date.now() - started).toBeLessThan(10_000);
+}, 20_000);
+
+// Hangs a call until its signal aborts; `aborted` counts the hung calls the worker gave up on.
+const hang = (r: Request, seen: { aborted: number }) => new Promise<Response>((_, no) => r.signal.addEventListener("abort", () => (seen.aborted++, no(r.signal.reason))));
+const revokeNow = (h: ReturnType<typeof setup>) => h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [T0]);
+
+test("a report refused for the token, from a hub that then goes silent, leaves no call in the way of stopping every session", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://pr/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  const t2 = { ...ticket(2), externalId: "acme/web#2" };
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Two", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  a.live.pr = "";
+  await a.run(fakeTracker({ ready: [t2] }).tr);
+  a.live.wins = ["acme/web/gh-1", "acme/web/gh-2"];
+  a.live.pr = "https://pr/2";
+  const real = a.io.fetch;
+  const seen = { aborted: 0 };
+  let revoked = false;
+  a.io.fetch = (async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (!revoked && path.endsWith("/report")) return (revoked = true), revokeNow(h), real(r);
+    return revoked && !path.endsWith("/exited") ? hang(r, seen) : real(r);
+  }) as typeof fetch;
+  const started = Date.now();
+  const passing = a.run(fakeTracker({ inProgress: [t2] }).tr).catch(() => {});
+  while (!a.w.refusedToken() && Date.now() - started < 5_000) await Bun.sleep(5);
+  expect(a.w.refusedToken()).toBe("token_revoked");
+  await a.w.stopAll(async () => {
+    throw new Error("no retry expected");
+  });
+  expect(a.cmds.filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
+  expect(Date.now() - started).toBeLessThan(10_000);
+  await passing;
+}, 20_000);
+
+test("two renew batches in flight: one refused for the token, the other withheld, and every session stops while it is", async () => {
+  const h = setup();
+  await batch(h, 2);
+  const a = h.node("a");
+  for (const g of await a.w.next({ max: 2, repos: ["acme/web"] })) {
+    const ticket = `gh-${g.task.id.slice(2)}`;
+    await a.w.hold("acme/web", ticket, g);
+    a.w.started("acme/web", ticket);
+    a.live.wins.push(`acme/web/${ticket}`);
+  }
+  a.ndb.run("UPDATE attempts SET lease_until = ? WHERE ticket = 'gh-1'", [Date.now()]);
+  const real = a.io.fetch;
+  const seen = { aborted: 0 };
+  const withheld: string[] = [];
+  a.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname !== "/v1/renew") return real(r);
+    const tasks = ((await r.clone().json()) as { holds: { task: string }[] }).holds.map((x) => x.task).join();
+    if (tasks === "T-1") return revokeNow(h), real(r);
+    withheld.push(tasks);
+    return hang(r, seen);
+  }) as typeof fetch;
+  const started = Date.now();
+  await a.w.tick();
+  expect([a.w.refusedToken(), withheld, seen.aborted]).toEqual(["token_revoked", ["T-2"], 1]);
+  await a.w.stopAll(async () => {
+    throw new Error("no retry expected");
+  });
+  expect(a.cmds.filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
+  expect(Date.now() - started).toBeLessThan(10_000);
+}, 20_000);
+
+test("a token refused while a claim-level stop runs leaves that row's exit proof to halt", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+  const run = a.io.run;
+  let latched = false;
+  a.io.run = (async (argv: string[], ...rest: unknown[]) => {
+    if (!latched && argv[1] === "kill-window") {
+      latched = true;
+      revokeNow(h);
+      await a.w.next({ max: 1, repos: ["acme/web"] }).catch(() => {});
+    }
+    return (run as (...x: unknown[]) => unknown)(argv, ...rest);
+  }) as typeof run;
+  const fetch = a.io.fetch;
+  const proofs: string[] = [];
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/exited") && proofs.push("exited"), fetch(r))) as typeof fetch;
+  await a.w.tick();
+  expect([a.w.refusedToken(), proofs, a.hold().state]).toEqual(["token_revoked", [], "held"]);
+  expect(await a.w.halt()).toBe(true);
+  expect([proofs, a.hold().state]).toEqual([["exited"], "lost"]);
+});
+
+test("a refused token's halt sends no exit proof while a stop failed, and proves the stopped row on the pass that stops the rest", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://pr/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  const t2 = { ...ticket(2), externalId: "acme/web#2" };
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Two", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  await a.run(fakeTracker({ ready: [t2] }).tr);
+  a.live.wins = ["acme/web/gh-1", "acme/web/gh-2"];
+  a.live.listFail = true;
+  await revoke(h, a);
+  a.live.listFail = false;
+  const run = a.io.run;
+  let failReview = true;
+  a.io.run = (async (argv: string[], ...rest: unknown[]) => {
+    if (failReview && argv.join(" ") === "tmux kill-window -t @0") return (failReview = false), { code: 1, out: "", err: "kill failed" };
+    return (run as (...x: unknown[]) => unknown)(argv, ...rest);
+  }) as typeof run;
+  const fetch = a.io.fetch;
+  const proofs: string[] = [];
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/exited") && proofs.push(new URL(r.url).pathname), fetch(r))) as typeof fetch;
+  expect(await a.w.halt()).toBe(false);
+  expect(proofs).toEqual([]);
+  expect(await a.w.halt()).toBe(true);
+  expect(proofs).toEqual(["/v1/tasks/T-2/exited"]);
+  const rows = a.ndb.query("SELECT ticket, state FROM attempts ORDER BY ticket").all();
+  expect(rows).toEqual([{ ticket: "gh-1", state: "ended" }, { ticket: "gh-2", state: "lost" }]);
+});
+
+test("a refused token's halt with no session left succeeds without asking tmux", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await revoke(h, a);
+  a.live.listFail = true;
+  expect(await a.w.halt()).toBe(true);
+});
+
+test("a refused token's shutdown retries a halt that threw and one whose stop failed, and returns once a stop is confirmed", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  a.live.listFail = true;
+  await revoke(h, a);
+  a.live.listFail = false;
+  const run = a.io.run;
+  let phase = 0;
+  a.io.run = (async (argv: string[], ...rest: unknown[]) => {
+    if (phase === 0 && argv[1] === "list-windows") throw new Error("spawn EAGAIN");
+    return (run as (...x: unknown[]) => unknown)(argv, ...rest);
+  }) as typeof run;
+  await a.w.stopAll(async () => {
+    a.live.kill = ++phase === 1 ? 1 : 0;
+  });
+  expect(phase).toBe(2);
+  expect(a.logs.filter((l) => l.includes("stopping sessions failed: spawn EAGAIN"))).toHaveLength(1);
+  expect(a.hold().state).toBe("lost");
+});
+
+test("an idle runner's tick still calls the hub, as its heartbeat", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.w.tick();
+  await a.w.tick();
+  expect([h.renews(), h.heartbeats()]).toEqual([0, 2]);
+});

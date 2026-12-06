@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { asks } from "./asks";
 import type { Caller } from "./auth";
 import { overlapsOf } from "./overlap";
+import { listed } from "./pools";
 import { IN_SCOPE, STALE_MS, scoped } from "./presence";
 
 type Scope = ReturnType<typeof scoped>;
@@ -17,14 +18,14 @@ function current(db: Database, at: number, scope: Scope, holders: number[]) {
   return overlapsOf(db, at, holders, repoIds);
 }
 
-/** What `tender status` adds from the hub: the caller's and its owned agents' nodes (`following`: a feed long poll open now), active areas, open asks, the unsent outbox and, when any, their sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
+/** What `tender status` adds from the hub: the caller's and its owned agents' nodes (`following`: a feed long poll open now; a pool instance only while its token lives, with its `pool`), active areas, open asks, the unsent outbox and, when any, their sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
 export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>) {
   const scope = scoped(c.scopes.repos);
   const nodes = db
-    .query<{ id: number; name: string; last_seen_at: number | null; sessions: number }, [number, number]>(
-      "SELECT i.id, i.name, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id) AS last_seen_at, (SELECT count(*) FROM presence WHERE identity_id = i.id AND last_seen_at > ?2) AS sessions FROM identities i WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND ?1 IN (i.id, i.owner_id) ORDER BY i.name",
+    .query<{ id: number; name: string; pool: string | null; last_seen_at: number | null; sessions: number }, [number, number, number]>(
+      `SELECT i.id, i.name, p.name AS pool, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id) AS last_seen_at, (SELECT count(*) FROM presence WHERE identity_id = i.id AND last_seen_at > ?2) AS sessions FROM identities i LEFT JOIN pools p ON p.id = i.pool_id WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND ?1 IN (i.id, i.owner_id) AND (i.pool_id IS NULL OR ${listed("?3")}) ORDER BY i.name`,
     )
-    .all(c.identityId, at - STALE_MS)
+    .all(c.identityId, at - STALE_MS, at)
     .map((n) => ({ ...n, following: following.has(n.id) }));
   const areas = db
     .query<{ repo: string; task: string | null; holder: string | null; paths: string; mode: string; source: string; expires_at: number | null }, [number, number, string]>(

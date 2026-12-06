@@ -466,6 +466,22 @@ test("claim-next narrows to repos and passes over skipped tasks; a runner is nev
   expect((await h.call(narrow, "POST", "/v1/claim-next", { repos: ["acme/web"] })).body.error).toBe("scope_denied");
 });
 
+test("an idle runner's empty renew wakes no waiting claim-next; a renew of a hold does", async () => {
+  const h = setup();
+  const runner = join(h.db, T0, newAgent(h.db, T0, "runner")).token;
+  let done = false;
+  const waiting = h.call(h.agent, "POST", "/v1/claim-next?wait=2", {}, "w1").then((r) => ((done = true), r));
+  await Bun.sleep(10);
+  propose(h.db, T0, 1, { repo: "acme/web", title: "unannounced" });
+  expect((await h.call(runner, "POST", "/v1/renew", { holds: [] })).status).toBe(200);
+  await Bun.sleep(300);
+  expect(done).toBe(false);
+  expect((await h.call(runner, "POST", "/v1/renew", { holds: [{ task: "T-9", attempt_id: 9, fence: 1 }] })).status).toBe(200);
+  await Bun.sleep(300);
+  expect(done).toBe(true);
+  expect((await waiting).body.grants[0].task.id).toBe("T-1");
+});
+
 test("a waiting claim-next holds no transaction, grants as soon as a task opens, and replays only a grant", async () => {
   const h = setup();
   const waiting = h.call(h.agent, "POST", "/v1/claim-next?wait=25", {}, "w1");
@@ -606,4 +622,42 @@ test("renew and startup take at most MAX_HOLDS holds, or twice the open claims i
   const small = setup();
   expect((await small.call(small.agent, "POST", "/v1/renew", holds(MAX_HOLDS))).status).toBe(200);
   expect((await small.call(small.agent, "POST", "/v1/renew", holds(MAX_HOLDS + 1))).status).toBe(400);
+});
+
+test("a waiting claim-next or feed whose token is revoked meanwhile answers 401, with no grant and no events", async () => {
+  const h = setup();
+  const revoke = () => h.db.run("UPDATE tokens SET revoked_at = ? WHERE id = ?", [T0, authenticate(h.db, T0, h.agent, false).tokenId]);
+  const pulling = h.call(h.agent, "POST", "/v1/claim-next?wait=25", {}, "w1");
+  const last = h.db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id;
+  const reading = h.call(h.agent, "GET", `/v1/feed?wait=25&after=${last}`);
+  await Bun.sleep(10);
+  revoke();
+  expect((await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "new" })).status).toBe(200);
+  const [pulled, read] = await Promise.all([pulling, reading]);
+  expect([pulled.status, pulled.body.error, read.status, read.body.error]).toEqual([401, "token_revoked", 401, "token_revoked"]);
+  expect(read.body.events).toBeUndefined();
+  expect(h.count("attempts")).toBe(0);
+  expect(h.count("idempotency")).toBe(1);
+});
+
+test("a token that goes idle while its request waits for the write lock is refused, its idle window not slid", async () => {
+  const h = setup();
+  const idleAt = () => h.db.query<{ idle_expires_at: number }, [number]>("SELECT idle_expires_at FROM tokens WHERE id = ?").get(authenticate(h.db, T0, h.agent, false).tokenId)!.idle_expires_at;
+  const idle = idleAt();
+  let reads = 0;
+  // The third read is the one under the write lock; the first two, the request's and the lookup's, come just before idle expiry.
+  const api = hub(h.db, () => (++reads > 2 ? idle + 1 : idle - 1));
+  const res = await api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "late" }, body: JSON.stringify({ repo: "acme/web", title: "late" }) }));
+  expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([401, "token_invalid"]);
+  expect([idleAt(), h.count("tasks")]).toEqual([idle, 0]);
+});
+
+test("a token that goes idle while its request body arrives is refused, its idle window not slid", async () => {
+  const h = setup();
+  const idle = h.db.query<{ idle_expires_at: number }, [number]>("SELECT idle_expires_at FROM tokens WHERE id = ?").get(authenticate(h.db, T0, h.agent, false).tokenId)!.idle_expires_at;
+  h.step(idle - 1 - T0);
+  const body = new ReadableStream({ pull: (c) => (h.step(2), c.enqueue(new TextEncoder().encode(JSON.stringify({ repo: "acme/web", title: "slow" }))), c.close()) });
+  const res = await h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "slow" }, body }));
+  expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([401, "token_invalid"]);
+  expect(h.count("tasks")).toBe(0);
 });

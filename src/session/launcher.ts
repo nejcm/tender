@@ -101,7 +101,10 @@ export async function stopSession(cfg: Config, io: Io, key: string, id: string, 
   wins.delete(winName(key, id));
 }
 
-/** Window ids by name; `activity` is each window's last pane output in epoch seconds, as the tmux server saw it; `listed` only if every row parsed. */
+// Only tmux's own "no server" or "no session" answer proves there is no window; a timeout or any other error does not.
+export const NO_SESSION = /^(can't find session|no server running on |error connecting to .* \(No such file or directory\))/;
+
+/** Window ids by name; `activity` is each window's last pane output in epoch seconds, as the tmux server saw it; `listed` only if every row parsed; `absent` when tmux confirmed there is no session. */
 export async function windows(cfg: Config, io: Io, secs?: number) {
   const r = await io.run(["tmux", "list-windows", "-t", `=${cfg.tmuxSession}`, "-F", "#{window_id} #{window_activity} #{window_name}"], undefined, secs);
   const m = new Map<string, string>();
@@ -116,7 +119,7 @@ export async function windows(cfg: Config, io: Io, secs?: number) {
     m.set(name, id!);
     activity.set(name, /^\d+$/.test(at!) ? Number(at) : NaN);
   }
-  return Object.assign(m, { listed, activity });
+  return Object.assign(m, { listed, activity, absent: r.code !== 0 && NO_SESSION.test(r.err.trim()) });
 }
 
 export const winName = (key: string, id: string) => `${key}/${id}`;

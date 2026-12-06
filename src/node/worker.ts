@@ -10,7 +10,7 @@ import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
 import type { Grant } from "../trackers/tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
-import { call, renewed, save, token, type Wire } from "./cli";
+import { call, renewed, save, TOKEN_EXIT, token, type Wire } from "./cli";
 import { LOCAL_HUB } from "./client";
 import { ticketInbox } from "./registry";
 
@@ -37,8 +37,23 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 /** A worker node's hub claims in `node.db`: a session starts only under a lease, which `tick` renews; one that loses its lease is stopped. */
 export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database) {
   token(cfg.node);
-  // The token is read per call, so one saved by a new join is used without a restart.
-  const send = (method: "GET" | "POST", path: string, body?: object, key?: string, ms = CALL_MS) => call(io, cfg.node, method, path, body, undefined, AbortSignal.timeout(ms), key);
+  // Set once the hub refused this node's token (`tender join` refuses while a run lives); every claim then counts as lost.
+  let dead: Error | undefined;
+  // Aborted on that refusal, so no call in flight holds the queue `halt` needs; after it only `halt`'s exit proofs go out.
+  const refusal = new AbortController();
+  const hubCall = async (method: "GET" | "POST", path: string, body: object | undefined, signal: AbortSignal, key?: string, proof = false) => {
+    if (dead && !proof) throw dead;
+    try {
+      return await call(io, cfg.node, method, path, body, undefined, proof ? signal : AbortSignal.any([signal, refusal.signal]), key);
+    } catch (e) {
+      if ((e as Wire).status === 401 && Object.hasOwn(TOKEN_EXIT, (e as Wire).code ?? "")) {
+        dead ??= e as Error;
+        refusal.abort(dead);
+      }
+      throw dead && !proof ? dead : e;
+    }
+  };
+  const send = (method: "GET" | "POST", path: string, body?: object, key?: string, ms = CALL_MS) => hubCall(method, path, body, AbortSignal.timeout(ms), key);
   const post = (path: string, body?: object, key?: string, ms?: number) => send("POST", path, body, key, ms);
   const row = (repo: string, ticket: string) => db.query<Row, [string, string]>("SELECT * FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket) ?? undefined;
   // Only from the state `r` was read in, so a stop never overwrites a report that landed meanwhile.
@@ -55,7 +70,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     const got = post("/v1/renew", { holds }, undefined, ms);
     return holds.map((_, i) => got.then((x) => renewed(x.leases?.[i])));
   };
-  const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
+  const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "") || (!!dead && Object.hasOwn(TOKEN_EXIT, (e as { code?: string }).code ?? ""));
   const same = (r: Row, t: HubTask) => t.attempt_id === r.attempt_id && t.fence === r.fence;
   const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
   // A held row whose report the hub took, but whose answer was lost or never recorded.
@@ -85,19 +100,39 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   };
   // Marked lost only once stopped, so a failed stop is tried again; the exit proof then lets the hub requeue at once.
   const lose = async (r: Row, why: string, ms?: number) => {
+    // Once the token is refused, `halt` stops every session first and then sends the proofs.
+    if (dead) return;
+    await stopHeld(r);
+    // Refused while it stopped: `halt` proves this row after every other stop.
+    if (dead) return;
+    await prove(r, why, ms);
+  };
+  const stopHeld = async (r: Row) => {
     const wins = await windows(cfg, io);
     await stopSession(cfg, io, r.repo, r.ticket, wins);
-    if (!wins.listed) throw new Error(`tmux windows unknown, so ${winName(r.repo, r.ticket)} may still run`);
+    if (!wins.listed && !wins.absent) throw new Error(`tmux windows unknown, so ${winName(r.repo, r.ticket)} may still run`);
     // Before the exit proof: once the window is gone no renew retries, so a lost answer would strand it.
-    clearParked(io, repoDir(cfg, r.repo), r.ticket);
-    if (existsSync(appFile(r))) save(appFile(r), "");
+    const failed = [() => clearParked(io, repoDir(cfg, r.repo), r.ticket), () => existsSync(appFile(r)) && save(appFile(r), "")].flatMap((f) => {
+      try {
+        f();
+        return [];
+      } catch (e) {
+        return [e as Error];
+      }
+    });
+    // A dead token's run exits once every session is stopped; files left behind must not hold it up.
+    if (failed[0] && !dead) throw failed[0];
+    for (const e of failed) io.log(`${r.repo}/${r.ticket}: stopped, but its files were not cleared: ${e.message}`);
     expiry.delete(winName(r.repo, r.ticket));
+  };
+  const prove = async (r: Row, why: string, ms?: number, shutdown = false) => {
     let to: Row["state"] = "lost";
     try {
-      await post(at(r, "exited"), hold(r), undefined, ms);
+      await hubCall("POST", at(r, "exited"), hold(r), AbortSignal.timeout(ms ?? CALL_MS), undefined, shutdown);
     } catch (e) {
-      if (!refused(e)) throw e;
-      if (r.state === "held" && (await reported(r))) to = "ended";
+      // A dead token's exit proof is best-effort: its stop is confirmed, and the hub requeues the claim at the deadline this runner last heard.
+      if (!refused(e) && !dead) throw e;
+      if (!dead && r.state === "held" && (await reported(r))) to = "ended";
     }
     mark(r, to);
     io.log(`stopped ${r.repo}/${r.ticket}: ${r.task} ${why}; clone and files kept`);
@@ -240,7 +275,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         .all()
         .filter((r) => alive(r, wins));
       const grants = [...granted.values()];
-      if (!rows.length && !grants.length) return;
+      // An idle runner still heartbeats, so the hub keeps its pool slot and the runner learns of a refused token.
+      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [] }).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
       const sent = stamp();
       const late: Row[] = [], rest: Row[] = [];
       for (const r of rows) (due(r) ? late : rest).push(r);
@@ -380,7 +416,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const mono = performance.now();
       let got: Wire;
       try {
-        got = await call(io, cfg.node, "POST", `/v1/claim-next${wait ? `?wait=${wait}` : ""}`, req.body, undefined, AbortSignal.timeout(CALL_MS + wait * 1000), req.key);
+        got = await hubCall("POST", `/v1/claim-next${wait ? `?wait=${wait}` : ""}`, req.body, AbortSignal.timeout(CALL_MS + wait * 1000), req.key);
       } catch (e) {
         // A 401, 404 or 429 came before the hub ran the request, so one still unanswered stays; any other answer ends it.
         const status = (e as Wire).status as number | undefined;
@@ -563,6 +599,56 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           if (!refused(e)) throw e;
           io.log(`merge ${ticket}: not sent: ${(e as Error).message}`);
         }
+      }),
+    /** The code of the hub's refusal of this node's token, once a call met one and no new join replaced it. */
+    refusedToken: () => (dead as Wire | undefined)?.code as string | undefined,
+    /** Halts until every stop is confirmed, a failed or thrown one retried every 5 seconds. */
+    async stopAll(wait: (ms: number) => Promise<unknown> = Bun.sleep) {
+      for (;;) {
+        if (await this.halt().catch((e: Error) => (io.log(`stopping sessions failed: ${e.message}`), false))) return;
+        io.log(`the hub refused this node's token (${(dead as Wire | undefined)?.code}); a session stop failed, trying again`);
+        await wait(5_000);
+      }
+    },
+    /** Stops every session once the hub refused this node's token: a held claim's, which no renew can keep, and a review session's, whose App token is cleared; then sends the held claims' exit proofs, best-effort. False while a stop failed, so the caller tries again before it exits. */
+    halt: () =>
+      serial(async () => {
+        const why = `token refused: ${dead?.message}`;
+        const [held, ended] = (["held", "ended"] as const).map((s) => db.query<Row, [string]>("SELECT * FROM attempts WHERE state = ?").all(s));
+        if (!held.length && !ended.length) return true;
+        const wins = await windows(cfg, io);
+        let stopped = wins.listed || wins.absent;
+        const unproven: Row[] = [];
+        for (const r of held) {
+          try {
+            await stopHeld(r);
+            unproven.push(r);
+          } catch (x) {
+            stopped = false;
+            io.log(`stop ${r.repo}/${r.ticket} failed: ${(x as Error).message}`);
+          }
+        }
+        for (const r of ended) {
+          try {
+            // Even with no window: its scope may hold detached children.
+            const open = wins.has(winName(r.repo, r.ticket));
+            await stopSession(cfg, io, r.repo, r.ticket, wins);
+            if (open) io.log(`stopped ${r.repo}/${r.ticket}: review session ${why}`);
+          } catch (x) {
+            stopped = false;
+            io.log(`stop ${r.repo}/${r.ticket} failed: ${(x as Error).message}`);
+            continue;
+          }
+          try {
+            if (minted(r)) save(appFile(r), "");
+          } catch (x) {
+            io.log(`${r.repo}/${r.ticket}: stopped, but its files were not cleared: ${(x as Error).message}`);
+          }
+        }
+        // Proofs only once every stop held, each on a short timeout, so an unreachable hub delays no stop or retry; stopped rows stay held for the next pass.
+        if (!stopped) return false;
+        for (const r of unproven) await prove(r, why, RETRY_MS, true).catch((x) => io.log(`exit proof for ${r.repo}/${r.ticket} failed: ${x.message}`));
+        return stopped;
       }),
     /** Renews every held claim whose session lives (or whose windows are unknown); a refused renew stops its session. */
     async tick() {
