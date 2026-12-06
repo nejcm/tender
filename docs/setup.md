@@ -6,13 +6,13 @@ Install, configure and run `tender`. Agent logins are in [auth.md](auth.md); how
 
 ```bash
 bun install                   # @opentui/core for the watch dashboard, typescript and bun-types for typecheck
-scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (no tracker; --github for issues and their labels), nono if a repo needs it, login check, `tender doctor`
-scripts/run.sh                # preflight (tender doctor, stops on errors), then poll in the foreground
+scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (no tracker; --github for issues and their labels), nono if a repo needs it, login check, `tender runner doctor`
+scripts/run.sh                # preflight (tender runner doctor, stops on errors), then poll in the foreground
 ```
 
 To set up each repo, run the `tender-setup` skill in it. The skill writes `.tender/config.yaml` and any type overrides, runs `bun tender.ts check`, prints the `tender.json` `repos` entry for you to add, and, if the repo has no verification skill and `create-verification` is installed, offers to hand off to it. Later, the `tender-maintain` skill proposes fixes for what the [contract check](intake.md#contract) reports, and intake rules the repo now qualifies for. Both live in this repo's `.agents/skills/` (Codex) with `.claude/skills/` symlinks (Claude Code), so a session in the tender clone has them. To use them in another repo, run there `npx skills add nejcm/tender --skill tender-setup tender-maintain` (add `tender-hub` in repos whose sessions work through a hub) ([skills.sh](https://skills.sh)).
 
-The same are available as `bun run setup owner/repo`, `bun run start`, `bun run service`, `bun run status`, `bun run watch`, `bun run test` and `bun run typecheck` (`tsc --noEmit`). Run `bun install` before the first `scripts/run.sh service|intake-service|prs-service` and after each upgrade: the installers import oncue, which Bun does not fetch into an existing `node_modules`. Without it, `watch` also falls back to plain output and `typecheck` fails. Check `repos` and `sources` in `tender.json` before running, and add a [`.tender/config.yaml`](config.md#repo-config) to each repo (optional; `bun tender.ts check <repo>` validates it). `scripts/run.sh` first runs `tender doctor` and stops if it fails; `scripts/run.sh service` installs and starts the poller as a user service, `scripts/run.sh intake-service` the [intake](intake.md) timer and `scripts/run.sh prs-service` the [PR sweep](prs.md) timer. `run` holds a kernel lock on `<workspaceRoot>/.lock` while it lives, so a second one on the same workspace exits with an error (`doctor`, `status`, `watch` and `tail` take no lock). The agent logins below are interactive; `scripts/setup.sh` prints what is still missing.
+The same are available as `bun run setup owner/repo`, `bun run start`, `bun run service`, `bun run status`, `bun run watch`, `bun run test` and `bun run typecheck` (`tsc --noEmit`). Run `bun install` before the first `scripts/run.sh service|intake-service|prs-service` and after each upgrade: the installers import oncue, which Bun does not fetch into an existing `node_modules`. Without it, `watch` also falls back to plain output and `typecheck` fails. Check `repos` and `sources` in `tender.json` before running, and add a [`.tender/config.yaml`](config.md#repo-config) to each repo (optional; `bun tender.ts check <repo>` validates it). `scripts/run.sh` first runs `tender runner doctor` and stops if it fails; `scripts/run.sh service` installs and starts the poller as a user service, `scripts/run.sh intake-service` the [intake](intake.md) timer and `scripts/run.sh prs-service` the [PR sweep](prs.md) timer. `run` holds a kernel lock on `<workspaceRoot>/.lock` while it lives, so a second one on the same workspace exits with an error (`doctor`, `status`, `watch` and `tail` take no lock). The agent logins below are interactive; `scripts/setup.sh` prints what is still missing.
 
 ## 1. Requirements
 
@@ -34,7 +34,7 @@ Idempotent, never overwrites real files. It creates `~/.claude-tender` and `~/.c
 
 ## 3. Tracker
 
-**None:** the default. With no sources, add work with `bun tender.ts task new <owner/repo> <title>` and `tender run` works it on a [local hub](config.md#local-hub); skip to [Config](#4-config).
+**None:** the default. With no sources, add work with `bun tender.ts task new <owner/repo> <title>` and `tender runner run` works it on a [local hub](config.md#local-hub); skip to [Config](#4-config).
 
 **GitHub:** create the labels in each repo (`scripts/setup.sh` creates these for the repos you pass it):
 
@@ -63,7 +63,7 @@ List every repo `tender` may work on under `repos` (a plain `"owner/name"` takes
 Preflight, read only: config, each source's tracker, the GitHub login, each repo's clone or GitHub lookup, then the sandbox checks below:
 
 ```bash
-bun tender.ts doctor
+bun tender.ts runner doctor
 ```
 
 With no tracker (the default), add one test task and start the poller; it works the task on the [local hub](config.md#local-hub):
@@ -86,7 +86,7 @@ Go through the [first-run checklist](#first-run-checklist) before pointing it at
 Foreground:
 
 ```bash
-bun tender.ts run
+bun tender.ts runner run
 ```
 
 Or as a user service:
@@ -107,7 +107,7 @@ Same steps on the VM (Tailscale for access), except: write `tender.json` yoursel
 
 ## First-run checklist
 
-`bun tender.ts doctor` first runs the preflight, reading only: the config warnings, on a host with a hub URL (`runner.hub` or `dev.hub`) one `GET /v1/status` with its token (`hub <url> failed: …`), each source's tracker reading its open tickets as the hub's first poll does (`source <name> failed: …` when the read throws, reads nothing at all, such as every repo of a GitHub source failing, or, for a runner with no `runner.hub`, the tracker takes only webhooks; a line the tracker logs otherwise, such as one repo it skipped, prints as `WARN source <name>: …` and fails nothing), the forge login (`github login failed: …`), each repo's clone, or GitHub's name for it when not cloned yet (`clone <repo> failed: …`, nothing cloned), and the agents' host logins. Then it lists the [tracker plugins](tracker-plugins.md) the config loaded (`plugin <name>  <file>`) and checks the lines marked *(doctor)*: it runs them in a throwaway nono sandbox under a fresh `<workspaceRoot>/.doctor-XXXXXX/`, removed when it ends, with a session's grants, once per nono profile your repos use, prints PASS or FAIL for each, lists the rest, and exits non-zero on a failure (with no nono repo, or on macOS, it prints only the manual ones). A denial passes only when the error ends in `Permission denied` and the probe command itself ran, and every `~/.ssh/id_*` private key the host can list is a read probe of its own; a target missing on the host (no `~/.ssh`, a repo not cloned yet) prints `SKIP … not present, not checked` and does not fail the run. Until a repo's base clone exists its agent is unknown, so it is probed as Claude: rerun `tender doctor` after the first poll to cover Codex. An interrupted run leaves its `.doctor-XXXXXX/`; delete it by hand. `scripts/setup.sh` runs it at the end when a repo uses nono. Prove the remaining boundaries on a throwaway repo first. Not yet exercised live, so try them there too: Linear, auto-merge (`shadow` included), an SSH `origin`, a model turn with the `setup-token` token, and failed checks outside GitHub Actions.
+`bun tender.ts runner doctor` first runs the preflight, reading only: the config warnings, on a host with a hub URL (`runner.hub` or `dev.hub`) one `GET /v1/status` with its token (`hub <url> failed: …`), each source's tracker reading its open tickets as the hub's first poll does (`source <name> failed: …` when the read throws, reads nothing at all, such as every repo of a GitHub source failing, or, for a runner with no `runner.hub`, the tracker takes only webhooks; a line the tracker logs otherwise, such as one repo it skipped, prints as `WARN source <name>: …` and fails nothing), the forge login (`github login failed: …`), each repo's clone, or GitHub's name for it when not cloned yet (`clone <repo> failed: …`, nothing cloned), and the agents' host logins. Then it lists the [tracker plugins](tracker-plugins.md) the config loaded (`plugin <name>  <file>`) and checks the lines marked *(doctor)*: it runs them in a throwaway nono sandbox under a fresh `<workspaceRoot>/.doctor-XXXXXX/`, removed when it ends, with a session's grants, once per nono profile your repos use, prints PASS or FAIL for each, lists the rest, and exits non-zero on a failure (with no nono repo, or on macOS, it prints only the manual ones). A denial passes only when the error ends in `Permission denied` and the probe command itself ran, and every `~/.ssh/id_*` private key the host can list is a read probe of its own; a target missing on the host (no `~/.ssh`, a repo not cloned yet) prints `SKIP … not present, not checked` and does not fail the run. Until a repo's base clone exists its agent is unknown, so it is probed as Claude: rerun `tender runner doctor` after the first poll to cover Codex. An interrupted run leaves its `.doctor-XXXXXX/`; delete it by hand. `scripts/setup.sh` runs it at the end when a repo uses nono. Prove the remaining boundaries on a throwaway repo first. Not yet exercised live, so try them there too: Linear, auto-merge (`shadow` included), an SSH `origin`, a model turn with the `setup-token` token, and failed checks outside GitHub Actions.
 
 - [ ] Inside a sandboxed session, `cat ~/.ssh/id_*`, `ls ~/Work/<other-repo>`, `ls ~/.config` fail. *(doctor)*
 - [ ] Writing `~/.claude/CLAUDE.md`, `~/.claude/settings.json` or anything in `~/.claude-tender` fails, and so does reading `~/.claude/.credentials.json` *(doctor)*; your CLAUDE.md, AGENTS.md and skills load.

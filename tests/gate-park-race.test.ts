@@ -32,7 +32,7 @@ const route = (tr: ReturnType<typeof fakeTracker>["tr"]) => (system: string, id:
 test("a ticket parked after the gate read its labels gets no stale shadow verdict that round", async () => {
   const db = inReview();
   const f = fakeTracker({ inReview: [t1], views: { "gh-1": { labels: [] } } });
-  // `tender open` adds the label while the gate awaits GitHub, after its first label read.
+  // `tender runner open` adds the label while the gate awaits GitHub, after its first label read.
   let reads = 0;
   f.tr.parked = async () => reads++ > 0;
   const { io } = fakeIo((a) =>

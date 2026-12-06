@@ -78,7 +78,7 @@ const setup = () => {
       await drain(db, () => clock, route, () => {});
     };
     const hold = () => ndb.query<{ attempt_id: number; fence: number; state: string }, []>("SELECT attempt_id, fence, state FROM attempts").get()!;
-    // The same node.db and token under a new worker, as after `tender run` restarts.
+    // The same node.db and token under a new worker, as after `tender runner run` restarts.
     const restart = () => worker({ ...cfg, node: cfg.node! }, f.io, ndb);
     return { ...f, w, live, run, token, hold, restart, ndb, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };

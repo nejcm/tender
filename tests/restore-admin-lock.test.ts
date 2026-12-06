@@ -32,14 +32,14 @@ test("hub restore and the store's admin writes, and open or resume, never overla
   openHubDb(store).close();
   backup(store);
   await holding(`${store}.admin.lock`, true, async () => {
-    expect(await tender("hub", "restore", `${store}.bak`)).toEqual({ code: 1, err: `a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${store}.admin.lock; let it finish first\n` });
+    expect(await tender("hub", "restore", `${store}.bak`)).toEqual({ code: 1, err: `a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, runner open or runner resume, holds ${store}.admin.lock; let it finish first\n` });
   });
   await holding(`${store}.admin.lock`, false, async () => {
     expect(await tender("hub", "owner-token", "nejc")).toEqual({ code: 1, err: `hub restore is replacing ${store}; run this again after it\n` });
   });
   const pass = join(root, ".pass.lock");
   await holding(pass, false, async () => {
-    expect(await tender("hub", "restore", `${store}.bak`)).toEqual({ code: 1, err: `a tender open or resume holds ${pass}; stop it first\n` });
+    expect(await tender("hub", "restore", `${store}.bak`)).toEqual({ code: 1, err: `a tender runner open or runner resume holds ${pass}; stop it first\n` });
   });
   expect((await tender("hub", "owner-token", "nejc")).code).toBe(0);
   expect((await tender("hub", "restore", `${store}.bak`)).code).toBe(0);
@@ -49,8 +49,8 @@ test("a join and a run of one token exclude each other by the token's lock; the 
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
   const lock = tokenLock(join(root, "node.token"));
   await holding(lock, false, async () => {
-    expect(await tender("join", "tdj_x")).toEqual({ code: 1, err: `a tender run or another join holds ${lock}; stop it first\n` });
-    expect(await tender("run")).toEqual({ code: 1, err: `a tender join or another run holds ${lock}; stop it first\n` });
+    expect(await tender("join", "tdj_x")).toEqual({ code: 1, err: `a tender runner run or another join holds ${lock}; stop it first\n` });
+    expect(await tender("runner", "run")).toEqual({ code: 1, err: `a tender join or another tender runner run holds ${lock}; stop it first\n` });
   });
   await holding(join(root, ".lock"), false, async () => {
     expect((await tender("join", "tdj_x")).err).not.toContain("holds");
@@ -64,14 +64,14 @@ test("a run through a token symlink takes its target's lock, the one a join of t
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
   const lock = tokenLock(join(root, "secret", "node.token"));
   await holding(lock, false, async () => {
-    expect(await tender("run")).toEqual({ code: 1, err: `a tender join or another run holds ${lock}; stop it first\n` });
+    expect(await tender("runner", "run")).toEqual({ code: 1, err: `a tender join or another tender runner run holds ${lock}; stop it first\n` });
   });
 });
 
 test("a run whose token's directory does not exist yet says it has no token", async () => {
   const token = join(root, "missing", "node.token");
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: `file:${token}` } })));
-  expect(await tender("run")).toMatchObject({ code: 1, err: expect.stringContaining(`no hub token at ${token}`) });
+  expect(await tender("runner", "run")).toMatchObject({ code: 1, err: expect.stringContaining(`no hub token at ${token}`) });
 });
 
 test("a token on a read-only mount, such as a Kubernetes Secret, is locked in the workspace: the run gets past the lock", async () => {
@@ -83,7 +83,7 @@ test("a token on a read-only mount, such as a Kubernetes Secret, is locked in th
   try {
     const lock = tokenLock(join(root, "secret", "node.token"));
     await holding(lock, false, async () => {
-      expect(await tender("run")).toEqual({ code: 1, err: `a tender join or another run holds ${lock}; stop it first\n` });
+      expect(await tender("runner", "run")).toEqual({ code: 1, err: `a tender join or another tender runner run holds ${lock}; stop it first\n` });
     });
   } finally {
     chmodSync(join(root, "secret"), 0o700);
@@ -101,7 +101,7 @@ test("a join through a config with another workspace still meets the run's lock 
     await holding(lock, false, async () => {
       const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "join", "tdj_x", "--config", join(root, "other.json")], { stdout: "ignore", stderr: "pipe" });
       const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
-      expect({ code, err }).toEqual({ code: 1, err: `a tender run or another join holds ${lock}; stop it first\n` });
+      expect({ code, err }).toEqual({ code: 1, err: `a tender runner run or another join holds ${lock}; stop it first\n` });
     });
     expect(calls).toBe(0);
   } finally {

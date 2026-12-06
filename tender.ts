@@ -62,7 +62,7 @@ const opened = <T>(path: string, f: () => T): T => {
   }
 };
 
-const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
+const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
 
 // `hub serve`'s and a local hub's named areas, claim pacing and GitHub App; the App's key is parsed now, so a bad one stops the start instead of failing every mint.
 const hubPolicy = (cfg: Config, io: Io) => {
@@ -167,17 +167,17 @@ function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, 
 }
 
 const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
-  run
+  runner run
+  runner tail <ID | owner/repo/ID> [-n 20] [--no-follow]
+  runner open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
+  runner resume <ID | owner/repo/ID>
+  runner doctor
   status [--json]
   watch [--interval 2] [--plain]
-  tail <ID | owner/repo/ID> [-n 20] [--no-follow]
-  open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
-  resume <ID | owner/repo/ID>
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
-  doctor
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
   pool new <name> --max <n> [--owner <name>] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
@@ -204,17 +204,15 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   service run | intake | prs | hub | node | backup [--print]`;
 const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--max", "--repos", "--kinds", "--labels", "--reply-to", "--mention"];
 export const CMD_FLAGS: Record<string, string[]> = {
-  run: [],
+  runner: [],
+  "runner tail": ["-n", "--no-follow"],
+  "runner open": ["--tool", "--exec"],
   status: ["--json"],
   watch: ["--interval", "--plain"],
-  tail: ["-n", "--no-follow"],
-  open: ["--tool", "--exec"],
-  resume: [],
   intake: ["--dry-run"],
   prs: ["--dry-run"],
   stats: ["--days", "--by", "--json"],
   check: [],
-  doctor: [],
   hub: [],
   agent: ["--owner", "--force", "--interactive", "--repos", "--kinds", "--labels"],
   pool: [],
@@ -242,6 +240,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
 };
 const TASK = ["<task>"];
 export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
+  runner: { run: [], tail: ["<ID>"], open: ["<ID>"], resume: ["<ID>"], doctor: [] },
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
   pool: { new: ["<name>"], ls: [], revoke: ["<name>"] },
@@ -252,7 +251,7 @@ export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
 };
 export const flagsFor = (cmd: string, sub?: string) => CMD_FLAGS[`${cmd} ${sub}`] ?? CMD_FLAGS[cmd];
 const FLAGS = ["--config", "--no-plugins", ...Object.values(CMD_FLAGS).flat()];
-const TARGETED: Record<string, string> = { tail: "an <ID>", open: "an <ID>", resume: "an <ID>", join: "a <code>" };
+const TARGETED: Record<string, string> = { join: "a <code>" };
 const TRUSTS = ["owner", "allowlisted", "other"];
 const USER_CONFIG = ".config/tender/tender.json";
 const REAP_MS = 60_000;
@@ -375,13 +374,19 @@ export function parseArgs(argv: string[]) {
 }
 
 async function main(argv: string[]) {
-  if (argv[0] === "help" || argv.includes("--help") || argv.includes("-h")) return console.log(USAGE);
+  const first = argv.find((a, i) => !a.startsWith("-") && !VALUED.includes(argv[i - 1]!));
+  if (first && first !== "help" && !CMD_FLAGS[first]) {
+    console.error(`unknown command ${first}\n${USAGE}`);
+    process.exit(2);
+  }
+  if (first === "help" || argv.includes("--help") || argv.includes("-h")) return console.log(USAGE);
   const args = parseArgs(argv);
   if ("error" in args) {
     console.error(`${args.error}\n${USAGE}`);
     process.exit(2);
   }
-  const { cmd, id, interval, n, days, tool, name, owner, args: rest, opts, path, configured, plugins } = args;
+  const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, plugins } = args;
+  const [cmd, id] = args.cmd === "runner" ? [args.id!, name] : [args.cmd, args.id];
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
   // Off argv, where any process on the host could read it.
   const credential = async () => {
@@ -415,7 +420,7 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   if (!cfg.runner && ["run", "open", "resume"].includes(job)) {
-    console.error(`${path}: ${job} needs a "runner" section`);
+    console.error(`${path}: runner ${job} needs a "runner" section`);
     process.exit(1);
   }
   if (cmd === "check") {
@@ -463,7 +468,7 @@ async function main(argv: string[]) {
     }
     mkdirSync(dirname(hubDb), { recursive: true });
     if (!holdLock(`${hubDb}.lock`)) {
-      console.error(`another hub serve, restore or local tender run holds ${hubDb}.lock; stop it first`);
+      console.error(`another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
       process.exit(1);
     }
     const db = openHubDb(hubDb);
@@ -483,9 +488,9 @@ async function main(argv: string[]) {
     try {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
-      if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender run holds ${hubDb}.lock; stop it first`);
-      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${hubDb}.admin.lock; let it finish first`);
-      for (const [what, lock] of [["run", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["open or resume", ".pass.lock"]]) {
+      if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender runner run holds ${hubDb}.lock; stop it first`);
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
+      for (const [what, lock] of [["runner run", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["runner open or runner resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
       }
@@ -616,12 +621,12 @@ async function main(argv: string[]) {
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
   const lock = join(cfg.workspaceRoot, ".lock");
   if (cmd === "run" && !holdLock(lock)) {
-    console.error(`another tender run holds ${lock}; stop it first`);
+    console.error(`another tender runner run holds ${lock}; stop it first`);
     process.exit(1);
   }
   // A run reads its token per call: a join swapping it underneath would read as that token refused and end the run.
   if (cmd === "run" && cfg.node && !holdLock(tokenLock(cfg.node.tokenFile))) {
-    console.error(`a tender join or another run holds ${tokenLock(cfg.node.tokenFile)}; stop it first`);
+    console.error(`a tender join or another tender runner run holds ${tokenLock(cfg.node.tokenFile)}; stop it first`);
     process.exit(1);
   }
   // open and resume work the local hub as a node host's do; their node token is minted only when dead, which a live run never lets it be.
@@ -687,7 +692,7 @@ async function main(argv: string[]) {
       process.exit(1);
     });
     const unpark = isNative(h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
-    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back${unpark}`);
+    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts runner resume ${h.key}/${h.id}\` gives it back${unpark}`);
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
     process.exit(await execHandoff(h.wt, h.argv, env));

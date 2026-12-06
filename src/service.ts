@@ -10,6 +10,7 @@ export const JOBS: Record<string, { description: string; schedule: Schedule; hin
     description: "tender: start agent sessions for ready tickets",
     schedule: { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 },
     hint: "systemctl --user status tender-run; sessions: tmux attach -t tender",
+    args: ["runner", "run"],
   },
   intake: {
     description: "tender: run the intake rules enabled for this host",

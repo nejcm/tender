@@ -148,13 +148,13 @@ SweepRequeues ==
   /\ Requeue
   /\ UNCHANGED <<fence, holder, prMerged, trk, node, doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, cleared>>
 
-\* `tender open`: only with a park target from the hub does the node label the ticket, write the marker and stop the session.
+\* `tender runner open`: only with a park target from the hub does the node label the ticket, write the marker and stop the session.
 TakesOver(n) ==
   /\ handoff = "none" /\ row[n] \in {"held", "reviewing"} /\ Accepts(n)
   /\ handoff' = n /\ hfence' = fence /\ sess' = [sess EXCEPT ![n] = "none"] /\ needsHuman' = TRUE /\ cleared' = FALSE
   /\ UNCHANGED <<hub, q, qfence, row, nfence, key, doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs>>
 
-\* `tender resume` keeps the label: a holder reopens past a start's check, the reviewed attempt as a feedback relaunch; else the marker stays.
+\* `tender runner resume` keeps the label: a holder reopens past a start's check, the reviewed attempt as a feedback relaunch; else the marker stays.
 Resumes(n) ==
   /\ handoff = n /\ row[n] \in {"held", "reviewing"}
   /\ \/ /\ row[n] = "held" /\ Holds(n)

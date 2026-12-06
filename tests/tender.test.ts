@@ -15,11 +15,11 @@ test("parseArgs accepts known commands and flags", () => {
   expect(parseArgs(["watch", "--interval", "2", "--config", "x.json"])).toMatchObject({ cmd: "watch", interval: 2, path: resolve("x.json") });
   expect(parseArgs(["watch", "--plain"])).toMatchObject({ cmd: "watch", interval: 2 });
   expect(parseArgs(["watch", "--plain", "--interval", "7"])).toMatchObject({ cmd: "watch", interval: 7 });
-  expect(parseArgs(["tail", "acme/web/PER-1", "-n", "5", "--no-follow"])).toMatchObject({ cmd: "tail", id: "acme/web/PER-1", n: 5 });
-  expect(parseArgs(["doctor"])).toMatchObject({ cmd: "doctor" });
-  expect(parseArgs(["open", "PER-1"])).toMatchObject({ cmd: "open", id: "PER-1", tool: undefined });
-  expect(parseArgs(["open", "acme/web/PER-1", "--tool", "editor", "--exec"])).toMatchObject({ cmd: "open", id: "acme/web/PER-1", tool: "editor" });
-  expect(parseArgs(["resume", "PER-1"])).toMatchObject({ cmd: "resume", id: "PER-1" });
+  expect(parseArgs(["runner", "tail", "acme/web/PER-1", "-n", "5", "--no-follow"])).toMatchObject({ cmd: "runner", id: "tail", name: "acme/web/PER-1", n: 5 });
+  expect(parseArgs(["runner", "doctor"])).toMatchObject({ cmd: "runner", id: "doctor", name: undefined });
+  expect(parseArgs(["runner", "open", "PER-1"])).toMatchObject({ cmd: "runner", id: "open", name: "PER-1", tool: undefined });
+  expect(parseArgs(["runner", "open", "acme/web/PER-1", "--tool", "editor", "--exec"])).toMatchObject({ cmd: "runner", id: "open", name: "acme/web/PER-1", tool: "editor" });
+  expect(parseArgs(["runner", "resume", "PER-1"])).toMatchObject({ cmd: "runner", id: "resume", name: "PER-1" });
   expect(parseArgs(["intake"])).toMatchObject({ cmd: "intake", id: undefined });
   expect(parseArgs(["intake", "acme/web:errs", "--dry-run"])).toMatchObject({ cmd: "intake", id: "acme/web:errs" });
   expect(parseArgs(["prs", "--dry-run"])).toMatchObject({ cmd: "prs", id: undefined });
@@ -32,19 +32,19 @@ test("parseArgs rejects unknown flags, stray args and out-of-range numbers", () 
     [],
     ["nope"],
     ["status", "--jsno"],
-    ["run", "-x"],
+    ["runner", "run", "-x"],
     ["status", "PER-1"],
-    ["tail"],
-    ["tail", "PER-1", "PER-2"],
-    ["open"],
-    ["resume"],
+    ["runner", "tail"],
+    ["runner", "tail", "PER-1", "PER-2"],
+    ["runner", "open"],
+    ["runner", "resume"],
     ["verify", "acme/web"],
-    ["open", "PER-1", "--tool", "vim"],
-    ["open", "PER-1", "--tool"],
-    ["resume", "PER-1", "--tool", "claude"],
-    ["open", "PER-1", "--dry-run"],
-    ["open", "PER-1", "--dry-run", "--exec"],
-    ["resume", "PER-1", "--dry-run"],
+    ["runner", "open", "PER-1", "--tool", "vim"],
+    ["runner", "open", "PER-1", "--tool"],
+    ["runner", "resume", "PER-1", "--tool", "claude"],
+    ["runner", "open", "PER-1", "--dry-run"],
+    ["runner", "open", "PER-1", "--dry-run", "--exec"],
+    ["runner", "resume", "PER-1", "--dry-run"],
     ["watch", "--interval", "0"],
     ["watch", "--interval", "0.5"],
     ["watch", "--interval", "Infinity"],
@@ -53,10 +53,10 @@ test("parseArgs rejects unknown flags, stray args and out-of-range numbers", () 
     ["watch", "--plan"],
     ["watch", "--plain=1"],
     ["watch", "plain"],
-    ["tail", "PER-1", "-n", "0"],
-    ["tail", "PER-1", "-n", "1.5"],
-    ["tail", "PER-1", "-n", "100000"],
-    ["tail", "PER-1", "-n", "-3"],
+    ["runner", "tail", "PER-1", "-n", "0"],
+    ["runner", "tail", "PER-1", "-n", "1.5"],
+    ["runner", "tail", "PER-1", "-n", "100000"],
+    ["runner", "tail", "PER-1", "-n", "-3"],
     ["status", "--config"],
     ["stats", "--days", "0"],
     ["stats", "--days", "1.5"],
@@ -70,28 +70,37 @@ test("parseArgs rejects unknown flags, stray args and out-of-range numbers", () 
     ["status", "-n", "5"],
     ["status", "--interval", "5"],
     ["status", "--plain"],
-    ["tail", "PER-1", "--exec"],
-    ["run", "--no-follow"],
+    ["runner", "tail", "PER-1", "--exec"],
+    ["runner", "run", "--no-follow"],
+    ["runner"],
+    ["runner", "serve"],
+    ["runner", "doctor", "x"],
   ])
     expect(parseArgs(argv)).toHaveProperty("error");
 });
 
 test("parseArgs says why the arguments are invalid", () => {
   expect(parseArgs(["status", "--bogus"])).toEqual({ error: "unknown flag --bogus" });
-  expect(parseArgs(["tail"])).toEqual({ error: "tail needs an <ID>" });
+  expect(parseArgs(["runner", "tail"])).toEqual({ error: "usage: runner tail <ID>" });
   expect(parseArgs(["stats", "--days", "0"])).toEqual({ error: "--days must be an integer from 1 to 3650" });
   expect(parseArgs(["watch", "--json"])).toEqual({ error: "watch does not take --json" });
   expect(parseArgs(["status", "PER-1"])).toEqual({ error: "unexpected argument PER-1" });
   expect(parseArgs(["nope"])).toEqual({ error: "unknown command nope" });
-  expect(parseArgs(["open", "PER-1", "--tool"])).toEqual({ error: "--tool needs a value" });
+  expect(parseArgs(["runner", "open", "PER-1", "--tool"])).toEqual({ error: "--tool needs a value" });
+  expect(parseArgs(["runner", "run", "--tool", "t3"])).toEqual({ error: "runner run does not take --tool" });
+  for (const cmd of ["run", "open", "resume", "tail", "doctor"]) expect(parseArgs([cmd, "PER-1"])).toEqual({ error: `unknown command ${cmd}` });
 });
 
 test("help prints usage to stdout and exits 0; bad arguments print a reason and exit 2", () => {
   const tender = resolve(import.meta.dir, "../tender.ts");
-  for (const argv of [["--help"], ["-h"], ["help"], ["status", "--help"]]) {
+  for (const argv of [["--help"], ["-h"], ["help"], ["status", "--help"], ["runner", "tail", "--help"], ["--config", "x.json", "--help"]]) {
     const r = Bun.spawnSync(["bun", tender, ...argv]);
     expect(r.exitCode).toBe(0);
     expect(r.stdout.toString()).toStartWith("usage: bun tender.ts");
+  }
+  for (const cmd of ["run", "open", "resume", "tail", "doctor"]) {
+    const old = Bun.spawnSync(["bun", tender, cmd, "--help"]);
+    expect([old.exitCode, old.stderr.toString()]).toEqual([2, expect.stringMatching(new RegExp(`^unknown command ${cmd}\n`))]);
   }
   const bad = Bun.spawnSync(["bun", tender, "status", "--bogus"]);
   expect(bad.exitCode).toBe(2);
@@ -152,9 +161,9 @@ test("a second run on the same workspace is refused; the lock dies with its hold
   const holder = Bun.spawn(["bun", "-e", `import { holdLock } from ${JSON.stringify(tender)}; console.log(holdLock(${JSON.stringify(join(root, ".lock"))})); await Bun.sleep(60_000);`], { stdout: "pipe" });
   try {
     expect((await holder.stdout.getReader().read()).value).toEqual(new TextEncoder().encode("true\n"));
-    const second = Bun.spawnSync(["bun", tender, "run", "--config", cfg]);
+    const second = Bun.spawnSync(["bun", tender, "runner", "run", "--config", cfg]);
     expect(second.exitCode).toBe(1);
-    expect(second.stderr.toString()).toBe(`another tender run holds ${join(root, ".lock")}; stop it first\n`);
+    expect(second.stderr.toString()).toBe(`another tender runner run holds ${join(root, ".lock")}; stop it first\n`);
   } finally {
     holder.kill("SIGKILL");
     await holder.exited;
@@ -281,7 +290,7 @@ test("a hub-only host: check names the store for hub serve, status shows no runn
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [] } })));
   const check = await t.done(t.tender("check"));
   expect(check.err).toContain(`hub local  for tender hub serve, store ${join(root, "tender.db")}`);
-  expect(check.err).not.toContain("tender run");
+  expect(check.err).not.toContain("tender runner run");
   const p = t.tender("status");
   expect(await p.exited).toBe(0);
   const out = await new Response(p.stdout).text();
@@ -291,7 +300,7 @@ test("a hub-only host: check names the store for hub serve, status shows no runn
 
 test("with no sources, doctor writes no store, token or lock, and fails on the gh login", async () => {
   const t = localCli();
-  expect(await t.done(t.tender("doctor"))).toMatchObject({ code: 1 });
+  expect(await t.done(t.tender("runner", "doctor"))).toMatchObject({ code: 1 });
   expect([t.written(), t.gh()]).toEqual([[], "auth status\nrepo view acme/web --json nameWithOwner,defaultBranchRef\n"]);
 }, 20_000);
 
@@ -300,21 +309,21 @@ test("a local run holds the store: a second run and hub serve are refused, and a
   const holder = Bun.spawn(["flock", join(root, ".lock"), "cat"], { stdin: "pipe" });
   try {
     for (let i = 0; Bun.spawnSync(["flock", "-n", join(root, ".lock"), "true"]).exitCode === 0; i++) if (i > 500) throw new Error("no lock");
-    expect(await t.done(t.tender("run"))).toEqual({ code: 1, err: `another tender run holds ${join(root, ".lock")}; stop it first\n` });
+    expect(await t.done(t.tender("runner", "run"))).toEqual({ code: 1, err: `another tender runner run holds ${join(root, ".lock")}; stop it first\n` });
     expect(t.written()).toEqual([".lock"]);
   } finally {
     holder.kill("SIGKILL");
     await holder.exited;
   }
-  const run = t.tender("run");
+  const run = t.tender("runner", "run");
   try {
     for (let i = 0; !existsSync(join(root, "node.token")); i++) {
       if (i > 1000) throw new Error(`no local hub: ${await t.done(run)}`);
       await Bun.sleep(10);
     }
     expect(t.written()).toEqual(LOCAL_FILES);
-    expect(await t.done(t.tender("run"))).toEqual({ code: 1, err: `another tender run holds ${join(root, ".lock")}; stop it first\n` });
-    expect(await t.done(t.tender("hub", "serve"))).toEqual({ code: 1, err: `another hub serve, restore or local tender run holds ${join(root, "tender.db")}.lock; stop it first\n` });
+    expect(await t.done(t.tender("runner", "run"))).toEqual({ code: 1, err: `another tender runner run holds ${join(root, ".lock")}; stop it first\n` });
+    expect(await t.done(t.tender("hub", "serve"))).toEqual({ code: 1, err: `another hub serve, restore or local tender runner run holds ${join(root, "tender.db")}.lock; stop it first\n` });
   } finally {
     run.kill("SIGKILL");
     await run.exited;
@@ -323,7 +332,7 @@ test("a local run holds the store: a second run and hub serve are refused, and a
 
 test("with tracker sources and no node, a run is local: it holds the store, its hub polls the source, and no pass lists the tracker; doctor reads its changes and writes nothing", async () => {
   const t = localCli([src()], "exit 0");
-  expect(await t.done(t.tender("doctor"))).toMatchObject({ code: 1 });
+  expect(await t.done(t.tender("runner", "doctor"))).toMatchObject({ code: 1 });
   expect(t.written()).toEqual([]);
   expect(t.gh()).toContain("api --paginate repos/acme/web/issues?state=open");
   expect(t.gh()).not.toMatch(/clone|issue edit|-X POST/);
@@ -337,7 +346,7 @@ test("with tracker sources and no node, a run is local: it holds the store, its 
       db.close();
     }
   };
-  const run = t.tender("run");
+  const run = t.tender("runner", "run");
   try {
     // The pass claims the native task only after listing every source, so a claim means it got past them.
     for (let i = 0; !t.gh().includes("api --paginate repos/acme/web/issues") || !attempts(); i++) {
@@ -345,7 +354,7 @@ test("with tracker sources and no node, a run is local: it holds the store, its 
       await Bun.sleep(10);
     }
     expect(t.written()).toEqual(LOCAL_FILES);
-    expect(await t.done(t.tender("hub", "serve"))).toEqual({ code: 1, err: `another hub serve, restore or local tender run holds ${join(root, "tender.db")}.lock; stop it first\n` });
+    expect(await t.done(t.tender("hub", "serve"))).toEqual({ code: 1, err: `another hub serve, restore or local tender runner run holds ${join(root, "tender.db")}.lock; stop it first\n` });
   } finally {
     run.kill("SIGKILL");
     await run.exited;
@@ -365,7 +374,7 @@ test("with no sources, task, asks and msg work the local hub through the CLI, an
   expect(await out("asks")).toMatchObject({ code: 0 });
   expect(await out("msg", "T-1", "status", "hello")).toMatchObject({ code: 0 });
   expect(await out("msg", "ls", "T-1")).toMatchObject({ code: 0, out: expect.stringContaining("hello") });
-  const run = t.tender("run");
+  const run = t.tender("runner", "run");
   try {
     const feed = () => {
       if (!existsSync(join(root, NODE_DB))) return false;

@@ -296,10 +296,10 @@ test("the embedded hub posts an alert of a task with no ticket on its PR, with t
 });
 
 
-test("tender open on a local hub pauses the task, so the embedded gate holds the handed-off PR", async () => {
+test("tender runner open on a local hub pauses the task, so the embedded gate holds the handed-off PR", async () => {
   const h = single(Date.now());
   await inReview(h);
-  const r = cli(h).run("open", "T-1", "--tool", "t3");
+  const r = cli(h).run("runner", "open", "T-1", "--tool", "t3");
   expect([r.code, r.err]).toEqual([0, expect.stringContaining("run `tender task unpark T-1` once its PR may merge")]);
   expect(existsSync(join(h.ws, "acme/web/T-1.handoff"))).toBe(true);
   h.clock.at = Date.now();
@@ -307,7 +307,7 @@ test("tender open on a local hub pauses the task, so the embedded gate holds the
   expect(h.row()).toEqual({ state: "in_review", paused: 1 });
 }, 20_000);
 
-test("tender resume on a local hub checks the hub's task first: a hand-off canceled meanwhile opens no window and keeps its marker", async () => {
+test("tender runner resume on a local hub checks the hub's task first: a hand-off canceled meanwhile opens no window and keeps its marker", async () => {
   const h = single(Date.now());
   const git = (...a: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a]).exitCode).toBe(0);
   git("init", "-q", "--bare", "-b", "main", join(root, "origin.git"));
@@ -317,9 +317,9 @@ test("tender resume on a local hub checks the hub's task first: a hand-off cance
   git("-C", join(root, "src-web"), "push", "-q", "origin", "main");
   await inReview(h);
   const c = cli(h);
-  expect(c.run("open", "T-1", "--tool", "t3").code).toBe(0);
+  expect(c.run("runner", "open", "T-1", "--tool", "t3").code).toBe(0);
   await h.cli("cancel", ["T-1"]);
-  const r = c.run("resume", "T-1");
+  const r = c.run("runner", "resume", "T-1");
   expect(c.tmux()).not.toContain("new-window");
   expect(existsSync(join(h.ws, "acme/web/T-1.handoff"))).toBe(true);
   expect(r).toEqual({ code: 1, err: "T-1: its hub claim no longer holds or is unconfirmed, so no session started\n" });
@@ -544,12 +544,12 @@ test("a local hub refuses a source whose tracker has neither changes nor webhook
   });
 });
 
-test("tender run on a local hub reads hub.githubApp's key and refuses a bad one before opening the store", () => {
+test("tender runner run on a local hub reads hub.githubApp's key and refuses a bad one before opening the store", () => {
   const file = join(root, "tender.json");
   const ws = join(root, "bad-ws");
   writeFileSync(join(root, "app.pem"), "not a key\n");
   writeFileSync(file, JSON.stringify(raw({ workspaceRoot: ws, hub: { githubApp: { id: 1, key: `file:${join(root, "app.pem")}` }, sources: [] }, repos: [{ name: "acme/web", path: join(root, "src-web") }] })));
-  const p = Bun.spawnSync(["bun", resolve(import.meta.dir, "../tender.ts"), "run", "--config", file], { env: { ...process.env, HOME: root }, timeout: 10_000 });
+  const p = Bun.spawnSync(["bun", resolve(import.meta.dir, "../tender.ts"), "runner", "run", "--config", file], { env: { ...process.env, HOME: root }, timeout: 10_000 });
   expect(p.exitCode).toBe(1);
   expect(existsSync(join(ws, "tender.db"))).toBe(false);
 }, 15_000);

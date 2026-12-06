@@ -335,7 +335,7 @@ test("a developer's laptop: join --hub with no tender.json writes a dev-only one
       expect(r.code).toBe(1);
       expect(r.err).toContain("needs repos; this config only joins a hub");
     }
-    for (const cmd of [["run"], ["open", "acme/web/gh-1"], ["resume", "acme/web/gh-1"], ["service", "run", "--print"]]) {
+    for (const cmd of [["runner", "run"], ["runner", "open", "acme/web/gh-1"], ["runner", "resume", "acme/web/gh-1"], ["service", "run", "--print"]]) {
       const r = await tender(...cmd);
       expect(r.code).toBe(1);
       expect(r.err).toContain('needs a "runner" section');

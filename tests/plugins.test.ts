@@ -75,13 +75,13 @@ test("the CLI imports plugins for --config and the user config, never for a cwd 
 
   const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"));
   mkdirSync(join(root, "cfg-less"));
-  const fromHome = cli(["doctor"], join(root, "cfg-less"));
+  const fromHome = cli(["runner", "doctor"], join(root, "cfg-less"));
   expect(fromHome.out).toContain(`plugin plug  ${join(realpathSync(dirname(user)), "trackers/plug.ts")}`);
 
   const configured = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"));
   const file = join(realpathSync(join(root, "cfg/trackers")), "plug.ts");
   expect(cli(["check", "--config", configured], cwd).err).toContain(`plugin plug  ${file}`);
-  const doc = cli(["doctor", "--config", configured], cwd);
+  const doc = cli(["runner", "doctor", "--config", configured], cwd);
   expect(doc.out).toContain(`plugin plug  ${file}`);
 });
 
@@ -129,14 +129,15 @@ test("generated hooks and services keep a config found in the cwd without plugin
   expect(cli(["hook", "codex", "--print"], cwd).out).toContain(" --no-plugins");
   expect(cli(["hook", "codex", "--print", "--config", path], cwd).out).not.toContain("--no-plugins");
   expect(cli(["service", "run", "--print"], cwd).out).toContain('"--config" "' + path + '" "--no-plugins"');
+  expect(cli(["service", "run", "--print"], cwd).out).toContain(`"runner" "run" "--config" "${path}"`);
   expect(cli(["service", "run", "--print", "--config", path], cwd).out).not.toContain("--no-plugins");
   const script = Bun.spawnSync(["bun", resolve(import.meta.dir, "../scripts/service.ts"), "run", "--print"], { cwd, stdout: "pipe", stderr: "pipe" });
   expect(script.stdout.toString()).toContain('"--config" "tender.json" "--no-plugins"');
 
   const plugged = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"));
-  expect(cli(["doctor", "--config", plugged, "--no-plugins"], cwd).err).toContain("tracker:");
+  expect(cli(["runner", "doctor", "--config", plugged, "--no-plugins"], cwd).err).toContain("tracker:");
   const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"));
-  expect(cli(["doctor"], dirname(user)).err).toContain("tracker:");
+  expect(cli(["runner", "doctor"], dirname(user)).err).toContain("tracker:");
   expect(existsSync(marker())).toBe(false);
 });
 
@@ -357,7 +358,7 @@ test("hub serve refuses a source whose tracker has neither changes nor webhook, 
 test("a local hub refuses a source whose tracker has neither changes nor webhook, as hub serve does, before creating its store", () => {
   const ws = join(root, "local-ws");
   const path = setup({ "plug.ts": plugin("plug", "", "") }, undefined, undefined, { workspaceRoot: ws });
-  for (const argv of [["run"], ["task", "ls"]]) {
+  for (const argv of [["runner", "run"], ["task", "ls"]]) {
     const r = cli([...argv, "--config", path], root);
     expect([r.code, r.err.trim()]).toEqual([1, `${path}: source p: tracker plug has neither changes nor webhook, so the hub would never make a task for its tickets`]);
   }
@@ -368,7 +369,7 @@ test("a local hub, and doctor for one, refuse a webhook-only source, which it ha
   const ws = join(root, "hook-ws");
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
   const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: ws });
-  const r = cli(["run", "--config", path], root);
+  const r = cli(["runner", "run", "--config", path], root);
   expect([r.code, r.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and set runner.hub`]);
   expect(existsSync(join(ws, "tender.db"))).toBe(false);
   expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["h", "github.prs"]);

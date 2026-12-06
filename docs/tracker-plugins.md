@@ -43,7 +43,7 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 | `ticket(s, externalId)` | yes | the ticket a hub ref names, when it is one of `s`'s |
 | `ownsId(id, s?)` | yes | whether a local id or bare key has this tracker's shape; with `s`, whether it is one of `s`'s. Used for `--ticket`, branch names and recovery of older worktrees |
 | `label(t)` | yes | how a ticket is shown, e.g. `ENG-1` |
-| `secretEnv` | yes | environment names it reads secrets from, webhook secrets included. They join the reserved intake secrets, are unset in every session launcher, the tmux server and `open --exec`, and are probed by `tender doctor` |
+| `secretEnv` | yes | environment names it reads secrets from, webhook secrets included. They join the reserved intake secrets, are unset in every session launcher, the tmux server and `open --exec`, and are probed by `tender runner doctor` |
 | `parseRepo(raw, at, check)` | no | parses a repo's `.tender/config.yaml` `tracker.<system>` block; a repo with one files its intake tickets here |
 | `files(s, target)` | no | whether a repo's parsed `tracker.<system>` block files into `s` |
 | `repoNative` | no | tickets live in the repo itself; the hub still reads PRs through its own `github.prs` watch unless a GitHub source is configured |
@@ -77,10 +77,10 @@ cp docs/examples/trackers/files.ts ~/.config/tender/trackers/
 chmod go-w ~/.config/tender/trackers ~/.config/tender/trackers/files.ts
 echo '{"title":"Fix the footer","body":"","repo":"acme/web","status":"todo","labels":["agent"]}' > ~/tickets/1.json
 # with a hub.sources entry { "name": "local", "tracker": "files" } and no runner.hub in ~/.config/tender/tender.json: the local hub polls its changes
-FILES_TRACKER_DIR=~/tickets bun tender.ts run --config ~/.config/tender/tender.json
+FILES_TRACKER_DIR=~/tickets bun tender.ts runner run --config ~/.config/tender/tender.json
 bun tender.ts task ls --config ~/.config/tender/tender.json   # one task for file-1
 ```
 
-No command reads a plugin's `changes` without running a hub; `tender doctor` reads it once from no cursor, as the hub's first poll does, and fails the source when that read throws or returns no cursor, or, for a runner with no `runner.hub`, when it has only `webhook` (a hub-only host passes it: `hub serve` listens for it). Routing tickets to machines is not the tracker's job: the hub honours each runner token's [scopes](hub-api.md#requests) (repos, kinds, labels), so a `host:` label is an ordinary label. To check the feed without a run, add the plugin to `tests/tracker-contract.test.ts` as the `files` example is; its `changes` case lists the feed and checks the refs the hub routes back.
+No command reads a plugin's `changes` without running a hub; `tender runner doctor` reads it once from no cursor, as the hub's first poll does, and fails the source when that read throws or returns no cursor, or, for a runner with no `runner.hub`, when it has only `webhook` (a hub-only host passes it: `hub serve` listens for it). Routing tickets to machines is not the tracker's job: the hub honours each runner token's [scopes](hub-api.md#requests) (repos, kinds, labels), so a `host:` label is an ordinary label. To check the feed without a run, add the plugin to `tests/tracker-contract.test.ts` as the `files` example is; its `changes` case lists the feed and checks the refs the hub routes back.
 
 The tests copy it next to a `--config` file and run it through the shared tracker and adapter contract suites (`tests/tracker-contract.test.ts`) and a pass from ready to in review (`tests/plugins.test.ts`).

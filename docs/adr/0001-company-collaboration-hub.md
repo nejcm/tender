@@ -6,7 +6,7 @@ The hub coordinates tender's cloud workers: leases, areas, the merge gate, track
 
 ## Invariant
 
-Cloud workers keep working as today: `tender run` with nono, claims, leases, fences, the gate. Every change either leaves the worker path untouched or changes only where a credential comes from or where a tracker write is sent, never the sandbox. Existing worker tests pass unchanged at every step, except tests of backward compatibility: tender has no users yet, so old stores, old hubs and legacy branches are no longer supported and their tests were removed or rewritten.
+Cloud workers keep working as today: the `run` command with nono, claims, leases, fences, the gate. Every change either leaves the worker path untouched or changes only where a credential comes from or where a tracker write is sent, never the sandbox. Existing worker tests pass unchanged at every step, except tests of backward compatibility: tender has no users yet, so old stores, old hubs and legacy branches are no longer supported and their tests were removed or rewritten.
 
 ## Decisions
 

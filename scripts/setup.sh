@@ -101,7 +101,7 @@ CODEX_HOME=~/.codex-tender codex login status >/dev/null 2>&1 || { todo=1; echo 
 grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent and needs-human in the team, and set LINEAR_API_KEY in .env."
 grep -Eq '"tracker": *"plane"' tender.json && echo "Plane sources: set baseUrl, workspace and project in tender.json, PLANE_API_KEY in .env, and see docs/trackers/plane.md."
 grep -Eq '"tracker": *"clickup"' tender.json && echo "ClickUp sources: set team and space (and prefix, with Custom Task IDs) in tender.json, CLICKUP_API_KEY in .env, and see docs/trackers/clickup.md."
-case $sandboxes in *" nono "*) bun tender.ts doctor || { echo "WARN: tender doctor reported failures (exit $?)"; todo=1; } ;; esac
+case $sandboxes in *" nono "*) bun tender.ts runner doctor || { echo "WARN: tender runner doctor reported failures (exit $?)"; todo=1; } ;; esac
 [ "$todo" = 0 ] && echo "Setup done. Next: scripts/run.sh"
 grep -Eq '"sources": *\[\]' tender.json && echo "No tracker: add work with \`bun tender.ts task new <owner/repo> <title>\`; scripts/run.sh runs it on a local hub."
 exit 0

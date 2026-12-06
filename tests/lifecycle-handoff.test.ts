@@ -14,7 +14,7 @@ useTempRoot();
 
 const label = (g: ReturnType<typeof gateSetup>) => g.route("github", "acme/web#1")!.ticket.labels!.push("needs-human");
 
-// TakenOverNeverMergedByGate: `tender open` on a node labels the ticket, and the gate holds a labeled PR.
+// TakenOverNeverMergedByGate: `tender runner open` on a node labels the ticket, and the gate holds a labeled PR.
 test("a hand-off before the gate approves is not merged", async () => {
   const g = gateSetup(["needs-human"]);
   await g.round();

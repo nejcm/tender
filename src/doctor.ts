@@ -90,7 +90,7 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   const agents = new Set<AgentName>();
   for (const r of repos) {
     if (!existsSync(r.path)) {
-      say(`agent for ${r.key} unknown until its base clone exists; probed as ${DEFAULT_AGENT}: rerun tender doctor after the first poll`);
+      say(`agent for ${r.key} unknown until its base clone exists; probed as ${DEFAULT_AGENT}: rerun tender runner doctor after the first poll`);
       agents.add(DEFAULT_AGENT);
       continue;
     }

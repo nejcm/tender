@@ -75,7 +75,7 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, c
   const held = tokenLock(file);
   const lock = openSync(held, "a");
   try {
-    if (!flock(lock)) throw new Error(`a tender run or another join holds ${held}; stop it first`);
+    if (!flock(lock)) throw new Error(`a tender runner run or another join holds ${held}; stop it first`);
     for (const f of config ? [config.path, file] : []) if (existsSync(f)) throw new Error(`${f} exists; join from another directory or pass another --config`);
     const r = code.startsWith("tdp_") ? await call(io, node, "POST", "/v1/enroll", { secret: code, name }, "") : await call(io, node, "POST", "/v1/join", { code }, "");
     try {

@@ -51,8 +51,8 @@ Give `make` an `io` whose `fetch` answers like the tracker's API, as the Jira fi
 For a plugin, `chmod go-w` the `trackers/` directory and the plugin's files, owned by the user running tender; `docs/tracker-plugins.md` "Trust" has the full rule. Add a source naming it to `hub.sources` in `<tender.json>`, `{ "name": "<source>", "tracker": "<name>", ...its own keys }`, then run:
 
 - `bun <tender>/tender.ts check --config <tender.json>`: prints `plugin <name>  <file>` on stderr, or fails naming the file and the refusal. Without `--config` no plugin loads.
-- `bun <tender>/tender.ts doctor --config <tender.json>`: the source's `changes` must read its open tickets from no cursor (`source <name> failed: …` when it throws or returns no cursor; its other log lines print as `WARN`) and the plugin's `secretEnv` must not reach a session.
-- The feed: add the plugin to `<tender>/tests/tracker-contract.test.ts` as the `files` example is and run `bun test tests/tracker-contract.test.ts`; its `changes` case lists the feed. No CLI command reads `changes` short of running a hub; `tender doctor` reads it once, as the hub's first poll does.
+- `bun <tender>/tender.ts runner doctor --config <tender.json>`: the source's `changes` must read its open tickets from no cursor (`source <name> failed: …` when it throws or returns no cursor; its other log lines print as `WARN`) and the plugin's `secretEnv` must not reach a session.
+- The feed: add the plugin to `<tender>/tests/tracker-contract.test.ts` as the `files` example is and run `bun test tests/tracker-contract.test.ts`; its `changes` case lists the feed. No CLI command reads `changes` short of running a hub; `tender runner doctor` reads it once, as the hub's first poll does.
 
 `hub serve` refuses a source whose tracker has neither `changes` nor `webhook`; a local hub (no `runner.hub`) also refuses one with only `webhook`. Install the plugin on every host whose config names the source, the hub host included.
 
@@ -60,6 +60,6 @@ For a plugin, `chmod go-w` the `trackers/` directory and the plugin's files, own
 
 For a plugin, write a `README.md` in its folder (or tell the user, for a single file); for a built-in, update `docs/config.md` (the source keys and the env table), `docs/setup.md` and `docs/hub-api.md`. Cover:
 
-- **Secrets:** each `secretEnv` name, what it holds, the scopes or the dedicated user it needs, and that it goes in `.env` on the hub host (the `hub serve` host, or a solo host whose `tender run` runs a local hub); runners read no tracker and need none.
+- **Secrets:** each `secretEnv` name, what it holds, the scopes or the dedicated user it needs, and that it goes in `.env` on the hub host (the `hub serve` host, or a solo host whose `tender runner run` runs a local hub); runners read no tracker and need none.
 - **Feed:** `changes`, polled every 20 s, or the webhook at `POST /v1/hooks/<name>` on the hub, with its signing secret; say which.
 - **Rate limit:** the tracker's documented limit, and what one 20 s poll and each pass costs against it.

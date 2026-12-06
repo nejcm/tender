@@ -1,6 +1,6 @@
 # Code layout
 
-- `tender.ts`: CLI entry (`run`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `pool`, `join` (and the dev-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `private`, `share`, `doctor`).
+- `tender.ts`: CLI entry (`runner run`, `runner tail`, `runner open`, `runner resume`, `runner doctor`, `status`, `watch`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `pool`, `join` (and the dev-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `private`, `share`).
 - `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun build --compile tender.ts --outfile dist/tender` resolves; `dist/` is ignored.
 
 ## `src/`
@@ -42,7 +42,7 @@ The coordination hub's core, plain functions over the db.
 - `src/hub/status.ts`: what `status` and `watch` show from the hub (`GET /v1/status`): the caller's nodes (a pool instance while its token lives and it was heard from within 15 minutes), active areas, open asks, the outbox depth and current overlaps, and the opt-in inbox page of what waits on the caller's human.
 - `src/hub/overlap.ts`: overlap notices: which sides (developer sessions, worker tasks) of a repo meet on their current observed paths and declared areas, each session told once per other task and top-level directory (`task.overlap`, an event on that session's or worker's node), and listed for `status`.
 - `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap; `loops`, the timers for the lease sweeper, the outbox, the gate and the tracker poll, shared with the local hub.
-- `src/local.ts`: the local hub of a host with repos and no node: its store, its sources' `watches` and `refRouter` (as `hub serve` wires them), owner and node token files (the node token re-minted once dead), the in-process `fetch` route to the API, and `start` (the hub's `loops`, and with a node token the feed follow into `node.db`; its stop ends both) for `tender run`.
+- `src/local.ts`: the local hub of a host with repos and no node: its store, its sources' `watches` and `refRouter` (as `hub serve` wires them), owner and node token files (the node token re-minted once dead), the in-process `fetch` route to the API, and `start` (the hub's `loops`, and with a node token the feed follow into `node.db`; its stop ends both) for `tender runner run`.
 
 ## `src/node/`
 

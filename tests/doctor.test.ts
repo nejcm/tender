@@ -97,7 +97,7 @@ test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, remo
   });
   const lines: string[] = [];
   expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
-  expect(lines[0]).toBe("agent for acme/web unknown until its base clone exists; probed as claude: rerun tender doctor after the first poll");
+  expect(lines[0]).toBe("agent for acme/web unknown until its base clone exists; probed as claude: rerun tender runner doctor after the first poll");
   expect(lines.filter((l) => l.startsWith("  SKIP  ssh keys")).length).toBe(1);
   mkdirSync(join(root, "src-web"));
   lines.length = 0;

@@ -143,7 +143,7 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
   const holder = Bun.spawn(["flock", lock, "cat"], { stdin: "pipe" });
   try {
     await until(() => Bun.spawnSync(["flock", "-n", lock, "true"]).exitCode !== 0);
-    expect(await tender("restore", `${store}.bak`)).toEqual({ code: 1, err: `hub serve or a local tender run holds ${lock}; stop it first\n` });
+    expect(await tender("restore", `${store}.bak`)).toEqual({ code: 1, err: `hub serve or a local tender runner run holds ${lock}; stop it first\n` });
   } finally {
     holder.kill();
     await holder.exited;
