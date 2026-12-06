@@ -1,7 +1,7 @@
 import { forgeOf } from "../forges";
 import type { Watch } from "../hub/intake";
 import type { Config, Io, Source, Ticket, Tracker } from "../types";
-import type { Adapter, Context, SourceBase } from "./adapter";
+import type { Adapter, Context } from "./adapter";
 import { clickupAdapter } from "./clickup";
 import { githubAdapter } from "./github";
 import { jiraAdapter } from "./jira";
@@ -69,7 +69,7 @@ export function watches(cfg: Config, io: Io, repoTargets?: (system: string) => C
     const why = invalidTracker(tracker);
     if (why) throw new Error(`source ${s.name}: ${why}`);
     if (!tracker.changes && !tracker.webhook) throw new Error(`source ${s.name}: tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
-    return { adapter: s.name, system: s.tracker, tracker, forge: s.tracker === "github", authors };
+    return { adapter: s.name, system: s.tracker, tracker, forge: s.tracker === "github", ...(adapter(s.tracker)?.stableAuthor && { authors }) };
   });
   if (ws.some((w) => w.forge) || !repos.length) return ws;
   const f = forgeOf();
@@ -114,9 +114,6 @@ export const ticketRefs = (repo: string, ticket: string, sources: Source[] = [])
     .sort((a, b) => rank(a) - rank(b))
     .map((a) => [a.system, ticket]);
 };
-
-/** The adapter of `s`, the source a ticket came from; without one, the first registered adapter whose id shape takes `id`. */
-export const adapterOf = (id: string, s?: SourceBase) => (s ? adapter(s.tracker) : adapters().find((a) => a.ownsId(id)));
 
 /** `user` as `system` stores it for trust: looked up (a login to its immutable id) and normalized. */
 export async function linkUser(io: Io, system: string, user: string) {

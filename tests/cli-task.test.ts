@@ -246,7 +246,7 @@ test("a node config needs no sources, with or without repos; without a node sect
   expect(parseConfig({ host: "laptop", node, repos: [], sources: [] }, root).repos).toEqual({});
   expect(() => parseConfig({ host: "laptop" }, root)).toThrow("repos: non-empty");
   expect(() => parseConfig({ host: "laptop", repos: [] }, root)).toThrow("sources: non-empty array required");
-  const repos = [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }];
+  const repos = [{ name: "acme/web", path: join(root, "src-web"), sandbox: "nono" }];
   expect(parseConfig({ host: "laptop", node, sources: [], repos }, root).sources).toEqual([]);
   expect(parseConfig({ host: "laptop", node, repos }, root).sources).toEqual([]);
   expect(parseConfig({ host: "laptop", repos }, root).sources).toEqual([]);

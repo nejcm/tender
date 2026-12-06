@@ -14,7 +14,7 @@ import { nodeHooks } from "../src/agents/agent";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
+import { NODE, config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -211,7 +211,7 @@ test("a registered interactive session's uncommitted changes refuse an overlappi
 });
 
 test("observed paths: a held worker clone is read under the tender-check profile on nono lanes, plain on others; over the cap a session reports directories, then the repo", async () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }], node: NODE });
   const d = db();
   for (const [repo, ticket] of [["acme/web", "gh-1"], ["acme/api", "gh-2"], ["acme/web", "gh-3"]]) {
     mkdirSync(join(root, repo!, ticket!, ".git"), { recursive: true });

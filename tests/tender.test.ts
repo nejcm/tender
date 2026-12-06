@@ -259,7 +259,7 @@ test("status lists the built-in tender source on a host with repos and no source
 const LOCAL_FILES = ["tender.db", "owner.token", "node.token", ".lock", "tender.db.lock"];
 const localCli = (sources: object[] = [], tmux = "exit 1") => {
   const cfg = join(root, "tender.json");
-  writeFileSync(cfg, JSON.stringify(raw({ sources, defaults: { sandbox: "none" }, hub: {} })));
+  writeFileSync(cfg, JSON.stringify(raw({ sources, hub: {} })));
   mkdirSync(join(root, "src-web"));
   Bun.spawnSync(["git", "init", "-q", join(root, "src-web")]);
   // No tmux or gh reaches the real ones; gh logs its calls and, with sources, names each repo itself.
@@ -279,7 +279,7 @@ const localCli = (sources: object[] = [], tmux = "exit 1") => {
 test("with no sources, doctor writes no store, token or lock, and fails on the gh login", async () => {
   const t = localCli();
   expect(await t.done(t.tender("doctor"))).toMatchObject({ code: 1 });
-  expect([t.written(), t.gh()]).toEqual([[], "auth status\n"]);
+  expect([t.written(), t.gh()]).toEqual([[], "auth status\nrepo view acme/web --json nameWithOwner,defaultBranchRef\n"]);
 }, 20_000);
 
 test("a local run holds the store: a second run and hub serve are refused, and a run is refused before it writes while another holds .lock", async () => {

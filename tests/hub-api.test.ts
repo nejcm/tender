@@ -7,7 +7,7 @@ import { hold } from "../src/hub/asks";
 import { apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
-import { LEASE, propose, sweep, UNREAD } from "../src/hub/tasks";
+import { COMMENTS_PAGE, LEASE, propose, sweep, UNREAD } from "../src/hub/tasks";
 import { fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
@@ -298,7 +298,7 @@ test("a task answers its labels, priority, ticket and blockers; a runner's claim
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 1", labels: ["agent", "priority:high"], priority: 2, refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket", url: "https://github.com/acme/web/issues/1" }] });
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 2" });
   h.db.run("UPDATE tasks SET blocked = 'blocked by acme/web#9' WHERE id = 1");
-  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", id: "gh-1", label: null, phases: true, filing: true, ready: false, ready_head: null } };
+  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", id: "gh-1", label: null, phases: true, filing: true, ready: false, ready_head: null, closes: "Closes #1" } };
   expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).body.task).toMatchObject(facts);
   expect((await h.call(h.agent, "GET", "/v1/tasks")).body.tasks.map((t: { labels: string[]; ticket: object | null }) => [t.labels, t.ticket])).toEqual([[facts.labels, facts.ticket], [[], null]]);
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim")).body).toMatchObject({ error: "needs_open", message: "T-1 waits on its ticket: blocked by acme/web#9" });
@@ -374,6 +374,10 @@ test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its tick
   h.scoped(peer, { repos: ["acme/api"], actions: ["*"] });
   expect((await h.call(peer, "GET", url())).body.error).toBe("scope_denied");
   expect((await h.call(h.agent, "GET", `/v1/tasks/T-1/comments?attempt_id=99999999999999999999&fence=${fence}`)).body.error).toBe("bad_request");
+  const many = Array.from({ length: COMMENTS_PAGE + 1 }, (_, i) => ({ id: `m${i}`, externalId: "acme/web#1", author: "x", body: "x", createdAt: at(9000) }));
+  tx(h.db, () => apply(h.db, T0, { adapter: "github", system: "github" }, { tickets: [], comments: many }, () => {}));
+  const page = (await h.call(h.agent, "GET", url(`&after=${seq("c3")}`))).body.comments;
+  expect([page.length, page.at(-1).id]).toEqual([COMMENTS_PAGE, `m${COMMENTS_PAGE - 1}`]);
   h.step(LEASE + 1);
   expect((await h.call(h.agent, "GET", url())).body.error).toBe("fence_stale");
 });

@@ -54,7 +54,7 @@ export async function reviewRound(p: Poll, w: Ticket & { repo: string }, parked:
   const back = at ? async () => void (await moveBack(w, tr, io, share!.pr!, whyBack(share!.pr!, at) ?? "new feedback"), (movedBack = true)) : undefined;
   await step(io, `feedback ${w.id}`, async () => void ({ clear } = await deliverFeedback({ ...r, feedbackRounds: rounds }, w, tr, io, dir, win, scopeUnit(cfg, key, w.id), () => state(dir, w.id), warned, share!, again, back)));
   // The gate's bounces and task messages, a pass behind any feedback just delivered.
-  if (win && clear !== false) await step(io, `message ${w.id}`, async () => void (await deliverMessages(r, w, io, dir, win, scopeUnit(cfg, key, w.id), () => state(dir, w.id), async () => [], worker.inbox(key, w.id))));
+  if (win && clear !== false) await step(io, `message ${w.id}`, async () => void (await deliverMessages(w, io, dir, win, scopeUnit(cfg, key, w.id), () => state(dir, w.id), async () => [], worker.inbox(key, w.id))));
   pr &&= share!.pr;
   // Never from the live state, which the session writes: ended is a listing without the window, idle is tmux's own output clock.
   // Listed again with its clock at the decision, since a pass can outlast IDLE_SECS.

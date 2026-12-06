@@ -19,7 +19,7 @@ import { observe as nodeObserve, reportObserved } from "../src/node/observe";
 import { hook, pull, register, reportPresence, ticketInbox } from "../src/node/registry";
 import { hubLines } from "../src/ui/hub";
 import { spawnRun } from "../tender";
-import { config, fakeIo, root, useTempRoot, nodeStore } from "./helpers";
+import { NODE, config, fakeIo, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -215,7 +215,7 @@ test("a task outside the entry's repo is dropped", async () => {
 
 test("the node reports each shared session's ref and task, a held worker clone's task, and nothing of a private session", async () => {
   const d = nodeStore(join(root, NODE_DB));
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], node: NODE });
   mkdirSync(join(root, "acme/web", "gh-1", ".git"), { recursive: true });
   d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-7', 1, 1, 'held')");
   for (const sid of ["s1", "s2", "big"]) register(d, T0, { cli: "claude", id: sid, address: null, repo: "acme/web", mode: null, cwd: `/w/${sid}` });

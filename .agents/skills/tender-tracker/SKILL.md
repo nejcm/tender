@@ -22,7 +22,7 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | `claim` / `toReview` / `done` | the status write; `toReview` and `park` call `go` right before it |
 | `park` / `parked` | the needs-human label |
 | `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
-| `comment` / `comments` | the comment endpoints and their author |
+| `comment` / `comments` | the comment endpoints and their author; set `stableAuthor: true` on the adapter only when `author` is a handle no other user can take (a login, an email), so a repo's `feedbackAuthors` may name it; otherwise ticket comments are trusted only through `tender hub link`, and the hub logs at start a source with no linked user |
 | hub feed | `changes` (a cursor the API can list from; no cursor means a first poll, which reads every open ticket), or `webhook` + `verifyWebhook` (the signature scheme); tickets and comments only, since PRs reach the hub through the forge |
 | phases | `PHASES` in `src/types.ts`; the hub calls them with a parent rebuilt by `ticket()`, as it does `blockers` and, for a filed finding, `createTicket`; `go` on `createPhase` and `createTicket` is optional for a plugin: the hub counts a plugin's create as maybe sent from the call on, so a lost answer or failed read ends `unconfirmed` rather than creating twice |
 | intake | `INTAKE` in `src/types.ts`, plus `fromUrl` on the adapter (`canFile` in `src/intake.ts`) |
@@ -60,6 +60,6 @@ For a plugin, `chmod go-w` the `trackers/` directory and the plugin's files, own
 
 For a plugin, write a `README.md` in its folder (or tell the user, for a single file); for a built-in, update `docs/config.md` (the source keys and the env table), `docs/setup.md` and `docs/hub-api.md`. Cover:
 
-- **Secrets:** each `secretEnv` name, what it holds, the scopes or the dedicated user it needs, and that it goes in `.env` on every host that runs the source.
+- **Secrets:** each `secretEnv` name, what it holds, the scopes or the dedicated user it needs, and that it goes in `.env` on the hub host (the `hub serve` host, or a solo host whose `tender run` runs a local hub); runners read no tracker and need none.
 - **Feed:** `changes`, polled every 20 s, or the webhook at `POST /v1/hooks/<name>` on the hub, with its signing secret; say which.
 - **Rate limit:** the tracker's documented limit, and what one 20 s poll and each pass costs against it.

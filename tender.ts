@@ -44,7 +44,7 @@ import type { Watch } from "./src/hub/intake";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
-/** `tender status`'s sources: the built-in one of hub tasks with no ticket first, as the pass lists them. */
+/** `tender status`'s sources: the hub's tasks first, as the pass lists them. */
 export const sourceLines = (cfg: Config, io: Io) => [
   ...(runsNative(cfg) ? [`source ${NATIVE.name}  ${NATIVE_DESCRIBE}`] : []),
   ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, io, Object.keys(cfg.repos)).describe()}`),

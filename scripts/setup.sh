@@ -67,6 +67,7 @@ if [ ! -e tender.json ]; then
   echo "write tender.json (check repos and sources)"
   [ -n "$login" ] || echo "WARN: gh api user failed; feedbackAuthors left empty in tender.json: add your GitHub login, or answers and PR comments never reach sessions"
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
+  [ "$sandbox" = nono ] || echo "TODO: sandbox none needs a \"node\" section and no \"hub\" one in tender.json (tender join <code>, see docs/deploying.md): a host that runs a hub must use nono"
 fi
 
 sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log([...Object.values(c.repos).map((r) => r.sandbox), c.intake?.host === c.host && "intake"].filter(Boolean).join(" "))' 2>/dev/null || echo nono none) "

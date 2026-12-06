@@ -217,8 +217,8 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
-      async toReadyToMerge(t: Ticket, note: string) {
-        await move(t.ref, l.readyToMerge!);
+      async toReadyToMerge(t: Ticket, note: string, go?: () => void) {
+        await move(t.ref, l.readyToMerge!, {}, go);
         await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
       },
     }),
@@ -303,7 +303,12 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
         const last = [...issues.all.map((i) => String(i.updatedAt ?? "")), ...(issues.more ? [] : notes.all.map((c) => String(c.createdAt ?? "")))].sort().at(-1);
         // A deferred ticket holds the cursor, or on a first poll starts one at it, so the next poll lists it again; the rest replay harmlessly.
         const next = tickets.length < listed.length ? cursor || String(valid[listed.indexOf(undefined)]!.updatedAt ?? "") : last && !(cursor! >= last) ? last : cursor || start;
-        if (issues.more && cursor && !(next > cursor)) io.log(`linear ${l.team}: stuck at ${cursor}: ${issues.all.length} changed issues listed, the page limit, and the cursor stayed put; later changes wait`);
+        // A full page inside the overlap would list the same issues forever; the next poll starts after its last issue instead.
+        if (issues.more && cursor && !(next > cursor) && tickets.length === listed.length) {
+          const after = last && last > from! ? last : cursor;
+          io.log(`linear ${l.team}: stuck at ${cursor}: ${issues.all.length} changed issues listed, the page limit; the next poll starts at ${after}, without the overlap`);
+          return { tickets, comments, cursor: new Date(Date.parse(after) + OVERLAP).toISOString() };
+        }
         return { tickets, comments, cursor: next };
       } catch (e) {
         io.log(`linear ${l.team}: changes skipped: ${(e as Error).message}`);
@@ -358,8 +363,8 @@ export const linearAdapter: Adapter<LinearSource> = {
   label: (t) => t.id,
   // Linear turns its profile URLs into mentions, so a word that resolves to linear.app is replaced whole (never decoded, which could reintroduce controls).
   escape: (text) => text.replace(/\S+/g, (w) => (linearLink(w) ? "[linear[.]app link removed]" : w)),
-  repoHint: "have exactly one repo claim it under `tracker.linear` in .tender/config.yaml",
   files: (s, target) => (target as LinearRepo).team === undefined || (target as LinearRepo).team === s.team,
+  stableAuthor: true,
   user: { normalize: (id) => id.toLowerCase(), lookup: linearUserId },
   secretEnv: ["LINEAR_API_KEY", "LINEAR_WEBHOOK_SECRET"],
 };

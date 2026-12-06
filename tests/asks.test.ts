@@ -18,7 +18,8 @@ import { POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment, Tracker } from "../src/types";
 import { parseArgs } from "../tender";
-import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, nodeStore } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, windowsOut, worktree, nodeStore } from "./helpers";
+import { watches } from "../src/trackers";
 
 useTempRoot();
 
@@ -133,6 +134,19 @@ test("a tracker comment answers only when its author is allowlisted and mapped t
   await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which host?", attempt_id, fence });
   seen([comment("c10", "111", `${" ".repeat(8000)}db.local `)]);
   expect(h.ask(3)).toEqual({ state: "answered", answer: "db.local" });
+});
+
+test("trust is decided once at intake: a feedbackAuthors handle is allowlisted and answers; only stable-author trackers get feedbackAuthors", async () => {
+  const h = setup();
+  const { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  h.step(60_000);
+  await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence });
+  const c = (id: string, author: string, body: string) => ({ id, externalId: "acme/web#1", authorId: "9", author, body, createdAt: new Date(h.now() + 1000).toISOString() });
+  tx(h.db, () => apply(h.db, h.now(), { adapter: "github", system: "github", authors: () => ["Octocat"] }, { tickets: [], comments: [c("c1", "mallory", "Use Mongo"), c("c2", "octocat", "Use Postgres")] }, () => {}));
+  const trust = h.db.query<{ t: string }, []>("SELECT json_extract(data, '$.trust') AS t FROM events WHERE kind = 'task.tracker_comment' ORDER BY id").all().map((r) => r.t);
+  expect([trust, h.ask(1)]).toEqual([["other", "allowlisted"], { state: "answered", answer: "Use Postgres" }]);
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], sources: [src({ name: "gh" }), src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" }), src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  expect(watches(cfg, fakeIo().io).map((w) => [w.adapter, w.authors?.("acme/web")])).toEqual([["gh", ["op"]], ["jira", undefined], ["lin", ["op"]]]);
 });
 
 test("an ask ends with its attempt: a lapsed lease or a reassigned ticket dismisses it, and the owner can reopen the task", async () => {
@@ -250,7 +264,7 @@ test("a cloud-agent message held from a bypass session is listed by `tender asks
   expect(h.task().state).toBe("open");
 });
 
-test("with a hub, a ticket comment by a runner-only feedback author (not in the hub's feedbackAuthors) does not answer the question; it reaches the session as a message after the owner's answer", async () => {
+test("a ticket comment by a runner-only feedback author (not in the hub's feedbackAuthors) is `other` to the hub: it answers nothing and never reaches the session", async () => {
   const h = setup();
   worktree("gh-1");
   writeFileSync(join(root, "acme/web/gh-1.agent"), "codex");
@@ -283,7 +297,7 @@ test("with a hub, a ticket comment by a runner-only feedback author (not in the 
   await run();
   await run();
   expect(readFileSync(run_("answer.md"), "utf8")).toContain("Use Postgres");
-  expect(readFileSync(run_("message.md"), "utf8")).toBe('<message from="mallory" ticket="gh-1">\nUse Mongo\n</message>\n');
+  expect(existsSync(run_("message.md"))).toBe(false);
 });
 
 test("holds: each feed event is its own ask, an envelope of a full escaped message fits, and a release for a gone session is logged", async () => {

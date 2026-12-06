@@ -4,6 +4,7 @@ import { forgeOf } from "../forges";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
 
+export const COMMENTS_PAGE = 500;
 export const LEASE = 5 * 60_000;
 /** How much lease a `holds` answer leaves a node to open its window in; the node refuses an answer slower than this. */
 export const LAUNCH_MARGIN = 60_000;
@@ -527,8 +528,8 @@ export function unpark(db: Database, at: number, actor: number, taskId: number) 
   });
 }
 
-/** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review or blocked on its PR) or a planner in review, `taken` (assigned to someone else) drops its claim and blocks it, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
-export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "ready") {
+/** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review or blocked on its PR) or a planner in review, `taken` (assigned to someone else) drops its claim and blocks it, `open` (no longer ready) blocks a task `actor` created that was never claimed, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
+export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "open" | "ready") {
   return tx(db, () => {
     const t = must(db, taskId);
     const last = db.query<{ actor_id: number | null; by: string | null }, [number]>("SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
@@ -536,7 +537,11 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
     const ours = (t.state === "canceled" || t.state === "blocked") && (last?.actor_id === actor || (last?.actor_id === null && last.by === "tracker"));
     // A review blocked on its PR is the gate's once that PR merges or can again.
     const gated = (REVIEWING.includes(t.state) && !(t.kind === PLANNER && t.state === "in_review")) || (t.attempt_id !== null && pinBlocked(db, taskId, t.attempt_id));
-    const to = seen === "closed" ? (CLOSED.includes(t.state) || gated ? undefined : "canceled") : seen === "taken" ? (WORKABLE.includes(t.state) || awaiting(db, t) || (ours && t.state === "canceled") ? "blocked" : undefined) : ours ? "open" : undefined;
+    const to =
+      seen === "closed" ? (CLOSED.includes(t.state) || gated ? undefined : "canceled")
+      : seen === "taken" ? (WORKABLE.includes(t.state) || awaiting(db, t) || (ours && t.state === "canceled") ? "blocked" : undefined)
+      : seen === "open" ? (t.state === "open" && t.attempt_id === null && t.created_by === actor ? "blocked" : undefined)
+      : ours ? "open" : undefined;
     if (!to) return false;
     db.run("UPDATE tasks SET state = ?1, claimed_by = iif(?1 = 'canceled', claimed_by, NULL), lease_expires_at = NULL, requeue_ok = 0, merging = iif(?1 = 'canceled', NULL, merging), updated_at = ?2 WHERE id = ?3", [to, at, taskId]);
     endAttempt(db, at, t.attempt_id, to === "canceled" ? "canceled" : "released");
@@ -548,6 +553,9 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
 
 /** A node heartbeat: while its identity keeps beating, an orphaned task it held waits for proof of exit. */
 export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ?1 WHERE id = ?2 AND ifnull(last_seen_at, 0) < ?1", [at, actor]);
+
+/** At hub start: every claim, lapsed while the hub was down or not, gets a whole lease from start, so its runner can renew before the first sweep. */
+export const extendLapsed = (db: Database, at: number) => void db.run(`UPDATE tasks SET lease_expires_at = ?1 WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at < ?1`, [at + LEASE]);
 
 /** Orphans every claim whose lease expired by `at`, and requeues (or, at MAX_ORPHANED, blocks) an orphan once 2·LEASE passed since its expiry and its holder's last heartbeat. An expired `session` claim (a developer's session's, not a worker run's) instead reopens, reserved for the holder's owner and listed as requeued, so their node claims it again. */
 export function sweep(db: Database, at: number) {

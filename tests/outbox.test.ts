@@ -297,13 +297,13 @@ test("an owner alert is escaped by the tracker of the ticket it is posted to, an
   }, tr);
 });
 
-test("to_ready on a tracker with no Ready to merge status sends nothing and keeps the row with its error", async () => {
+test("to_ready on a tracker with no Ready to merge status sends nothing and ends the row unsupported", async () => {
   const s = setup();
   report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
   trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "to_ready", note: "ready to merge: x", head: "a" });
   await drain(s.db, () => T0, s.route, () => {});
   expect(s.f.calls).toEqual([]);
-  expect(s.rows()[0]).toMatchObject({ attempts: 1, done_at: null, error: "github has no Ready to merge status here" });
+  expect(s.rows()[0]).toMatchObject({ done_at: T0, outcome: "unsupported" });
 });
 
 // A code host whose PR views answer with `pr` and the comments posted so far; `lose` posts the first comment but loses its answer.
@@ -654,7 +654,7 @@ test("a plugin tracker's create counts as maybe sent before the call, so a lost 
   }
 });
 
-test("every status row of a phase whose create is uncertain ends unconfirmed by its 5th failure, so none holds the next forever", async () => {
+test("every status row of a phase whose create is uncertain ends unconfirmed by its 5th failure, so none holds the next forever; the owner is alerted once", async () => {
   const s = setup();
   const post = artifactPost(s);
   await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }] });
@@ -668,7 +668,8 @@ test("every status row of a phase whose create is uncertain ends unconfirmed by 
     at += 2 * 3_600_000;
   }
   expect(outcomes(s.db).map((o) => [o.attempts, o.outcome])).toEqual([[ALERT_AFTER, "unconfirmed"], [ALERT_AFTER, "unconfirmed"], [ALERT_AFTER, "unconfirmed"]]);
-  expect(syncFailed(s).length).toBe(6);
+  expect(syncFailed(s).filter((k) => k === "alert.sync_failed")).toHaveLength(1);
+  expect(syncFailed(s)).toHaveLength(4);
   expect(s.f.calls).toEqual([]);
 });
 

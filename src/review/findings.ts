@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Worker } from "../node/worker";
 import { adapter } from "../trackers";
+import { refused } from "./phases";
 import type { Io, Ticket } from "../types";
 import { clean, put, readRun, readIn, strip } from "../util";
 
@@ -57,7 +58,7 @@ export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: st
     const h = hashOf(f);
     if (sent.includes(h)) continue;
     if (sent.length >= MAX_FINDINGS) return io.log(`findings ${t.id}: ${MAX_FINDINGS} already sent, rest ignored`);
-    await worker.attach(t.repo, t.id, "finding", f);
+    await worker.attach(t.repo, t.id, "finding", f).catch((e) => refused(io, `finding ${t.id}`, e));
     sent.push(h);
     put(io, file, JSON.stringify(sent));
   }

@@ -110,11 +110,12 @@ test("a ticket's labels and priority reach its task and follow later polls, and 
   expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent","priority:low"]', priority: 4, paused: 0 });
   Object.assign(twelve, { labels: ["agent", "priority:urgent", "needs-human"], updated_at: iso(2) });
   await tick(db, w, 2);
-  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent","priority:urgent","needs-human"]', priority: 1, paused: 0, state: "open" });
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent","priority:urgent","needs-human"]', priority: 1, paused: 0, state: "blocked" });
   Object.assign(twelve, { labels: ["agent"], updated_at: iso(3) });
   await tick(db, w, 3);
-  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent"]', priority: null, paused: 0 });
-  expect(kinds(db)).toEqual(["task.created"]);
+  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent"]', priority: null, paused: 0, state: "open" });
+  // A held ticket is not ready, so the task waits; labels alone append no event.
+  expect(kinds(db)).toEqual(["task.created", "task.blocked", "task.reopened"]);
 });
 
 test("only a task's own ticket sets its labels and priority; a priority without labels still lands, and a seen URL fills the ref", () => {
@@ -128,6 +129,18 @@ test("only a task's own ticket sets its labels and priority; a priority without 
   tx(db, () => apply(db, T0, w, { tickets: [seen(1, { priority: 1, url: "https://github.com/acme/web/issues/1" })], comments: [] }, () => {}));
   expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent"]', priority: 1 });
   expect(db.query("SELECT url FROM external_refs WHERE external_id = 'acme/web#1'").get()).toEqual({ url: "https://github.com/acme/web/issues/1" });
+});
+
+test("a snapshot read before a park went out keeps the park's label; one read after it sets the ticket's labels", () => {
+  const { db, agent } = hub();
+  const w = { adapter: "github", system: "github" };
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", labels: ["agent", "needs-human"], refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, next_try_at, created_at, done_at) VALUES ('github', ?, 'park', '{}', 'k', 0, 0, ?)", [id, T0 + 10]);
+  const seen = { id: "gh-1", ref: "1", repo: "acme/web", externalId: "acme/web#1", title: "Fix 1", body: "", url: "", state: "open" as const, labels: ["agent"] };
+  tx(db, () => apply(db, T0 + 20, w, { tickets: [seen], comments: [] }, () => {}, T0));
+  expect(findTask(db, `T-${id}`)!.labels).toBe('["agent","needs-human"]');
+  tx(db, () => apply(db, T0 + 30, w, { tickets: [seen], comments: [] }, () => {}, T0 + 20));
+  expect(findTask(db, `T-${id}`)!.labels).toBe('["agent"]');
 });
 
 test("a ticket intake makes a task of waits unread until the blocker pass reads it; each pass reads unchanged tickets again, so a closed blocker clears; a failed read holds it as unknown, logged", async () => {
@@ -244,6 +257,22 @@ test("a task back to claimable from blocked, closed, released or a dead session 
   const d = claim(db, T0, agent, held);
   exited(db, T0, agent, { taskId: held, attemptId: d.attemptId, fence: d.fence });
   expect(findTask(db, `T-${held}`)).toMatchObject({ state: "orphaned", requeue_ok: 1, blocked: UNREAD });
+});
+
+test("a ticket made not ready before any claim blocks its task until it is ready again; a claimed one keeps its claim", async () => {
+  const { db, agent } = hub();
+  const [twelve, thirteen] = [issue(12), issue(13)];
+  const { w } = world([twelve, thirteen]);
+  await tick(db, w);
+  const [a, b] = [12, 13].map((n) => findTask(db, `github:acme/web#${n}`)!.id);
+  claim(db, T0, agent, b);
+  Object.assign(twelve, { labels: [], updated_at: iso(2) });
+  Object.assign(thirteen, { labels: [], updated_at: iso(2) });
+  await tick(db, w, 3);
+  expect([a, b].map((id) => findTask(db, `T-${id}`)!.state)).toEqual(["blocked", "claimed"]);
+  Object.assign(twelve, { labels: ["agent"], updated_at: iso(4) });
+  await tick(db, w, 5);
+  expect(findTask(db, `T-${a}`)!.state).toBe("open");
 });
 
 test("a blocker read a reopen overtakes in the same millisecond leaves the reopened task's new mark for the next pass", async () => {
@@ -564,16 +593,16 @@ test("the hub never writes a state the tracker did not show", async () => {
   db.run("UPDATE tasks SET state = 'done' WHERE id = ?", [id(3)]);
   db.run("UPDATE tasks SET state = 'in_review' WHERE id = ?", [id(4)]);
   const before = kinds(db).length;
-  // Ready label gone: still open and unassigned, so nothing to follow. A human's cancel and the gate's done stand against an open ticket.
+  // Ready label gone: a never-claimed task waits for it. A human's cancel and the gate's done stand against an open ticket.
   Object.assign(a, { labels: [], updated_at: iso(2) });
   for (const x of [b, c, d]) x.updated_at = iso(2);
   await tick(db, w, 2);
-  expect(tasks(db).map((t) => t.state)).toEqual(["open", "canceled", "done", "in_review"]);
+  expect(tasks(db).map((t) => t.state)).toEqual(["blocked", "canceled", "done", "in_review"]);
   Object.assign(d, { assignees: ["alice"], updated_at: iso(3) });
   Object.assign(c, { state: "closed", updated_at: iso(3) });
   await tick(db, w, 3);
-  expect(tasks(db).map((t) => t.state)).toEqual(["open", "canceled", "done", "in_review"]);
-  expect(kinds(db).length).toBe(before);
+  expect(tasks(db).map((t) => t.state)).toEqual(["blocked", "canceled", "done", "in_review"]);
+  expect(kinds(db).slice(before)).toEqual(["task.blocked"]);
 });
 
 test("the poll resumes from tracker_cursors after a restart", async () => {
@@ -956,15 +985,28 @@ test("linear: a listing cut short resumes after its last issue, and a failed one
     expect(broken.logs).toEqual(["linear ENG: changes skipped: linear 503: {}"]);
   }));
 
-test("linear: a capped listing that cannot move the cursor logs that the source is stuck", () =>
+test("linear: a capped listing that cannot move the cursor starts the next poll after its last issue, without the overlap", () =>
   withLinearKey(async () => {
     const { db } = hub();
     const issues = Array.from({ length: 12 }, (_, i) => linIssue(100 + i, { updatedAt: at(19.5 + i / 100) }));
-    const { w, logs } = linWorld(issues, [], 1);
+    const { w, logs, filters } = linWorld(issues, [], 1);
     db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('lin', ?, 0)", [at(20)]);
     await tick(db, w, 30);
-    expect(db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors").get()!.cursor).toBe(at(20));
-    expect(logs.filter((m) => m.includes("stuck"))).toEqual([`linear ENG: stuck at ${at(20)}: 10 changed issues listed, the page limit, and the cursor stayed put; later changes wait`]);
+    const last = issues[9]!.updatedAt;
+    expect(db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors").get()!.cursor).toBe(new Date(Date.parse(last) + 60_000).toISOString());
+    expect(logs.filter((m) => m.includes("stuck"))).toEqual([`linear ENG: stuck at ${at(20)}: 10 changed issues listed, the page limit; the next poll starts at ${last}, without the overlap`]);
+    await tick(db, w, 31);
+    expect((filters.at(-2) as any).updatedAt).toEqual({ gt: last });
+  }));
+
+test("linear: capped pages one after another inside the overlap walk forward page by page, skipping no issue", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    const issues = Array.from({ length: 25 }, (_, i) => linIssue(100 + i, { updatedAt: at(20.5 + i / 1000) }));
+    const { w } = linWorld(issues, [], 1);
+    db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('lin', ?, 0)", [at(20)]);
+    for (let min = 30; min < 36; min++) await tick(db, w, min);
+    expect(issues.filter((i) => !findTask(db, `linear:${i.identifier}`)).map((i) => i.identifier)).toEqual([]);
   }));
 
 test("an open PR whose branch names a registered tracker's ticket is a link candidate only while that tracker is registered", async () => {

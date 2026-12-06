@@ -19,16 +19,22 @@ export type Watch = {
   system: string;
   tracker: Pick<Tracker, "verifyWebhook"> & Partial<Pick<PrFeed, "pr">> & { changes?(cursor?: string, at?: number): Promise<Intake & { cursor: string }>; webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Intake> }> };
   forge?: boolean;
-  /** A repo's `feedbackAuthors`, whose ticket replies answer its tasks' questions. */
+  /** A repo's `feedbackAuthors`, whose ticket comments are `allowlisted`; set only for a tracker whose comment `author` is a handle no one else can take. */
   authors?: (repo: string) => string[];
 };
+
+/** A line for each source whose comment authors only `tender hub link` can trust (no `authors`) and with no linked user of its tracker. */
+export const unlinkedSources = (db: Database, ws: Watch[]) =>
+  ws
+    .filter((w) => !w.authors && !w.forge && !db.query("SELECT 1 FROM external_identities WHERE tracker = ? AND trust IN ('owner', 'allowlisted')").get(w.system))
+    .map((w) => `${w.adapter}: no ${w.system} user is linked (tender hub link): its ticket comments are never trusted, so a reply answers no question and reaches no session`);
 
 /** The `adapter` identity a source writes as, created on first use. */
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
-/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its labels and priority), and comments not written by the hub are added to their task with the author's trust (one by the owner, or by one of the repo's `authors`, answers its open question). Returns how many changes it made, not counting labels and priority, which append no event. */
-export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors">, seen: Intake, log: (m: string) => void) {
+/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its labels and priority), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Returns how many changes it made, not counting labels and priority, which append no event. */
+export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors">, seen: Intake, log: (m: string) => void, readAt = at) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
   for (const t of seen.tickets) {
@@ -38,12 +44,13 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     }
     try {
       const task = findTask(db, `${w.system}:${t.externalId}`);
-      const to = t.state === "closed" ? "closed" : t.otherAssignee ? "taken" : t.state === "ready" ? "ready" : undefined;
+      const to = t.state === "closed" ? "closed" : t.otherAssignee ? "taken" : t.state === "ready" ? "ready" : "open";
       if (task) {
-        if (to && follow(db, at, actor, task.id, to)) changed++;
+        if (follow(db, at, actor, task.id, to)) changed++;
         if (t.url) db.run("UPDATE external_refs SET url = ?1 WHERE system = ?2 AND external_id = ?3 AND url IS NOT ?1", [t.url, w.system, t.externalId]);
         const own = ticketRef(db, task.id);
-        if (own?.system === w.system && own.external_id === t.externalId) db.run("UPDATE tasks SET labels = ifnull(?, labels), priority = ? WHERE id = ?", [t.labels ? JSON.stringify(t.labels) : null, t.priority ?? null, task.id]);
+        // A park sent since the read began is newer than this snapshot's labels.
+        if (own?.system === w.system && own.external_id === t.externalId) db.run("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2 WHERE id = ?3", [t.labels ? JSON.stringify(t.labels) : null, t.priority ?? null, task.id, readAt]);
       } else if (to === "ready" && !t.repo) {
         // Intake reads a ticket only when it changes, so one past the cursor window waits for its next update.
         log(`${w.adapter}: ${t.externalId} skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again`);
@@ -66,9 +73,12 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     const task = findTask(db, `${w.system}:${c.externalId}`);
     const once = `${w.system}:${c.id}`;
     if (!task || fromHub(c.body) || db.query("SELECT 1 FROM events WHERE kind = 'task.tracker_comment' AND repo = '' AND ticket = '' AND once = ?").get(once)) continue;
-    const trust = c.authorId ? trustOf(db, w.system, c.authorId) : "other";
+    const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(task.repo_id)!.slug;
+    const listed = !!c.author && !!w.authors?.(repo).some((a) => a.toLowerCase() === c.author!.toLowerCase());
+    const mapped = c.authorId ? trustOf(db, w.system, c.authorId) : "other";
+    const trust = mapped === "other" && listed ? "allowlisted" : mapped;
     append(db, { at, actorId: actor, kind: "task.tracker_comment", subjectType: "task", subjectId: task.id, payload: { comment_id: c.id, author: c.author ?? null, trust, body: c.body, created_at: c.createdAt }, once });
-    trackerAnswer(db, at, w.system, task.id, c, w.authors);
+    trackerAnswer(db, at, w.system, task.id, c, listed);
     changed++;
   }
   if (w.forge) for (const pr of seen.prs ?? []) if (linkPr(db, at, actor, pr, log)) changed++;
@@ -233,11 +243,12 @@ export async function readBlockers(db: Database, now: () => number, route: Route
 export const poll = (db: Database, now: () => number, w: Watch, log: (m: string) => void) =>
   serial(w, async () => {
     const cursor = db.query<{ cursor: string }, [string]>("SELECT cursor FROM tracker_cursors WHERE adapter_id = ?").get(w.adapter)?.cursor;
-    const seen = await w.tracker.changes!(cursor, now());
+    const readAt = now();
+    const seen = await w.tracker.changes!(cursor, readAt);
     // The cursor moves in the same transaction as the changes, so a hub that dies first polls the same window again.
     return tx(db, () => {
       const at = now();
-      const changed = apply(db, at, w, seen, log);
+      const changed = apply(db, at, w, seen, log, readAt);
       db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at", [w.adapter, seen.cursor, at]);
       return changed;
     });

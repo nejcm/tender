@@ -4,7 +4,7 @@ import { GLOB_RULES, validGlob, validRepo } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES } from "../review/merge";
 import { parsePhases } from "../review/phases";
-import { ticketRefs } from "../trackers";
+import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { excerpt, has, hasLabel } from "../util";
 import { type Area, observe, taken } from "./areas";
@@ -21,7 +21,7 @@ import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, COMMENTS_PAGE, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -99,7 +99,7 @@ const trackerOp = (b: Body): Op => {
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
-// `?attempt_id=&fence=`: how that attempt stands, whether it holds the task with launch margin, its PR, and (to it alone) whether a park of it is still queued.
+// `?attempt_id=&fence=`: how that attempt stands, whether it holds the task with launch margin, and its PR.
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
   if (!q.has("attempt_id")) return {};
   const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
@@ -107,9 +107,8 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const pr = reportedPr(db, h);
   const s = standing(db, at, actor, h);
   const holds = holding(s);
-  const reviewing = s.as === "review" && s.of === "work" && s.mine && pr !== null;
   const { task: _, ...wire } = s;
-  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, park_queued: (holds || reviewing) && parkQueued(db, t.id), standing: { ...wire, pr: undefined } };
+  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, standing: { ...wire, pr: undefined } };
 };
 // Intake trusts an agent's feedback round only from the attempt that holds the task or has its PR in review, on the task's own ticket in its own repo.
 const boundAttempt = (db: Database, at: number, actor: number, h: Hold, repo: string, ticket: string, route: TicketRoute) => {
@@ -261,7 +260,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
   const wire = (t: Task) => {
     const r = safeRouted(db, route, t.id);
-    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id) } : null };
+    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), park_queued: parkQueued(db, t.id), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id), closes: (r.hit && adapter(r.ref.system)?.closes?.(r.hit.ticket)) || null } : null };
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
   const ticketHold = (t: Task) => {
@@ -447,15 +446,15 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const after = c.query.has("after") ? n("after") : 0;
         // Intake never reads back the hub's own comments, so the ones it sent come from the outbox, marked as tender's, at their sent event.
         const rows = db
-          .query<{ id: number; kind: string; data: string; payload: string | null; done_at: number | null }, [number, number, string]>(
-            "SELECT e.id, e.kind, e.data, o.payload, o.done_at FROM events e LEFT JOIN outbox o ON e.kind = 'task.tracker_sent' AND o.id = json_extract(e.data, '$.outbox_id') WHERE e.subject_type = 'task' AND e.subject_id = ?1 AND e.id > ?2 AND (e.kind = 'task.tracker_comment' OR (e.kind = 'task.tracker_sent' AND o.op = 'comment' AND o.adapter_id <> ?3)) ORDER BY e.id",
+          .query<{ id: number; kind: string; data: string; payload: string | null; done_at: number | null; answer: number }, [number, number, string]>(
+            `SELECT e.id, e.kind, e.data, o.payload, o.done_at, EXISTS (SELECT 1 FROM asks WHERE task_id = ?1 AND answer_ref = json_extract(e.data, '$.comment_id')) AS answer FROM events e LEFT JOIN outbox o ON e.kind = 'task.tracker_sent' AND o.id = json_extract(e.data, '$.outbox_id') WHERE e.subject_type = 'task' AND e.subject_id = ?1 AND e.id > ?2 AND (e.kind = 'task.tracker_comment' OR (e.kind = 'task.tracker_sent' AND o.op = 'comment' AND o.adapter_id <> ?3)) ORDER BY e.id LIMIT ${COMMENTS_PAGE}`,
           )
           .all(c.task.id, after, PR_THREAD);
         return {
           comments: rows.map((r) => {
             if (r.kind === "task.tracker_sent") return { seq: r.id, id: `outbox:${JSON.parse(r.data).outbox_id}`, author: "tender", trust: "hub", body: `tender: ${JSON.parse(r.payload!).body}`, created_at: new Date(r.done_at!).toISOString() };
             const p = JSON.parse(r.data);
-            return { seq: r.id, id: p.comment_id, author: p.author, trust: p.trust, body: p.body, created_at: p.created_at };
+            return { seq: r.id, id: p.comment_id, author: p.author, trust: p.trust, body: p.body, created_at: p.created_at, ...(r.answer && { answer: true }) };
           }),
         };
       },
@@ -511,10 +510,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         if (c.body.plan !== undefined) return plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) });
         const [outcome, pr] = [str(c.body, "outcome"), prUrl(c.body)];
-        const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body) });
-        // The ticket moves with the report, so a lost answer cannot strand it in progress.
-        if (outcome === "in_review" && !REVIEWING.includes(c.task.state) && ticketOf(db, c.task.id)) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
-        return out;
+        // The ticket moves with the report, in its transaction, so a lost answer cannot strand it in progress.
+        return tx(db, () => {
+          const was = findTask(db, `T-${c.task.id}`)!.state;
+          const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body) });
+          if (outcome === "in_review" && !REVIEWING.includes(was) && ticketOf(db, c.task.id)) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
+          return out;
+        });
       },
     },
     { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },

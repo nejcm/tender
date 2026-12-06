@@ -20,7 +20,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { apply, readBlockers } from "../src/hub/intake";
 import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
 import { claim, findTask, propose, release } from "../src/hub/tasks";
-import { LOCAL_HUB } from "../src/local";
+import { LOCAL_HUB } from "../src/node/client";
 import type { GithubApp } from "../src/forges/github/app";
 import { forward, openNodeDb } from "../src/node/client";
 import { type Worker, worker } from "../src/node/worker";
@@ -75,6 +75,8 @@ export function useTempRoot() {
 export const gh = (c: Config = config()) => c.sources[0] as GitHubSource;
 export const lin = (c: Config, i = 0) => c.sources[i] as LinearSource;
 export const src = (over: object = {}) => ({ name: "web", tracker: "github", ...over });
+/** A `node` section: a host with one may run sessions with `sandbox: "none"`. */
+export const NODE = { hub: "http://hub", token: "file:node.token" };
 export const raw = (over: object = {}) => ({
   host: "box",
   workspaceRoot: root,

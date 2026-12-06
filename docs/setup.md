@@ -18,7 +18,7 @@ The same are available as `bun run setup owner/repo`, `bun run start`, `bun run 
 
 Linux, or macOS without the sandbox (see below). On `PATH`: `bun`, `git`, `gh` 2.94.0 or later (logged in: `gh auth status`; listing reads issue types and blockers, which need GitHub.com or GHES 3.19+), `tmux`, GNU `timeout` (coreutils; bounds every command `tender` runs), a systemd user manager (`systemd-run --user`, `systemctl --user`; each session runs in its own scope), `pgrep` (procps), and `claude` and/or `codex`. A skill named in a profile's instruction file must be committed in the repo (`.claude/skills/`, `.agents/skills/`) or installed globally in `~/.claude/skills` (`scripts/setup.sh` links that dir into both agent config dirs). `scripts/setup.sh` warns when `claude` or `codex` is missing and, on Linux, when the kernel's Landlock ABI is below 4 (port grants for `needs` need it). For repos with `sandbox: "nono"` and on the intake host (intake scripts always run under nono), install nono (`scripts/setup.sh` does it when `tender.json` needs it):
 
-**macOS (partial, untested on a Mac).** Use `sandbox: "none"` (`scripts/setup.sh --sandbox=none`); the nono profiles are Linux-only (Landlock), so the intake host must be Linux. Install `gtimeout` and `flock` (`brew install coreutils flock`) in place of `timeout`, and no systemd is needed: sessions run without a scope, so a canceled ticket kills its tmux window but not a `setsid`'d child, and answers and operator messages reach a session by paste, never the inbox hook. `scripts/run.sh service|intake-service|prs-service` install launchd agents `tender.<name>` in `~/Library/LaunchAgents`, logging to `~/Library/Logs/tender-<name>.log`. Known gaps: the fd-pinned reads of `.tender/` and transcripts use `/proc/self/fd`, so live state, hand-off and transcript reads do not work yet.
+**macOS (partial, untested on a Mac).** Use `sandbox: "none"` (`scripts/setup.sh --sandbox=none`), which needs a [`node` section](config.md#hub-and-node) and no `hub` one: the Mac runs as a node of a hub served elsewhere, never a [local hub](config.md#local-hub), whose store and tokens an unsandboxed session could read. The nono profiles are Linux-only (Landlock), so the intake host must be Linux. Install `gtimeout` and `flock` (`brew install coreutils flock`) in place of `timeout`, and no systemd is needed: sessions run without a scope, so a canceled ticket kills its tmux window but not a `setsid`'d child, and answers and operator messages reach a session by paste, never the inbox hook. `scripts/run.sh service|intake-service|prs-service` install launchd agents `tender.<name>` in `~/Library/LaunchAgents`, logging to `~/Library/Logs/tender-<name>.log`. Known gaps: the fd-pinned reads of `.tender/` and transcripts use `/proc/self/fd`, so live state, hand-off and transcript reads do not work yet.
 
 ```bash
 curl -fsSL https://nono.sh/install.sh | sh
@@ -50,11 +50,11 @@ for l in agent in-progress in-review ready-to-merge needs-human tender; do gh la
 
 **ClickUp**: make a dedicated tender user in the Workspace, put its personal API token in `.env` as `CLICKUP_API_KEY`, and add an `in review` status to every list the source covers (the Space's statuses unless a folder or list overrides them). Custom Task IDs (ClickUp Business and above) are optional: with them, set `prefix`. See [ClickUp](trackers/clickup.md).
 
-A Linear ticket names its GitHub repo with a label `repo:owner/name` or a line `repo: owner/name` in its description; otherwise its project picks the repo whose `.tender/config.yaml` has `tracker: { linear: { project: "<name>" } }`. With none, it is skipped with one comment (see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to)).
+A Linear ticket names its GitHub repo with a label `repo:owner/name` or a line `repo: owner/name` in its description; otherwise its project picks the repo whose `.tender/config.yaml` has `tracker: { linear: { project: "<name>" } }`. With none, the hub logs it and skips it (see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to)).
 
 ## 4. Config
 
-`scripts/setup.sh [--github] [--linear] [--plane] [--clickup] [--sandbox=none] owner/repo …` writes `tender.json` from [`tender.example.json`](../tender.example.json) when it is missing: `host` is `hostname -s`, `repos` the repos you pass, `defaults.sandbox` `nono` (or `none`), and `"sources": []` (no tracker: hub tasks on a [local hub](config.md#local-hub)) unless `--github` adds the GitHub source, `--linear` the example Linear one (fill in its `team` and states), `--plane` the example Plane one or `--clickup` the example ClickUp one (fill in its `team` and `space`). Without repos it keeps the example's placeholder repos. Each repo's `feedbackAuthors` is your GitHub login (`gh api user --jq .login`); if that lookup fails it stays empty and setup says so, and `--linear` reminds you to add your Linear email. An existing `tender.json` is never edited.
+`scripts/setup.sh [--github] [--linear] [--plane] [--clickup] [--sandbox=none] owner/repo …` writes `tender.json` from [`tender.example.json`](../tender.example.json) when it is missing: `host` is `hostname -s`, `repos` the repos you pass, `defaults.sandbox` `nono` (or `none`, which then needs a `node` section: `tender join <code>`, see [Hub and node](config.md#hub-and-node)), and `"sources": []` (no tracker: hub tasks on a [local hub](config.md#local-hub)) unless `--github` adds the GitHub source, `--linear` the example Linear one (fill in its `team` and states), `--plane` the example Plane one or `--clickup` the example ClickUp one (fill in its `team` and `space`). Without repos it keeps the example's placeholder repos. Each repo's `feedbackAuthors` is your GitHub login (`gh api user --jq .login`); if that lookup fails it stays empty and setup says so, and `--linear` reminds you to add your Linear email. An existing `tender.json` is never edited.
 
 List every repo `tender` may work on under `repos` (a plain `"owner/name"` takes the `defaults`; `{ "name": "owner/name", … }` overrides them), and add one source per GitHub label set / Linear team. `tender.json` is gitignored. See [Config reference](config.md#config-reference).
 
@@ -73,7 +73,7 @@ bun tender.ts task new owner/repo "Fix the typo in the README"
 scripts/run.sh
 ```
 
-With `--github` or `--linear`, the local hub turns each labelled issue into a hub task, which `run` does not work yet (see [Local hub](config.md#local-hub)), so start with a `task new` task as above.
+With `--github` or `--linear`, the local hub turns each labelled issue into a hub task, and `run` works it the same way (see [Local hub](config.md#local-hub)).
 
 ```bash
 tmux attach -t tender
@@ -103,7 +103,7 @@ On the hub host, `bun scripts/service.ts hub` installs `tender-hub.service` (`te
 
 ## On a VM
 
-Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --sandbox=none owner/repo` so `tender.json` has `"sandbox": "none"` in `defaults` (or set it per repo), and name it with `host` (`hostname -s` by default, e.g. `"host": "vm"`). With no `nono` repo, setup skips installing nono and `scripts/run.sh` does not require it, unless the VM is the intake host. Each `sandbox: "none"` repo needs the token from `claude setup-token` in `~/.claude-tender/oauth-token` (setup prints the TODO). To send it only some tickets, scope its token, e.g. `tender agent new vm --labels vm`. Connect your editor with Remote-SSH to `~/agent-ws/<owner>/<name>/<ID>`.
+Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --sandbox=none owner/repo` so `tender.json` has `"sandbox": "none"` in `defaults` (or set it per repo), and name it with `host` (`hostname -s` by default, e.g. `"host": "vm"`). With `sandbox: "none"` the VM must be a [node](config.md#hub-and-node) of a served hub (`tender join <code>`): config load refuses `none` on a host with no `node` section or with a `hub` one, since a hub's store and tokens would sit on the VM, where the session could read them. With no `nono` repo, setup skips installing nono and `scripts/run.sh` does not require it, unless the VM is the intake host. Each `sandbox: "none"` repo needs the token from `claude setup-token` in `~/.claude-tender/oauth-token` (setup prints the TODO). To send it only some tickets, scope its token, e.g. `tender agent new vm --labels vm`. Connect your editor with Remote-SSH to `~/agent-ws/<owner>/<name>/<ID>`.
 
 ## First-run checklist
 
@@ -118,5 +118,5 @@ Same steps on the VM (Tailscale for access), except: run `scripts/setup.sh --san
 - [ ] Inside a sandboxed session, `tmux -S /tmp/tmux-$(id -u)/default list-sessions` fails with `Permission denied`. *(doctor)*
 - [ ] Inside a sandboxed session, `mktemp` prints a path under `<ID>.tmpdir` and `touch /tmp/x` fails. *(doctor)*
 - [ ] Inside a sandboxed session, writing anything under `~/agent-repos` (the base clone's objects, refs, config included) or another session's clone fails; commit, fetch, rebase and `push -u` still work; `gh api user` works, and `gh api -X POST repos/<owner>/<name>/issues/<n>/comments -f body=x` and `gh pr view` fail with HTTP 401.
-- [ ] A ticket that names a repo not in `repos` gets one comment and no worktree, also after restarting `tender`.
+- [ ] A ticket that names a repo not in `repos` gets no task and no worktree; the hub logs why.
 - [ ] Issue → PR → `in-review`; closing the issue removes the window and the session clone.

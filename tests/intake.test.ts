@@ -10,7 +10,7 @@ import { parseRepoConfig } from "../src/config/repo-config";
 import type { Session } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, fakeTracker, repoFiles, requiredOnly, root, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
+import { NODE, config, fakeIo, fakeTracker, repoFiles, requiredOnly, root, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -451,7 +451,7 @@ test("sandbox: loopback gives the script its own network namespace, egress still
 });
 
 test("sandbox: nono even for a repo whose sessions run without it", async () => {
-  const s = setup(() => ({ out: "" }), {}, { defaults: { sandbox: "none" } });
+  const s = setup(() => ({ out: "" }), {}, { defaults: { sandbox: "none" }, node: NODE });
   await s.go();
   expect(s.runs[0]!.argv.slice(0, 2)).toEqual(["nono", "run"]);
 });

@@ -42,6 +42,12 @@ export function readPhases(wt: string): Phase[] | undefined {
   return raw === undefined ? undefined : parsePhases(raw);
 }
 
+/** A hub 400 is final: logged, and the caller records the write as sent so it is not retried every pass. */
+export function refused(io: Io, what: string, e: unknown) {
+  if ((e as { status?: number }).status !== 400) throw e;
+  io.log(`${what}: the hub refused it, not sent again: ${(e as Error).message}`);
+}
+
 // What the hub was last sent per phase key, `done` held as in-progress until final.
 type Sidecar = Record<string, PhaseStatus>;
 
@@ -78,7 +84,7 @@ export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: stri
   const want = (p: Phase) => (!final && p.status === "done" ? "in-progress" : p.status);
   const ahead = phases.filter((p) => !Object.hasOwn(synced, p.key) || RANK[want(p)] > RANK[synced[p.key]!]);
   if (!ahead.length) return;
-  await worker.attach(t.repo, t.id, "phases", { phases, final });
+  await worker.attach(t.repo, t.id, "phases", { phases, final }).catch((e) => refused(io, `phases ${t.id}`, e));
   for (const p of ahead) synced[p.key] = want(p);
   put(io, sidecar, JSON.stringify(synced, null, 2));
 }

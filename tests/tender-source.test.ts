@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
-import type { Route } from "../src/hub/outbox";
+import { type Route, trackerWrite } from "../src/hub/outbox";
 import { claim, park, propose, release, report } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
@@ -78,6 +78,15 @@ test("a ticket's labels drop its source's needs-human label and the core's own, 
   expect(ids(await h.tracker().listReady())).toEqual(["gh-5 bug"]);
   h.db.run("UPDATE tasks SET labels = ? WHERE id = ?", [JSON.stringify(["Hold", "bug"]), id]);
   expect(ids(await h.tracker().listReady())).toEqual([]);
+});
+
+test("a park still queued on the hub lists the ticket as parked, before its label is written", async () => {
+  const h = setup((system, ext) => (system === "github" && ext === "acme/web#5" ? { tracker: {} as Tracker, ticket: { id: "gh-5", ref: "5", title: "", body: "", url: "" }, label: "hold" } : undefined));
+  const id = h.task("ticketed", { refs: [{ system: "github", externalId: "acme/web#5", kind: "ticket" }] });
+  h.db.run("UPDATE tasks SET labels = '[]', blocked = NULL WHERE id = ?", [id]);
+  const c = claim(h.db, T0, h.agent, id);
+  trackerWrite(h.db, T0, h.agent, { taskId: id, attemptId: c.attemptId, fence: c.fence, op: "park" });
+  expect(ids(await h.tracker().listInProgress())).toEqual(["gh-5 needs-human"]);
 });
 
 test("the tender source pages past 500 tasks", async () => {

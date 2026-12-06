@@ -9,6 +9,8 @@ type Node = NonNullable<Config["node"]>;
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
 export const NODE_DB = "node.db";
+/** The URL a local hub answers on, in-process only. */
+export const LOCAL_HUB = "http://tender.local";
 const NODE_SCHEMA: Schema = {
   name: "node store",
   id: 0x746e6f64,

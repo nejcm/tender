@@ -5,7 +5,7 @@ import { feedbackWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, raw, root, src, useTempRoot, web, withOdd } from "./helpers";
+import { config, NODE, raw, root, src, useTempRoot, web, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -44,6 +44,13 @@ test("config: defaults applied and errors listed", () => {
   const e3 = err(raw({ sources: [src({ name: "gh", team: "ENG", done: ["Done"], bogus: 1 }), src({ name: "lin", tracker: "linear", team: "ENG", inProgressLabel: "x" })] }));
   for (const k of ["sources[0] (gh).team: not a github source key", "sources[0] (gh).done: not a github source key", "sources[0] (gh).bogus: not a github source key", "sources[1] (lin).inProgressLabel: not a linear source key"]) expect(e3).toContain(k);
   expect(err(raw({ defaultHost: true }))).toContain("defaultHost: unknown key");
+});
+
+test("sandbox none only on a host with a node and no hub: a host running a hub keeps its store and tokens from sessions", () => {
+  expect(() => config({ defaults: { sandbox: "none" } })).toThrow('repos[0] (acme/web).sandbox: "none" needs a "node" section and no "hub" one');
+  expect(() => config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] })).toThrow('needs a "node" section and no "hub" one');
+  expect(() => config({ defaults: { sandbox: "none" }, node: NODE, hub: {} })).toThrow('needs a "node" section and no "hub" one');
+  expect(web(config({ defaults: { sandbox: "none" }, node: NODE })).sandbox).toBe("none");
 });
 
 test("a base clone inside a repo's workspace dir is rejected, also through a symlink", () => {
@@ -154,9 +161,9 @@ test("config: feedbackAuthors defaults to [], from defaults or per repo, validat
 test("config: one warning per repo with empty feedbackAuthors, never matching run.sh's failure grep", () => {
   const c = config({ repos: ["acme/web", { name: "acme/api", feedbackAuthors: ["octocat"] }] });
   const w = feedbackWarnings(c);
-  expect(w).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered"]);
+  expect(w).toEqual(["acme/web: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users `tender hub link` maps"]);
   expect(w[0]).not.toMatch(/ failed[:,]| unavailable/);
-  expect(feedbackWarnings({ ...c, node: {} } as Config)).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered"]);
+  expect(feedbackWarnings({ ...c, node: {} } as Config)).toEqual(["acme/web: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users `tender hub link` maps"]);
   expect(feedbackWarnings(config({ defaults: { sandbox: "nono", feedbackAuthors: ["lead"] } }))).toEqual([]);
 });
 
@@ -178,8 +185,8 @@ test("config: a source's tracker is checked against the registry, so a registere
   });
 });
 
-test("config: tender is the built-in source of hub tasks with no ticket, so no source may take it as name, tracker or mention", () => {
-  expect(() => config({ sources: [src({ name: "tender" })] })).toThrow(`sources[0] (tender).name: "tender" is the built-in source of hub tasks with no ticket`);
+test("config: tender names the hub's own tasks, so no source may take it as name, tracker or mention", () => {
+  expect(() => config({ sources: [src({ name: "tender" })] })).toThrow(`sources[0] (tender).name: "tender" names the hub's own tasks`);
   expect(() => config({ sources: [src({ tracker: "tender" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
   expect(() => config({ hub: { mention: { tender: "@me" } } })).toThrow("hub.mention: object of github, linear, jira, plane, clickup to");
 });

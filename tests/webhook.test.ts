@@ -194,6 +194,34 @@ test("deliveries for one source are read and applied in turn, so an older snapsh
   expect(findTask(db, "github:acme/web#12")!.state).toBe("canceled");
 });
 
+test("a delivery read before a park went out keeps the park's label", async () => {
+  let clock = T0;
+  let onRead = () => {};
+  const fake = fakeIo((a) => (a[1] === "api" && a[2] === "user" ? { out: "tender-bot\n" } : undefined));
+  const run = fake.io.run;
+  fake.io.run = async (argv, ...rest) => {
+    if (argv[2] !== "repos/acme/web/issues/12") return run(argv, ...rest);
+    onRead();
+    return { code: 0, out: JSON.stringify(issue(12)), err: "" };
+  };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), fake.io, ["acme/web"]) as Watch["tracker"], forge: true };
+  const db = memoryDb();
+  const api = hub(db, () => clock, [w], () => {});
+  const send = (delivery: string) => {
+    const body = JSON.stringify({ action: "edited", issue: hooked(issue(12)), repository });
+    return api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "x-github-event": "issues", "x-github-delivery": delivery, "x-hub-signature-256": sha(body) }, body }));
+  };
+  await send("d0");
+  const t = findTask(db, "github:acme/web#12")!;
+  db.run(`UPDATE tasks SET labels = '["agent","needs-human"]' WHERE id = ?`, [t.id]);
+  onRead = () => {
+    db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, next_try_at, created_at, done_at) VALUES ('web', ?, 'park', '{}', 'k', 0, 0, ?)", [t.id, T0 + 5]);
+    clock = T0 + 10;
+  };
+  await send("d1");
+  expect(findTask(db, "github:acme/web#12")!.labels).toBe('["agent","needs-human"]');
+});
+
 test("a delivery is applied for every source of the system, each with its own labels and once per delivery id", async () => {
   const fake = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };

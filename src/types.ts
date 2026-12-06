@@ -145,7 +145,7 @@ export interface Ticket {
   title: string;
   body: string;
   url: string;
-  /** The id hub refs use, set by every adapter's listings, e.g. GitHub `owner/name#<n>`. */
+  /** The id hub refs use, e.g. GitHub `owner/name#<n>`; set on the tickets intake reads. */
   externalId?: string;
   labels?: string[];
   /** Repo-native trackers: the allowlisted repo it was listed from. Others: the untrusted resolved string, if any. */
@@ -158,8 +158,8 @@ export interface Ticket {
   readyToMerge?: boolean;
   /** An earlier attempt claimed its hub task. */
   attempted?: boolean;
-  /** A hub task's ticket: its tracker, whether the hub mirrors phases to it, files findings on it and can move it to Ready to merge, and the PR head of the hub's last such move. */
-  hub?: { system: string; phases: boolean; filing: boolean; ready: boolean; readyHead?: string };
+  /** A hub task's ticket: its tracker, whether the hub mirrors phases to it, files findings on it and can move it to Ready to merge, the PR head of the hub's last such move, and the PR body line that closes it on merge. */
+  hub?: { system: string; phases: boolean; filing: boolean; ready: boolean; readyHead?: string; closes?: string };
 }
 
 export interface TicketComment {
@@ -169,10 +169,12 @@ export interface TicketComment {
   author?: string;
   /** The author's immutable tracker user id; trust is looked up by it, never by `author`. */
   authorId?: string;
-  /** `hub` for a comment the hub posted, as its comments route marks it. */
+  /** The hub's trust in its author (`owner`, `allowlisted`, `other`), or `hub` for a comment the hub posted, as its comments route marks it. */
   trust?: string;
   /** The hub event that took it in, which orders a hub task's comments. */
   seq?: number;
+  /** The hub took it as the answer to the task's open question. */
+  answer?: boolean;
 }
 
 /** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
@@ -188,8 +190,8 @@ export interface Tracker {
   claim(t: Ticket, by?: string): Promise<void>;
   /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort; `go`, when given, runs right before the move is sent and throws to stop it. */
   toReview(t: Ticket, note: string, go?: () => void): Promise<void>;
-  /** Unset when the tracker has no Ready to merge status; `note` is best-effort, as for toReview. */
-  toReadyToMerge?(t: Ticket, note: string): Promise<void>;
+  /** Unset when the tracker has no Ready to merge status; `note` and `go` as for toReview. */
+  toReadyToMerge?(t: Ticket, note: string, go?: () => void): Promise<void>;
   done(t: Ticket): Promise<void>;
   /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it; `go` as for toReview. */
   park(t: Ticket, go?: () => void | Promise<void>, label?: string): Promise<void>;
@@ -232,7 +234,7 @@ export type HubTracker = Tracker & {
   listReady(): Promise<Ticket[]>;
   listInProgress(): Promise<Ticket[]>;
   /** In Review and Ready to merge tasks. */
-  listInReview(complete?: boolean): Promise<Ticket[]>;
+  listInReview(): Promise<Ticket[]>;
 };
 
 /** Optional capability groups: a tracker has all of a group's members or none. */

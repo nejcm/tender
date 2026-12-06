@@ -61,7 +61,7 @@ export function enqueue(db: Database, at: number, actor: number | null, taskId: 
   const { op: name, ...args } = op;
   const payload = JSON.stringify({ external_id: ref.external_id, ...args });
   // A Ready to merge flip matches only with no move queued after it, or the repeat would be lost behind that move.
-  const flip = name === "to_ready" || (name === "to_review" && "ready" in args);
+  const flip = op.op === "to_ready" || (op.op === "to_review" && op.ready === true);
   const queued = by && db.query<{ id: number }, [number, number, string, string]>(`SELECT id FROM outbox o WHERE task_id = ?1 AND attempt_id = ?2 AND op = ?3 AND payload = ?4 AND done_at IS NULL${flip ? ` AND NOT EXISTS (SELECT 1 FROM outbox m WHERE m.task_id = ?1 AND m.op IN ${MOVES} AND m.id > o.id)` : ""}`).get(taskId, by.attemptId, name, payload);
   if (queued) return queued.id;
   const row = db
@@ -158,8 +158,8 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   } else if (r.op === "claim") await tr.claim(t, db.query<{ name: string }, [number | null]>("SELECT name FROM identities WHERE id = ?").get(r.requested_by)?.name);
   else if (r.op === "to_review") await tr.toReview({ ...t, readyToMerge: p.ready }, text, go);
   else if (r.op === "to_ready") {
-    if (!tr.toReadyToMerge) throw new Error(`${r.adapter_id} has no Ready to merge status here`);
-    await tr.toReadyToMerge(t, text);
+    if (!tr.toReadyToMerge) throw new Superseded(skipped(r, `${r.adapter_id} has no Ready to merge status here`), "unsupported");
+    await tr.toReadyToMerge(t, text, go);
   }
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
   else if (r.op === "phase") {
@@ -235,7 +235,9 @@ function failed(db: Database, at: number, r: Row, error: string, outcome?: "unco
     if (!outcome && r.attempts + 1 !== ALERT_AFTER) return;
     const info = { outbox_id: r.id, op: r.op, attempts: r.attempts + 1, error, ...(outcome && { outcome }) };
     append(db, { at, actorId: null, kind: "task.sync_failed", subjectType: "task", subjectId: r.task_id, payload: info });
-    alert(db, at, r.requested_by, r.task_id, "sync_failed", info, `outbox:${r.id}${outcome ? `:${outcome}` : ""}`);
+    // Every queued status of one phase ends unconfirmed together, so they share one alert.
+    const once = outcome && r.op === "phase" ? `phase:T-${r.task_id}:${JSON.parse(r.payload).key}:${outcome}` : `outbox:${r.id}${outcome ? `:${outcome}` : ""}`;
+    alert(db, at, r.requested_by, r.task_id, "sync_failed", info, once);
   });
 }
 

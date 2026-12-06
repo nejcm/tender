@@ -38,12 +38,14 @@ export const agentTicket = (pr: Pick<OpenPr, "head" | "fork">) => {
   return !pr.fork && id && SAFE_ID.test(id) ? id : undefined;
 };
 
-// The source that started it when its sidecar is still there; else every source that could own the id.
+// The source that started it when its sidecar is still there; else every source that could own the id, or the hub's tasks when none does.
 function owners(cfg: Config, key: string, id: string, native: boolean) {
   const all = native ? [NATIVE, ...cfg.sources] : cfg.sources;
   const named = sourceOf(repoDir(cfg, key), id);
-  if (named !== undefined) return all.filter((s) => s.name === named);
-  return all.filter((s) => adapter(s.tracker)?.ownsId(id, s));
+  // Every runner worktree names tender; with no hub to ask, a ticket id still has its source.
+  if (named !== undefined && (named !== NATIVE.name || native)) return all.filter((s) => s.name === named);
+  const owning = all.filter((s) => adapter(s.tracker)?.ownsId(id, s));
+  return owning.length || !native ? owning : [NATIVE];
 }
 
 type Ends = { closed: (id: string, repo: string, pr: Pick<OpenPr, "url" | "head">) => ReturnType<Tracker["closed"]> };
@@ -59,7 +61,7 @@ const HUB_READ_MS = 10_000;
 // A refused token, or a hub behind a proxy that cannot reach it.
 const OFF = [401, 502, 503, 504];
 
-/** Hub tasks with no ticket, read with `node`'s token and no presence refresh: "canceled" only for a task this hub has in that repo, with no ticket, canceled or failed, that recorded that PR, from `agent/T-<n>`; anything else, a 404 included, leaves its PR open. A missing or refused token, or a hub unreachable, behind a failing gateway or past `HUB_READ_MS`, stops the reads, logged once. */
+/** Hub tasks, found by the PR they recorded, read with `node`'s token and no presence refresh: in that repo, on the branch of the task's own id (or its ticket's), "canceled" when the task is canceled or failed and, for a ticketed task, "done" when done; anything else, a 404 included, leaves its PR open. A missing or refused token, or a hub unreachable, behind a failing gateway or past `HUB_READ_MS`, stops the reads, logged once. */
 export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Config["node"]>, ms = HUB_READ_MS): Ends {
   let off = false;
   const stop = (e: Error) => void ((off = true), io.log(`hub tasks' PRs not checked: ${e.message}`));
@@ -72,11 +74,10 @@ export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Conf
       } catch (e) {
         return stop(e as Error);
       }
-      const got = await call(io, node, "GET", `/v1/tasks/${encodeURIComponent(id)}?presence=0`, undefined, bearer, AbortSignal.timeout(ms)).catch((e: Error & Wire) => (e.status === 404 ? undefined : e.status === undefined || OFF.includes(e.status) ? stop(e) : Promise.reject(e)));
-      const t = got?.task as { id: string; repo: string; state: string } | undefined;
-      const refs = (got?.refs ?? []) as { kind: string; system: string; external_id: string }[];
-      const ours = refs.some((r) => r.system === "pr" && r.external_id === forgeOf(repo).prKey(pr.url)) && !refs.some((r) => r.kind === "ticket");
-      return t && ours && pr.head === agentBranch(t.id) && t.repo.toLowerCase() === repo.toLowerCase() && (t.state === "canceled" || t.state === "failed") ? "canceled" : undefined;
+      const got = await call(io, node, "GET", `/v1/tasks/${encodeURIComponent(`pr:${forgeOf(repo).prKey(pr.url)}`)}?presence=0`, undefined, bearer, AbortSignal.timeout(ms)).catch((e: Error & Wire) => (e.status === 404 ? undefined : e.status === undefined || OFF.includes(e.status) ? stop(e) : Promise.reject(e)));
+      const t = got?.task as { id: string; repo: string; state: string; ticket: { id: string | null } | null } | undefined;
+      if (!t || t.repo.toLowerCase() !== repo.toLowerCase() || pr.head !== agentBranch(id) || id !== (t.ticket ? t.ticket.id : t.id)) return;
+      return t.state === "canceled" || t.state === "failed" ? "canceled" : t.state === "done" && t.ticket ? "done" : undefined;
     },
   };
 }

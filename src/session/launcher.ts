@@ -202,7 +202,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const ses = withAgent(r, picked.agent);
   const cs = await tr.comments(t, 0);
   const rerun = existsSync(join(dir, t.id)) || !!t.attempted;
-  const history = rerun ? historyFrame(cs, t.id, host.feedbackAuthors) : undefined;
+  const history = rerun ? historyFrame(cs, t.id) : undefined;
   // Past every comment read here, so none is re-sent as a message.
   const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seen, undefined, bounds, held);
@@ -302,7 +302,6 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   if (source !== undefined) {
     put(io, join(dir, `${id}.source`), source);
     remove(io, join(dir, `${id}.ended`));
-    remove(io, join(dir, `${id}.reassigned`));
     remove(io, join(dir, `${id}.question`));
     remove(io, join(dir, `${id}.unposted`));
     remove(io, join(dir, `${id}.resumed`));

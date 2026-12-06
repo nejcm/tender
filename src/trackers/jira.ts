@@ -154,8 +154,8 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
-      async toReadyToMerge(t: Ticket, note: string) {
-        await move(t.ref, l.readyToMerge!);
+      async toReadyToMerge(t: Ticket, note: string, go?: () => void) {
+        await move(t.ref, l.readyToMerge!, go);
         await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
       },
     }),

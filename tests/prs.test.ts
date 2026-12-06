@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OpenPr } from "../src/forges/forge";
-import { agentTicket, classify, prs } from "../src/prs";
+import { agentTicket, classify, nativeEnds, prs } from "../src/prs";
+import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { cancel, propose } from "../src/hub/tasks";
 import type { Tracker } from "../src/types";
 import { config, fakeIo, fakeTracker, raw, root, src, useTempRoot, windowsOut } from "./helpers";
 import { parseConfig } from "../src/config/config";
@@ -88,6 +92,41 @@ test("prs: a canceled hub task's PR closes when this host runs hub tasks; withou
   expect(writes(cmds)).toEqual(["gh pr close 1 --repo acme/web --comment tender: closed, ticket T-3 is canceled", "gh api -X DELETE repos/acme/web/git/refs/heads/agent/T-3"]);
   await s.go();
   expect(writes(s.cmds)).toEqual([]);
+});
+
+test("prs: a ticketed worktree tender started asks its ticket's source when this host reads no hub tasks", async () => {
+  const s = setup([pr(1, { headRefName: "agent/gh-3" })], { done: ["gh-3"] });
+  mkdirSync(join(root, "acme/web"), { recursive: true });
+  writeFileSync(join(root, "acme/web", "gh-3.source"), "tender\n");
+  await s.go();
+  expect(writes(s.cmds)).toEqual(["gh pr close 1 --repo acme/web --comment tender: closed, ticket gh-3 is done", "gh api -X DELETE repos/acme/web/git/refs/heads/agent/gh-3"]);
+});
+
+test("prs: with no sidecar and no source that owns the id, a ticketed PR asks the hub's tasks", async () => {
+  const asked: string[] = [];
+  const { io, cmds } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([pr(1, { headRefName: "agent/gh-3" })]) } : a[0] === "tmux" && a[1] === "list-windows" ? windowsOut([]) : undefined));
+  await prs(config({ sources: [] }), io, { now: NOW, native: { closed: async (id) => (asked.push(id), "done") } });
+  expect(new Set(asked)).toEqual(new Set(["gh-3"]));
+  expect(writes(cmds)).toEqual(["gh pr close 1 --repo acme/web --comment tender: closed, ticket gh-3 is done", "gh api -X DELETE repos/acme/web/git/refs/heads/agent/gh-3"]);
+});
+
+test("nativeEnds: a ticketed hub task that recorded the PR ends with its task, read by the PR, on its ticket's branch only", async () => {
+  const db = memoryDb();
+  ownerToken(db, 0, "nejc");
+  const api = hub(db, () => 0, [], () => {}, undefined, undefined, undefined, (system, ext) => (system === "github" && ext === "acme/web#3" ? { tracker: fakeTracker({}).tr, ticket: { id: "gh-3", ref: "3", title: "", body: "", url: "" } } : undefined));
+  writeFileSync(join(root, "node.token"), redeem(db, 0, newAgent(db, 0, "box")).token);
+  const url = "https://github.com/acme/web/pull/1";
+  for (const [ext, state] of [["acme/web#3", "done"], ["acme/web#4", "canceled"]] as const) {
+    const id = propose(db, 0, 1, { repo: "acme/web", title: ext, refs: [{ system: "github", externalId: ext, kind: "ticket" }] }).task.id;
+    db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (?1, 'pr', 'pr', ?2, ?2, 'link', 0)", [id, ext.endsWith("3") ? url : url.replace(/1$/, "2")]);
+    if (state === "canceled") cancel(db, 0, 1, id);
+    else db.run("UPDATE tasks SET state = 'done' WHERE id = ?", [id]);
+  }
+  const ends = nativeEnds({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch, log: () => {} }, { hub: "http://hub", tokenFile: join(root, "node.token") });
+  expect(await ends.closed("gh-3", "acme/web", { url, head: "agent/gh-3" })).toBe("done");
+  expect(await ends.closed("T-1", "acme/web", { url, head: "agent/T-1" })).toBeUndefined();
+  expect(await ends.closed("gh-3", "acme/api", { url, head: "agent/gh-3" })).toBeUndefined();
+  expect(await ends.closed("gh-4", "acme/web", { url: url.replace(/1$/, "2"), head: "agent/gh-4" })).toBeUndefined();
 });
 
 test("prs: never closes with a live window, a hand-off, a fork, or an unknown ticket state", async () => {

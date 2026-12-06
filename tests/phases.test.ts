@@ -199,3 +199,14 @@ test("syncPhases: nothing is sent or recorded when the hub mirrors no phases for
   expect(sent).toEqual([]);
   expect(existsSync(join(dir, "gh-1.phases.json"))).toBe(false);
 });
+
+test("syncPhases: a hub 400 (its phase cap) is final: logged and recorded, so it is not sent every pass", async () => {
+  const dir = join(root, "acme/web");
+  const { io, logs } = fakeIo();
+  let calls = 0;
+  const worker = { attach: async () => (calls++, Promise.reject(Object.assign(new Error("hub: bad_request: T-1 mirrors at most 20 phases"), { status: 400 }))) } as any;
+  writePhases("gh-1", [phase("a", "todo")]);
+  await syncPhases(mirrored(), io, dir, false, worker);
+  await syncPhases(mirrored(), io, dir, false, worker);
+  expect([calls, logs.filter((l) => l.includes("phases gh-1: the hub refused it")).length]).toEqual([1, 1]);
+});

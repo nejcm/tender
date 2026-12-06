@@ -88,7 +88,8 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       await edit(t, l.inReviewLabel, "--remove-label", t.readyToMerge ? l.readyToMergeLabel : l.inProgressLabel);
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
-    async toReadyToMerge(t, note) {
+    async toReadyToMerge(t, note, go) {
+      await go?.();
       await edit(t, l.readyToMergeLabel, "--remove-label", l.inReviewLabel);
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
@@ -122,7 +123,11 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       if (!/^\d+$/.test(n)) throw new Error(`gh api graphql createIssue: unexpected output ${n.slice(0, 200)}`);
       return n;
     },
-    createTicket: async (from, title, body, go) => (go?.(), (await write(io, ["gh", "api", "-X", "POST", `repos/${from.repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`, "--jq", ".html_url"])).trim()),
+    async createTicket(from, title, body, go) {
+      if (!io.dry) await read(io, ["gh", "api", `repos/${from.repo}`, "--jq", ".full_name"]);
+      go?.();
+      return (await write(io, ["gh", "api", "-X", "POST", `repos/${from.repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`, "--jq", ".html_url"])).trim();
+    },
     fileTicket: async (target, title, body, labels) => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim(),
     async findMarker(target, marker) {
       const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body`, "--json", "url,body"]));
@@ -218,7 +223,7 @@ export const githubAdapter: Adapter<GitHubSource> = {
   label: (t) => `#${issueNumber(t.id) ?? t.ref}`,
   ownLabels: (s) => [s.inProgressLabel, s.inReviewLabel, s.readyToMergeLabel],
   closes: (t) => issueNumber(t.id) && `Closes #${issueNumber(t.id)}`,
-  refOf: issueNumber,
+  stableAuthor: true,
   user: { normalize: (id) => id.toLowerCase(), lookup: githubUserId },
   secretEnv: ["GITHUB_WEBHOOK_SECRET"],
 };

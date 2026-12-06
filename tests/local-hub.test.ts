@@ -7,7 +7,8 @@ import { authenticate, join as redeem, newAgent, SESSION_LIFE } from "../src/hub
 import { gate } from "../src/hub/gate";
 import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { OPEN_CLAIMS } from "../src/hub/api";
-import { LOCAL_HUB, localHub } from "../src/local";
+import { localHub } from "../src/local";
+import { LOCAL_HUB } from "../src/node/client";
 import { NODE_DB } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
 import { worker } from "../src/node/worker";
@@ -154,6 +155,21 @@ test("a local run's start gates, and its feed follow brings a gate bounce and a 
   expect(message).toContain("rebase on main first");
 });
 
+test("a local hub's stop ends its feed, so a later message waits in the hub; one with no node follows no feed", async () => {
+  const h = single();
+  await h.cli("new", ["acme/web", "Native work"]);
+  await h.once();
+  h.local.start()();
+  await say(h.owner, h.local.owner, "T-1", "status", "after the stop");
+  await Bun.sleep(50);
+  expect(nodeStore(join(h.ws, NODE_DB)).query("SELECT text FROM ticket_inbox").all()).toEqual([]);
+  const logs: string[] = [];
+  const bare = localHub(config({ workspaceRoot: join(root, "bare-ws"), repos: [{ name: "acme/web", path: join(root, "src-web") }], sources: [] }), (m) => logs.push(m), fakeIo().io);
+  bare.start()();
+  await Bun.sleep(20);
+  expect(logs.filter((m) => m.startsWith("feed"))).toEqual([]);
+});
+
 test("a crash mid-session: the lease lapses, the sweeper orphans the task, and the restarted run takes it again", async () => {
   const h = single();
   await h.cli("new", ["acme/web", "Native work"]);
@@ -235,7 +251,7 @@ test("the node token survives past SESSION_LIFE: the route re-mints it, and a ca
 // The real CLI over the harness's workspace, with tmux, systemctl, codex and gh stubbed; tmux calls are logged.
 const cli = (h: ReturnType<typeof single>) => {
   const file = join(root, "tender.json");
-  writeFileSync(file, JSON.stringify(raw({ workspaceRoot: h.ws, maxConcurrent: 4, sources: [], defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }] })));
+  writeFileSync(file, JSON.stringify(raw({ workspaceRoot: h.ws, maxConcurrent: 4, sources: [], repos: [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }] })));
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   const tmuxLog = join(root, "tmux.log");

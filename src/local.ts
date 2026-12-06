@@ -6,7 +6,7 @@ import { authenticate, join as redeem, newAgent, ownerToken } from "./hub/auth";
 import { gate } from "./hub/gate";
 import { hubEvents } from "./hub/runs";
 import { loops } from "./hub/serve";
-import { follow, NODE_DB, openNodeDb } from "./node/client";
+import { follow, LOCAL_HUB, NODE_DB, openNodeDb } from "./node/client";
 import { save } from "./node/cli";
 import { deliverEvent } from "./node/deliver";
 import { refRouter, watches } from "./trackers";
@@ -14,8 +14,6 @@ import { sessionOf } from "./config/repo-config";
 import { cloned } from "./session/launcher";
 import type { Config, Io, Session } from "./types";
 
-/** The URL a local hub answers on, in-process only. */
-export const LOCAL_HUB = "http://tender.local";
 const OWNER = "owner";
 
 /** A host with no node runs hub tasks on its own local hub, which alone reads and writes its tracker sources. */
@@ -109,9 +107,15 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   const start = () => {
     const hio = { ...io, fetch: route(io.fetch), event: hubEvents(db, cfg.host, log) };
     const stop = loops(db, api, log, tickets, ws, () => gate(db, now, cfg, hio, tickets), cfg.pollIntervalMs, cfg.hub?.mention ?? {}, now, hio);
+    if (!node) return stop;
     const ndb = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
-    void follow({ fetch: hio.fetch, log }, self, ndb, (e) => deliverEvent(ndb, {}, e, log)).catch((e) => log(`feed stopped: ${(e as Error).message}`));
-    return stop;
+    const ended = new AbortController();
+    const fed = follow({ fetch: hio.fetch, log }, self, ndb, (e) => deliverEvent(ndb, {}, e, log), ended.signal).catch((e) => log(`feed stopped: ${(e as Error).message}`));
+    return () => {
+      stop();
+      ended.abort();
+      void fed.finally(() => ndb.close());
+    };
   };
   return { db, api, route, start, node: self, owner };
 }

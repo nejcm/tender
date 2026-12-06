@@ -259,7 +259,7 @@ const prIo = (over: (a: string[]) => { code?: number; out?: string; err?: string
     if (a[1] === "pr") return { out: "[]" };
   }, dry);
 const dirOf = () => join(root, "acme/web");
-const t1 = () => ({ ...ticket(1), repo: "acme/web", hub: { system: "github", phases: true, filing: true, ready: false } });
+const t1 = () => ({ ...ticket(1), repo: "acme/web", hub: { system: "github", phases: true, filing: true, ready: false, closes: "Closes #1" } });
 
 test("openPr: posts the sanitized PR file with tender's footer, records it, labels it, and opens it once per file version", async () => {
   const c = config();
@@ -352,21 +352,15 @@ test("githubUserId resolves a login to its numeric id and refuses an answer with
   await expect(githubUserId(io, "nobody")).rejects.toThrow("no user id");
 });
 
-test("openPr: only the ticket's own tracker writes the closing line, not another registered one whose id shape overlaps", async () => {
-  const off = register({ apiVersion: 1, system: "rogue", ticket: () => undefined, ownsId: (id) => /^[A-Z]+-\d+$/.test(id), label: (t) => t.id, closes: () => "Closes #99", refOf: () => "99", secretEnv: [] });
-  try {
-    const c = config();
-    prMd("# fix: it\n", "ENG-4");
-    for (const system of ["linear", "rogue", undefined]) {
-      rmSync(join(dirOf(), "ENG-4.prfile"), { force: true });
-      const { io, cmds } = prIo();
-      const t = { ...t1(), id: "ENG-4", ref: "ENG-4", hub: system ? { system, phases: true, filing: true, ready: false } : undefined };
-      await openPr(web(c), t, io, dirOf());
-      const post = cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
-      expect(post.includes("Closes #99")).toBe(system === "rogue");
-    }
-  } finally {
-    off();
+test("openPr: the closing line is the hub's, from the ticket's own tracker; a runner reads no adapter for it", async () => {
+  const c = config();
+  prMd("# fix: it\n", "ENG-4");
+  for (const closes of ["Fixes ENG-4", undefined]) {
+    rmSync(join(dirOf(), "ENG-4.prfile"), { force: true });
+    const { io, cmds } = prIo();
+    await openPr(web(c), { ...t1(), id: "ENG-4", ref: "ENG-4", hub: { system: "plug-only-on-the-hub", phases: false, filing: false, ready: false, ...(closes && { closes }) } }, io, dirOf());
+    const post = cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
+    expect(post.includes("\nFixes ENG-4\n")).toBe(!!closes);
   }
 });
 
@@ -382,17 +376,17 @@ test("a scheme-less remote is a local path, and an SSH alias names GitHub only w
   expect(githubForge.remoteRepo("git@github-work:acme/web")).toBeUndefined();
 });
 
-test("github adapter: createPhase and createTicket send one request after go, with every read before it", async () => {
+test("github adapter: createPhase and createTicket send one request after go, with a read before it, so a login or network failure is retried", async () => {
   const seen: string[] = [];
   const { io } = fakeIo((a) => {
     const mutation = a.some((x) => x.startsWith("query=mutation"));
     seen.push(a[2] === "graphql" ? (mutation ? "mutation" : "ids") : a.join(" "));
     if (a[2] === "graphql") return { out: mutation ? "12\n" : JSON.stringify({ id: "R_1", issue: { id: "I_1" } }) };
-    return { out: "https://github.com/acme/web/issues/9\n" };
+    return { out: a[2] === "-X" ? "https://github.com/acme/web/issues/9\n" : "acme/web\n" };
   });
   const tr = github(gh(), io, ["acme/web"]);
   const t = { ...ticket(1), repo: "acme/web" };
   expect(await tr.createPhase(t, "P", "B", () => seen.push("go"))).toBe("12");
   expect(await tr.createTicket(t, "T", "B", () => seen.push("go"))).toBe("https://github.com/acme/web/issues/9");
-  expect(seen).toEqual(["ids", "go", "mutation", "go", "gh api -X POST repos/acme/web/issues -f title=T -f body=B --jq .html_url"]);
+  expect(seen).toEqual(["ids", "go", "mutation", "gh api repos/acme/web --jq .full_name", "go", "gh api -X POST repos/acme/web/issues -f title=T -f body=B --jq .html_url"]);
 });

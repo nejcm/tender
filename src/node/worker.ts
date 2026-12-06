@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
 import type { Bounds } from "../hub/areas";
-import { LAUNCH_MARGIN, LEASE, type State } from "../hub/tasks";
+import { COMMENTS_PAGE, LAUNCH_MARGIN, LEASE, type State } from "../hub/tasks";
 import { handedOff, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
-import { LOCAL_HUB } from "../local";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, save, token, type Wire } from "./cli";
+import { LOCAL_HUB } from "./client";
 import { ticketInbox } from "./registry";
 
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost" };
@@ -187,11 +187,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       });
       keys.delete(write);
     });
-  const parkQueued = (repo: string, ticket: string) =>
-    serial(async () => {
-      const r = row(repo, ticket);
-      return !!r && r.state !== "lost" && (await send("GET", fenced(r))).park_queued === true;
-    });
 
   return {
     /** Claims hub task `t.externalId` before its session starts, answering the areas its PR must keep to; false when another holder has it. */
@@ -245,8 +240,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     held,
     /** Queues `op` on the hub for the ticket's claim here. */
     track,
-    /** Whether a park queued by this node's claim on the ticket still waits for its tracker. */
-    parkQueued,
     /** The hub task this node last claimed for the ticket. */
     taskOf: (repo: string, ticket: string) => row(repo, ticket)?.task,
     /** Attaches a `kind` artifact to the ticket's task, while its claim here holds it or has its PR in review. */
@@ -256,13 +249,17 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to attach its ${kind} with`);
         await post(at(r, "artifacts"), { ...hold(r), kind, body });
       }),
-    /** The ticket's tracker comments the hub took in after hub event `after`, in that order, while this node holds its task. */
+    /** The ticket's tracker comments the hub took in after hub event `after`, in that order, page by page, while this node holds its task. */
     comments: (repo: string, ticket: string, after = 0) =>
       serial(async (): Promise<TicketComment[]> => {
         const r = row(repo, ticket);
         if (!r || r.state === "lost") return [];
-        const { comments } = await send("GET", `${at(r, "comments")}?${new URLSearchParams({ attempt_id: String(r.attempt_id), fence: String(r.fence), after: String(after) })}`);
-        return (comments as { seq: number; id: string; author: string; trust: string; body: string; created_at: string }[]).map((c) => ({ seq: c.seq, id: c.id, author: c.author, trust: c.trust, body: c.body, createdAt: c.created_at }));
+        const all: TicketComment[] = [];
+        for (;;) {
+          const { comments } = await send("GET", `${at(r, "comments")}?${new URLSearchParams({ attempt_id: String(r.attempt_id), fence: String(r.fence), after: String(all.at(-1)?.seq ?? after) })}`);
+          all.push(...(comments as { seq: number; id: string; author: string; trust: string; body: string; created_at: string; answer?: boolean }[]).map((c) => ({ seq: c.seq, id: c.id, author: c.author, trust: c.trust, body: c.body, createdAt: c.created_at, answer: c.answer })));
+          if (comments.length < COMMENTS_PAGE) return all;
+        }
       }),
     /** A hub read with this node's token. */
     get: (path: string) => send("GET", path),

@@ -180,7 +180,7 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
       writeFileSync(join(run, "phases.json"), JSON.stringify([{ key: "verify", title: "Verify behavior", status: "in-progress" }, { key: "review", title: "Review result", status: "todo" }]));
     }
     mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "tender.json"), JSON.stringify({ host: "box", workspaceRoot: join(dir, "ws"), tmuxSession: "tendertest-none", defaults: { sandbox: "none" }, repos: ["acme/web"], sources: [{ name: "gh", tracker: "github" }] }));
+    writeFileSync(join(dir, "tender.json"), JSON.stringify({ host: "box", workspaceRoot: join(dir, "ws"), tmuxSession: "tendertest-none", defaults: { sandbox: "nono" }, repos: ["acme/web"], sources: [{ name: "gh", tracker: "github" }] }));
     const cmd = `NO_COLOR= HOME=${dir} PATH=${dir}/bin:$PATH ${process.execPath} ${join(repo, "tender.ts")} watch --config ${dir}/tender.json; echo EXIT=$? > ${dir}/out; stty -a >> ${dir}/out; sleep 30`;
     expect(tmux("new-session", "-d", "-x", "80", "-y", "20", cmd).exitCode).toBe(0);
     const pane = () => tmux("capture-pane", "-p").stdout.toString();

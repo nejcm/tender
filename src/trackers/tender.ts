@@ -22,8 +22,8 @@ export const tenderAdapter: Adapter = {
   secretEnv: [],
 };
 
-type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null };
-type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; fence: number; paused: number; needs_met: number; blocked: string | null; labels: string[] | null; priority: number | null; ticket: HubTicket | null };
+type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null; closes: string | null };
+type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; fence: number; paused: number; needs_met: number; blocked: string | null; labels: string[] | null; park_queued: boolean; priority: number | null; ticket: HubTicket | null };
 
 const PAGE = 500;
 // A kind is the task type's label, so one the core reads as a workflow label is left off.
@@ -31,7 +31,7 @@ const workflowLabel = (kind: string) => hasLabel([kind], NATIVE.needsHumanLabel)
 
 const LISTED = ["open", "claimed", "working", "blocked", "orphaned", "in_review", "verifying"];
 const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned"];
-const parkedTask = (t: Task) => !!t.paused || (!!t.ticket?.label && hasLabel(t.labels ?? [], t.ticket.label));
+const parkedTask = (t: Task) => !!t.paused || t.park_queued || (!!t.ticket?.label && hasLabel(t.labels ?? [], t.ticket.label));
 
 /** The hub's tasks in `repos`, read with `worker`'s token once per instance; a task with a ticket is named by its ticket's id, so its worktree and branch keep that name. State writes are the lease, the fenced report and the gate; ticket writes are queued on the hub. */
 export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTracker {
@@ -42,7 +42,7 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
     const extra = { ...(t.priority !== null && { priority: t.priority }), ...(t.fence > 0 && { attempted: true }) };
     if (!k) return { id: t.id, ref: t.id, externalId: t.id, title: t.title, body: t.body, url: "", repo: t.repo, labels: [...(workflowLabel(t.kind) ? [] : [t.kind]), ...hold], ...extra };
     const labels = (t.labels ?? []).filter((l) => !hasLabel([l], NATIVE.needsHumanLabel) && !(k.label && hasLabel([l], k.label)));
-    return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, ...(k.ready_head && { readyToMerge: true }), hub: { system: k.system, phases: k.phases, filing: k.filing, ready: k.ready, ...(k.ready_head && { readyHead: k.ready_head }) } };
+    return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, ...(k.ready_head && { readyToMerge: true }), hub: { system: k.system, phases: k.phases, filing: k.filing, ready: k.ready, ...(k.ready_head && { readyHead: k.ready_head }), ...(k.closes && { closes: k.closes }) } };
   };
   let listing: Promise<Task[]> | undefined;
   const list = () =>
@@ -97,12 +97,9 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
         throw e;
       });
     },
-    // A park still queued holds the ticket as its label will.
     parked: async (t) => {
       const ref = taskOf(t);
-      if (!ref) return false;
-      const got = await task(ref);
-      return parkedTask(got) || (!!got.ticket && (await worker.parkQueued(t.repo!, t.id)));
+      return !!ref && parkedTask(await task(ref));
     },
     comment: async (t, body) => (ticketed(t) ? worker.track(t.repo!, t.id, { op: "comment", body }) : io.log(`${t.id}: not posted, a hub task has no ticket: ${body.split("\n")[0]!.slice(0, 80)}`)),
     comments: async (t) => (ticketed(t) ? worker.comments(t.repo!, t.id) : []),

@@ -32,7 +32,7 @@ export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.r
 export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
-    .map((r) => `${r.key}: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered`);
+    .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
 export const TOP_KEYS = ["host", "pollIntervalMs", "workspaceRoot", "reposRoot", "tmuxSession", "maxConcurrent", "maxInReview", "stallMinutes", "profile", "defaults", "repos", "sources", "intake", "judge", "prs", "hub", "node", "notify", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile"];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
@@ -139,6 +139,7 @@ export function parseConfig(raw: any, base: string): Config {
     };
     check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
     check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
+    check(r.sandbox !== "none" || (obj(raw.node) && !obj(raw.hub)), `${at}.sandbox: "none" needs a "node" section and no "hub" one: with none, a session could read a hub's store and tokens on this host`);
     check(r.maxConcurrent === undefined || posInt(r.maxConcurrent), `${at}.maxConcurrent: positive integer`);
     check(r.maxInReview === undefined || posInt(r.maxInReview), `${at}.maxInReview: positive integer`);
     check(AUTO_MERGE.includes(r.autoMerge), `${at}.autoMerge: ${AUTO_MERGE.map((m) => `"${m}"`).join(" | ")}`);
@@ -161,7 +162,7 @@ export function parseConfig(raw: any, base: string): Config {
     }
   }
 
-  // A node host runs hub tasks with no ticket from its hub, and a host with repos and no node from a local hub, so neither needs a tracker source.
+  // A node host runs its hub's tasks, and a host with repos and no node a local hub's, so neither needs a tracker source.
   check(raw.sources === undefined || Array.isArray(raw.sources), "sources: array");
   check(obj(raw.node) || keys.length > 0 || (Array.isArray(raw.sources) && raw.sources.length > 0), "sources: non-empty array required, or repos to run hub tasks on a local hub");
   check(obj(raw.node) || AGENT_NAME.test(raw.host), "host: on a local hub it names the run's agent: 1-64 letters, digits, '_', '.' or '-', starting with a letter or digit");
@@ -170,7 +171,7 @@ export function parseConfig(raw: any, base: string): Config {
     r = obj(r) ? r : {};
     const common = { name: r.name, tracker: r.tracker, readyLabel: r.readyLabel ?? "agent", needsHumanLabel: r.needsHumanLabel ?? "needs-human" };
     check(typeof common.name === "string" && NAME.test(common.name), `${at}.name: required, [a-z0-9-]`);
-    check(common.name !== NATIVE.name, `${at}.name: "${NATIVE.name}" is the built-in source of hub tasks with no ticket`);
+    check(common.name !== NATIVE.name, `${at}.name: "${NATIVE.name}" names the hub's own tasks`);
     for (const k of ["readyLabel", "needsHumanLabel"] as const) check(str(common[k]), `${at}.${k}: non-empty string`);
     const a = typeof common.tracker === "string" && sourceSystems().includes(common.tracker) ? adapter(common.tracker) : undefined;
     check(a, `${at}.tracker: ${sourceSystems().map((k) => `"${k}"`).join(" | ")}`);

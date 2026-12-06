@@ -13,7 +13,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { claudeFile, config, envOf, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { NODE, claudeFile, config, envOf, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -43,7 +43,7 @@ test("launcher: claude under nono drops any inherited token and gets only TENDER
 });
 
 test("launcher: codex without sandbox keeps the daemon", () => {
-  const c = config({ repos: [{ name: "acme/web", sandbox: "none" }] });
+  const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE });
   const s = launcher(ses(c, "codex"), "/ws/web/gh-2", "/ws/web/gh-2.prompt.md", unit("gh-2"), "/tender", "");
   expect(s).toContain("export CODEX_HOME='/ws/web/gh-2'.codex");
   expect(s).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-2")}' -- codex --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/web/gh-2' "$(cat '/ws/web/gh-2.prompt.md')"`);
@@ -66,7 +66,7 @@ export CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME
 `;
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
-  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }] }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "");
+  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], node: NODE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "");
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN
 export GH_CONFIG_DIR='/ws/it'\''s'.gh XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' TENDER_BUN='/b/it'\''s/bun'
@@ -85,7 +85,7 @@ export GH_CONFIG_DIR='/ws/it'\''s'.gh XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' 
 });
 
 test("launcher: without systemd the agent is exec'd directly, no scope and no expand probe", () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], node: NODE });
   const s = launcher(ses(cfg, "codex"), "/ws/gh-2", "/ws/gh-2.prompt.md", "u.scope", "/tender", "", [], undefined, false);
   expect(s).not.toContain("systemd-run");
   expect(s).not.toContain("expand");
@@ -97,7 +97,7 @@ test("launcher: systemd-run gets --expand-environment=no only where it knows the
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(root, "p.md"), "a$$b ${HOME}");
   writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\n[ "$1" = --help ] && { [ -n "$FAIL" ] && exit 1; [ -n "$NEW" ] && echo "  --expand-environment=BOOL"; exit 0; }\nprintf '%s\\n' "$@"\n`, { mode: 0o755 });
-  const script = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }] }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "");
+  const script = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], node: NODE }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "");
   const run = (env: Record<string, string>) => Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } }).stdout.toString().split("\n");
   const now = run({ NEW: "1" });
   expect(now.slice(0, 6)).toEqual(["--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--unit"]);
@@ -571,7 +571,7 @@ test("a codex start seeds the ticket's own auth.json, 0600, without the refresh 
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
   const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   repoFiles["config.yaml"] = "agent: codex\n";
-  await pass(config({ defaults: { sandbox: "none" } }), io, () => tr, "/tender");
+  await pass(config({ defaults: { sandbox: "none" }, node: NODE }), io, () => tr, "/tender");
   expect(calls).toEqual(["claim gh-1"]);
   expect(logs.join("\n")).toContain(codexHooksWarning(root)!);
   const f = join(root, "acme/web/gh-1.codex/auth.json");
@@ -655,7 +655,7 @@ test.each([
   breakToken();
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] }), io, () => tr, "/tender");
+  await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], node: NODE }), io, () => tr, "/tender");
   expect(calls).toEqual([]);
   expect(cmds.filter((c) => / clone -q | worktree add | new-window /.test(c))).toEqual([]);
   expect(logs.join("\n")).toContain(`${root}/.claude-tender/oauth-token is missing or empty: run \`claude setup-token\``);
@@ -1656,7 +1656,7 @@ test("a fresh start drops the last run's PR file and its record", async () => {
 
 test("launcher: session commits are authored as tender with the agent and model, in both sandbox modes", () => {
   for (const sandbox of ["nono", "none"]) {
-    const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }] });
+    const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], node: NODE });
     expect(launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid\n");
     expect(launcher(ses(c, "codex"), "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Codex' GIT_AUTHOR_EMAIL=tender@tender.invalid\n");
   }

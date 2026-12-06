@@ -2,7 +2,6 @@ import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { userKey } from "../trackers";
 import { unmention } from "../review/findings";
-import { pickAnswer } from "../session/question";
 import type { TicketComment } from "../types";
 import { HubError } from "./auth";
 import { MAX_MESSAGE } from "./messages";
@@ -65,18 +64,13 @@ export function answer(db: Database, at: number, actor: number, askId: number, t
   });
 }
 
-/** A tracker comment answers its task's open question when its author is mapped, as `owner` or `allowlisted`, to the human the question is for, or is one of `authors(repo)` (the repo's `feedbackAuthors`). */
-export function trackerAnswer(db: Database, at: number, system: string, taskId: number, c: TicketComment, authors?: (repo: string) => string[]) {
-  if (!c.body.trim()) return;
-  const a = db
-    .query<{ id: number; owner: number; created_at: number; repo: string }, [number]>(
-      "SELECT a.id, a.to_owner_id AS owner, a.created_at, r.slug AS repo FROM asks a JOIN tasks t ON t.id = a.task_id JOIN repos r ON r.id = t.repo_id WHERE a.task_id = ? AND a.kind = 'question' AND a.state = 'open' ORDER BY a.id DESC LIMIT 1",
-    )
-    .get(taskId);
-  if (!a) return;
-  const mapped = c.authorId && db.query("SELECT 1 FROM external_identities WHERE identity_id = ? AND tracker = ? AND external_user_id = ? AND trust IN ('owner', 'allowlisted')").get(a.owner, system, userKey(system, c.authorId));
-  const who = mapped ? (c.author ?? c.authorId!) : c.author;
-  if (pickAnswer([{ ...c, author: who }], a.created_at, mapped ? [who!] : (authors?.(a.repo) ?? []))) answer(db, at, a.owner, a.id, c.body.trim().slice(0, MAX_ANSWER), "tracker", c.id);
+/** A tracker comment answers its task's open question when it is made after the question, does not start with `tender:`, and its author is `listed` (the repo's `feedbackAuthors`) or mapped, as `owner` or `allowlisted`, to the human the question is for. */
+export function trackerAnswer(db: Database, at: number, system: string, taskId: number, c: TicketComment, listed: boolean) {
+  if (!c.body.trim() || /^\s*tender:/i.test(c.body)) return;
+  const a = db.query<{ id: number; owner: number; created_at: number }, [number]>("SELECT id, to_owner_id AS owner, created_at FROM asks WHERE task_id = ? AND kind = 'question' AND state = 'open' ORDER BY id DESC LIMIT 1").get(taskId);
+  if (!a || !(Date.parse(c.createdAt) > a.created_at)) return;
+  const mapped = !!c.authorId && !!db.query("SELECT 1 FROM external_identities WHERE identity_id = ? AND tracker = ? AND external_user_id = ? AND trust IN ('owner', 'allowlisted')").get(a.owner, system, userKey(system, c.authorId));
+  if ((listed && !!c.author) || mapped) answer(db, at, a.owner, a.id, c.body.trim().slice(0, MAX_ANSWER), "tracker", c.id);
 }
 
 /** The asks for or from `identityId` on tasks in `repos`, oldest first. */

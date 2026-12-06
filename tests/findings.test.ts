@@ -115,7 +115,7 @@ test("findings: GitHub files a plain issue with no labels and no parent; Linear 
   const c = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
   const { io, cmds } = fakeIo((a) => (a[3] === "POST" ? { out: "https://github.com/acme/web/issues/9\n" } : undefined));
   expect(await github(gh(), io, ["acme/web"]).createTicket(ticket(1), "T", "B")).toBe("https://github.com/acme/web/issues/9");
-  expect(cmds).toEqual(["gh api -X POST repos/acme/web/issues -f title=T -f body=B --jq .html_url"]);
+  expect(cmds).toEqual(["gh api repos/acme/web --jq .full_name", "gh api -X POST repos/acme/web/issues -f title=T -f body=B --jq .html_url"]);
   const inputs: any[] = [];
   io.fetch = (async (_u: string, init: any) => {
     const { query, variables } = JSON.parse(init.body);
@@ -139,3 +139,13 @@ test("findings: the hub files them at the review move and while in review, and l
   expect(calls.map((x) => x.split(" | ")[0])).toEqual(["file gh-1 Bug 1", "review gh-1 PR: https://pr/1", "file gh-2 Bug 1", link("gh-1", 1), link("gh-2", 3)]);
 });
 
+
+test("findings: a hub 400 (its findings cap) is final: logged and recorded, so it is not sent every pass", async () => {
+  const { io, logs } = fakeIo();
+  let calls = 0;
+  const worker = { attach: async () => (calls++, Promise.reject(Object.assign(new Error("hub: bad_request: T-1 files at most 5 findings"), { status: 400 }))) } as any;
+  writeFindings("gh-1", [f(1)]);
+  await fileFindings(filing(), io, dir(), worker);
+  await fileFindings(filing(), io, dir(), worker);
+  expect([calls, sidecar(), logs.filter((l) => l.includes("finding gh-1: the hub refused it")).length]).toEqual([1, [hashOf(1)], 1]);
+});

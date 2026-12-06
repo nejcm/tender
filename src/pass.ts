@@ -15,7 +15,7 @@ import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
 import { lastSay, transcript } from "./ui/tail";
-import { adapter, withoutTrackerSecrets } from "./trackers";
+import { withoutTrackerSecrets } from "./trackers";
 import { NATIVE, tenderTracker } from "./trackers/tender";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, Repo, Session, Source, Ticket } from "./types";
@@ -67,7 +67,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     if (!forge.sameRepo((await forge.canonical(io, t.repo, true)) ?? "", t.repo)) throw new Error(`${t.repo} does not resolve to itself on GitHub`);
     if (!(await read(io, [...GIT, "-C", r.path, "ls-remote", "origin", `refs/heads/${branch}`])).trim()) throw bad(`${branch} is not pushed`);
     const a = recordedAgentConfig(dir, t.id);
-    const closes = t.hub && adapter(t.hub.system)?.closes?.(t);
+    const closes = t.hub?.closes;
     const footer = ["---", ...(t.url ? [`Ticket: ${t.url}`] : []), ...(closes ? [closes] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");
     const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base: await baseBranch(io, r), title, body: `${body ? `${body}\n\n` : ""}${footer}` });
     if (!url) return;
@@ -226,11 +226,10 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const win = wins.get(winName(key, t.id));
         if (win) {
           if (!parked) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
-          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round)));
-          const r = cfg.repos[key]!;
+          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (hash) => worker.answer(key, t.id, hash)));
           const unit = scopeUnit(cfg, key, t.id);
           let sent = false;
-          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(r, w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id))));
+          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id))));
           // The inbox holds one line: an answer waits a pass behind a message.
           if (sent) return;
           return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (hash) => worker.answer(key, t.id, hash)));
@@ -280,7 +279,7 @@ async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: Hu
   const counts = new Map<string, number>();
   if (cfg.maxInReview === undefined && Object.values(cfg.repos).every((r) => r.maxInReview === undefined)) return counts;
   try {
-    for (const t of await x.tr.listInReview(true)) {
+    for (const t of await x.tr.listInReview()) {
       const key = SAFE_ID.test(t.id) && workRepo(cfg, x.s, t);
       if (key && worker.mine(key, t.id)) counts.set(key, (counts.get(key) ?? 0) + 1);
     }

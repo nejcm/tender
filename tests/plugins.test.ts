@@ -17,14 +17,14 @@ import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trac
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../tender";
-import { fakeIo, raw, root, src, useTempRoot } from "./helpers";
+import { NODE, fakeIo, raw, root, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
 
 const TENDER = resolve(import.meta.dir, "../tender.ts");
 const marker = () => join(root, "imported");
-const TRACKER = `{ describe: () => "plug", listReady: async () => [], listInProgress: async () => [], listInReview: async () => [], closed: async () => undefined, claim: async () => {}, toReview: async () => {}, done: async () => {}, park: async () => {}, parked: async () => false, comment: async () => {}, comments: async () => [], view: async () => ({ title: "", body: "", labels: [], open: true }) %FEED% }`;
+const TRACKER = `{ describe: () => "plug", closed: async () => undefined, claim: async () => {}, toReview: async () => {}, done: async () => {}, park: async () => {}, parked: async () => false, comment: async () => {}, comments: async () => [], view: async () => ({ title: "", body: "", labels: [], open: true }) %FEED% }`;
 // A plugin module that records its import in marker(); `over` replaces export fields, `feed` adds tracker members.
 const plugin = (system: string, over = "", feed = ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })') =>
   `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker())}, "1");\nexport default { apiVersion: 1, system: ${JSON.stringify(system)}, parse: () => ({}), make: () => (${TRACKER.replace("%FEED%", feed)}), ticket: () => undefined, ownsId: (id) => /^plug_\\d+$/.test(id), label: (t) => t.id, secretEnv: ["FIXTURE_TOKEN"]${over} };\n`;
@@ -73,7 +73,7 @@ test("the CLI imports plugins for --config and the user config, never for a cwd 
   expect(cli(["check"], cwd).err).not.toContain("plugin plug");
   expect(existsSync(marker())).toBe(false);
 
-  const none = { repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] };
+  const none = { repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], node: NODE };
   const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"), none);
   mkdirSync(join(root, "cfg-less"));
   const fromHome = cli(["doctor"], join(root, "cfg-less"));
@@ -126,7 +126,7 @@ test("each refusal fails config load with the file named, and the trust checks r
 
 test("generated hooks and services keep a config found in the cwd without plugins, the user-config dir as cwd included", () => {
   const cwd = join(root, "cwd");
-  const path = setup({ "plug.ts": plugin("plug") }, [src()], cwd, { repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] });
+  const path = setup({ "plug.ts": plugin("plug") }, [src()], cwd, { repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], node: NODE });
   expect(cli(["hook", "codex", "--print"], cwd).out).toContain(" --no-plugins");
   expect(cli(["hook", "codex", "--print", "--config", path], cwd).out).not.toContain("--no-plugins");
   expect(cli(["service", "run", "--print"], cwd).out).toContain('"--config" "' + path + '" "--no-plugins"');
@@ -447,7 +447,7 @@ test("docs/tracker-plugins.md names every member of the published Adapter contra
   const src = readFileSync(resolve(import.meta.dir, "../src/trackers/adapter.ts"), "utf8");
   const block = src.slice(src.indexOf("export type Adapter<"));
   const keys = [...block.slice(0, block.indexOf("\n};")).matchAll(/^ {2}(\w+)\??[:(]/gm)].map((m) => m[1]!);
-  expect(keys).toEqual(expect.arrayContaining(["ownsId", "files", "repoHint", "issuePath", "secretEnv"]));
+  expect(keys).toEqual(expect.arrayContaining(["ownsId", "files", "issuePath", "secretEnv"]));
   const doc = readFileSync(resolve(import.meta.dir, "../docs/tracker-plugins.md"), "utf8");
   expect(keys.filter((k) => !doc.includes(`\`${k}`))).toEqual([]);
 });
