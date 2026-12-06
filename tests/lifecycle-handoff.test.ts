@@ -1,11 +1,11 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { readBlockers } from "../src/hub/intake";
 import { cancel, exited, LAUNCH_MARGIN, LEASE, propose } from "../src/hub/tasks";
 import { handoff, nodePark } from "../src/session/handoff";
-import { resume } from "../src/session/launcher";
+import { resume, winName } from "../src/session/launcher";
 import { config, fakeTracker, root, src, useTempRoot } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
@@ -56,7 +56,7 @@ async function handedOff(name = "a") {
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"), "claude\n");
   a.live.wins = [];
-  const resuming = () => resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, "/tender", (open) => a.w.resumed("acme/web", "gh-1", open));
+  const resuming = () => resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, "/tender", (open) => a.w.resumed("acme/web", "gh-1", open), () => a.w.seated("acme/web", "gh-1"));
   return { h, a, resuming, marked: () => existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff")) };
 }
 
@@ -69,6 +69,49 @@ test("resume on a node opens the window past the start's claim check, and none o
   cancel(gone.h.db, gone.h.now(), 1, 1);
   await expect(gone.resuming()).rejects.toThrow("hub claim no longer holds");
   expect([gone.a.starts(), gone.marked(), gone.a.rows()[0]!.state]).toEqual([1, true, "lost"]);
+});
+
+test("a resume builds its session's tender from the session token it mints first, either way", async () => {
+  for (const [first, then] of [["/session-token", ""], ["", "/session-token"]]) {
+    const h = nodeSetup();
+    const a = h.node(`r${first.length}`);
+    a.live.drop = first;
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    const dir = repoDir(a.cfg, "acme/web");
+    writeFileSync(join(dir, "gh-1.handoff"), "claude\n");
+    a.live.wins = [];
+    a.live.drop = then;
+    await resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, "/tender", (open) => a.w.resumed("acme/web", "gh-1", open), () => a.w.seated("acme/web", "gh-1"));
+    const on = existsSync(join(dir, "gh-1.hubtoken"));
+    expect(on).toBe(!then);
+    expect(readFileSync(join(dir, "gh-1.sh"), "utf8").includes("TENDER_SESSION")).toBe(on);
+    expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8").includes("hub for gh-1 only")).toBe(on);
+  }
+});
+
+test("a resume past a lapsed or swept lease revives the claim and still gives its session the hub token", async () => {
+  for (const swept of [false, true]) {
+    const { a, h, resuming } = await handedOff(swept ? "swept" : "lapsed");
+    h.step(LEASE + 1);
+    if (swept) h.sweep();
+    expect(h.state()).toBe(swept ? "orphaned" : "working");
+    await resuming();
+    const dir = repoDir(a.cfg, "acme/web");
+    expect([h.state(), a.starts(), existsSync(join(dir, "gh-1.hubtoken"))]).toEqual(["working", 2, true]);
+    expect(readFileSync(join(dir, "gh-1.sh"), "utf8")).toContain("TENDER_SESSION");
+    expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).toContain("hub for gh-1 only");
+  }
+});
+
+test("a resume refused for a live window mints nothing and leaves that session's token file alone", async () => {
+  const { a, h, resuming } = await handedOff();
+  a.live.wins = [winName("acme/web", "gh-1")];
+  const file = join(repoDir(a.cfg, "acme/web"), "gh-1.hubtoken");
+  const before = [readFileSync(file, "utf8"), h.db.query("SELECT * FROM tokens").all()];
+  const mints = a.fetched.length;
+  await expect(resuming()).rejects.toThrow("already has a tmux window");
+  expect([readFileSync(file, "utf8"), h.db.query("SELECT * FROM tokens").all()]).toEqual(before);
+  expect(a.fetched.slice(mints)).toEqual([]);
 });
 
 test("a resume refused by the hub keeps the <ID>.claim marker it did not write", async () => {

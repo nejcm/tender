@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { authenticate, hash, HubError, join as redeem, mintJoinCode, newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, hash, HubError, issue, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
 import { enroll, GONE, newPool, pools, revokePool } from "../src/hub/pools";
 import { status } from "../src/hub/status";
 import { claim, LEASE, ORPHAN_GRACE, propose, report, sweep } from "../src/hub/tasks";
@@ -171,6 +171,20 @@ test("a replacement's heartbeats never hold its predecessor's claim: 24 h of the
   expect(await send(third.token, "/v1/startup", { holds: [] })).toEqual({ requeued: ["T-2"] });
 });
 
+test("enrolling an instance again replaces only its runner token: its session token is refused as revoked, not replaced", async () => {
+  const { db, secret } = setup();
+  const api = hub(db, () => T0);
+  const send = async (token: string, path: string, body: object) => (await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).json();
+  const first = enroll(db, T0, secret, "pod-a");
+  propose(db, T0, first.agentId, { repo: "acme/web", title: "One", kind: "code" });
+  const c = await send(first.token, "/v1/tasks/T-1/claim", {});
+  const s = await send(first.token, "/v1/tasks/T-1/session-token", { attempt_id: c.attempt_id, fence: c.fence });
+  enroll(db, T0 + 1, secret, "pod-a");
+  expect(refusal(() => authenticate(db, T0 + 2, s.token))).toBe("401 token_revoked");
+  const joined = db.query<{ replaced: string }, []>("SELECT json_extract(data, '$.replaced') AS replaced FROM events WHERE kind = 'agent.joined' ORDER BY id DESC").get()!;
+  expect(JSON.parse(joined.replaced)).toEqual([db.query<{ id: number }, [string]>("SELECT id FROM tokens WHERE hash = ?").get(hash(first.token))!.id]);
+});
+
 test("an instance sees only the instances of pools whose repos meet its own; a human sees every pool it owns", async () => {
   const { db, owner, secret } = setup();
   const payroll = newPool(db, T0, "payroll", undefined, { max: 1, repos: ["acme/payroll"] });
@@ -263,4 +277,12 @@ test("a pool secret never rides argv, and an enrolled token that could not be sa
   const err = await joinHub({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, { hub: "http://hub.test", tokenFile }, secret, undefined, "pod-a").catch((e: Error) => e.message);
   expect(err).toContain("the instance is enrolled but its token was not saved");
   expect(err).not.toContain("tdr_");
+});
+
+test("a claim's session token never keeps its instance live in the pool", () => {
+  const { db, secret } = setup(1);
+  const a = enroll(db, T0, secret, "pod-a");
+  issue(db, T0, a.agentId, { idle: LEASE, ttl: LEASE }, null, { repos: ["acme/web"], actions: ["*"] }, { attemptId: 1, by: authenticate(db, T0, a.token).tokenId });
+  revokeToken(db, T0, a.agentId, authenticate(db, T0, a.token).tokenId);
+  expect(refusal(() => enroll(db, T0 + 1, secret, "pod-b"))).toBe("accepted");
 });

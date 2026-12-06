@@ -447,6 +447,19 @@ test("a phases artifact creates each phase's sub-ticket once and moves it forwar
   expect(s.f.subs.length).toBe(2);
 });
 
+test("a session's phases never finalize: only the runner, which knows the PR exists, lets a done phase close", async () => {
+  const s = setup();
+  const api = hub(s.db, () => T0);
+  const send = (token: string, path: string, body: object) => api.fetch(new Request(`http://hub/v1/tasks/T-1/${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+  const { token } = (await (await send(s.agent, "session-token", { attempt_id: s.hold.attemptId, fence: s.hold.fence })).json()) as { token: string };
+  const res = await send(token, "artifacts", { kind: "phases", body: { phases: [{ key: "plan", title: "Plan", status: "done" }], final: true } });
+  expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([403, "scope_denied"]);
+  expect((await send(token, "artifacts", { kind: "phases", body: { phases: [{ key: "plan", title: "Plan", status: "done" }] } })).status).toBe(200);
+  for (const kind of ["plan", "contract"]) expect((await send(token, "artifacts", { kind, body: { final: true } })).status).toBe(200);
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual(["create gh-12 gh-12: Plan", "set sub-1 in-progress"]);
+});
+
 test("a phases artifact is validated and its task gets at most 20 phase keys", async () => {
   const s = setup();
   const post = artifactPost(s);

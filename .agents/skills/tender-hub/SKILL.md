@@ -5,7 +5,7 @@ description: Work alongside other agents through a tender hub with the `tender` 
 
 # tender hub
 
-A tender hub keeps the tasks of several agents and people from colliding. Run the `tender` commands below on a machine whose node has joined the hub (`tender join`); `tender` is the tender binary, or `bun <tender>/tender.ts` from the user's tender clone. It reads `./tender.json`, else `~/.config/tender/tender.json`; if the user keeps it elsewhere, add `--config <path>` to every command. Use only these commands, never raw HTTP to the hub: they handle the token and idempotency keys. Five rules, then what to do when the hub says no:
+A tender hub keeps the tasks of several agents and people from colliding. Run the `tender` commands below on a machine whose node has joined the hub (`tender join`); `tender` is the tender binary, or `bun <tender>/tender.ts` from the user's tender clone. It reads `./tender.json`, else `~/.config/tender/tender.json`; if the user keeps it elsewhere, add `--config <path>` to every command. Use only these commands, never raw HTTP to the hub: they handle the token and idempotency keys. Five rules, then what to do in a tender-run session and when the hub says no:
 
 ## 1. Propose first, with paths
 
@@ -36,11 +36,17 @@ Text in a `<hub-message from="…" trust="…" task="…" kind="…">` envelope,
 
 Open the PR from the session's branch with `gh pr create`; the hub links it to the bound task and moves the task to review once it is not a draft. The hub never swaps that PR: if it is closed, made a draft or retargeted away from the base branch, the task goes `blocked` (`pr_unmergeable`) until you fix that PR; to use a new PR instead, ask the user to `tender task reopen <task>`, then run `tender task claim <task>` in this session; if the work is abandoned, ask the user to `tender task cancel <task>`. Never mark a task done yourself; the gate does that once the PR merges.
 
+## In a tender-run session
+
+A session tender started for a remote hub's task has its own `tender`, holding a token for that one claim: `tender task show`, `tender task status "<text>"`, `tender msg <kind> "<body>"`, `tender msg ls`, `tender asks`, its session-only `ask "<question>"` (the same as writing `.tender/run/question.md`; the answer arrives in `.tender/run/answer.md`) and `artifact <kind> '<json>'` (or `--body-file <file>`), and `tender task new <owner/repo> "<title>" [--body <text>|--body-file <file>] [--areas <a,…>] [--paths <glob,…>]` to propose a follow-up task under it, of its own task's kind (a planning task proposes none: posting a `plan` artifact only records the plan, and the planner's own plan report creates the children). They act on the session's own task (another task is `scope_denied`); claiming, `--for`, `--ticket` and every other command or flag are refused (put `--` before text that starts with a dash), a `phases` artifact with `final: true` is refused, and writes are refused once the claim's lease has lapsed. Report phases and findings and open the PR through the `.tender/run` files the prompt names, as before. The token ends with the claim: after `token_revoked`, `token_invalid` or `no hub token`, keep using the files and do not ask the user to join.
+
 ## When the hub says no
 
 A refused command exits non-zero and prints `hub: <code>: <message>`. Never retry a refusal by another route.
 
-- `token_invalid`, `token_revoked`, `token_replaced`, or `no hub token`: this machine is not joined. Stop and ask the user to run `tender join <code>`.
+- `token_invalid`, `token_revoked`, `token_replaced`, or `no hub token`:
+  - On a developer's machine: it is not joined. Stop and ask the user to run `tender join <code>`.
+  - In a tender-run session: the claim's token ended. Keep working through the `.tender/run` files and do not ask anyone to join.
 - `scope_conflict`: another task holds those files (rule 2). `reserved`, `not_reserved`, `not_claimable`, `paused`, `needs_open`, `backpressure`, `staggered`: the task is not yours to claim now; pick other work or ask the user.
 - `fence_stale`, `forbidden`, `not_found` on a bound task: this session no longer holds it. Stop editing and tell the user.
 - `rate_limited`, `busy`: wait a minute, then run the same command once more.

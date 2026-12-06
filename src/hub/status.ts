@@ -23,7 +23,7 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
   const scope = scoped(c.scopes.repos);
   const nodes = db
     .query<{ id: number; name: string; pool: string | null; last_seen_at: number | null; sessions: number }, [number, number, number]>(
-      `SELECT i.id, i.name, p.name AS pool, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id) AS last_seen_at, (SELECT count(*) FROM presence WHERE identity_id = i.id AND last_seen_at > ?2) AS sessions FROM identities i LEFT JOIN pools p ON p.id = i.pool_id WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND ?1 IN (i.id, i.owner_id) AND (i.pool_id IS NULL OR ${listed("?3")}) ORDER BY i.name`,
+      `SELECT i.id, i.name, p.name AS pool, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id AND attempt_id IS NULL) AS last_seen_at, (SELECT count(*) FROM presence WHERE identity_id = i.id AND last_seen_at > ?2) AS sessions FROM identities i LEFT JOIN pools p ON p.id = i.pool_id WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND ?1 IN (i.id, i.owner_id) AND (i.pool_id IS NULL OR ${listed("?3")}) ORDER BY i.name`,
     )
     .all(c.identityId, at - STALE_MS, at)
     .map((n) => ({ ...n, following: following.has(n.id) }));

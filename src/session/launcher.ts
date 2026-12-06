@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, type AgentName, recordedAgentConfig } from "../agents";
 import { tmpHome } from "../agents/agent";
@@ -9,6 +9,7 @@ import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type Ticket, type Tracker } from "../types";
 import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
+import { LOCAL_HUB } from "../node/client";
 import { agentBranch, findBun, GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers";
 import { clearParked } from "./parked";
@@ -69,12 +70,26 @@ export function sessionGrants(wt: string, base: string, ports: number[] = []): [
   return [["--allow", wt], ["--allow-unix-socket-subtree-bind", wt], ["--allow", tmp], ["--allow-unix-socket-subtree-bind", tmp], ...own, ["--read", join(base, ".git", "objects")], ...portGrants(ports)];
 }
 
-/** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD) {
+/** A claim's hub session token for its session's `tender` command, written by the runner: `{hub, task, token}`, empty once refused. */
+export const hubTokenFile = (dir: string, id: string) => join(dir, `${id}.hubtoken`);
+
+/** The `tender` the session runs instead of the host's: the hub commands of `src/node/session.ts` with the claim's session token. */
+export const sessionShim = (bun: string, tenderDir: string) => `#!/bin/sh\nexec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/node/session.ts"))} "$@"\n`;
+
+// nono enforces this path for https but not the port, nor any path over plain http.
+const hubRule = (url: string) => {
+  const u = new URL(url);
+  return `${u.protocol}//${u.hostname}/v1/**`;
+};
+
+/** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
-  const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, sessionGrants(wt, l.path, ports), quote) : [];
+  // Only tender's sources: its directory may hold the runner's token, config and .env.
+  const hubGrants: [string, string][] = hub ? [["--read", join(tenderDir, "src")], ["--read-file", hub.file], ["--allow-domain", hubRule(hub.url)]] : [];
+  const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, [...sessionGrants(wt, l.path, ports), ...hubGrants], quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // A private XDG cache: the host's ~/.cache (the agent CLIs' caches included) stays out of the sandbox.
   const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
@@ -83,10 +98,12 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const expand = !systemd ? "" : `expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
+  // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
+  const shim = hub ? ["env", quote(`TENDER_SESSION=${hub.file}`), `${quote(`PATH=${join(tmp, "bin")}:`)}"$PATH"`] : [];
   const author = `export GIT_AUTHOR_NAME=${quote(`Tender ${agentLabel(l.agent, l.model)}`)} GIT_AUTHOR_EMAIL=tender@tender.invalid\n`;
   // From `/`, so bun reads no bunfig.toml or .env the agent wrote in the clone.
   const up = services ? `(cd / && exec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/session/needs.ts"))} ${quote(services)}) || exit 1\n` : "";
-  return `#!/usr/bin/env bash\ncd ${quote(wt)} || exit 1\nunset ${secretEnv().join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${env}\n${author}${expand}exec ${[...scope, ...wrap, ...cmd].join(" ")}\n`;
+  return `#!/usr/bin/env bash\ncd ${quote(wt)} || exit 1\nunset ${secretEnv().join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${env}\n${author}${expand}exec ${[...scope, ...wrap, ...shim, ...cmd].join(" ")}\n`;
 }
 
 /** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */
@@ -221,6 +238,7 @@ const MIRROR = "A tool outside this session mirrors each phase as a sub-ticket o
 const NO_MIRROR = "Nothing mirrors them to the tracker; do not touch the tracker yourself. ";
 const FILING = "A tool outside this session files each one once as a new,\nunlabelled ticket and links them from {{id}}; nobody works on them automatically. ";
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
+const HUB = "The `tender` command in this session reaches the coordination hub for {{id}} only, while this claim holds: `tender task show`, `tender task status <text>`, `tender msg <kind> <body>`, `tender msg ls`, `tender asks`, `tender ask <question>` (the same as writing `.tender/run/question.md`), `tender artifact <kind> <json>`, and `tender task new <repo> <title> --body <text>` to propose a follow-up task under {{id}}. The `.tender/run/` files below stay the way to report phases and findings and open the PR.\n\n";
 
 const RESTART = "You are restarting ticket {{id}}: an earlier session worked on it. Before changing anything, read `.tender/run/history.md` and the rest of `.tender/run/`, `git status`, `git log origin/{{base}}..HEAD`, `origin/{{branch}}` after `git fetch origin` (continue from it if it holds earlier work) and the PR for branch {{branch}} (" + forgeOf().prLookup + ") if there is one, then do the task below from where it stands.\n\n";
 
@@ -229,10 +247,10 @@ const CONTINUE = "You are taking ticket {{id}} back after a human worked on it o
 const RELAUNCH = "Your earlier session on ticket {{id}} ended while its PR had feedback waiting. Before changing anything, read `.tender/run/feedback.md`, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback and push; the original task follows.\n\n";
 
 // shortcut: `held` is optional only because tests call resume without one; the CLI always passes it, make it required when those tests get a fake.
-/** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `held` opens its window, as at a start. */
-export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held?: Held) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held));
+/** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `mint` runs once the checks pass, `held` opens its window, as at a start. */
+export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held?: Held, mint?: () => Promise<unknown>) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held, mint));
 
-async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id: string }, tenderDir: string, held?: Held) {
+async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id: string }, tenderDir: string, held?: Held, mint?: () => Promise<unknown>) {
   const dir = repoDir(cfg, key);
   const host = Object.hasOwn(cfg.repos, key) ? cfg.repos[key]! : undefined;
   if (!host) throw new Error(`${key} is not in tender.json`);
@@ -243,6 +261,7 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   if (wins.has(winName(key, id))) throw new Error(`${key}/${id} already has a tmux window`);
   const r = await loadSession(io, host, SLOW_SECS);
   if (!r) throw new Error(`${key}'s .tender/ on its base branch is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
+  await mint?.();
   await again(cfg, io, r, id, CONTINUE, tenderDir, undefined, held);
   remove(io, join(dir, `${id}.handoff`));
 }
@@ -254,7 +273,7 @@ async function again(cfg: Config, io: Io, r: Session, id: string, note: string, 
   const dir = repoDir(cfg, r.key);
   const old = readFileSync(join(dir, `${id}.prompt.md`), "utf8");
   await launch(cfg, io, withAgent(r, recordedAgentConfig(dir, id)), id, (vars) => {
-    const notes = [CONTINUE, RELAUNCH].map((n) => render(n, vars));
+    const notes = [CONTINUE, RELAUNCH, HUB].map((n) => render(n, vars));
     let task = old;
     let head: string | undefined;
     while ((head = notes.find((n) => task.startsWith(n)))) task = task.slice(head.length);
@@ -275,8 +294,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const promptFile = join(dir, `${id}.prompt.md`);
   const script = join(dir, `${id}.sh`);
   const nono = r.sandbox === "nono";
-  const text = prompt({ id, branch, base: r.baseBranch, verify: "the project's checks (find how they run: README, CI config, package or build files)", repo: r.key, owner: r.key.slice(0, r.key.indexOf("/")) });
-  const kib = Buffer.byteLength(text) / 1024;
+  const told = prompt({ id, branch, base: r.baseBranch, verify: "the project's checks (find how they run: README, CI config, package or build files)", repo: r.key, owner: r.key.slice(0, r.key.indexOf("/")) });
+  const kib = Buffer.byteLength(told) / 1024;
   if (kib > MAX_PROMPT_KIB) throw new Error(`${id}: prompt is ${Math.ceil(kib)} KiB, over ${MAX_PROMPT_KIB} KiB`);
   AGENTS[r.agent].check?.(io, nono);
   const needsFile = join(dir, `${id}.needs`);
@@ -287,7 +306,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const ports = needs?.ports ?? [];
   if (ports.length && nono) requireLandlock();
   if (needs?.compose && !r.baseSha) throw new Error(`${id}: no base commit to read ${needs.compose} from`);
-  const bun = nono || needs?.compose ? findBun([cfg.workspaceRoot]) : "";
+  let bun = nono || needs?.compose ? findBun([cfg.workspaceRoot]) : "";
   // No window means any scope left under this name is a stale session, still writing the clone it is about to share.
   await stopScope(cfg, io, r.key, id);
   const logins: Partial<Record<AgentName, string>> = {};
@@ -299,6 +318,21 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     rmSync(tmpHome(wt), { recursive: true, force: true });
     mkdirSync(join(tmpHome(wt), "cache"), { recursive: true, mode: 0o700 });
   }
+  let hub: { file: string; url: string } | undefined;
+  const hubFile = hubTokenFile(dir, id);
+  if (cfg.node && cfg.node.hub !== LOCAL_HUB)
+    try {
+      const st = statSync(hubFile, { throwIfNoEntry: false });
+      if (st?.isFile() && st.size) {
+        if (Buffer.byteLength(render(HUB, { id }) + told) / 1024 > MAX_PROMPT_KIB) throw new Error(`its note would take the prompt over ${MAX_PROMPT_KIB} KiB`);
+        bun ||= findBun([cfg.workspaceRoot]);
+        put(io, join(tmpHome(wt), "bin", "tender"), sessionShim(bun, tenderDir), 0o755);
+        hub = { file: hubFile, url: cfg.node!.hub };
+      }
+    } catch (e) {
+      io.log(`${id}: no session \`tender\` command, so it uses the run files: ${(e as Error).message}`);
+    }
+  const text = (hub ? render(HUB, { id }) : "") + told;
   const fresh = !existsSync(wt);
   if (!fresh) io.log(`reuse ${wt}`);
   else {
@@ -348,7 +382,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     }
   }
   put(io, promptFile, text);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services), 0o755);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives.
   if (source !== undefined) put(io, join(dir, `${id}.claim`), new Date().toISOString());
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);

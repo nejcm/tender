@@ -13,12 +13,12 @@ export const GONE = LEASE + ORPHAN_GRACE;
 export type PoolGrant = Pick<Grant, "repos" | "kinds" | "labels"> & { max: number };
 
 /** SQL: identity `i` is a live instance as of parameter `at`: enabled, with a token not revoked or expired. */
-export const alive = (at: string) => `i.disabled_at IS NULL AND EXISTS (SELECT 1 FROM tokens t WHERE t.identity_id = i.id AND t.revoked_at IS NULL AND t.idle_expires_at > ${at} AND t.expires_at > ${at})`;
+export const alive = (at: string) => `i.disabled_at IS NULL AND EXISTS (SELECT 1 FROM tokens t WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ${at} AND t.expires_at > ${at})`;
 
 /** SQL: `alive`, and heard from within `GONE`, so a pod scaled down is not listed for its token's idle day. */
 export const listed = (at: string) => `${alive(at)} AND i.last_seen_at > ${at} - ${GONE}`;
 
-const revokeTokens = (db: Database, at: number, id: number) => db.query<{ id: number }, [number, number]>("UPDATE tokens SET revoked_at = ?2 WHERE identity_id = ?1 AND revoked_at IS NULL AND idle_expires_at > ?2 AND expires_at > ?2 RETURNING id").all(id, at).map((r) => r.id);
+const revokeTokens = (db: Database, at: number, id: number) => db.query<{ id: number }, [number, number]>("UPDATE tokens SET revoked_at = ?2 WHERE identity_id = ?1 AND attempt_id IS NULL AND revoked_at IS NULL AND idle_expires_at > ?2 AND expires_at > ?2 RETURNING id").all(id, at).map((r) => r.id);
 
 /** Local bootstrap on the hub host: a secret for a new pool `name` of `owner` (default: the only human) that enrolls up to `max` live runner instances, their tokens scoped by `g`. */
 export function newPool(db: Database, at: number, name: string, owner: string | undefined, { max, ...g }: PoolGrant) {

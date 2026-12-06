@@ -86,7 +86,7 @@ const setup = () => {
   const renews = () => renewed;
   const heartbeats = () => beats;
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
-  return { db, owner, send, node, count, renews, heartbeats, state, step: (ms: number) => (clock += ms), sweep: () => sweep(db, clock) };
+  return { db, api, owner, send, node, count, renews, heartbeats, state, step: (ms: number) => (clock += ms), sweep: () => sweep(db, clock) };
 };
 
 test("two worker nodes racing for one ready ticket start exactly one session, every run", async () => {
@@ -1789,4 +1789,74 @@ test("an idle runner's tick still calls the hub, as its heartbeat", async () => 
   await a.w.tick();
   await a.w.tick();
   expect([h.renews(), h.heartbeats()]).toEqual([0, 2]);
+});
+
+test("a remote hub's claim gets a session token file its session's tender reaches the hub with; it goes and dies with the claim", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const dir = join(root, "a", "acme/web");
+  const file = join(dir, "gh-1.hubtoken");
+  const s = JSON.parse(readFileSync(file, "utf8"));
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect([s.hub, s.task]).toEqual(["http://hub", "T-1"]);
+  const script = readFileSync(join(dir, "gh-1.sh"), "utf8");
+  expect(script).toContain(`--read '/tender/src' --read-file '${file}' --allow-domain 'http://hub/v1/**' -- env 'TENDER_SESSION=${file}' 'PATH=${join(dir, "gh-1.tmpdir", "bin")}:'"$PATH" `);
+  expect(script).not.toContain("export TENDER_SESSION");
+  expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).toStartWith("The `tender` command in this session reaches the coordination hub for gh-1 only");
+  expect(readFileSync(join(dir, "gh-1.tmpdir", "bin", "tender"), "utf8")).toContain("src/node/session.ts");
+  const read = () => h.api.fetch(new Request("http://hub/v1/tasks/T-1", { headers: { authorization: `Bearer ${s.token}` } })).then((r) => r.status);
+  expect(await read()).toBe(200);
+  expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+  await a.w.tick();
+  expect([a.hold().state, existsSync(file), await read()]).toEqual(["lost", false, 401]);
+});
+
+test("a session token that cannot be minted or saved leaves the session to start on its run files", async () => {
+  for (const broken of ["mint", "save"]) {
+    const h = setup();
+    const a = h.node(`a-${broken}`);
+    const dir = join(root, `a-${broken}`, "acme/web");
+    if (broken === "mint") a.live.drop = "/session-token";
+    else mkdirSync(join(dir, "gh-1.hubtoken", "x"), { recursive: true });
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    expect(a.starts()).toBe(1);
+    expect(a.logs.some((l) => l.includes("session token T-1: not minted"))).toBe(true);
+    expect(readFileSync(join(dir, "gh-1.sh"), "utf8")).not.toContain("TENDER_SESSION");
+    expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).not.toContain("coordination hub for gh-1");
+    a.live.wins = ["acme/web/gh-1"];
+    expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+    await a.w.tick();
+    expect([a.hold().state, h.count("task.stopped")]).toEqual(["lost", 1]);
+  }
+});
+
+test("a prompt with room for the task but not the session tender's note starts on the run files", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const dir = join(root, "a", "acme/web");
+  const told = readFileSync(join(dir, "gh-1.prompt.md"), "utf8").split("You are working")[1]!.length;
+  const g = setup();
+  const b = g.node("b");
+  g.db.run("UPDATE tasks SET title = ? WHERE id = 1", [`Fix thing 1${"x".repeat(120 * 1024 - told - 100)}`]);
+  await b.run(fakeTracker({ ready: [t1()] }).tr);
+  const bdir = join(root, "b", "acme/web");
+  expect(b.starts()).toBe(1);
+  expect(existsSync(join(bdir, "gh-1.hubtoken"))).toBe(true);
+  expect(readFileSync(join(bdir, "gh-1.sh"), "utf8")).not.toContain("TENDER_SESSION");
+  expect(b.logs.some((l) => l.includes("note would take the prompt over 120 KiB"))).toBe(true);
+});
+
+test("a local hub's claim gets no session token file: its session goes through the runner's files", async () => {
+  const h = setup();
+  const a = h.node("a", false, { node: { hub: "http://tender.local", token: `file:${join(root, "a", "token")}` } });
+  const dir = join(root, "a", "acme/web");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "gh-1.hubtoken"), JSON.stringify({ hub: "http://hub", task: "T-1", token: "tdr_stale" }));
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(existsSync(join(dir, "gh-1.hubtoken"))).toBe(false);
+  expect(readFileSync(join(dir, "gh-1.sh"), "utf8")).not.toContain("TENDER_SESSION");
+  expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).not.toContain("hub for gh-1 only");
 });

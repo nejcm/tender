@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { loadConfig } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb } from "../src/db";
-import { authenticate, createIdentity, HubError, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
+import { ALL, authenticate, createIdentity, HubError, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
 import { linkUser } from "../src/trackers";
 import { parseArgs } from "../tender";
 import { fakeIo, raw, root, useTempRoot } from "./helpers";
@@ -187,4 +187,49 @@ test("agent new --repos, --kinds and --labels scope the joined token at issuance
   expect(authenticate(db, T0, join(db, T0, newAgent(db, T0, "box", "nejc", { interactive: true })).token).scopes).toEqual({ repos: ["*"], actions: ["*"], claim: "reserved" });
   const gpu = join(db, T0, newAgent(db, T0, "gpu", "nejc", { kinds: ["task"], labels: ["gpu"] }));
   expect(authenticate(db, T0, gpu.token).scopes).toEqual({ repos: ["*"], actions: ["*"], kinds: ["task"], labels: ["gpu"] });
+});
+
+test("a session token is bound to its attempt, and refused once that attempt ends even if never revoked", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const agent = authenticate(db, T0, join(db, T0, newAgent(db, T0, "claude")).token);
+  db.run("INSERT INTO attempts (id, task_id, fence, agent_id, started_at) VALUES (7, 3, 2, ?, ?)", [agent.identityId, T0]);
+  const s = issue(db, T0, agent.identityId, SESSION_LIFE, null, { repos: ["acme/web"], actions: ["*"] }, { attemptId: 7, by: agent.tokenId });
+  const orphan = issue(db, T0, agent.identityId, SESSION_LIFE, null, { repos: ["acme/web"], actions: ["*"] }, { attemptId: 8, by: agent.tokenId });
+  expect(refusal(() => authenticate(db, T0, orphan.token))).toBe("401 token_invalid");
+  expect(authenticate(db, T0, s.token)).toMatchObject({ identityId: agent.identityId, sessionKey: null, bound: { taskId: 3, attemptId: 7, fence: 2 } });
+  expect(agent.bound).toBeNull();
+  db.run("UPDATE attempts SET ended_at = ? WHERE id = 7", [T0]);
+  expect(refusal(() => authenticate(db, T0 + 1, s.token))).toBe("401 token_invalid");
+});
+
+test("revoking or replacing the runner token that minted a session token refuses it", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const id = newAgent(db, T0, "claude");
+  const first = join(db, T0, id);
+  const runner = authenticate(db, T0, first.token);
+  db.run("INSERT INTO attempts (id, task_id, fence, agent_id, started_at) VALUES (7, 3, 2, ?, ?)", [runner.identityId, T0]);
+  const mint = (by: string) => issue(db, T0, runner.identityId, SESSION_LIFE, null, ALL, { attemptId: 7, by: authenticate(db, T0, by).tokenId }).token;
+  const s1 = mint(first.token);
+  revokeToken(db, T0, runner.identityId, runner.tokenId);
+  expect(refusal(() => authenticate(db, T0, s1))).toBe("401 token_revoked");
+  const second = join(db, T0, mintJoinCode(db, T0, runner.ownerId!, runner.identityId, { force: true }));
+  const s2 = mint(second.token);
+  join(db, T0, mintJoinCode(db, T0, runner.ownerId!, runner.identityId, { force: true }));
+  expect(refusal(() => authenticate(db, T0, s2))).toBe("401 token_revoked");
+});
+
+test("a session token dies when the runner token that minted it expires, rejoined or not", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const runner = join(db, T0, newAgent(db, T0, "claude"));
+  const r = authenticate(db, T0, runner.token);
+  db.run("INSERT INTO attempts (id, task_id, fence, agent_id, started_at) VALUES (7, 3, 2, ?, ?)", [r.identityId, T0]);
+  const late = T0 + SESSION_LIFE.ttl - 1000;
+  for (let t = T0; t < late; t += SESSION_LIFE.idle / 2) authenticate(db, t, runner.token);
+  const s = issue(db, late, r.identityId, { idle: SESSION_LIFE.ttl, ttl: SESSION_LIFE.ttl }, null, ALL, { attemptId: 7, by: r.tokenId }).token;
+  expect(authenticate(db, late, s).bound?.attemptId).toBe(7);
+  join(db, late + 2000, mintJoinCode(db, late + 2000, r.ownerId!, r.identityId));
+  expect(refusal(() => authenticate(db, late + 2000, s))).toBe("401 token_invalid");
 });

@@ -692,7 +692,7 @@ async function main(argv: string[]) {
     return (async () => {
       const c = ticketClone(cfg, id!);
       const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
-      await resume(cfg, io, c, TENDER_DIR, (open) => node.resumed(c.key, c.id, open));
+      await resume(cfg, io, c, TENDER_DIR, (open) => node.resumed(c.key, c.id, open), () => node.seated(c.key, c.id));
     })().catch((e) => {
       console.error(e.message);
       process.exit(1);

@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { memoryDb, tx } from "../src/db";
 import { hub, MAX_HOLDS, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
-import { hold } from "../src/hub/asks";
+import { ask, hold } from "../src/hub/asks";
+import { MAX_CHILDREN } from "../src/hub/planner";
 import { apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
@@ -49,6 +50,7 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/:id/release": { attempt_id: 1, fence: 1, reason: "done for now" },
   "POST /v1/tasks/:id/exited": { attempt_id: 1, fence: 1 },
   "POST /v1/tasks/:id/github-token": { attempt_id: 1, fence: 1 },
+  "POST /v1/tasks/:id/session-token": { attempt_id: 1, fence: 99 },
   "POST /v1/tasks/:id/cancel": {},
   "POST /v1/tasks/:id/reopen": {},
   "POST /v1/tasks/:id/park": {},
@@ -660,4 +662,184 @@ test("a token that goes idle while its request body arrives is refused, its idle
   const res = await h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "slow" }, body }));
   expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([401, "token_invalid"]);
   expect(h.count("tasks")).toBe(0);
+});
+
+const sessionSetup = async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Other" });
+  const c = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const held = { attempt_id: c.attempt_id, fence: c.fence };
+  const minted = await h.call(h.agent, "POST", "/v1/tasks/T-1/session-token", held);
+  return { ...h, held, bound: { attemptId: c.attempt_id as number, fence: c.fence as number }, minted, s: minted.body.token as string };
+};
+
+test("a runner mints a session token for its live claim; it is never stored in clear or for replay", async () => {
+  const h = await sessionSetup();
+  expect(h.minted.status).toBe(200);
+  expect(h.minted.body.task).toBe("T-1");
+  expect(h.s).toMatch(/^tdr_/);
+  const dump = JSON.stringify(h.db.query("SELECT * FROM idempotency").all()) + JSON.stringify(h.db.query("SELECT * FROM tokens").all()) + JSON.stringify(h.db.query("SELECT * FROM events").all());
+  expect(dump).not.toContain(h.s);
+  const again = await h.call(h.agent, "POST", "/v1/tasks/T-1/session-token", h.held);
+  expect((await h.call(h.s, "GET", "/v1/tasks/T-1")).body.error).toBe("token_revoked");
+  expect((await h.call(again.body.token, "GET", "/v1/tasks/T-1")).status).toBe(200);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/session-token", { ...h.held, fence: h.held.fence + 1 })).body.error).toBe("fence_stale");
+  expect((await h.call(h.owner, "POST", "/v1/tasks/T-1/session-token", h.held)).body.error).toBe("forbidden");
+});
+
+test("a session token reaches only its own task's allowlisted routes", async () => {
+  const h = await sessionSetup();
+  const code = async (method: string, url: string, body?: object) => {
+    const r = await h.call(h.s, method, url, body);
+    return `${r.status} ${r.body.error ?? "ok"}`;
+  };
+  expect(await code("GET", "/v1/tasks/T-1")).toBe("200 ok");
+  expect(await code("POST", "/v1/tasks/T-1/messages", { kind: "status", body: "on it" })).toBe("200 ok");
+  expect(await code("POST", "/v1/tasks/T-1/artifacts", { kind: "plan", body: {} })).toBe("200 ok");
+  ask(h.db, T0, authenticate(h.db, T0, h.agent).identityId, { taskId: 1, ...h.bound, question: "Which one?" });
+  expect((await h.call(h.s, "GET", "/v1/asks")).body.asks.map((a: { task: string }) => a.task)).toEqual(["T-1"]);
+  const child = await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Follow-up" });
+  expect(child.body.task.parent_id).toBe("T-1");
+  for (const [method, url, body] of [
+    ["GET", "/v1/tasks/T-2"],
+    ["POST", "/v1/tasks/T-2/messages", { kind: "status", body: "x" }],
+    ["GET", "/v1/asks?task=T-2"],
+    ["POST", "/v1/asks", { task: "T-1", question: "x" }],
+    ["POST", "/v1/asks", { task: "T-1", kind: "hold", question: "held", session: "claude:s1" }],
+    ["POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other", ticket: "T-2" }],
+    ["POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other", kind: "plan" }],
+    ["POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other", dedupe_key: "x" }],
+    ["POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other", refs: [] }],
+    ["POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other", needs: ["T-2"] }],
+    ["POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other", for: "nejc" }],
+    ["POST", "/v1/tasks/T-1/messages", { kind: "status", body: "x", attempt_id: 1 }],
+    ["POST", "/v1/tasks/T-1/artifacts", { kind: "plan", body: {}, fence: 1 }],
+    ["GET", "/v1/tasks/T-1?presence=0"],
+    ["GET", "/v1/feed?task=T-2"],
+    ["GET", "/v1/tasks/T-99"],
+    ["GET", "/v1/tasks/github:acme%2Fweb%2399"],
+    ["GET", "/v1/asks?task=T-99"],
+    ["POST", "/v1/tasks/T-1/messages?kind=status", { kind: "status", body: "x" }],
+    ["POST", "/v1/tasks/propose?ticket=T-2", { repo: "acme/web", title: "Other" }],
+    ["GET", "/v1/tasks"],
+    ["POST", "/v1/tasks/T-2/claim", {}],
+    ["POST", "/v1/claim-next", {}],
+    ["POST", "/v1/renew", { holds: [{ task: "T-1", ...h.held }] }],
+    ["POST", "/v1/tasks/T-1/report", { ...h.held, outcome: "working" }],
+    ["POST", "/v1/tasks/T-1/release", { ...h.held, reason: "x" }],
+    ["POST", "/v1/tasks/T-1/github-token", h.held],
+    ["POST", "/v1/tasks/T-1/session-token", h.held],
+    ["POST", "/v1/tasks/T-1/cancel", {}],
+    ["POST", "/v1/ack", { event_id: 1 }],
+    ["GET", "/v1/status"],
+    ["POST", "/v1/presence", {}],
+  ] as [string, string, object?][])
+    expect(`${method} ${url} ${await code(method, url, body)}`).toBe(`${method} ${url} 403 scope_denied`);
+  expect((await h.call(undefined, "POST", "/v1/enroll", { secret: h.s, name: "x" })).status).toBe(401);
+  const feed = (await h.call(h.s, "GET", "/v1/feed?after=0")).body.events as { subject_type: string; subject_id: number }[];
+  expect(feed.length).toBeGreaterThan(0);
+  expect(feed.every((e) => e.subject_type === "task" && e.subject_id === 1)).toBe(true);
+});
+
+test("a session token dies when its attempt ends", async () => {
+  const h = await sessionSetup();
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/release", { ...h.held, reason: "never_started" })).status).toBe(200);
+  expect((await h.call(h.s, "GET", "/v1/tasks/T-1")).body.error).toBe("token_revoked");
+  expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).status).toBe(200);
+});
+
+test("a session token neither beats for its runner nor shares its write bucket or idempotency keys", async () => {
+  const h = await sessionSetup();
+  const runner = authenticate(h.db, T0, h.agent).identityId;
+  const seen = () => h.db.query<{ last_seen_at: number }, [number]>("SELECT last_seen_at FROM identities WHERE id = ?").get(runner)!.last_seen_at;
+  const lastUsed = () => h.db.query<{ t: number }, [number]>("SELECT max(last_used_at) AS t FROM tokens WHERE identity_id = ? AND attempt_id IS NULL").get(runner)!.t;
+  const [beat, used] = [seen(), lastUsed()];
+  h.step(60_000);
+  expect((await h.call(h.s, "GET", "/v1/tasks/T-1")).status).toBe(200);
+  expect([seen(), lastUsed()]).toEqual([beat, used]);
+  const nodes = (await h.call(h.owner, "GET", "/v1/status")).body.nodes as { name: string; last_seen_at: number }[];
+  expect(nodes.find((n) => n.name === "claude")?.last_seen_at).toBe(used);
+  for (const [first, second, key] of [[h.agent, h.s, "m1"], [h.s, h.agent, "m2"]] as const) {
+    expect((await h.call(first, "POST", "/v1/tasks/T-1/messages", { kind: "status", body: `${key} first` }, key)).status).toBe(200);
+    expect((await h.call(second, "POST", "/v1/tasks/T-1/messages", { kind: "status", body: `${key} second` }, key)).status).toBe(200);
+  }
+  expect(h.count("messages")).toBe(4);
+  h.step(60_000);
+  const plan = (i: number) => ({ kind: "plan", body: { i } });
+  for (let i = 0; i < WRITES_PER_MINUTE; i++) expect((await h.call(h.s, "POST", "/v1/tasks/T-1/artifacts", plan(i))).status).not.toBe(429);
+  expect((await h.call(h.s, "POST", "/v1/tasks/T-1/artifacts", plan(-1))).status).toBe(429);
+  expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 })).status).toBe(200);
+});
+
+test("a session's children take its task's kind, never a planner's, and stop at MAX_CHILDREN", async () => {
+  const h = await sessionSetup();
+  h.db.run("UPDATE tasks SET kind = 'bug' WHERE id = 1");
+  const child = await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Follow-up", paths: ["src/a.ts"] });
+  expect(child.body.task).toMatchObject({ parent_id: "T-1", kind: "bug" });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Elsewhere", paths: ["src/b.ts"] });
+  const twin = await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Elsewhere", paths: ["src/b.ts"] });
+  expect(twin.body.result).toBe("possible_duplicate");
+  expect(twin.body.duplicate_of).toBeUndefined();
+  for (let i = 2; i < MAX_CHILDREN; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `c${i}`, parentId: 1 });
+  expect((await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "one more" })).body.error).toBe("scope_denied");
+  h.db.run("UPDATE tasks SET kind = 'plan' WHERE id = 1");
+  h.db.run("DELETE FROM tasks WHERE parent_id = 1");
+  expect((await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "sneaky" })).body.error).toBe("scope_denied");
+});
+
+test("a session's writes need a live hold, though its token outlives a lapsed lease", async () => {
+  const h = await sessionSetup();
+  h.step(3_600_000);
+  expect((await h.call(h.s, "GET", "/v1/tasks/T-1")).status).toBe(200);
+  for (const [url, body] of [["/v1/tasks/T-1/messages", { kind: "status", body: "late" }], ["/v1/tasks/propose", { repo: "acme/web", title: "late" }]] as const) expect((await h.call(h.s, "POST", url, body)).status).toBe(409);
+  expect(h.count("messages")).toBe(0);
+});
+
+test("a session's finding reaches no dependent task, and its feed shows no other task", async () => {
+  const h = await sessionSetup();
+  const dep = propose(h.db, T0, 1, { repo: "acme/web", title: "Needs it", needs: [1] }).task.id;
+  const tos = (token: string) => h.call(token, "GET", "/v1/feed?after=0").then((r) => (r.body.events as { kind: string; payload: { to: string[] } }[]).filter((e) => e.kind === "task.message").map((e) => e.payload.to));
+  expect((await h.call(h.s, "POST", "/v1/tasks/T-1/messages", { kind: "finding", body: "the API is v2" })).status).toBe(200);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/messages", { kind: "finding", body: "the API is v3" })).status).toBe(200);
+  expect(await tos(h.owner)).toEqual([["T-1"], ["T-1", `T-${dep}`]]);
+  expect(await tos(h.s)).toEqual([["T-1"], ["T-1"]]);
+  const other = h.db.query<{ id: number }, []>("SELECT max(id) AS id FROM events WHERE subject_id <> 1").get()!.id;
+  expect((await h.call(h.s, "GET", `/v1/feed?after=${other}`)).body.error).toBe("cursor_unknown");
+  expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: other })).status).toBe(200);
+  const mine = (await h.call(h.s, "GET", "/v1/feed")).body;
+  expect(mine.events[0].id).toBe(h.db.query<{ id: number }, []>("SELECT min(id) AS id FROM events WHERE subject_type = 'task' AND subject_id = 1").get()!.id);
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Later" });
+  expect((await h.call(h.s, "GET", `/v1/feed?after=${mine.next}`)).body).toEqual({ events: [], next: mine.events.at(-1).id });
+});
+
+test("a session's long poll does not count its runner as following", async () => {
+  const h = await sessionSetup();
+  const stop = new AbortController();
+  const head = (await h.call(h.s, "GET", "/v1/feed")).body.next;
+  const waiting = h.api.fetch(new Request(`http://hub/v1/feed?wait=30&after=${head}`, { headers: { authorization: `Bearer ${h.s}` }, signal: stop.signal }));
+  expect(((await h.call(h.owner, "GET", "/v1/status")).body.nodes as { name: string; following: boolean }[]).find((n) => n.name === "claude")?.following).toBe(false);
+  stop.abort();
+  await waiting;
+});
+
+test("a session's write is judged at write time: a lease that lapses while its areas are looked up refuses it", async () => {
+  const h = await sessionSetup();
+  let clock = T0;
+  const api = hub(h.db, () => clock, [], undefined, async () => ((clock += 3_600_000), { web: ["src/**"] }));
+  const res = await api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.s}`, "idempotency-key": "late" }, body: JSON.stringify({ repo: "acme/web", title: "late", areas: ["web"] }) }));
+  expect(res.status).toBe(409);
+  expect(h.count("tasks")).toBe(2);
+});
+
+test("a mint whose runner token is revoked before the write lock changes nothing", async () => {
+  const h = await sessionSetup();
+  const runner = authenticate(h.db, T0, h.agent, false);
+  const before = h.db.query("SELECT id, revoked_at FROM tokens WHERE attempt_id IS NOT NULL").all();
+  let reads = 0;
+  // The fourth read is the mint's, under the write lock: a concurrent revoke lands just before it.
+  const api = hub(h.db, () => (++reads === 4 && revokeToken(h.db, T0, runner.identityId, runner.tokenId), T0));
+  const res = await api.fetch(new Request("http://hub/v1/tasks/T-1/session-token", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "m" }, body: JSON.stringify(h.held) }));
+  expect(res.status).toBe(401);
+  expect(h.db.query("SELECT id, revoked_at FROM tokens WHERE attempt_id IS NOT NULL").all()).toEqual(before);
 });

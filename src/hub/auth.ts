@@ -9,7 +9,9 @@ export type Trust = "owner" | "allowlisted" | "other";
 export type Scopes = { repos: string[]; actions: string[]; claim?: "reserved"; kinds?: string[]; labels?: string[] };
 /** How a join code's token is scoped: `force` replaces a live session, `interactive` claims only reserved tasks, the rest narrow `Scopes`. */
 export type Grant = { force?: boolean; interactive?: boolean; repos?: string[]; kinds?: string[]; labels?: string[] };
-export type Caller = { tokenId: number; identityId: number; kind: Kind; ownerId: number | null; scopes: Scopes; sessionKey: string | null };
+/** A session token's claim: the one (task, attempt, fence) it acts for. */
+export type Bound = { taskId: number; attemptId: number; fence: number };
+export type Caller = { tokenId: number; identityId: number; kind: Kind; ownerId: number | null; scopes: Scopes; sessionKey: string | null; bound: Bound | null };
 
 /** A refused hub request: `code` for clients, `status` for the HTTP answer. */
 export class HubError extends Error {
@@ -47,9 +49,9 @@ const identity = (db: Database, id: number) => db.query<{ kind: Kind; owner_id: 
 const named = (db: Database, kind: Kind, name: string, ownerId: number | null) =>
   db.query<{ id: number }, [string, number, string]>("SELECT id FROM identities WHERE kind = ? AND ifnull(owner_id, 0) = ? AND name = ? AND pool_id IS NULL").get(kind, ownerId ?? 0, name)?.id;
 
-export function issue(db: Database, at: number, identityId: number, life: { idle: number; ttl: number }, sessionKey: string | null = null, scopes: Scopes = ALL) {
+export function issue(db: Database, at: number, identityId: number, life: { idle: number; ttl: number }, sessionKey: string | null = null, scopes: Scopes = ALL, bound: { attemptId: number; by: number } | null = null) {
   const token = `tdr_${randomBytes(32).toString("base64url")}`;
-  const row = db.run("INSERT INTO tokens (identity_id, hash, scopes, session_key, created_at, last_used_at, idle_expires_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [identityId, hash(token), JSON.stringify(scopes), sessionKey, at, at, at + life.idle, at + life.ttl]);
+  const row = db.run("INSERT INTO tokens (identity_id, hash, scopes, session_key, attempt_id, issued_by, created_at, last_used_at, idle_expires_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [identityId, hash(token), JSON.stringify(scopes), sessionKey, bound?.attemptId ?? null, bound?.by ?? null, at, at, at + life.idle, at + life.ttl]);
   return { id: Number(row.lastInsertRowid), token };
 }
 
@@ -128,7 +130,7 @@ export function join(db: Database, at: number, code: string) {
 
 // Lets a client tell a session replaced by a forced join (`token_replaced`) from a revoked token or identity and from an unknown or expired one.
 function refusal(db: Database, tokenHash: string) {
-  const t = db.query<{ id: number; identity_id: number; revoked_at: number | null; disabled_at: number | null }, [string]>("SELECT t.id, t.identity_id, t.revoked_at, i.disabled_at FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ?").get(tokenHash);
+  const t = db.query<{ id: number; identity_id: number; revoked_at: number | null; disabled_at: number | null }, [string]>("SELECT t.id, t.identity_id, ifnull(t.revoked_at, p.revoked_at) AS revoked_at, i.disabled_at FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN tokens p ON p.id = t.issued_by WHERE t.hash = ?").get(tokenHash);
   const replaced = () => db.query("SELECT 1 FROM events e, json_each(e.data, '$.replaced') r WHERE e.kind = 'agent.joined' AND e.subject_type = 'identity' AND e.subject_id = ? AND r.value = ?").get(t!.identity_id, t!.id);
   if (t?.revoked_at != null && replaced()) return new HubError("token_replaced", 401, "token replaced by a newer session of its agent");
   if (t && (t.revoked_at !== null || t.disabled_at !== null)) return new HubError("token_revoked", 401, "token or its identity revoked");
@@ -141,13 +143,13 @@ export function authenticate(db: Database, clock: number | (() => number), token
   let at = time();
   const live = () =>
     db
-      .query<{ id: number; identity_id: number; kind: Kind; owner_id: number | null; scopes: string; session_key: string | null }, [string, number]>(
-        "SELECT t.id, t.identity_id, i.kind, i.owner_id, t.scopes, t.session_key FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ?1 AND t.revoked_at IS NULL AND t.idle_expires_at > ?2 AND t.expires_at > ?2 AND i.disabled_at IS NULL",
+      .query<{ id: number; identity_id: number; kind: Kind; owner_id: number | null; scopes: string; session_key: string | null; attempt_id: number | null; task_id: number; fence: number }, [string, number]>(
+        "SELECT t.id, t.identity_id, i.kind, i.owner_id, t.scopes, t.session_key, t.attempt_id, a.task_id, a.fence FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN attempts a ON a.id = t.attempt_id LEFT JOIN tokens p ON p.id = t.issued_by WHERE t.hash = ?1 AND t.revoked_at IS NULL AND t.idle_expires_at > ?2 AND t.expires_at > ?2 AND i.disabled_at IS NULL AND (t.attempt_id IS NULL OR (a.id IS NOT NULL AND a.ended_at IS NULL AND p.revoked_at IS NULL AND p.idle_expires_at > ?2 AND p.expires_at > ?2))",
       )
       .get(hash(token), at);
   const row = live();
   if (!row) throw refusal(db, hash(token));
-  const caller: Caller = { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key };
+  const caller: Caller = { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key, bound: row.attempt_id === null ? null : { taskId: row.task_id, attemptId: row.attempt_id, fence: row.fence } };
   // Only a known token takes the write lock, and its writes commit as one; a slow request never moves the idle window back.
   if (touch !== false)
     tx(db, () => {

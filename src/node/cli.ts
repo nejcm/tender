@@ -6,7 +6,8 @@ import type { Config, Io } from "../types";
 import { quote } from "../util";
 import { ticketArg, ticketRefs } from "../trackers";
 
-type Node = NonNullable<Config["node"]>;
+// `token`: a session's own token, read from its file by the caller.
+type Node = NonNullable<Config["node"]> & { token?: string };
 type Opts = Record<string, string>;
 export type Wire = Record<string, any>;
 
@@ -15,6 +16,7 @@ export const FEED_WAIT = 25;
 export const TOKEN_EXIT: Record<string, number> = { token_invalid: 3, token_revoked: 4, token_replaced: 6 };
 
 export function token(node: Node) {
+  if (node.token !== undefined) return node.token;
   try {
     return readFileSync(node.tokenFile, "utf8").trim();
   } catch (e) {

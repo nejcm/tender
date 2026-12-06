@@ -6,7 +6,7 @@ import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
 import type { Bounds } from "../hub/areas";
 import { COMMENTS_PAGE, LAUNCH_MARGIN, START_LEASE, type State } from "../hub/tasks";
-import { handedOff, stopSession, windows, winName } from "../session/launcher";
+import { handedOff, hubTokenFile, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
 import type { Grant } from "../trackers/tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
@@ -59,6 +59,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // Only from the state `r` was read in, so a stop never overwrites a report that landed meanwhile.
   const mark = (r: Row, state: Row["state"]) => {
     if (db.run("UPDATE attempts SET state = ? WHERE repo = ? AND ticket = ? AND attempt_id = ? AND state = ?", [state, r.repo, r.ticket, r.attempt_id, r.state]).changes) disarm(r);
+    if (state !== "held") unseat(r);
   };
   const at = (r: Row, op: string) => `/v1/tasks/${r.task}/${op}`;
   const hold = (r: Row) => ({ attempt_id: r.attempt_id, fence: r.fence });
@@ -112,7 +113,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     await stopSession(cfg, io, r.repo, r.ticket, wins);
     if (!wins.listed && !wins.absent) throw new Error(`tmux windows unknown, so ${winName(r.repo, r.ticket)} may still run`);
     // Before the exit proof: once the window is gone no renew retries, so a lost answer would strand it.
-    const failed = [() => clearParked(io, repoDir(cfg, r.repo), r.ticket), () => existsSync(appFile(r)) && save(appFile(r), "")].flatMap((f) => {
+    const failed = [() => clearParked(io, repoDir(cfg, r.repo), r.ticket), () => existsSync(appFile(r)) && save(appFile(r), ""), () => unseat(r)].flatMap((f) => {
       try {
         f();
         return [];
@@ -171,6 +172,27 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       if (!revived && (await revive(r))) return mint(r, true);
       save(appFile(r), "");
       throw e;
+    }
+  };
+  const hubFile = (r: Pick<Row, "repo" | "ticket">) => hubTokenFile(repoDir(cfg, r.repo), r.ticket);
+  const unseat = (r: Pick<Row, "repo" | "ticket">) => {
+    try {
+      rmSync(hubFile(r), { force: true });
+    } catch (e) {
+      io.log(`${r.repo}/${r.ticket}: session token file not removed: ${(e as Error).message}`);
+    }
+  };
+  // A remote hub's session calls it with a token of its own attempt; a local hub's session goes through this runner's files. Gone once no claim backs it.
+  const seat = async (r: Row, revived = false): Promise<void> => {
+    if (cfg.node.hub === LOCAL_HUB || r.state !== "held") return unseat(r);
+    try {
+      const got = await post(at(r, "session-token"), hold(r));
+      save(hubFile(r), JSON.stringify({ hub: cfg.node.hub, task: got.task, token: got.token }));
+    } catch (e) {
+      // A resume's lease may have lapsed while handed off; renewing revives it, as for the App token.
+      if (!revived && refused(e) && (await revive(r).catch(() => false))) return seat(r, true);
+      unseat(r);
+      io.log(`session token ${r.task}: not minted, so its session uses the run files: ${(e as Error).message}`);
     }
   };
   const minted = (r: Row) => (statSync(appFile(r), { throwIfNoEntry: false })?.size ?? 0) > 0;
@@ -491,6 +513,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const s: Standing = got.standing;
         if (s.as === "review" && s.of === "work" && typeof got.pr === "string") {
           if (r.state === "held") mark(r, "ended");
+          unseat(r);
           await mint(r);
           await open();
           return true;
@@ -503,12 +526,19 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
         return false;
       }),
+    /** Mints the claim's session token into `<ID>.hubtoken`, or removes it, before a resume builds its session. */
+    seated: (repo: string, ticket: string) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        return r ? seat(r) : unseat({ repo, ticket });
+      }),
     /** Mints the claim's GitHub App token into `<ID>.ghtoken` before its session starts, answering the `Co-authored-by` trailer for its task's human; a local hub with no App leaves the host's gh login. */
     github: (repo: string, ticket: string) =>
       serial(async () => {
         const r = row(repo, ticket);
-        if (r && r.state !== "lost") return mint(r);
+        if (r && r.state !== "lost") return seat(r).then(() => mint(r));
         rmSync(forgeOf(repo).tokenFile(repoDir(cfg, repo), ticket), { force: true });
+        rmSync(hubTokenFile(repoDir(cfg, repo), ticket), { force: true });
       }),
     /** Mints the claim's App token again when it nears expiry; the tick does this for every live session. */
     fresh,
@@ -557,12 +587,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     /** Whether a session is this node's and not lost; false for one started without a claim. */
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
     /** Forgets the claim of a closed ticket; the hub follows the tracker's close itself. */
-    drop: (repo: string, ticket: string) =>
+    drop: (repo: string, ticket: string) => {
       db.transaction(() => {
         disarm({ repo, ticket });
         db.run("DELETE FROM attempts WHERE repo = ? AND ticket = ?", [repo, ticket]);
         db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ?", [repo, ticket]);
-      })(),
+      })();
+      unseat({ repo, ticket });
+    },
     /** The task messages `tender node` queued for the ticket's session. */
     inbox: (repo: string, ticket: string) => ticketInbox(db, repo, ticket),
     /** Opens the session's question as a hub ask, once per `round`, which blocks its task `awaiting_human` until the owner answers; a lost attempt asks nothing. */

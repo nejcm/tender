@@ -9,20 +9,20 @@ import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { excerpt, has, hasLabel } from "../util";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
-import { authenticate, type Caller, HubError, join, Limited } from "./auth";
+import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
 import { ack, feed, type Page, position } from "./feed";
 import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
-import { type Child, plan, type Plan } from "./planner";
+import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, COMMENTS_PAGE, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, LAUNCH_MARGIN, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, COMMENTS_PAGE, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, LAUNCH_MARGIN, lease, linkRef, NEEDS_MET, type Pace, park, PLANNER, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -242,7 +242,19 @@ const planned = (b: Body): Plan => {
   const p = obj(b.plan, "plan");
   return { summary: optStr(p, "summary"), children: list(p, "children").map(child) };
 };
-const hold = (c: Ctx, taskId = c.task.id) => ({ taskId, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") });
+const hold = (c: Ctx, taskId = c.task.id): Hold => c.caller.bound ?? { taskId, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") };
+// Alike for a task that is missing and one that is another's, so a session token cannot probe which tickets the hub has.
+const notOwn = (ref: string) => new HubError("scope_denied", 403, `a session token reaches only its own task, not ${ref}`);
+// A session token's routes, each with the body (or query) keys it may send; anything else is refused.
+const SESSION_ROUTES = new Map([
+  ["GET /v1/tasks/:id", []],
+  ["POST /v1/tasks/:id/messages", ["kind", "body", "reply_to", "mentions"]],
+  ["POST /v1/tasks/:id/artifacts", ["kind", "body"]],
+  ["GET /v1/asks", ["task", "state"]],
+  ["POST /v1/tasks/propose", ["repo", "title", "body", "areas", "paths"]],
+  ["GET /v1/feed", ["after", "wait"]],
+]);
+const SESSION_TOKEN_LIFE = { idle: 30 * 86_400_000, ttl: 30 * 86_400_000 };
 const bounded = (b: Body, k: string, max: number) => {
   const v = str(b, k);
   if (!v.trim() || v.length > max) throw bad(`${k} must be 1-${max} characters`);
@@ -293,6 +305,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
   };
+  const ownTask = (c: Caller, taskId: number | undefined) => {
+    if (c.bound && taskId !== c.bound.taskId) throw new HubError("scope_denied", 403, `this session token covers only T-${c.bound.taskId}`);
+  };
+  // A session token writes in its own bucket, so a busy session cannot starve its runner.
+  const bucket = (c: Caller) => (c.bound ? -c.tokenId : c.identityId);
 
   let waking: Timer | undefined;
   const notify = () => {
@@ -325,7 +342,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (raw !== null && !/^\d+$/.test(raw)) throw new HubError("cursor_unknown", 400, `after must be an event id, got ${JSON.stringify(raw)}`);
     const wait = Number(c.query.get("wait") ?? 0);
     if (!(wait >= 0 && wait <= MAX_WAIT)) throw bad(`wait must be 0 to ${MAX_WAIT} seconds`);
-    const after = raw === null ? position(db, c.caller.identityId) : Number(raw);
+    const after = raw !== null ? Number(raw) : c.caller.bound ? 0 : position(db, c.caller.identityId);
     const page = feed(db, c.caller, after);
     if (page.events.length || wait === 0 || c.signal.aborted) return page;
     return new Promise<Page>((resolve) => {
@@ -414,7 +431,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         inScope(c.caller, repo);
         const ticket = optStr(c.body, "ticket");
         const native = ticket !== undefined && /^T-\d+$/.test(ticket);
-        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        const parent = c.caller.bound && found(`T-${c.caller.bound.taskId}`);
+        if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
+        if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
+        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
         for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
         if (native) {
           checkProposal(p);
@@ -425,7 +445,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
         inScope(c.caller, slug(task.repo_id));
         if (result !== "existing") unread(db, task.id, true);
-        return { task: wire(found(`T-${task.id}`)), result, ...(duplicateOf?.length && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
+        return { task: wire(found(`T-${task.id}`)), result, ...(duplicateOf?.length && !parent && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
       },
     },
     {
@@ -621,6 +641,22 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         return forge.repoToken(db, app, c.at, repo, c.task).then((t) => (allowed(now()), t));
       },
     },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/session-token",
+      action: "tasks:claim",
+      secret: true,
+      run: (c) =>
+        tx(db, () => {
+          c.at = now();
+          authenticate(db, c.at, c.bearer, false);
+          const h = hold(c);
+          holding(db, c.at, c.caller.identityId, h);
+          db.run("UPDATE tokens SET revoked_at = ? WHERE attempt_id = ? AND revoked_at IS NULL", [c.at, h.attemptId]);
+          const t = issue(db, c.at, c.caller.identityId, SESSION_TOKEN_LIFE, null, { repos: [slug(c.task.repo_id)], actions: ["*"] }, { attemptId: h.attemptId, by: c.caller.tokenId });
+          return { token: t.token, task: `T-${h.taskId}` };
+        }),
+    },
     { method: "POST", path: "/v1/tasks/:id/cancel", action: "tasks:cancel", run: (c) => cancel(db, c.at, c.caller.identityId, c.task.id) },
     { method: "POST", path: "/v1/tasks/:id/reopen", action: "tasks:cancel", run: (c) => reopen(db, c.at, c.caller.identityId, c.task.id) },
     { method: "POST", path: "/v1/tasks/:id/park", action: "tasks:cancel", run: (c) => park(db, c.at, c.caller.identityId, c.task.id) },
@@ -727,7 +763,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/status",
       action: "status:read",
       run: (c) => {
-        const s = status(db, c.at, c.caller, new Set([...waiters].map((w) => w.caller.identityId)));
+        const s = status(db, c.at, c.caller, new Set([...waiters].filter((w) => !w.caller.bound).map((w) => w.caller.identityId)));
         const after = c.query.get("inbox");
         if (after === null) return s;
         if (!/^\d{1,9}$/.test(after)) throw bad("inbox must be a page offset, 0 or more");
@@ -739,18 +775,30 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     // Its standing is judged at write time, not when the request began: the lease may run out while the body arrives.
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, now(), c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
-    { method: "POST", path: "/v1/tasks/:id/artifacts", action: "tasks:claim", run: (c) => attach(db, c.at, c.caller.identityId, { ...hold(c), ...artifact(c.body) }) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/artifacts",
+      action: "tasks:claim",
+      run: (c) => {
+        const a = artifact(c.body);
+        // Only the runner knows the PR exists, so only it may let a tracker close the parent.
+        if (c.caller.bound && a.kind === "phases" && a.body.final) throw new HubError("scope_denied", 403, "only the runner sends final phases");
+        return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a });
+      },
+    },
     {
       method: "GET",
       path: "/v1/asks",
       action: "asks:read",
       run: (c) => {
-        const ref = c.query.get("task");
+        const ref = c.query.get("task") ?? (c.caller.bound && `T-${c.caller.bound.taskId}`);
         const state = c.query.get("state") ?? undefined;
         if (state !== undefined && !["open", "answered", "dismissed"].includes(state)) throw bad("state must be open, answered or dismissed");
         const t = ref === null ? undefined : findTask(db, ref);
+        if (c.caller.bound && t?.id !== c.caller.bound.taskId) throw notOwn(ref!);
         // Out of scope reads as unknown, so a token cannot probe other repos' tasks.
         if (ref !== null && (!t || !grants(c.caller.scopes.repos, slug(t.repo_id)))) throw new HubError("not_found", 404, `no task ${ref}`);
+        ownTask(c.caller, t?.id);
         return { asks: asks(db, c.caller.identityId, c.caller.scopes.repos, t?.id, state) };
       },
     },
@@ -761,6 +809,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const t = found(str(c.body, "task"));
         inScope(c.caller, slug(t.repo_id));
+        ownTask(c.caller, t.id);
         const kind = optStr(c.body, "kind") ?? "question";
         if (kind !== "question" && kind !== "hold") throw bad("kind must be question or hold");
         const question = bounded(c.body, "question", kind === "hold" ? MAX_HOLD : MAX_ASK);
@@ -796,13 +845,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   // Every write runs once per (identity, Idempotency-Key): a retry replays the stored answer; a 429 or 5xx is not stored.
   const write = (c: Ctx, key: string, request: string, run: () => unknown, counted = false, quiet = false) => {
     const res = tx(db, () => {
-      // Again in the write's transaction: an await since (a pull's wait, an area lookup) may have outlived a revocation.
-      authenticate(db, now(), c.bearer, false);
+      // Again in the write's transaction, and the write's time from here: an await since (a pull's wait, an area lookup) may have outlived a revocation or a lease.
+      c.at = now();
+      authenticate(db, c.at, c.bearer, false);
       db.run("DELETE FROM idempotency WHERE created_at < ?", [c.at - KEEP_KEYS]);
       const prior = db.query<{ request_hash: string; status: number; body: string }, [number, string]>("SELECT request_hash, status, body FROM idempotency WHERE identity_id = ? AND key = ?").get(c.caller.identityId, key);
       if (prior && prior.request_hash !== request) throw new HubError("idempotency_conflict", 409, `Idempotency-Key ${key} was used for a different request`);
       if (prior) return prior;
-      if (!counted) limit(c.caller.identityId, c.at);
+      if (!counted) limit(bucket(c.caller), c.at);
       let status = 200;
       let body: string;
       try {
@@ -883,12 +933,19 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
     // A task read with ?presence=0 (`tender prs`) leaves the caller's heartbeat and idle window as they were; a holder's fenced read (`attempt_id`) and every other route ignore it.
-    const caller = authenticate(db, now, bearer, req.method === "GET" && m.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id") ? false : (who, at) => heartbeat(db, at, who.identityId));
+    // A session token is not its runner: it leaves the runner's heartbeat alone.
+    const caller = authenticate(db, now, bearer, req.method === "GET" && m.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id") ? false : (who, at) => who.bound || heartbeat(db, at, who.identityId));
+    const keys = caller.bound && SESSION_ROUTES.get(`${m.route.method} ${m.route.path}`);
+    if (keys === undefined) throw new HubError("scope_denied", 403, `a session token cannot call ${m.route.method} ${m.route.path}`);
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
     const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
+    if (caller.bound && m.id !== undefined && task?.id !== caller.bound.taskId) throw notOwn(m.id);
     if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
     if (task) inScope(caller, slug(task.repo_id));
+    if (task) ownTask(caller, task.id);
     const b = body();
+    const sent = keys ? [...(req.method === "GET" ? [] : Object.keys(b)).filter((k) => !keys.includes(k)), ...[...url.searchParams.keys()].filter((k) => req.method === "POST" || !keys.includes(k))] : [];
+    if (sent.length) throw new HubError("scope_denied", 403, `a session token cannot send ${sent.join(", ")} to ${m.route.method} ${m.route.path}`);
     const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
     const named = areaRepo && Array.isArray(b.areas) && b.areas.length ? await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`)) : undefined;
     const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal, named };
@@ -900,7 +957,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
     // Exempt from replay like join: a stored answer would keep the token in clear.
     if (m.route.secret) {
-      limit(caller.identityId, at);
+      limit(bucket(caller), at);
       const out = await m.route.run(c);
       authenticate(db, now(), bearer, false);
       return Response.json(out);
@@ -910,9 +967,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     // A claim's key is bound to its token too: a grant replayed to a replacement would carry on its predecessor's attempt.
     const bound = m.route.path === "/v1/claim-next" || m.route.path === "/v1/tasks/:id/claim" ? caller.tokenId : "";
     const hash = createHash("sha256").update(`${req.method} ${url.pathname} ${bound}\n${text}`).digest("hex");
+    // A session token's keys are its own (KEY admits no newline), so it and its runner never replay or refuse each other's.
+    const own = caller.bound ? `${caller.tokenId}\n${key}` : key;
     // An idle runner's empty renew is only its heartbeat, which wakes no waiter.
     const beat = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
-    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, key, hash, () => m.route.run(c), false, beat);
+    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.run(c)), false, beat);
   };
 
   const fetch = async (req: Request) => {
