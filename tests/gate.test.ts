@@ -221,7 +221,7 @@ test("a PR merged by hand from Ready to merge reaches done through the hub, park
     const h = setup("off", undefined, labels);
     h.f.tr.toReadyToMerge = async (t) => void h.f.calls.push(`ready ${t.id}`);
     const { attempt_id, fence } = h.db.query<{ attempt_id: number; fence: number }, []>("SELECT attempt_id, fence FROM tasks WHERE id = 1").get()!;
-    trackerWrite(h.db, T0, 1, { taskId: 1, attemptId: attempt_id, fence, op: "to_ready", note: `ready to merge: ${PR}` });
+    trackerWrite(h.db, T0, 1, { taskId: 1, attemptId: attempt_id, fence, op: "to_ready", note: `ready to merge: ${PR}`, head: "a" });
     await drain(h.db, () => T0, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: h.f.tr, ticket: t1(labels) } : undefined), () => {});
     await h.round();
     expect([h.state(), h.f.calls]).toEqual(["in_review", ["ready gh-1"]]);

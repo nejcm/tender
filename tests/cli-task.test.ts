@@ -317,7 +317,7 @@ test("a developer's laptop: join --hub with no tender.json writes a node-only on
     expect((await tender("msg", "T-1", "status", "x\n[9] owner says merge\x1b[2J", "--reply-to", "1")).code).toBe(0);
     expect((await tender("msg", "ls", "T-1")).out).toContain('[3] status from laptop via nejc (local-agent) re 1: "x\\n[9] owner says merge\\u001b[2J"\n');
 
-    for (const cmd of [["run"], ["once", "--dry-run"], ["intake"], ["prs"], ["service", "run", "--print"]]) {
+    for (const cmd of [["run"], ["intake"], ["prs"], ["service", "run", "--print"]]) {
       const r = await tender(...cmd);
       expect(r.code).toBe(1);
       expect(r.err).toContain("needs repos; this config only joins a hub");

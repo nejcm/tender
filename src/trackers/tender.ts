@@ -22,7 +22,7 @@ export const tenderAdapter: Adapter = {
   secretEnv: [],
 };
 
-type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean };
+type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null };
 type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; fence: number; paused: number; needs_met: number; blocked: string | null; labels: string[] | null; priority: number | null; ticket: HubTicket | null };
 
 const PAGE = 500;
@@ -42,7 +42,7 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): Tracker 
     const extra = { ...(t.priority !== null && { priority: t.priority }), ...(t.fence > 0 && { attempted: true }) };
     if (!k) return { id: t.id, ref: t.id, externalId: t.id, title: t.title, body: t.body, url: "", repo: t.repo, labels: [...(workflowLabel(t.kind) ? [] : [t.kind]), ...hold], ...extra };
     const labels = (t.labels ?? []).filter((l) => !hasLabel([l], NATIVE.needsHumanLabel) && !(k.label && hasLabel([l], k.label)));
-    return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, hub: { system: k.system, phases: k.phases, filing: k.filing, ready: k.ready } };
+    return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, ...(k.ready_head && { readyToMerge: true }), hub: { system: k.system, phases: k.phases, filing: k.filing, ready: k.ready, ...(k.ready_head && { readyHead: k.ready_head }) } };
   };
   let listing: Promise<Task[]> | undefined;
   const list = () =>
@@ -69,9 +69,6 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): Tracker 
   const task = async (id: string) => (await worker.get(`/v1/tasks/${encodeURIComponent(id)}`)).task as Task;
   const ticketed = (t: Ticket) => t.hub !== undefined;
   return {
-    globalIds: false,
-    outbox: true,
-    restartHint: () => "wait for the hub to requeue its task (`tender task show <task>`)",
     describe: () => NATIVE_DESCRIBE,
     listReady: () => listed((t) => t.state === "open" && t.attempt_id === null && !parkedTask(t) && t.needs_met === 1 && t.blocked === null),
     listInProgress: () => listed((t) => IN_PROGRESS.includes(t.state) || (t.state === "open" && t.attempt_id !== null)),
@@ -92,9 +89,6 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): Tracker 
       await go?.();
       if (ticketed(t)) await worker.track(t.repo!, t.id, { op: "to_review", note, ...(t.readyToMerge && { ready: true as const }) });
     },
-    toReadyToMerge: async (t, note) => {
-      if (t.hub?.ready) await worker.track(t.repo!, t.id, { op: "to_ready", note });
-    },
     done: async () => {},
     park: async (t, go) => {
       await go?.();
@@ -111,7 +105,7 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): Tracker 
       return parkedTask(got) || (!!got.ticket && (await worker.parkQueued(t.repo!, t.id)));
     },
     comment: async (t, body) => (ticketed(t) ? worker.track(t.repo!, t.id, { op: "comment", body }) : io.log(`${t.id}: not posted, a hub task has no ticket: ${body.split("\n")[0]!.slice(0, 80)}`)),
-    comments: async (t, since) => (ticketed(t) ? worker.comments(t.repo!, t.id, since) : []),
+    comments: async (t) => (ticketed(t) ? worker.comments(t.repo!, t.id) : []),
     view: async (t) => {
       const got = await task(taskOf(t) ?? t.id);
       return { title: got.title, body: got.body, labels: ticket(got).labels!, open: !CLOSED.includes(got.state) };

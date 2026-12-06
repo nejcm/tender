@@ -5,7 +5,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
-import { doctor } from "./src/doctor";
+import { doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
 import { localHub, runsLocal } from "./src/local";
 import { notifying } from "./src/notify";
@@ -148,7 +148,7 @@ export function holdLock(file: string, shared = false) {
 }
 
 const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
-  run | once [--dry-run]
+  run
   status [--json]
   watch [--interval 2] [--plain]
   tail <ID | owner/repo/ID> [-n 20] [--no-follow]
@@ -182,8 +182,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   service run | intake | prs | hub | node | backup [--print]`;
 const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
 export const CMD_FLAGS: Record<string, string[]> = {
-  run: ["--dry-run"],
-  once: ["--dry-run"],
+  run: [],
   status: ["--json"],
   watch: ["--interval", "--plain"],
   tail: ["-n", "--no-follow"],
@@ -369,7 +368,7 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   const job = cmd === "service" ? id! : cmd;
-  if (!Object.keys(cfg.repos).length && ["run", "once", "intake", "prs"].includes(job)) {
+  if (!Object.keys(cfg.repos).length && ["run", "intake", "prs"].includes(job)) {
     console.error(`${path}: ${job} needs repos; this config only joins a hub (a "node" section and no repos)`);
     process.exit(1);
   }
@@ -440,7 +439,7 @@ async function main(argv: string[]) {
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender run holds ${hubDb}.lock; stop it first`);
       if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${hubDb}.admin.lock; let it finish first`);
-      for (const [what, lock] of [["run or once", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["open or resume", ".pass.lock"]]) {
+      for (const [what, lock] of [["run", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["open or resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
       }
@@ -566,20 +565,14 @@ async function main(argv: string[]) {
   }
   const dry = argv.includes("--dry-run");
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
-  // Refused before the lock, so a refused once writes nothing.
-  if (cmd === "once" && !dry && (cfg.node || runsLocal(cfg))) {
-    console.error(`once on a ${cfg.node ? "node host" : "local hub"} would start sessions that nothing renews once it exits; use run`);
-    process.exit(1);
-  }
-  // Dry runs change nothing, so the preflight in scripts/run.sh still works while the service runs.
   const lock = join(cfg.workspaceRoot, ".lock");
-  if ((cmd === "run" || cmd === "once") && !dry && !holdLock(lock)) {
-    console.error(`another tender run or once holds ${lock}; stop it first`);
+  if (cmd === "run" && !holdLock(lock)) {
+    console.error(`another tender run holds ${lock}; stop it first`);
     process.exit(1);
   }
   // open and resume work the local hub as a node host's do; their node token is minted only when dead, which a live run never lets it be.
   const solo = runsLocal(cfg);
-  const local = !dry && solo && (cmd === "run" || cmd === "open" || cmd === "resume");
+  const local = solo && (cmd === "run" || cmd === "open" || cmd === "resume");
   if (local && cmd === "run" && !holdLock(`${hubDb}.lock`)) {
     console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or add a "node" section to work that hub's tasks`);
     process.exit(1);
@@ -595,7 +588,7 @@ async function main(argv: string[]) {
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
   if (cmd === "doctor")
-    return doctor(cfg, io, TENDER_DIR).then(
+    return preflight(cfg, io).then(async (ready) => (await doctor(cfg, io, TENDER_DIR)) && ready).then(
       (ok) => process.exit(ok ? 0 : 1),
       (e) => {
         console.error(`doctor: ${e.message}`);
@@ -634,12 +627,12 @@ async function main(argv: string[]) {
     const stores = Object.fromEntries(AGENT_NAMES.map((n) => [n, AGENTS[n].userHome(env, io.home)])) as Record<AgentName, string>;
     const err = (m: string) => console.error(m);
     const eio = { ...io, log: err, event: record(err) };
-    const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-    const h = await handoff(cfg, eio, id!, tool, stores, env.VISUAL || env.EDITOR, node && nodePark(node)).catch((e) => {
+    const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
+    const h = await handoff(cfg, eio, id!, tool, stores, env.VISUAL || env.EDITOR, nodePark(node)).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
-    const unpark = !cfg.node ? "" : isNative(h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
+    const unpark = isNative(h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
     console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back${unpark}`);
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
@@ -648,8 +641,8 @@ async function main(argv: string[]) {
   if (cmd === "resume")
     return (async () => {
       const c = ticketClone(cfg, id!);
-      const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-      await resume(cfg, io, c, TENDER_DIR, node && ((open) => node.resumed(c.key, c.id, open)));
+      const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
+      await resume(cfg, io, c, TENDER_DIR, (open) => node.resumed(c.key, c.id, open));
     })().catch((e) => {
       console.error(e.message);
       process.exit(1);
@@ -686,7 +679,6 @@ async function main(argv: string[]) {
     const node = own ? hub?.owner : cfg.node;
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
-  if (io.dry) for (const w of feedbackWarnings(cfg)) io.log(w);
   const refreshes: (() => unknown)[] = [];
   for (const [name, a] of Object.entries(AGENTS)) {
     const refresh = await a.hostRefresh?.(cfg, io).catch((e) => {
@@ -697,18 +689,16 @@ async function main(argv: string[]) {
   }
   await cloneAll(cfg, io);
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
-  if (cmd === "run") hub?.start();
-  if (cfg.node && !io.dry) mkdirSync(cfg.workspaceRoot, { recursive: true });
-  const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
+  hub?.start();
+  mkdirSync(cfg.workspaceRoot, { recursive: true });
+  const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
   // Renewing first finds a claim lost while tender was down before reconcile writes anything for it.
-  const tick = () => node?.tick().catch((e) => io.log(`renew failed: ${e.message}`));
-  // A dry run has no hub to read, so its pass runs only the local checks.
-  const poll = async () => (io.dry ? pass(cfg, io) : (await tick(), passLocked(cfg, io.log, () => pass(cfg, io, node))));
-  if (cmd === "once") return poll();
+  const tick = () => node.tick().catch((e) => io.log(`renew failed: ${e.message}`));
+  const poll = async () => (await tick(), passLocked(cfg, io.log, () => pass(cfg, io, node)));
   // Its own timer: a pass can block for minutes, longer than a host login's 5-minute refresh window.
   for (const refresh of refreshes) setInterval(refresh, 60_000);
   // Off the pass for the same reason: a lease is 5 minutes.
-  if (node) setInterval(tick, RENEW_MS);
+  setInterval(tick, RENEW_MS);
   for (;;) {
     await poll();
     await Bun.sleep(cfg.pollIntervalMs);

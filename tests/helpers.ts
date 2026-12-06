@@ -87,13 +87,11 @@ export const config = (over: object = {}): Config => parseConfig(raw(over), TEND
 export const web = (c: Config) => c.repos["acme/web"]!;
 export const ticket = (n: number, repo = "acme/web"): Ticket => ({ id: `gh-${n}`, ref: String(n), title: `Fix thing ${n}`, body: "body; rm -rf ~ $(whoami)", url: `https://x/${n}`, repo });
 
-export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; globalIds?: boolean; readyToMerge?: boolean; markers?: Record<string, string>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]> }) {
+export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; readyToMerge?: boolean; markers?: Record<string, string>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]> }) {
   const calls: string[] = [];
   const subs: { ref: string; title: string; body?: string }[] = [];
   const asked: string[] = [];
   const tr: FullTracker = {
-    globalIds: s.globalIds ?? false,
-    restartHint: () => "remove the in-progress label",
     describe: () => "fake",
     listReady: async () => s.ready ?? [],
     listInProgress: async () => s.inProgress ?? [],
@@ -271,7 +269,6 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   phases: { done: 1, total: 3, items: [{ key: "a", title: "Do a", status: "done" }, { key: "b", title: "Do b", status: "in-progress" }, { key: "c", title: "Do c", status: "todo" }] },
   pr: "https://github.com/acme/web/pull/4",
   merge: null,
-  ready: false,
   parked: null,
   transcript: null,
   window: "@1",

@@ -254,7 +254,7 @@ test("with a hub, a ticket comment by a runner-only feedback author (not in the 
   const h = setup();
   worktree("gh-1");
   writeFileSync(join(root, "acme/web/gh-1.agent"), "codex");
-  writeFileSync(join(root, "acme/web/gh-1.steer"), JSON.stringify({ seenAt: 0 }));
+  writeFileSync(join(root, "acme/web/gh-1.steer"), JSON.stringify({ seq: 0 }));
   const node = h.nodeOf("worker", h.agent);
   const f = fakeTracker({ inProgress: [t1()] });
   const panes = (a: string[]) => (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined);

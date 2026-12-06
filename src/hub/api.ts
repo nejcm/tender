@@ -15,7 +15,7 @@ import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
-import { enqueue, type Op, parkQueued, PR_THREAD, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
+import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
@@ -89,7 +89,7 @@ const trackerOp = (b: Body): Op => {
   const op = str(b, "op");
   if (op === "park" || op === "claim") return { op };
   if (op === "comment") return { op, body: note(b, "body") };
-  if (op === "to_ready") return { op, note: note(b, "note") };
+  if (op === "to_ready") return { op, note: note(b, "note"), head: bounded(b, "head", 64) };
   if (op === "to_review") {
     if (b.ready !== undefined && b.ready !== true) throw bad("ready must be true when set");
     return { op, note: note(b, "note"), ...(b.ready === true && { ready: true as const }) };
@@ -261,7 +261,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
   const wire = (t: Task) => {
     const r = safeRouted(db, route, t.id);
-    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge } : null };
+    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id) } : null };
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
   const ticketHold = (t: Task) => {
@@ -440,13 +440,20 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           return Number(v);
         };
         holding(db, c.at, c.caller.identityId, { taskId: c.task.id, attemptId: n("attempt_id"), fence: n("fence") });
-        const from = since(c.query);
-        const seen = db.query<{ data: string }, [number]>("SELECT data FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.tracker_comment' ORDER BY id").all(c.task.id).map((e) => JSON.parse(e.data));
-        // Intake never reads back the hub's own comments, so the ones it sent come from the outbox, marked as tender's.
-        const sent = db.query<{ id: number; payload: string; done_at: number }, [number, string]>("SELECT id, payload, done_at FROM outbox WHERE task_id = ? AND op = 'comment' AND done_at IS NOT NULL AND outcome IS NULL AND adapter_id <> ? ORDER BY id").all(c.task.id, PR_THREAD);
-        const own = sent.map((r) => ({ comment_id: `outbox:${r.id}`, author: "tender", trust: "hub", body: `tender: ${JSON.parse(r.payload).body}`, created_at: new Date(r.done_at).toISOString() }));
-        // A tracker time that does not parse is kept, as a tracker's own comment read may return older ones.
-        return { comments: [...seen, ...own].filter((p) => !(Date.parse(p.created_at) <= from)).map((p) => ({ id: p.comment_id, author: p.author, trust: p.trust, body: p.body, created_at: p.created_at })) };
+        const after = c.query.has("after") ? n("after") : 0;
+        // Intake never reads back the hub's own comments, so the ones it sent come from the outbox, marked as tender's, at their sent event.
+        const rows = db
+          .query<{ id: number; kind: string; data: string; payload: string | null; done_at: number | null }, [number, number, string]>(
+            "SELECT e.id, e.kind, e.data, o.payload, o.done_at FROM events e LEFT JOIN outbox o ON e.kind = 'task.tracker_sent' AND o.id = json_extract(e.data, '$.outbox_id') WHERE e.subject_type = 'task' AND e.subject_id = ?1 AND e.id > ?2 AND (e.kind = 'task.tracker_comment' OR (e.kind = 'task.tracker_sent' AND o.op = 'comment' AND o.adapter_id <> ?3)) ORDER BY e.id",
+          )
+          .all(c.task.id, after, PR_THREAD);
+        return {
+          comments: rows.map((r) => {
+            if (r.kind === "task.tracker_sent") return { seq: r.id, id: `outbox:${JSON.parse(r.data).outbox_id}`, author: "tender", trust: "hub", body: `tender: ${JSON.parse(r.payload!).body}`, created_at: new Date(r.done_at!).toISOString() };
+            const p = JSON.parse(r.data);
+            return { seq: r.id, id: p.comment_id, author: p.author, trust: p.trust, body: p.body, created_at: p.created_at };
+          }),
+        };
       },
     },
     {

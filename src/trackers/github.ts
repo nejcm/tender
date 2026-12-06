@@ -97,8 +97,6 @@ export function github(l: GitHubSource, host: string, io: Io, defaultHost: boole
   const edit = (t: Ticket, add: string, ...more: string[]) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--add-label", add, ...more]);
   const comment = async (t: Ticket, body: string) => { await write(io, ["gh", "issue", "comment", t.ref, "--repo", t.repo!, "--body", `tender: ${body}`]); };
   return {
-    globalIds: false,
-    restartHint: () => `remove the ${l.inProgressLabel} label`,
     describe: () => "github (all repos)",
     // Excluded server-side too: claimed tickets keep the ready label and would otherwise fill the list cap.
     listReady: async () => (await listMine([l.readyLabel], skip.map((x) => `-label:${JSON.stringify(x)}`).join(" "))).filter((t) => !skip.some((x) => hasLabel(t.labels, x))),

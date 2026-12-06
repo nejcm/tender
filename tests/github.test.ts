@@ -396,13 +396,6 @@ test("openPr: a 422 PR GitHub does not list yet stays pending, and a failed labe
   expect(next.cmds).toContain("gh api repos/acme/web/labels/tender");
 });
 
-test("openPr: unlabeled, as on a host whose tracker writes go through the hub, it writes no label", async () => {
-  prMd("fix: x\n");
-  const { io, cmds } = prIo();
-  expect(await openPr(web(config()), t1(), io, dirOf(), false)).toBe(PULL);
-  expect(cmds.filter((x) => x.includes("/labels"))).toEqual([]);
-});
-
 test("openPr: a dry run logs the POST and records nothing", async () => {
   const c = config();
   prMd("fix: x\n");
@@ -438,7 +431,7 @@ test("openPr: only the ticket's own tracker writes the closing line, not another
       rmSync(join(dirOf(), "ENG-4.prfile"), { force: true });
       const { io, cmds } = prIo();
       const t = { ...t1(), id: "ENG-4", ref: "ENG-4", hub: system ? { system, phases: true, filing: true, ready: false } : undefined };
-      await openPr(web(c), t, io, dirOf(), true);
+      await openPr(web(c), t, io, dirOf());
       const post = cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
       expect(post.includes("Closes #99")).toBe(system === "rogue");
     }

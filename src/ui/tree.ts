@@ -149,7 +149,7 @@ function card(node: TreeCard, rect: CardRect, selected: boolean, P: Palette, fra
   const p = node.progress;
   const name: Line = [s(P, "fg", node.name, { b: true })];
   const title = n >= 22 ? spread(clip(name, Math.max(1, n - Bun.stringWidth(pill.t) - 1)), [pill], n) : clip(name, n);
-  const pr: Line = node.pr ? [s(P, node.pr.endsWith("ready") ? "ok" : "accent", node.pr)] : [];
+  const pr: Line = node.pr ? [s(P, "accent", node.pr)] : [];
   const progress: Line = p ? [s(P, node.bar, bar(p.done, p.total, Math.max(1, n - 8)).replace(/ /g, P.mono ? "░" : " "), { bg: P.track }), s(P, "dim", ` ${p.done} / ${p.total}`)] : [s(P, "dim", "Progress unavailable")];
   const content: Line[] = rect.height >= 7
     ? [title, spread([s(P, "dim", node.subtitle)], pr, n), [], [s(P, "fg", node.activity)], progress]

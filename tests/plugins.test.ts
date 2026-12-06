@@ -24,7 +24,7 @@ afterEach(() => loadPlugins(undefined, []));
 
 const TENDER = resolve(import.meta.dir, "../tender.ts");
 const marker = () => join(root, "imported");
-const TRACKER = `{ globalIds: false, describe: () => "plug", restartHint: () => "", listReady: async () => [], listInProgress: async () => [], listInReview: async () => [], closed: async () => undefined, claim: async () => {}, toReview: async () => {}, done: async () => {}, park: async () => {}, parked: async () => false, comment: async () => {}, comments: async () => [], view: async () => ({ title: "", body: "", labels: [], open: true }) %FEED% }`;
+const TRACKER = `{ describe: () => "plug", listReady: async () => [], listInProgress: async () => [], listInReview: async () => [], closed: async () => undefined, claim: async () => {}, toReview: async () => {}, done: async () => {}, park: async () => {}, parked: async () => false, comment: async () => {}, comments: async () => [], view: async () => ({ title: "", body: "", labels: [], open: true }) %FEED% }`;
 // A plugin module that records its import in marker(); `over` replaces export fields, `feed` adds tracker members.
 const plugin = (system: string, over = "", feed = ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })') =>
   `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker())}, "1");\nexport default { apiVersion: 1, system: ${JSON.stringify(system)}, parse: () => ({}), make: () => (${TRACKER.replace("%FEED%", feed)}), ticket: () => undefined, ownsId: (id) => /^plug_\\d+$/.test(id), label: (t) => t.id, secretEnv: ["FIXTURE_TOKEN"]${over} };\n`;
@@ -300,8 +300,6 @@ test("a plugin's parse and make failures name its file, whatever they throw, and
     path = setup({ "plug.ts": plugin("plug", `, make: () => { throw ${thrown}; }`) }, undefined, join(root, d));
     expect(await refused(path)).toBe(`${file(d)}: source p: ${msg}`);
   }
-  path = setup({ "plug.ts": plugin("plug", "", ", globalIds: undefined") }, undefined, join(root, "ids"));
-  expect(await refused(path)).toBe(`${file("ids")}: source p: the tracker's globalIds must be a boolean`);
   const live = TRACKER.replace("%FEED%", ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })');
   path = setup({ "plug.ts": plugin("plug", `, make: (s, ctx) => ({ ...(${live}), ...(ctx.io.dry ? {} : { webhook: async () => ({}) }) })`) }, undefined, join(root, "live"));
   const cfg = await loadConfig(path, true);

@@ -37,7 +37,7 @@ const world = (key = (tr: Tracker) => tr) => {
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "box")).token);
-  const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}`, trackerWrites: "hub" }, repos });
+  const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` }, repos });
   const live = { wins: [] as string[], pr: "", view: "" };
   const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && a[2] === "view" && live.view ? { out: live.view } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
@@ -154,42 +154,10 @@ test("outbox: an attempt whose PR is in review may still write, and a to_review 
   const seen: (boolean | undefined)[] = [];
   const f = fakeTracker({ readyToMerge: true });
   const route: Route = () => ({ tracker: { ...f.tr, toReview: async (t, note) => (seen.push(t.readyToMerge), f.tr.toReview(t, note)) }, ticket: { id: "gh-12", ref: "12", repo: "acme/web", title: "", body: "", url: "" } });
-  trackerWrite(db, T0, agentId, { ...hold, op: "to_ready", note: "ready to merge: x" });
+  trackerWrite(db, T0, agentId, { ...hold, op: "to_ready", note: "ready to merge: x", head: "a" });
   trackerWrite(db, T0, agentId, { ...hold, op: "to_review", note: "back in review", ready: true });
   await drain(db, () => T0, route, () => {});
   expect([f.calls.map((c) => c.split("\n")[0]), seen]).toEqual([["ready gh-12 ready to merge: x", "review gh-12 back in review"], [true]]);
-});
-
-test("round: a Ready to merge move or move back is queued once per head, judged from tender's own mark, and only for a ticket whose tracker has that status", async () => {
-  worktree("gh-1");
-  const URL = "https://github.com/acme/web/pull/7";
-  const facts = (head: string) => ({ number: 7, url: URL, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [ok], labels: [], headRefOid: head, reviewDecision: "", mergeStateStatus: "CLEAN", reviews: [], comments: [] });
-  const t: Ticket & { repo: string } = { ...ticket(1), repo: "acme/web", hub: { system: "github", phases: false, filing: false, ready: true } };
-  const queued: string[] = [];
-  const tr: Tracker = { ...fakeTracker({ inReview: [t] }).tr, outbox: true, parked: async () => false, toReview: async (_, note) => void queued.push(note), toReadyToMerge: async (_, note) => void queued.push(note) };
-  let pr = facts("a");
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([{ url: URL, state: "OPEN" }]) } : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(pr) } : a[1] === "api" ? { out: "[]" } : undefined));
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "off" }] });
-  const sessions = new Map([["acme/web", Promise.resolve(combine(web(cfg), "main", parseRepoConfig([])))]]);
-  const p: Poll = { cfg, io, tr, wins: new Map(), state: async () => "idle", sessions, room: () => false, tenderDir: "/tender", worker: { inbox: () => ({ list: () => [], drop: () => {} }) } as unknown as Poll["worker"] };
-  const f = join(root, "acme/web/gh-1.ready");
-  const marker = () => (existsSync(f) ? readFileSync(f, "utf8") : undefined);
-  writeFileSync(join(root, "acme/web/gh-1.feedback"), JSON.stringify({ seenAt: Date.now(), rounds: 0 }));
-  writeFileSync(join(root, "acme/web/gh-1.pr"), URL);
-  await reviewRound(p, t, false);
-  await reviewRound(p, t, false);
-  expect([queued, marker()]).toEqual([[`ready to merge: ${URL}`], "a"]);
-  pr = facts("b");
-  queued.length = 0;
-  await reviewRound(p, t, false);
-  expect([queued, marker()]).toEqual([[`back in review, new commits: ${URL}`], undefined]);
-  await reviewRound(p, t, false);
-  expect(queued).toEqual([`back in review, new commits: ${URL}`, `ready to merge: ${URL}`]);
-  rmSync(f);
-  queued.length = 0;
-  t.hub = { ...t.hub!, ready: false };
-  await reviewRound(p, t, false);
-  expect([queued, marker()]).toEqual([[], undefined]);
 });
 
 test("a required-only tracker on the hub runs a ticket end to end", async () => {

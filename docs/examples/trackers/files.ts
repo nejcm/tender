@@ -52,9 +52,7 @@ function files(s: SourceBase, ctx: Context): Tracker {
   const list = (pick: (x: Stored) => boolean) => async () => all().filter(({ x }) => pick(x)).map(({ n, x }) => ticket(n, x));
   const comment = (body: string) => (x: Stored) => void (x.comments ??= []).push({ id: `c-${(x.comments?.length ?? 0) + 1}`, body, createdAt: new Date().toISOString(), author: "tender" });
   return {
-    globalIds: false,
     describe: () => `files in ${process.env.FILES_TRACKER_DIR || "(FILES_TRACKER_DIR unset)"}`,
-    restartHint: () => 'set its "status" back to "todo"',
     listReady: list(ready),
     listInProgress: list((x) => x.status === "in-progress"),
     listInReview: list((x) => x.status === "in-review"),

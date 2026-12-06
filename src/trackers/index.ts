@@ -46,12 +46,11 @@ export function makeTracker(s: Source, host: string, io: Io, defaultHost: boolea
   return a.make(s, { host, io, defaultHost, repos, bases, repoTargets });
 }
 
-const CORE = ["restartHint", "describe", "listReady", "listInProgress", "listInReview", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"] as const;
+const CORE = ["describe", "listReady", "listInProgress", "listInReview", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"] as const;
 
 /** Why a made tracker would break the core's calls, if it would. */
 export function invalidTracker(t: any) {
   if (!t || typeof t !== "object") return "make must return a tracker object";
-  if (typeof t.globalIds !== "boolean") return "the tracker's globalIds must be a boolean";
   const missing = CORE.find((f) => typeof t[f] !== "function");
   if (missing) return `the tracker's ${missing} must be a function`;
   const bad = ["changes", "webhook", "verifyWebhook"].find((f) => t[f] !== undefined && typeof t[f] !== "function");

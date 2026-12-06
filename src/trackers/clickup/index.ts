@@ -223,8 +223,6 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
     return { url: urlOf(l, id), id: String(d.id) };
   };
   const tr: ClickUpTracker = {
-    globalIds: true,
-    restartHint: () => `move it to ${l.todo}`,
     describe: () => `clickup space ${l.space}`,
     listReady: async () => (await list([l.todo])).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
     // A ticket delegated only by assignment drops out of `delegated` once reassigned; listed, the pass stops its session.

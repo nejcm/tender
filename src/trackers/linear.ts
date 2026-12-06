@@ -239,8 +239,6 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
   const hostLabel = `host:${host}`;
   const listMine = (state: string, labels: string[], complete = false) => defaultHost ? list(state, labels, complete).then((r) => r.filter((t) => ours(t, host, true))) : list(state, [...labels, hostLabel], complete);
   return {
-    globalIds: true,
-    restartHint: () => `move it to ${l.todo}`,
     describe: () => `linear ${l.team}`,
     // Unrouted: some repo's claims could not be read, so the ticket waits rather than start elsewhere or be rejected.
     listReady: async () => (await listMine(l.todo, [l.readyLabel])).filter((t) => !hasLabel(t.labels, l.needsHumanLabel) && !unrouted.has(t)),

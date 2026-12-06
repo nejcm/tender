@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
@@ -16,7 +16,7 @@ test("parseArgs accepts known commands and flags", () => {
   expect(parseArgs(["watch", "--plain"])).toMatchObject({ cmd: "watch", interval: 2 });
   expect(parseArgs(["watch", "--plain", "--interval", "7"])).toMatchObject({ cmd: "watch", interval: 7 });
   expect(parseArgs(["tail", "acme/web/PER-1", "-n", "5", "--no-follow"])).toMatchObject({ cmd: "tail", id: "acme/web/PER-1", n: 5 });
-  expect(parseArgs(["once", "--dry-run"])).toMatchObject({ cmd: "once" });
+  expect(parseArgs(["doctor"])).toMatchObject({ cmd: "doctor" });
   expect(parseArgs(["open", "PER-1"])).toMatchObject({ cmd: "open", id: "PER-1", tool: undefined });
   expect(parseArgs(["open", "acme/web/PER-1", "--tool", "editor", "--exec"])).toMatchObject({ cmd: "open", id: "acme/web/PER-1", tool: "editor" });
   expect(parseArgs(["resume", "PER-1"])).toMatchObject({ cmd: "resume", id: "PER-1" });
@@ -154,7 +154,7 @@ test("a second run on the same workspace is refused; the lock dies with its hold
     expect((await holder.stdout.getReader().read()).value).toEqual(new TextEncoder().encode("true\n"));
     const second = Bun.spawnSync(["bun", tender, "run", "--config", cfg]);
     expect(second.exitCode).toBe(1);
-    expect(second.stderr.toString()).toBe(`another tender run or once holds ${join(root, ".lock")}; stop it first\n`);
+    expect(second.stderr.toString()).toBe(`another tender run holds ${join(root, ".lock")}; stop it first\n`);
   } finally {
     holder.kill("SIGKILL");
     await holder.exited;
@@ -276,19 +276,10 @@ const localCli = (sources: object[] = [], tmux = "exit 1") => {
   return { tender, done, written, gh };
 };
 
-test("with no sources, a dry run writes no store, token or lock, and a real once is refused before it writes any", async () => {
+test("with no sources, doctor writes no store, token or lock, and fails on the gh login", async () => {
   const t = localCli();
-  const dry = t.tender("run", "--dry-run");
-  try {
-    const out = dry.stdout.getReader();
-    for (let seen = ""; !seen.includes("feedbackAuthors is empty"); ) seen += new TextDecoder().decode((await out.read()).value);
-  } finally {
-    dry.kill("SIGKILL");
-    await dry.exited;
-  }
-  expect(t.written()).toEqual([]);
-  expect(await t.done(t.tender("once"))).toEqual({ code: 1, err: "once on a local hub would start sessions that nothing renews once it exits; use run\n" });
-  expect(t.written()).toEqual([]);
+  expect(await t.done(t.tender("doctor"))).toMatchObject({ code: 1 });
+  expect([t.written(), t.gh()]).toEqual([[], "auth status\n"]);
 }, 20_000);
 
 test("a local run holds the store: a second run and hub serve are refused, and a run is refused before it writes while another holds .lock", async () => {
@@ -296,7 +287,7 @@ test("a local run holds the store: a second run and hub serve are refused, and a
   const holder = Bun.spawn(["flock", join(root, ".lock"), "cat"], { stdin: "pipe" });
   try {
     for (let i = 0; Bun.spawnSync(["flock", "-n", join(root, ".lock"), "true"]).exitCode === 0; i++) if (i > 500) throw new Error("no lock");
-    expect(await t.done(t.tender("run"))).toEqual({ code: 1, err: `another tender run or once holds ${join(root, ".lock")}; stop it first\n` });
+    expect(await t.done(t.tender("run"))).toEqual({ code: 1, err: `another tender run holds ${join(root, ".lock")}; stop it first\n` });
     expect(t.written()).toEqual([".lock"]);
   } finally {
     holder.kill("SIGKILL");
@@ -309,7 +300,7 @@ test("a local run holds the store: a second run and hub serve are refused, and a
       await Bun.sleep(10);
     }
     expect(t.written()).toEqual(LOCAL_FILES);
-    expect(await t.done(t.tender("run"))).toEqual({ code: 1, err: `another tender run or once holds ${join(root, ".lock")}; stop it first\n` });
+    expect(await t.done(t.tender("run"))).toEqual({ code: 1, err: `another tender run holds ${join(root, ".lock")}; stop it first\n` });
     expect(await t.done(t.tender("hub", "serve"))).toEqual({ code: 1, err: `another hub serve, restore or local tender run holds ${join(root, "tender.db")}.lock; stop it first\n` });
   } finally {
     run.kill("SIGKILL");
@@ -317,11 +308,13 @@ test("a local run holds the store: a second run and hub serve are refused, and a
   }
 }, 30_000);
 
-test("with tracker sources and no node, a run is local: it holds the store, its hub polls the source, and no pass lists the tracker, dry or not", async () => {
+test("with tracker sources and no node, a run is local: it holds the store, its hub polls the source, and no pass lists the tracker; doctor lists it and writes nothing", async () => {
   const t = localCli([src()], "exit 0");
-  expect(await t.done(t.tender("once", "--dry-run"))).toMatchObject({ code: 0 });
-  expect([t.written(), t.gh()]).toEqual([[], ""]);
-  expect(await t.done(t.tender("once"))).toEqual({ code: 1, err: "once on a local hub would start sessions that nothing renews once it exits; use run\n" });
+  expect(await t.done(t.tender("doctor"))).toMatchObject({ code: 1 });
+  expect(t.written()).toEqual([]);
+  expect(t.gh()).toContain("issue list --repo acme/web");
+  expect(t.gh()).not.toMatch(/clone|issue edit|-X POST/);
+  rmSync(join(root, "gh.log"));
   expect(await t.done(t.tender("task", "new", "acme/web", "Native work"))).toMatchObject({ code: 0 });
   const attempts = () => {
     const db = new Database(join(root, "tender.db"), { readonly: true });

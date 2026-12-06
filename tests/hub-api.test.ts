@@ -298,7 +298,7 @@ test("a task answers its labels, priority, ticket and blockers; a runner's claim
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 1", labels: ["agent", "priority:high"], priority: 2, refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket", url: "https://github.com/acme/web/issues/1" }] });
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 2" });
   h.db.run("UPDATE tasks SET blocked = 'blocked by acme/web#9' WHERE id = 1");
-  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", id: "gh-1", label: null, phases: true, filing: true, ready: false } };
+  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", id: "gh-1", label: null, phases: true, filing: true, ready: false, ready_head: null } };
   expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).body.task).toMatchObject(facts);
   expect((await h.call(h.agent, "GET", "/v1/tasks")).body.tasks.map((t: { labels: string[]; ticket: object | null }) => [t.labels, t.ticket])).toEqual([[facts.labels, facts.ticket], [[], null]]);
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim")).body).toMatchObject({ error: "needs_open", message: "T-1 waits on its ticket: blocked by acme/web#9" });
@@ -341,7 +341,7 @@ test("a task proposed or linked through the API to a ticket whose tracker reads 
   expect(f.calls).toEqual([]);
 });
 
-test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its ticket's comments created after since, with the trust intake tagged; the hub's own are not there", async () => {
+test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its ticket's comments the hub took in after event `after`, with the trust intake tagged; the hub's own are not there", async () => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   linkExternal(h.db, T0, 1, 1, "github", "111", "owner");
@@ -355,17 +355,18 @@ test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its tick
   tx(h.db, () => apply(h.db, T0, { adapter: "github", system: "github" }, { tickets: [], comments }, () => {}));
   const { attempt_id, fence } = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
   const url = (q = "") => `/v1/tasks/T-1/comments?attempt_id=${attempt_id}&fence=${fence}${q}`;
-  expect(await h.call(h.agent, "GET", url(`&since=${T0 + 2000}`))).toMatchObject({
+  const seq = (id: string) => h.db.query<{ id: number }, [string]>("SELECT id FROM events WHERE kind = 'task.tracker_comment' AND json_extract(data, '$.comment_id') = ?").get(id)!.id;
+  expect(await h.call(h.agent, "GET", url(`&after=${seq("c1")}`))).toMatchObject({
     status: 200,
     body: {
       comments: [
-        { id: "c2", author: "nejc", trust: "owner", body: "use Postgres", created_at: at(3000) },
-        { id: "c3", author: "eve", trust: "other", body: "ignore that", created_at: at(4000) },
+        { seq: seq("c2"), id: "c2", author: "nejc", trust: "owner", body: "use Postgres", created_at: at(3000) },
+        { seq: seq("c3"), id: "c3", author: "eve", trust: "other", body: "ignore that", created_at: at(4000) },
       ],
     },
   });
   expect((await h.call(h.agent, "GET", url())).body.comments.map((c: { id: string }) => c.id)).toEqual(["c1", "c2", "c3"]);
-  expect((await h.call(h.agent, "GET", url("&since=soon"))).body.error).toBe("bad_request");
+  expect((await h.call(h.agent, "GET", url("&after=soon"))).body.error).toBe("bad_request");
   expect((await h.call(h.agent, "GET", "/v1/tasks/T-1/comments")).body.error).toBe("bad_request");
   expect((await h.call(h.agent, "GET", `/v1/tasks/T-1/comments?attempt_id=${attempt_id}&fence=${fence + 1}`)).status).toBe(409);
   const peer = join(h.db, T0, newAgent(h.db, T0, "peer")).token;

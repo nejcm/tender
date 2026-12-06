@@ -149,8 +149,6 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
   };
   const fields = async (t: Ticket, names: string) => (await api("GET", `${issue(t.ref)}?fields=${names}`)).fields ?? {};
   return {
-    globalIds: true,
-    restartHint: () => `move it to ${l.todo}`,
     describe: () => `jira ${l.project}`,
     listReady: async () => (await list(l.todo)).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
     listInProgress: () => list(l.inProgress),

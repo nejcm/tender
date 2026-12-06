@@ -6,7 +6,9 @@ import { reviewLimit } from "../src/ui/status";
 import { github } from "../src/trackers/github";
 import { linear } from "../src/trackers/linear";
 import type { Ticket } from "../src/types";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { readyHead } from "../src/hub/outbox";
 import { config, fakeIo, hubTracker as fakeTracker, gh, lin, noPr, root, src, ticket, two, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass } from "./helpers";
 
 useTempRoot();
@@ -55,6 +57,27 @@ test("ready to merge: the runner's verdict reaches the tracker through the hub o
   await d.run();
   expect(d.f.calls.at(-1)).toBe(`ready gh-1 ready to merge: ${URL}`);
   expect(d.f.db.query("SELECT op FROM outbox WHERE done_at IS NULL").all()).toEqual([]);
+});
+
+test("ready to merge: the hub's last move, not runner state, says the ticket is in Ready to merge", async () => {
+  const d = readyRig(true);
+  await d.run();
+  expect(existsSync(join(root, "acme/web/gh-1.ready"))).toBe(false);
+  expect(readyHead(d.f.db, 1)).toBe("a");
+  d.s.pr = view({ isDraft: true });
+  await d.run();
+  expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, PR is a draft: ${URL}`]);
+  expect(readyHead(d.f.db, 1)).toBeNull();
+});
+
+test("ready to merge: new commits on a clean PR move it back, then the new head moves it again", async () => {
+  const d = readyRig(true);
+  await d.run();
+  d.s.pr = view({ headRefOid: "b" });
+  await d.run();
+  await d.run();
+  expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, new commits: ${URL}`, `ready gh-1 ready to merge: ${URL}`]);
+  expect(readyHead(d.f.db, 1)).toBe("b");
 });
 
 // The first to_ready the node sends fails: before the hub reads it, or after the hub queued it with the reply lost.

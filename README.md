@@ -18,7 +18,7 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 ```bash
 bun install
 scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (no tracker; --github for issues and their labels), nono if a repo needs it, login check, `tender doctor`
-scripts/run.sh                # preflight (dry run), then poll in the foreground
+scripts/run.sh                # preflight (tender doctor), then poll in the foreground
 ```
 
 Details in [docs/setup.md](docs/setup.md).
@@ -49,7 +49,7 @@ The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender r
 
 ## History: `tender.db`
 
-`run`, `once` and `open` record an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff, question; `intake` adds intake-filed, judge, recheck, guardrail; `prs` adds pr-closed). A runner sends its events to its hub (on a [local hub](docs/config.md#local-hub), the store below); `intake` writes its own to the configured store, `hub.db` if set, else `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. A file a hub uses, the [local hub](docs/config.md#local-hub)'s store or `hub serve`'s (whether or not the same config has a `node`), is the only copy of that hub's tasks, attempts, messages, owners, agents and tokens: never delete it, and copy it with `hub backup` and `hub restore`. `hub owner-token`, `agent new` and `intake` write credentials and hub tasks to that configured store even before any hub runs, so delete a file (with its `-wal` and `-shm` files, while nothing runs) only when you know it holds disposable history alone; the next event creates a fresh one. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
+`run` and `open` record an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff, question; `intake` adds intake-filed, judge, recheck, guardrail; `prs` adds pr-closed). A runner sends its events to its hub (on a [local hub](docs/config.md#local-hub), the store below); `intake` writes its own to the configured store, `hub.db` if set, else `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. A file a hub uses, the [local hub](docs/config.md#local-hub)'s store or `hub serve`'s (whether or not the same config has a `node`), is the only copy of that hub's tasks, attempts, messages, owners, agents and tokens: never delete it, and copy it with `hub backup` and `hub restore`. `hub owner-token`, `agent new` and `intake` write credentials and hub tasks to that configured store even before any hub runs, so delete a file (with its `-wal` and `-shm` files, while nothing runs) only when you know it holds disposable history alone; the next event creates a fresh one. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
 
 ## Docs
 

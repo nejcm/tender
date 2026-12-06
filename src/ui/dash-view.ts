@@ -351,7 +351,7 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
   const ses = sessionLook(r);
   if (look === "parked" && r.session !== "running") title.push({ t: " " }, badge(`${GLYPH[ses]} ${ses}`, TONE[ses]));
-  const pr: Line = r.pr ? [s(P, "accent", `#${/\d+$/.exec(r.pr)?.[0] ?? "?"}`, { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : []), ...(r.ready ? [s(P, "ok", " ready")] : [])] : [s(P, "dim", "-")];
+  const pr: Line = r.pr ? [s(P, "accent", `#${/\d+$/.exec(r.pr)?.[0] ?? "?"}`, { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [s(P, "dim", "-")];
   const kv = (k: string, v: Line): Line => [s(P, "dim", k.padEnd(9)), ...v];
   const val = (t: string): Line => [s(P, "fg", t)];
   const pairs: [string, Line][] = [

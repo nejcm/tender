@@ -184,12 +184,11 @@ test("a park queued during gh pr merge stops the merge-queue retry", async () =>
   expect(g.logs).toContain("merge gh-1: parked or closed during gh pr merge, so not enqueued");
 });
 
-test("open on a hub task with no ticket pauses it through the hub on both tracker-write settings; a merge in flight refuses it before anything is handed off", async () => {
-  for (const [name, hubWrites, merging] of [["direct", false, false], ["hub", true, false], ["merging", false, true]] as const) {
+test("open on a hub task with no ticket pauses it through the hub; a merge in flight refuses it before anything is handed off", async () => {
+  for (const [name, merging] of [["paused", false], ["merging", true]] as const) {
     const h = nodeSetup();
     propose(h.db, T0, 1, { repo: "acme/web", title: "Native work" });
     const a = h.node(name);
-    if (hubWrites) a.cfg.node!.trackerWrites = "hub";
     await a.run(fakeTracker({}).tr);
     if (merging) h.db.run("UPDATE tasks SET merging = ? WHERE id = 2", [PR]);
     const opening = handoff(a.cfg, a.io, "T-2", undefined, stores(), undefined, nodePark(a.w));

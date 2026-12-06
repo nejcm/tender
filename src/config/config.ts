@@ -78,7 +78,6 @@ export function parseConfig(raw: any, base: string): Config {
   raw = obj(raw) ? raw : {};
   for (const k of Object.keys(raw)) check(TOP_KEYS.includes(k), `${k}: unknown key`);
   check(str(raw.host) && /^[A-Za-z0-9._-]+$/.test(raw.host), "host: required, [A-Za-z0-9._-]");
-  check(raw.defaultHost === undefined || raw.node === undefined, "defaultHost: removed on a node host; the hub lease decides who starts a ticket and host:<host> labels only route it, so delete the key");
   const defaultHost = raw.defaultHost ?? obj(raw.node);
   check(typeof defaultHost === "boolean", "defaultHost: boolean");
   const pollIntervalMs = raw.pollIntervalMs ?? 60000;
@@ -233,19 +232,18 @@ export function parseConfig(raw: any, base: string): Config {
   const app = obj(hub) ? hub.githubApp : undefined;
   check(app === undefined || (obj(app) && Object.keys(app).every((k) => ["id", "key"].includes(k)) && Number.isSafeInteger(app.id) && app.id > 0 && typeof app.key === "string" && /^file:./.test(app.key)), `hub.githubApp: object with id, the App's id, and key, "file:<path>" of its PEM private key`);
   const node = raw.node;
-  check(node === undefined || (obj(node) && Object.keys(node).every((k) => ["hub", "token", "share", "trackerWrites"].includes(k))), "node: object with hub and token, and an optional share and trackerWrites");
+  check(node === undefined || (obj(node) && Object.keys(node).every((k) => ["hub", "token", "share"].includes(k))), "node: object with hub and token, and an optional share");
   if (obj(node)) {
     check(node.share === undefined || (obj(node.share) && Object.entries(node.share).every(([k, v]) => validRepo(k) && SHARES.includes(v as Share))), `node.share: object of "owner/repo" to ${SHARES.map((m) => `"${m}"`).join(" or ")}`);
     check(typeof node.hub === "string" && /^https?:\/\/[^/?#\s]+\/?$/.test(node.hub) && URL.canParse(node.hub), `node.hub: required, the hub's URL, "http(s)://host:port"`);
     check(typeof node.token === "string" && /^file:./.test(node.token), `node.token: required, "file:<path>" of the file that holds this machine's hub token`);
-    check(node.trackerWrites === undefined || node.trackerWrites === "hub" || node.trackerWrites === "direct", `node.trackerWrites: "hub" or "direct"`);
   }
   check(raw.notify === undefined || (Array.isArray(raw.notify) && raw.notify.length > 0 && raw.notify.every(str)), "notify: non-empty array of non-empty strings, the command's argv");
   check(raw.sshAliases === undefined || (Array.isArray(raw.sshAliases) && raw.sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
   return { host: raw.host, defaultHost, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: raw.maxInReview, stallMinutes, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(obj(hub) && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
-    ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(node.share && { share: node.share }), ...(node.trackerWrites === "hub" && { trackerWrites: "hub" as const }) } }),
+    ...(obj(node) && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(node.share && { share: node.share }) } }),
     ...(raw.notify && { notify: raw.notify }),
     ...(raw.sshAliases && { sshAliases: raw.sshAliases }),
   };

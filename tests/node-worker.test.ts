@@ -503,9 +503,8 @@ test("a lost lease is not reported as exited while tmux cannot list windows", as
   expect([a.hold().state, a.cmds.includes("tmux kill-window -t @0")]).toEqual(["lost", true]);
 });
 
-test("defaultHost: a hard error on a node host, where host labels only route", () => {
+test("defaultHost: on by default on a node host, where host labels only route", () => {
   const node = { hub: "http://hub", token: "file:/t" };
-  expect(() => parseConfig(raw({ node, defaultHost: true }), TENDER_DIR)).toThrow("defaultHost: removed on a node host");
   expect(config({ node }).defaultHost).toBe(true);
   expect(config().defaultHost).toBe(false);
 });

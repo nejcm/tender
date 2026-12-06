@@ -133,8 +133,7 @@ export interface Config {
   hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
   /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
   /** `share`: this machine's sharing rule per repo, over the repo's own. */
-  /** `trackerWrites: "hub"`: this worker host sends its tracker writes through the hub's outbox, so its tracker keys may be read-only. */
-  node?: { hub: string; tokenFile: string; share?: Record<string, Share>; trackerWrites?: "hub" };
+  node?: { hub: string; tokenFile: string; share?: Record<string, Share> };
   /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
   notify?: string[];
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
@@ -160,8 +159,8 @@ export interface Ticket {
   readyToMerge?: boolean;
   /** An earlier attempt claimed its hub task. */
   attempted?: boolean;
-  /** A hub task's ticket: its tracker and whether the hub mirrors phases to it and files findings on it. */
-  hub?: { system: string; phases: boolean; filing: boolean; ready: boolean };
+  /** A hub task's ticket: its tracker, whether the hub mirrors phases to it, files findings on it and can move it to Ready to merge, and the PR head of the hub's last such move. */
+  hub?: { system: string; phases: boolean; filing: boolean; ready: boolean; readyHead?: string };
 }
 
 export interface TicketComment {
@@ -173,6 +172,8 @@ export interface TicketComment {
   authorId?: string;
   /** `hub` for a comment the hub posted, as its comments route marks it. */
   trust?: string;
+  /** The hub event that took it in, which orders a hub task's comments. */
+  seq?: number;
 }
 
 /** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
@@ -180,10 +181,6 @@ export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "clo
 export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[] };
 
 export interface Tracker {
-  /** Ticket ids are unique across the whole tracker, not per repo, so one ticket may name any repo. */
-  globalIds: boolean;
-  /** How a human requeues a ticket whose session ended, e.g. "remove the in-progress label". */
-  restartHint(): string;
   /** One-line summary for `tender status`. */
   describe(): string;
   listReady(): Promise<Ticket[]>;
@@ -201,8 +198,6 @@ export interface Tracker {
   done(t: Ticket): Promise<void>;
   /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it; `go` as for toReview. */
   park(t: Ticket, go?: () => void | Promise<void>, label?: string): Promise<void>;
-  /** Set when writes are queued on the hub, which posts only state changes: a caller skips a comment that is not one. */
-  outbox?: true;
   /** Whether the ticket has the needs-human label now, read fresh rather than from a listing. */
   parked(t: Ticket): Promise<boolean>;
   comment(t: Ticket, body: string): Promise<void>;

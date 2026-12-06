@@ -255,13 +255,13 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to attach its ${kind} with`);
         await post(at(r, "artifacts"), { ...hold(r), kind, body });
       }),
-    /** The ticket's tracker comments the hub read since `since`, while this node holds its task. */
-    comments: (repo: string, ticket: string, since: number) =>
+    /** The ticket's tracker comments the hub took in after hub event `after`, in that order, while this node holds its task. */
+    comments: (repo: string, ticket: string, after = 0) =>
       serial(async (): Promise<TicketComment[]> => {
         const r = row(repo, ticket);
         if (!r || r.state === "lost") return [];
-        const { comments } = await send("GET", `${at(r, "comments")}?${new URLSearchParams({ attempt_id: String(r.attempt_id), fence: String(r.fence), since: String(since) })}`);
-        return (comments as { id: string; author: string; trust: string; body: string; created_at: string }[]).map((c) => ({ id: c.id, author: c.author, trust: c.trust, body: c.body, createdAt: c.created_at }));
+        const { comments } = await send("GET", `${at(r, "comments")}?${new URLSearchParams({ attempt_id: String(r.attempt_id), fence: String(r.fence), after: String(after) })}`);
+        return (comments as { seq: number; id: string; author: string; trust: string; body: string; created_at: string }[]).map((c) => ({ seq: c.seq, id: c.id, author: c.author, trust: c.trust, body: c.body, createdAt: c.created_at }));
       }),
     /** A hub read with this node's token. */
     get: (path: string) => send("GET", path),

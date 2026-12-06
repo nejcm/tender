@@ -52,8 +52,8 @@ Give `make` an `io` whose `fetch` answers like the tracker's API, as the Jira fi
 For a plugin, `chmod go-w` the `trackers/` directory and the plugin's files, owned by the user running tender; `docs/tracker-plugins.md` "Trust" has the full rule. Add a source naming it to `<tender.json>`, `{ "name": "<source>", "tracker": "<name>", ...its own keys }`, then run:
 
 - `bun <tender>/tender.ts check --config <tender.json>`: prints `plugin <name>  <file>` on stderr, or fails naming the file and the refusal. Without `--config` no plugin loads.
-- `bun <tender>/tender.ts doctor --config <tender.json>`: the plugin's `secretEnv` must not reach a session.
-- The feed: add the plugin to `<tender>/tests/tracker-contract.test.ts` as the `files` example is and run `bun test tests/tracker-contract.test.ts`; its `changes` case lists the feed. No CLI command reads `changes` short of running a hub, and `once --dry-run` on a host with no `node` reads no tracker at all, so it proves nothing about the plugin.
+- `bun <tender>/tender.ts doctor --config <tender.json>`: the source's tracker must list its ready tickets (`source <name> failed: …` when it throws; its log lines print as `WARN`) and the plugin's `secretEnv` must not reach a session.
+- The feed: add the plugin to `<tender>/tests/tracker-contract.test.ts` as the `files` example is and run `bun test tests/tracker-contract.test.ts`; its `changes` case lists the feed. No CLI command reads `changes` short of running a hub; `tender doctor` checks only that the source lists its ready tickets.
 
 `hub serve` refuses a source whose tracker has neither `changes` nor `webhook`; a local hub (no `node`) also refuses one with only `webhook`. Install the plugin on every host whose config names the source, the hub host included.
 

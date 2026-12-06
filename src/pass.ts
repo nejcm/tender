@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings, unmention } from "./review/findings";
@@ -11,7 +11,6 @@ import { BadPr } from "./forges/forge";
 import { claim, handedOff, nonoRun, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { reviewRound } from "./review/round";
-export { readReady } from "./review/round";
 import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
@@ -19,7 +18,7 @@ import { lastSay, transcript } from "./ui/tail";
 import { adapter, withoutTrackerSecrets } from "./trackers";
 import { NATIVE, tenderTracker } from "./trackers/tender";
 import type { Worker } from "./node/worker";
-import type { Config, Io, Repo, Session, Source, Ticket, TicketComment, Tracker } from "./types";
+import type { Config, Io, Repo, Session, Source, Ticket, Tracker } from "./types";
 import { agentBranch, TENDER_DIR, byPriority, clean, excerpt, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
@@ -47,8 +46,8 @@ export function prText(raw: string) {
   return { title, body };
 }
 
-/** Opens the PR from the session's `.tender/run/pr.md` once per version of that file, labeled `tender` when `labeled`; the URL, or undefined if there is nothing to open (or a dry run). */
-export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, labeled = true): Promise<string | undefined> {
+/** Opens the PR from the session's `.tender/run/pr.md` once per version of that file, labeled `tender`; the URL, or undefined if there is nothing to open (or a dry run). */
+export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string): Promise<string | undefined> {
   const bad = (m: string) => new BadPr(`pr.md: ${m}`, `${t.repo}/${t.id}:pr:${m}`);
   let raw: string | undefined;
   try {
@@ -73,7 +72,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base: await baseBranch(io, r), title, body: `${body ? `${body}\n\n` : ""}${footer}` });
     if (!url) return;
     put(io, mark, hash);
-    if (labeled) await forge.label(io, t.repo, url).catch((e) => io.log(`${t.id}: tender label not added: ${(e as Error).message}`));
+    await forge.label(io, t.repo, url).catch((e) => io.log(`${t.id}: tender label not added: ${(e as Error).message}`));
     return url;
   } catch (e) {
     throw e instanceof Kept ? e : new Kept((e as Error).message, `${t.repo}/${t.id}:pr:${(e as Error).message}`);
@@ -209,7 +208,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           await step(io, `open pr ${t.id}`, async () => {
             try {
               await worker.fresh(key, t.id);
-              pr = await openPr(cfg.repos[key]!, w, io, dir, cfg.node?.trackerWrites !== "hub");
+              pr = await openPr(cfg.repos[key]!, w, io, dir);
             } catch (e) {
               pending = !(e instanceof BadPr);
               throw e;
@@ -230,24 +229,15 @@ async function reconcileSource(cfg: Config, s: Source, tr: Tracker, io: Io, wins
           await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round)));
           const r = cfg.repos[key]!;
           const unit = scopeUnit(cfg, key, t.id);
-          // One read per pass: messages ask from an earlier time than the question's, so theirs covers the answer's.
-          let got: Promise<TicketComment[]> | undefined;
-          const comments = (since: number) => (got ??= tr.comments(w, since));
           let sent = false;
-          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(r, w, io, dir, win, unit, () => state(dir, t.id), comments, worker.inbox(key, t.id))));
+          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(r, w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id))));
           // The inbox holds one line: an answer waits a pass behind a message.
           if (sent) return;
-          return step(io, `answer ${t.id}`, () => deliverAnswer(r, w, comments, io, dir, win, unit, () => state(dir, t.id), (hash) => worker.answer(key, t.id, hash)));
+          return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (hash) => worker.answer(key, t.id, hash)));
         }
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked || pending) return;
-        if (existsSync(ended)) {
-          const seen = `${ended}@${statSync(ended).mtimeMs}`;
-          if (warned.has(seen) || (await tr.closed(t.id, key))) return;
-          warned.add(seen);
-          return io.log(`${key}/${t.id}: session ended, ticket still in progress; ${tr.restartHint()} to start it again`);
-        }
-        if ((await tr.closed(t.id, key)) || !(await worker.exited(key, t.id, excerpt(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`)))))) return;
+        if (existsSync(ended) || (await tr.closed(t.id, key)) || !(await worker.exited(key, t.id, excerpt(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`)))))) return;
         // The hub comments from the exit (`alert.session_dead`).
         put(io, ended, new Date().toISOString());
       });
@@ -286,19 +276,17 @@ export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.t
 export const IN_REVIEW_FILE = ".in-review";
 
 // This host's In Review plus Ready to merge tickets per repo, only when a limit is set (else an empty map); undefined if a listing failed.
-async function countInReview(cfg: Config, io: Io, srcs: Map<string, { s: Source; io: Io; tr: Tracker }>, worker: Worker) {
+async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: Tracker }, worker: Worker) {
   const counts = new Map<string, number>();
   if (cfg.maxInReview === undefined && Object.values(cfg.repos).every((r) => r.maxInReview === undefined)) return counts;
-  for (const x of srcs.values()) {
-    try {
-      for (const t of await x.tr.listInReview(true)) {
-        const key = SAFE_ID.test(t.id) && workRepo(cfg, x.s, t);
-        if (key && worker.mine(key, t.id)) counts.set(key, (counts.get(key) ?? 0) + 1);
-      }
-    } catch (e) {
-      x.io.log(`list in-review failed, so no new starts: ${(e as Error).message}`);
-      return;
+  try {
+    for (const t of await x.tr.listInReview(true)) {
+      const key = SAFE_ID.test(t.id) && workRepo(cfg, x.s, t);
+      if (key && worker.mine(key, t.id)) counts.set(key, (counts.get(key) ?? 0) + 1);
     }
+  } catch (e) {
+    x.io.log(`list in-review failed, so no new starts: ${(e as Error).message}`);
+    return;
   }
   const f = join(cfg.workspaceRoot, IN_REVIEW_FILE);
   const json = JSON.stringify(Object.fromEntries(counts));
@@ -306,38 +294,35 @@ async function countInReview(cfg: Config, io: Io, srcs: Map<string, { s: Source;
   return counts;
 }
 
-/** One poll of `worker`'s hub tasks: each starts only under the hub lease it claims first; with no worker (a dry run) only the local checks run. */
-export async function pass(cfg: Config, io: Io, worker?: Worker, tenderDir = TENDER_DIR, state = liveStates()) {
+/** One poll of `worker`'s hub tasks: each starts only under the hub lease it claims first. */
+export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TENDER_DIR, state = liveStates()) {
   if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
     // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker secret.
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutTrackerSecrets() }).catch((e) => io.log(`tmux: ${e.message}`));
   const sessions = new Map<string, Promise<Session | undefined>>();
   const sio = { ...io, log: (m: string) => io.log(`[${NATIVE.name}] ${m}`) };
-  const srcs = new Map(worker ? [[NATIVE.name, { s: NATIVE, io: sio, tr: tenderTracker(worker, Object.keys(cfg.repos), sio) }]] : []);
+  const x = { s: NATIVE, io: sio, tr: tenderTracker(worker, Object.keys(cfg.repos), sio) };
   const wins = await windows(cfg, io);
   // Every start, count and ended notice reads `wins`; an empty map from a failed listing would read as no live sessions.
-  if (!wins.listed && !io.dry) return io.log("tmux windows unknown, so this pass is skipped");
-  if (wins.listed) await step(io, "sweep scopes", () => sweepScopes(cfg, io));
+  if (!wins.listed) return io.log("tmux windows unknown, so this pass is skipped");
+  await step(io, "sweep scopes", () => sweepScopes(cfg, io));
   const live = () => Object.values(cfg.repos).flatMap((r) => worktreeIds(repoDir(cfg, r.key)).flatMap((t) => (wins.has(winName(r.key, t)) ? [{ win: winName(r.key, t), wid: wins.get(winName(r.key, t))!, wt: join(repoDir(cfg, r.key), t) }] : [])));
   for (const a of Object.values(AGENTS)) await a.passRefresh?.(io, live, () => windows(cfg, io));
 
-  const lists = new Map<string, Promise<Ticket[]>>();
   const parks = parkPoll();
-  const listReady = (x: { s: Source; io: Io; tr: Tracker }) => lists.get(x.s.name) ?? lists.set(x.s.name, x.tr.listReady()).get(x.s.name)!;
   for (const r of Object.values(cfg.repos)) {
     const dir = repoDir(cfg, r.key);
     for (const id of worktreeIds(dir)) {
-      const x = srcs.get(sourceOf(dir, id) ?? "");
-      if (!x) {
-        if (worker && !warned.has(join(dir, id))) io.log(`${r.key}/${id}: source ${JSON.stringify(sourceOf(dir, id) ?? "")} in ${id}.source is not configured; left alone`);
+      if (sourceOf(dir, id) !== NATIVE.name) {
+        if (!warned.has(join(dir, id))) io.log(`${r.key}/${id}: ${id}.source does not name ${JSON.stringify(NATIVE.name)}; left alone`);
         warned.add(join(dir, id));
         continue;
       }
       await step(x.io, `cleanup ${r.key}/${id}`, async () => {
         const end = await x.tr.closed(id, r.key);
         const pending = join(dir, `${id}.claim`);
-        if (!end && (wins.has(winName(r.key, id)) || handedOff(dir, id)) && existsSync(pending) && worker!.mine(r.key, id)) {
+        if (!end && (wins.has(winName(r.key, id)) || handedOff(dir, id)) && existsSync(pending) && worker.mine(r.key, id)) {
           // Only a task the hub still holds for this node, so a newer move by a human wins.
           const t = (await x.tr.listInProgress()).find((k) => k.id === id && allowedRepo(cfg, k.repo) === r.key);
           if (t) await claim(x.io, x.tr, pending, { ...t, repo: r.key }).catch((e) => Promise.reject(new Kept(e.message, `${r.key}/${id}: claim: ${e.message}`)));
@@ -356,7 +341,7 @@ export async function pass(cfg: Config, io: Io, worker?: Worker, tenderDir = TEN
         if (end === "canceled" && !w && existsSync(join(dir, `${id}.ended`))) return;
         await stopSession(cfg, x.io, r.key, id, wins);
         // A hub cancel is acked only by the holder's proof of exit.
-        if (end === "canceled") await worker?.exited(r.key, id);
+        if (end === "canceled") await worker.exited(r.key, id);
         await composeTeardown(x.io, join(dir, `${id}.compose`)).catch((e) => Promise.reject(new Kept(`${r.key}/${id}: services not taken down, so everything is kept: ${e.message}`)));
         // The claim row maps the worktree to its task, so it goes only with the worktree.
         if (end === "canceled") {
@@ -402,30 +387,26 @@ export async function pass(cfg: Config, io: Io, worker?: Worker, tenderDir = TEN
         for (const f of readdirSync(dir)) {
           if (f.startsWith(`${id}.`) && lstatSync(join(dir, f), { throwIfNoEntry: false })?.isFile()) remove(x.io, join(dir, f));
         }
-        worker!.drop(r.key, id);
+        worker.drop(r.key, id);
       });
     }
   }
 
   // Read from `wins` each time, so a start, relaunch or stop this pass counts at once.
   const running = (key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => Object.hasOwn(cfg.repos, k) && (key === undefined || k === key)).length;
-  // A dry pass may run on an unknown window list, where every session would read as dead.
-  const room = (key: string) => wins.listed && running() < cfg.maxConcurrent && running(key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
+  const room = (key: string) => running() < cfg.maxConcurrent && running(key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
   // Before new starts, so a session relaunched for PR feedback gets a slot ahead of new work.
   const ready: { s: Source; io: Io; tr: Tracker; t: Ticket }[] = [];
-  for (const x of srcs.values()) {
-    try {
-      for (const t of await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, parks, worker!)) ready.push({ ...x, t });
-    } catch (e) {
-      x.io.log(`source failed: ${(e as Error).message}`);
-    }
+  try {
+    for (const t of await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, parks, worker)) ready.push({ ...x, t });
+  } catch (e) {
+    x.io.log(`source failed: ${(e as Error).message}`);
   }
   await parks.reread();
-  if (!worker) return;
-  const reviewing = await countInReview(cfg, io, srcs, worker);
+  const reviewing = await countInReview(cfg, io, x, worker);
   if (reviewing && running() < cfg.maxConcurrent && [...reviewing.values()].reduce((a, b) => a + b, 0) < (cfg.maxInReview ?? Infinity)) {
-    for (const x of srcs.values()) await step(x.io, "list ready", async () => void ready.push(...(await listReady(x)).map((t) => ({ ...x, t }))));
-    // Stable sort: equal priorities keep source order, then tracker order.
+    await step(x.io, "list ready", async () => void ready.push(...(await x.tr.listReady()).map((t) => ({ ...x, t }))));
+    // Stable sort: equal priorities keep listing order.
     ready.sort((a, b) => byPriority(a.t, b.t));
     // A refused claim still spends the hub's write budget, which renews share; the listing filters what it can see.
     const refusedIn = new Map<string, number>();

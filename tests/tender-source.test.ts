@@ -106,7 +106,6 @@ test("closed, parked and view read the hub task; comments are only logged and no
   await tr.comment(t, `question from agent:\n\n${"x".repeat(500)}`);
   expect(h.logs).toEqual(["T-1: not posted, a hub task has no ticket: question from agent:"]);
   expect(await tr.comments(t, 0)).toEqual([]);
-  expect([tr.outbox, tr.globalIds]).toEqual([true, false]);
 });
 
 test("park calls go, then pauses the leased task through the holder's tracker route; a merge in flight refuses it with a kept error", async () => {

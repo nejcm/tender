@@ -313,6 +313,7 @@ export const githubForge: Forge = {
   baseFailures,
   merge,
   mergeCmd: "gh pr merge",
+  loggedIn: async (io) => void (await read(io, ["gh", "auth", "status"])),
   queueNoDelete: QUEUE_NO_DELETE,
   listOpenPrs,
   listPrsSince,

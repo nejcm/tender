@@ -240,8 +240,6 @@ export function plane(l: PlaneSource, host: string, io: Io, defaultHost = false,
   };
   const closedOf = (i: any) => (i?.state?.group === "completed" ? "done" : i?.state?.group === "cancelled" ? "canceled" : undefined);
   const tr: ReturnType<typeof plane> = {
-    globalIds: true,
-    restartHint: () => `move it to ${l.todo}`,
     describe: () => `plane ${l.project}`,
     listReady: async () => (await list(l.todo)).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
     // A ticket delegated only by assignment drops out of `delegated` once reassigned; listed, the pass stops its session.

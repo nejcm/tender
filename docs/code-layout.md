@@ -1,6 +1,6 @@
 # Code layout
 
-- `tender.ts`: CLI entry (`run`, `once`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `join` (and the node-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `private`, `share`, `doctor`).
+- `tender.ts`: CLI entry (`run`, `status`, `watch`, `tail`, `open`, `resume`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `join` (and the node-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `private`, `share`, `doctor`).
 - `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun build --compile tender.ts --outfile dist/tender` resolves; `dist/` is ignored.
 
 ## `src/`
@@ -12,7 +12,7 @@ The poll, intake and the helpers every folder shares.
 - `src/judge.ts`: the intake judge: ticket selection, the prompt, the sandboxed headless agent call (its argv, env and reply from the agent adapter), verdict validation, the comment and the labelling decision.
 - `src/guardrail.ts`: guardrail proposals: merged agent PRs with feedback from events, the operator's comments from GitHub, the judge call with its own schema, the kind and prose-file guards and the filing.
 - `src/prs.ts`: `prs`: open-PR listing, classes, the orphan check and close, the report and digest issue.
-- `src/doctor.ts`: `doctor`: the automatable first-run checklist probes, run in a throwaway `.doctor-XXXXXX/` sandbox per nono profile in use with a session's grants, their PASS, FAIL or SKIP verdicts, and the manual checks.
+- `src/doctor.ts`: `doctor`: the read-only preflight (`preflight`: config warnings, the hub's status for a `node` host, source listings, the forge login, repo clones or lookups, agent logins), then the automatable first-run checklist probes, run in a throwaway `.doctor-XXXXXX/` sandbox per nono profile in use with a session's grants, their PASS, FAIL or SKIP verdicts, and the manual checks.
 - `src/stats.ts`: `stats`: merged and reverted agent PRs per trust path from GitHub, shadow, judge and recheck agreement from events in the hub's store (`hub.db`, else `tender.db`), the recommendation thresholds and the table, and with `--by type` a table per task type.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): the schema, created whole in a new file, and the best-effort event recorder; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
 - `src/notify.ts`: `notify`: wraps the event recorder to run the configured command, without blocking, on `park`, `question` and `ready-to-merge`, with the event JSON on stdin, killed after 10 s; a failure is logged, never retried.
@@ -136,7 +136,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `src/review/findings.ts`: `.tender/run/findings.json` validation, sanitizing and filing.
 - `src/review/hatch.ts`: escape-hatch patterns, the added-line diff parser and the time-limited worker that runs them.
 - `src/review/merge.ts`: `.tender/run/merge.json`, critical paths, trust per path, the merge decision (auto-merge itself is in `src/hub/gate.ts`) and the Ready to merge check.
-- `src/review/round.ts`: one In Review ticket's poll: the merge verdict (none on a node host), PR feedback and hub messages, then the Ready to merge move and its `<ID>.ready` marker.
+- `src/review/round.ts`: one In Review ticket's poll: the merge verdict (none on a node host), PR feedback and hub messages, then the Ready to merge move, judged from the hub's last queued move.
 
 ## `src/ui/`
 

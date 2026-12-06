@@ -16,7 +16,7 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string };
+export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` is the needs-human label of the source the ref routes to. */
@@ -55,12 +55,14 @@ export const safeRouted = (db: Database, route: Route, taskId: number) => {
   }
 };
 
-/** Queues `op` for the task's tracker ticket (or `ref`) inside the caller's transaction, as attempt `by`'s when set; a key queued before, or the same write `by` still has queued, is a no-op. Returns the row id. */
+/** Queues `op` for the task's tracker ticket (or `ref`) inside the caller's transaction, as attempt `by`'s when set; a key queued before, or the same write `by` still has queued (for a Ready to merge flip, with no move queued after it), is a no-op. Returns the row id. */
 export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold, ref: { system: string; external_id: string } | null = ticketRef(db, taskId)) {
   if (!ref) throw new HubError("no_tracker", 409, `T-${taskId} has no tracker ticket`);
   const { op: name, ...args } = op;
   const payload = JSON.stringify({ external_id: ref.external_id, ...args });
-  const queued = by && db.query<{ id: number }, [number, number, string, string]>("SELECT id FROM outbox WHERE task_id = ? AND attempt_id = ? AND op = ? AND payload = ? AND done_at IS NULL").get(taskId, by.attemptId, name, payload);
+  // A Ready to merge flip matches only with no move queued after it, or the repeat would be lost behind that move.
+  const flip = name === "to_ready" || (name === "to_review" && "ready" in args);
+  const queued = by && db.query<{ id: number }, [number, number, string, string]>(`SELECT id FROM outbox o WHERE task_id = ?1 AND attempt_id = ?2 AND op = ?3 AND payload = ?4 AND done_at IS NULL${flip ? ` AND NOT EXISTS (SELECT 1 FROM outbox m WHERE m.task_id = ?1 AND m.op IN ${MOVES} AND m.id > o.id)` : ""}`).get(taskId, by.attemptId, name, payload);
   if (queued) return queued.id;
   const row = db
     .query<{ id: number }, [string, number, string, string, string, number | null, number, number, number | null, number | null]>(
@@ -71,6 +73,12 @@ export function enqueue(db: Database, at: number, actor: number | null, taskId: 
   append(db, { at, actorId: actor, kind: "task.tracker_queued", subjectType: "task", subjectId: taskId, payload: { outbox_id: row.id, op: name } });
   return row.id;
 }
+
+/** The head of the task's last ticket move when that move was to Ready to merge, else null. */
+export const readyHead = (db: Database, taskId: number) => {
+  const last = db.query<{ op: string; payload: string }, [number]>(`SELECT op, payload FROM outbox WHERE task_id = ? AND op IN ${MOVES} AND outcome IS NOT 'superseded' ORDER BY id DESC LIMIT 1`).get(taskId);
+  return last?.op === "to_ready" ? (JSON.parse(last.payload) as { head: string }).head : null;
+};
 
 /** `POST /v1/tasks/:id/tracker`: the attempt that holds the task, or has its PR in review, queues a write to its task's tracker ticket; a `park` of a task with no ticket pauses it instead and returns null. */
 export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & Op) =>
@@ -84,10 +92,7 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
       return null;
     }
     // Ready to merge and back flip in turn: a retried move, or a move back from a move never queued, is no write.
-    if (op.op === "to_ready" || (op.op === "to_review" && op.ready)) {
-      const last = db.query<{ op: string }, [number, number]>("SELECT op FROM outbox WHERE task_id = ? AND attempt_id = ? AND op IN ('to_review', 'to_ready') AND outcome IS NOT 'superseded' ORDER BY id DESC LIMIT 1").get(taskId, attemptId)?.op;
-      if ((last === "to_ready") === (op.op === "to_ready")) return null;
-    }
+    if ((op.op === "to_ready" || (op.op === "to_review" && op.ready)) && (readyHead(db, taskId) !== null) === (op.op === "to_ready")) return null;
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 

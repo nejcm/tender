@@ -5,9 +5,9 @@ import { join as path } from "node:path";
 import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
-import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, quoted, type Route, trackerWrite } from "../src/hub/outbox";
+import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, quoted, readyHead, type Route, trackerWrite } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
-import { alert, claim, LEASE, propose, report } from "../src/hub/tasks";
+import { alert, claim, LEASE, propose, release, report } from "../src/hub/tasks";
 import type { Ticket, TicketComment } from "../src/types";
 import { refRouter } from "../src/trackers";
 import { loadPlugins } from "../src/trackers/plugins";
@@ -47,7 +47,7 @@ test("POST /v1/tasks/:id/tracker queues a write for the holder only, once per Id
   expect(await call(s.agent, { ...h, op: "link_pr", url: "https://github.com/acme/web/pull/5" })).toEqual([200, { outbox_id: 4 }]);
   expect((await call(s.agent, { ...h, fence: h.fence + 1, op: "park" }))[1].error).toBe("fence_stale");
   expect((await call(s.owner, { ...h, op: "park" }))[1].error).toBe("forbidden");
-  for (const bad of [{ op: "close" }, { op: "comment", body: " " }, { op: "comment", body: "x".repeat(60_001) }, { op: "to_review" }, { op: "link_pr", url: "http://x/1" }, { op: "link_pr", url: "javascript:alert(1)" }]) expect(await call(s.agent, { ...h, ...bad })).toEqual([400, expect.objectContaining({ error: "bad_request" })]);
+  for (const bad of [{ op: "close" }, { op: "comment", body: " " }, { op: "comment", body: "x".repeat(60_001) }, { op: "to_review" }, { op: "link_pr", url: "http://x/1" }, { op: "link_pr", url: "javascript:alert(1)" }, { op: "to_ready", note: "ok" }, { op: "to_ready", note: "ok", head: " " }, { op: "to_ready", note: "ok", head: 7 }, { op: "to_ready", note: "ok", head: "a".repeat(65) }]) expect(await call(s.agent, { ...h, ...bad })).toEqual([400, expect.objectContaining({ error: "bad_request" })]);
   expect(s.rows().length).toBe(4);
   expect(s.kinds().map((e) => e.kind)).toEqual(Array(4).fill("task.tracker_queued"));
   const other = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "No ticket", refs: [{ system: "github", externalId: "acme/web#99" }] }).task;
@@ -55,6 +55,42 @@ test("POST /v1/tasks/:id/tracker queues a write for the holder only, once per Id
   expect(await call(s.agent, { attempt_id: c.attemptId, fence: c.fence, op: "park" }, undefined, `T-${other.id}`)).toEqual([200, { outbox_id: null }]);
   const doc = readFileSync(path(import.meta.dir, "../docs/hub-api.md"), "utf8");
   expect(doc).toContain("`POST /v1/tasks/:id/tracker`");
+});
+
+test("Ready to merge flips per task: a retried or unbacked move is no write, a new attempt's claim resets it, and the task wire shows the head", async () => {
+  const s = setup();
+  const api = hub(s.db, () => T0 + 1000);
+  const head = async () => ((await (await api.fetch(new Request("http://hub/v1/tasks/T-1", { headers: { authorization: `Bearer ${s.owner}` } }))).json()) as any).task.ticket.ready_head;
+  const move = (h: typeof s.hold, op: object) => trackerWrite(s.db, T0, s.agentId, { ...h, ...(op as { op: "claim" }) });
+  const ready = (head: string) => ({ op: "to_ready", note: "ready", head });
+  const back = { op: "to_review", note: "back", ready: true };
+  expect(move(s.hold, back)).toBeNull();
+  expect(move(s.hold, ready("a"))).toBeNumber();
+  expect(move(s.hold, ready("a"))).toBeNull();
+  expect(await head()).toBe("a");
+  expect(move(s.hold, back)).toBeNumber();
+  expect(await head()).toBeNull();
+  expect(move(s.hold, ready("b"))).toBeNumber();
+  release(s.db, T0, s.agentId, { ...s.hold, reason: "reopened" });
+  const c = claim(s.db, T0, s.agentId, s.taskId);
+  const next = { taskId: s.taskId, attemptId: c.attemptId, fence: c.fence };
+  expect(await head()).toBe("b");
+  expect(move(next, { op: "claim" })).toBeNumber();
+  expect(await head()).toBeNull();
+  expect(move(next, back)).toBeNull();
+  expect(move(next, ready("c"))).toBeNumber();
+  expect(await head()).toBe("c");
+});
+
+test("a move to Ready to merge repeated for the same head after a queued move back is queued again, so the task shows it", () => {
+  const s = setup();
+  const move = (op: object) => trackerWrite(s.db, T0, s.agentId, { ...s.hold, ...(op as { op: "claim" }) });
+  const first = move({ op: "to_ready", note: "ready", head: "a" });
+  move({ op: "to_review", note: "back", ready: true });
+  const again = move({ op: "to_ready", note: "ready", head: "a" });
+  expect(again).not.toBe(first);
+  expect(readyHead(s.db, s.taskId)).toBe("a");
+  expect(move({ op: "comment", body: "x" })).toBe(move({ op: "comment", body: "x" }));
 });
 
 test("a holder's park of a task with no ticket pauses it, on a live lease and in review; every other op stays no_tracker", async () => {
@@ -68,7 +104,7 @@ test("a holder's park of a task with no ticket pauses it, on a live lease and in
   const parked = () => s.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.parked' ORDER BY id").all().map((e) => JSON.parse(e.data));
   const live = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "Live" }).task.id;
   const a = claim(s.db, T0, s.agentId, live);
-  for (const op of [{ op: "comment", body: "hi" }, { op: "claim" }, { op: "to_review", note: "PR" }, { op: "to_ready", note: "ok" }, { op: "link_pr", url: "https://github.com/acme/web/pull/5" }]) expect(await call(live, { attempt_id: a.attemptId, fence: a.fence, ...op })).toEqual([409, expect.objectContaining({ error: "no_tracker" })]);
+  for (const op of [{ op: "comment", body: "hi" }, { op: "claim" }, { op: "to_review", note: "PR" }, { op: "to_ready", note: "ok", head: "a" }, { op: "link_pr", url: "https://github.com/acme/web/pull/5" }]) expect(await call(live, { attempt_id: a.attemptId, fence: a.fence, ...op })).toEqual([409, expect.objectContaining({ error: "no_tracker" })]);
   expect(paused(live)).toBe(0);
   expect(await call(live, { attempt_id: a.attemptId, fence: a.fence, op: "park" })).toEqual([200, { outbox_id: null }]);
   expect(await call(live, { attempt_id: a.attemptId, fence: a.fence, op: "park" })).toEqual([200, { outbox_id: null }]);
@@ -264,7 +300,7 @@ test("an owner alert is escaped by the tracker of the ticket it is posted to, an
 test("to_ready on a tracker with no Ready to merge status sends nothing and keeps the row with its error", async () => {
   const s = setup();
   report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
-  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "to_ready", note: "ready to merge: x" });
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "to_ready", note: "ready to merge: x", head: "a" });
   await drain(s.db, () => T0, s.route, () => {});
   expect(s.f.calls).toEqual([]);
   expect(s.rows()[0]).toMatchObject({ attempts: 1, done_at: null, error: "github has no Ready to merge status here" });

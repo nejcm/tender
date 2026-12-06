@@ -15,13 +15,13 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const fail = { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://github.com/acme/web/actions/runs/42/job/1" };
 const okCheck = { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" };
 
-function setup(o: { agent?: string; waiter?: boolean; authors?: string[]; open?: string[]; feedback?: object; max?: number; dry?: boolean; more?: Ticket[]; respond?: (a: string[]) => { code?: number } | undefined } = {}) {
+function setup(o: { agent?: string; waiter?: boolean; authors?: string[]; open?: string[]; feedback?: object; max?: number; dry?: boolean; more?: Ticket[]; readyToMerge?: boolean; respond?: (a: string[]) => { code?: number; out?: string } | undefined } = {}) {
   worktree("gh-1");
   writeFileSync(join(root, "acme/web/gh-1.agent"), o.agent ?? "codex");
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   const t = ticket(1);
   const ready: Ticket[] = [];
-  const f = fakeTracker({ ready, inReview: [t, ...(o.more ?? [])] });
+  const f = fakeTracker({ ready, inReview: [t, ...(o.more ?? [])], readyToMerge: o.readyToMerge });
   const pr: any = { url: URL, state: "OPEN", baseRefName: "main", headRefOid: "a", mergeStateStatus: "CLEAN", statusCheckRollup: [okCheck], reviews: [], comments: [] };
   let lines: any[] = [];
   const log = Array.from({ length: 100 }, (_, i) => `line ${i}`).join("\n");
@@ -366,4 +366,38 @@ test("feedback: after a reboot a dead In Review session with feedback takes the 
   await d.run();
   expect(d.launches()).toEqual([`tmux new-window -d -t =tender: -n acme/web/gh-1 ${root}/acme/web/gh-1.sh`]);
   expect(d.calls).toEqual([]);
+});
+
+test("feedback: a move back from Ready to merge that fails holds the feedback until the move is queued", async () => {
+  let wins: string[] = [];
+  const d = setup({ readyToMerge: true, respond: (a) => (a[1] === "list-windows" ? windowsOut(wins) : undefined) });
+  Object.assign(d.pr, { isDraft: false, mergeable: "MERGEABLE", number: 7 });
+  await d.run();
+  expect(d.calls).toEqual([`ready gh-1 ready to merge: ${URL}`]);
+  wins = ["acme/web/gh-1"];
+  d.pr.comments = [{ id: "c1", author: { login: "op" }, body: "rename foo", createdAt: ago(180_000) }];
+  let failed = false;
+  d.wire.cut = async (r, send) => {
+    if (failed || !r.url.endsWith("/tracker") || (await r.clone().json()).op !== "to_review") return send();
+    failed = true;
+    throw new Error("connection reset");
+  };
+  await d.run();
+  expect(d.keys()).toEqual([]);
+  await d.run();
+  await d.run();
+  expect(d.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, new feedback: ${URL}`]);
+  expect(d.keys().filter((k) => k.startsWith("tmux send-keys"))).toHaveLength(1);
+});
+
+test("feedback: the move back from Ready to merge names the batch's own reason, once", async () => {
+  let wins: string[] = [];
+  const d = setup({ readyToMerge: true, respond: (a) => (a[1] === "list-windows" ? windowsOut(wins) : undefined) });
+  Object.assign(d.pr, { isDraft: false, mergeable: "MERGEABLE", number: 7 });
+  await d.run();
+  wins = ["acme/web/gh-1"];
+  d.pr.statusCheckRollup = [fail];
+  await d.run();
+  expect(d.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, a check failed: ${URL}`]);
+  expect(d.keys().filter((k) => k.startsWith("tmux send-keys"))).toHaveLength(1);
 });

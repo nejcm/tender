@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Check, checks, doctor, script, verdicts } from "../src/doctor";
-import { config, fakeIo, repoFiles, root, SECRETS, useTempRoot } from "./helpers";
+import { type Check, checks, doctor, preflight, script, verdicts } from "../src/doctor";
+import { config, fakeIo, repoFiles, root, SECRETS, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
 useTempRoot();
@@ -172,4 +172,44 @@ test("doctor: each tracker secret visible in the sandbox fails the env probe by 
   io.run = (argv, cwd, secs, opts) => (argv[0] === "nono" && seeded.push(opts!.env!), run(argv, cwd, secs, opts));
   await doctor(config(), io, TENDER_DIR, () => {}, "linux");
   expect(SECRETS.filter((k) => seeded[0]![k] !== "tender-doctor")).toEqual([]);
+});
+
+test("preflight: reads only; fails on the gh login, a source whose tracker cannot list, a repo GitHub resolves elsewhere; a tracker's logged skip or cap only warns", async () => {
+  const cfg = config({ defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], sources: [src()] });
+  const capped = JSON.stringify(Array.from({ length: 1000 }, (_, i) => ({ number: i + 1, title: "t", body: "", url: "u", labels: [] })));
+  const good = fakeIo((a) => (a[1] === "issue" && a[2] === "list" ? { out: a.includes("acme/api") ? capped : "[]" } : undefined));
+  const lines: string[] = [];
+  expect(await preflight(cfg, good.io, (m) => lines.push(m))).toBe(true);
+  expect(lines).toContain("WARN source web: repo acme/api: 1000 issues listed, the rest unknown");
+  expect(good.cmds.filter((c) => / clone |-X POST|issue edit/.test(c))).toEqual([]);
+  expect(existsSync(join(root, "src-web"))).toBe(false);
+  const bad = fakeIo((a) => (a[1] === "auth" ? { code: 1, err: "You are not logged into any GitHub hosts" } : a[1] === "issue" ? { code: 1, err: "HTTP 401" } : a[1] === "repo" && a[2] === "view" && a.includes("acme/web") ? { out: JSON.stringify({ nameWithOwner: "other/web" }) } : undefined));
+  const out: string[] = [];
+  const key = process.env.LINEAR_API_KEY;
+  delete process.env.LINEAR_API_KEY;
+  try {
+    expect(await preflight({ ...cfg, sources: [...cfg.sources, ...config({ sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] }).sources] }, bad.io, (m) => out.push(m))).toBe(false);
+  } finally {
+    if (key !== undefined) process.env.LINEAR_API_KEY = key;
+  }
+  expect(out).toEqual(expect.arrayContaining(["github login failed: gh auth status: You are not logged into any GitHub hosts", expect.stringMatching(/^WARN source web: .*HTTP 401/), "source lin failed: LINEAR_API_KEY not set", "clone acme/web failed: GitHub resolves it to other/web, which is not in the allowlist"]));
+});
+
+test("preflight: on a host with node, one read-only hub call checks the hub's URL and token", async () => {
+  const tokenFile = join(root, "node.token");
+  writeFileSync(tokenFile, "tok");
+  const cfg = config({ defaults: { sandbox: "none" }, repos: [], sources: [], node: { hub: "http://hub", token: `file:${tokenFile}` } });
+  const seen: string[] = [];
+  for (const [status, ok] of [[200, true], [401, false]] as const) {
+    const { io } = fakeIo();
+    io.fetch = (async (r: Request) => (seen.push(`${r.method} ${new URL(r.url).pathname} ${r.headers.get("authorization")}`), Response.json(status === 200 ? { nodes: [], areas: [], asks: [], outbox: 0 } : { error: "unauthorized", message: "bad token" }, { status }))) as any;
+    const out: string[] = [];
+    expect(await preflight(cfg, io, (m) => out.push(m))).toBe(ok);
+    if (!ok) expect(out).toContain("hub http://hub failed: hub: unauthorized: bad token");
+  }
+  expect(seen).toEqual(Array(2).fill("GET /v1/status Bearer tok"));
+  rmSync(tokenFile);
+  const out: string[] = [];
+  expect(await preflight(cfg, fakeIo().io, (m) => out.push(m))).toBe(false);
+  expect(out[0]).toStartWith(`hub http://hub failed: no hub token at ${tokenFile}`);
 });

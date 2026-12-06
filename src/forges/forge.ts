@@ -110,6 +110,8 @@ export interface Forge {
   comment(io: Io, repo: string, n: string, body: string): Promise<string>;
   deleteBranch(io: Io, repo: string, branch: string, secs: number): Promise<string>;
   editIssueBody(io: Io, repo: string, n: string, body: string): Promise<string>;
+  /** Throws unless the host's CLI is logged in. */
+  loggedIn(io: Io): Promise<void>;
   /** `PRIVATE`, `INTERNAL` or `PUBLIC`. */
   visibility(io: Io, repo: string): Promise<string>;
   lineComments(io: Io, repo: string, n: string): Promise<any[]>;

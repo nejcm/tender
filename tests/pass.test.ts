@@ -408,7 +408,7 @@ test("an unreadable template login never aborts the pass", async () => {
   } finally {
     chmodSync(join(root, CODEX_AUTH), 0o600);
   }
-  expect(logs.some((l) => l.includes("gh-77.source is not configured"))).toBe(true);
+  expect(logs.some((l) => l.includes('gh-77.source does not name "tender"'))).toBe(true);
   expect(logs.filter((l) => l.startsWith("Codex login copies not refreshed")).length).toBe(1);
 });
 
@@ -767,7 +767,7 @@ test("done: kills window, removes the session clone, files and config dir; keeps
   const c = config();
   for (const id of ["gh-1", "gh-2", "gh-3"]) {
     mkdirSync(join(root, "acme/web", id, ".git"), { recursive: true });
-    for (const ext of [".prompt.md", ".sh", ".ended", ".pr", ".question", ".findings", ".ready", ".handoff"]) writeFileSync(join(root, "acme/web", id + ext), "");
+    for (const ext of [".prompt.md", ".sh", ".ended", ".pr", ".question", ".findings", ".handoff"]) writeFileSync(join(root, "acme/web", id + ext), "");
     writeFileSync(join(root, "acme/web", `${id}.source`), "tender\n");
     mkdirSync(join(root, "acme/web", `${id}.claude/projects/p`), { recursive: true });
     mkdirSync(join(root, "acme/web", `${id}.codex/sessions`), { recursive: true });
@@ -794,7 +794,6 @@ test("done: kills window, removes the session clone, files and config dir; keeps
   expect(existsSync(join(root, "acme/web/gh-1.pr"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.question"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.findings"))).toBe(false);
-  expect(existsSync(join(root, "acme/web/gh-1.ready"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.claude"))).toBe(false);
   expect(existsSync(join(root, "acme/web/gh-1.codex"))).toBe(false);
@@ -929,16 +928,6 @@ test("a start first kills a stale scope by its name, and fails unclaimed when sy
   await pass(c, io, () => tr, "/tender");
   expect(calls).toEqual(["claim gh-1"]);
   expect(cmds.indexOf(`systemctl --user kill --signal=KILL ${unit("gh-1")}`)).toBeLessThan(cmds.findIndex((x) => x.includes("new-window")));
-});
-
-test("a dry run has no hub, so it runs only the local checks: it reads no ticket and writes nothing", async () => {
-  worktree("gh-5");
-  const { io, cmds, logs } = fakeIo((a) => (a[1] === "has-session" ? { code: 1 } : noPr(a)), true);
-  await runPass(config(), io, undefined, "/tender");
-  expect(cmds.every((x) => /has-session|list-windows|list-panes|list-units/.test(x))).toBe(true);
-  expect(logs.some((l) => l.includes(`dry: ${SYSTEMD ? "systemd-run --user --scope --quiet --collect -- " : ""}tmux new-session -d -s tender`))).toBe(true);
-  expect(logs.filter((l) => !l.includes("dry: "))).toEqual([]);
-  expect(existsSync(join(root, "acme/web/gh-5"))).toBe(true);
 });
 
 test("start never writes .tender/run/.gitignore through an agent-planted symlink", async () => {

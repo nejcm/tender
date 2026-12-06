@@ -149,7 +149,7 @@ test("only --config loads the tracker plugins beside its tender.json; TENDER_CON
   const host = join(dir, "..", `${dir.split("/").at(-1)}-host`);
   const marker = join(host, "imported");
   mkdirSync(join(host, "trackers"), { recursive: true });
-  const tracker = `{ globalIds: false, ${["describe", "restartHint", "listReady", "listInProgress", "listInReview", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"].map((f) => `${f}: () => {}`).join(", ")} }`;
+  const tracker = `{ ${["describe", "listReady", "listInProgress", "listInReview", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"].map((f) => `${f}: () => {}`).join(", ")} }`;
   writeFileSync(join(host, "trackers/plug.ts"), `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "1");\nexport default { apiVersion: 1, system: "plug", parse: () => ({}), make: () => (${tracker}), ticket: () => undefined, ownsId: () => false, label: (t) => t.id, secretEnv: [] };\n`);
   const cfg = join(host, "tender.json");
   writeFileSync(cfg, JSON.stringify({ host: "h", defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(host, "web") }], sources: [{ name: "p", tracker: "plug" }] }));

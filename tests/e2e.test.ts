@@ -111,7 +111,7 @@ test("a gate bounce reaches the worker's session in review as a gate message", a
 });
 
 // A hub task with no ticket, next to a ticketed hub task or alone, on either tracker-write setting.
-const nativeWorld = (o: { sources: boolean; hubWrites: boolean }) => {
+const nativeWorld = (o: { sources: boolean }) => {
   const repos = [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }];
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
@@ -122,7 +122,7 @@ const nativeWorld = (o: { sources: boolean; hubWrites: boolean }) => {
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "box")).token);
-  const cfg = config({ workspaceRoot: ws, maxConcurrent: 4, node: { hub: "http://hub", token: `file:${join(ws, "token")}`, ...(o.hubWrites && { trackerWrites: "hub" }) }, repos, ...(!o.sources && { sources: [] }) });
+  const cfg = config({ workspaceRoot: ws, maxConcurrent: 4, node: { hub: "http://hub", token: `file:${join(ws, "token")}` }, repos, ...(!o.sources && { sources: [] }) });
   const live = { wins: [] as string[], opened: new Map<string, string>() };
   const node = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(live.wins);
@@ -155,29 +155,28 @@ const nativeWorld = (o: { sources: boolean; hubWrites: boolean }) => {
 };
 
 for (const sources of [true, false])
-  for (const hubWrites of [false, true])
-    test(`a hub task with no ticket is listed, leased, run, reported and merged with zero tracker calls (${sources ? "next to a GitHub source" : "no sources"}, ${hubWrites ? "hub" : "direct"} writes); a ticketed hub task in the same pass still runs`, async () => {
-      const h = nativeWorld({ sources, hubWrites });
-      expect(await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {})).toContain(`"id": "${h.id}"`);
-      await h.run();
-      expect(h.task().state).toBe("claimed");
-      expect(h.node.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" -n ")[1]!.split(" ")[0])).toEqual(sources ? ["acme/web/gh-1", `acme/web/${h.id}`] : [`acme/web/${h.id}`]);
-      if (sources) expect(h.db.query("SELECT state FROM tasks WHERE id = 1").get()).toEqual({ state: "claimed" });
-      h.live.wins = [`acme/web/${h.id}`, ...(sources ? ["acme/web/gh-1"] : [])];
-      h.writePr();
-      await h.run();
-      expect(h.task().state).toBe("in_review");
-      expect(h.pulls()).toHaveLength(1);
-      expect(h.pulls()[0]).not.toContain("Ticket:");
-      expect(await h.round()).toBeGreaterThan(0);
-      expect(h.task().state).toBe("done");
-      expect(h.f.calls.filter((c) => c.includes(h.id))).toEqual([]);
-      expect(h.db.query("SELECT count(*) AS n FROM outbox WHERE task_id = ?").get(Number(h.id.slice(2)))).toEqual({ n: 0 });
-      expect(h.node.logs.filter((l) => l.includes("source tender: no"))).toEqual([]);
-    });
+  test(`a hub task with no ticket is listed, leased, run, reported and merged with zero tracker calls (${sources ? "next to a GitHub source" : "no sources"}); a ticketed hub task in the same pass still runs`, async () => {
+    const h = nativeWorld({ sources });
+    expect(await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {})).toContain(`"id": "${h.id}"`);
+    await h.run();
+    expect(h.task().state).toBe("claimed");
+    expect(h.node.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" -n ")[1]!.split(" ")[0])).toEqual(sources ? ["acme/web/gh-1", `acme/web/${h.id}`] : [`acme/web/${h.id}`]);
+    if (sources) expect(h.db.query("SELECT state FROM tasks WHERE id = 1").get()).toEqual({ state: "claimed" });
+    h.live.wins = [`acme/web/${h.id}`, ...(sources ? ["acme/web/gh-1"] : [])];
+    h.writePr();
+    await h.run();
+    expect(h.task().state).toBe("in_review");
+    expect(h.pulls()).toHaveLength(1);
+    expect(h.pulls()[0]).not.toContain("Ticket:");
+    expect(await h.round()).toBeGreaterThan(0);
+    expect(h.task().state).toBe("done");
+    expect(h.f.calls.filter((c) => c.includes(h.id))).toEqual([]);
+    expect(h.db.query("SELECT count(*) AS n FROM outbox WHERE task_id = ?").get(Number(h.id.slice(2)))).toEqual({ n: 0 });
+    expect(h.node.logs.filter((l) => l.includes("source tender: no"))).toEqual([]);
+  });
 
 test("a paused hub task is not started; paused while running it opens no PR and once in review is not merged, each until a human unparks it", async () => {
-  const h = nativeWorld({ sources: false, hubWrites: false });
+  const h = nativeWorld({ sources: false });
   await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {});
   park(h.db, T0, 1, 1);
   await h.run();
@@ -202,7 +201,7 @@ test("a paused hub task is not started; paused while running it opens no PR and 
 });
 
 test("a requeued hub task is restarted; reserved, plan and other-repo tasks are never started", async () => {
-  const h = nativeWorld({ sources: false, hubWrites: false });
+  const h = nativeWorld({ sources: false });
   await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {});
   propose(h.db, T0, 1, { repo: "acme/web", title: "Reserved for a human", reservedFor: 1 });
   propose(h.db, T0, 1, { repo: "acme/web", title: "A plan", kind: "plan" });
@@ -219,7 +218,7 @@ test("a requeued hub task is restarted; reserved, plan and other-repo tasks are 
 });
 
 test("a hub task the pass parks is paused through its holder and counts as parked in its run log", async () => {
-  const h = nativeWorld({ sources: false, hubWrites: false });
+  const h = nativeWorld({ sources: false });
   const sent: Promise<unknown>[] = [];
   const send = forward(h.node.io, h.cfg.node!, join(h.cfg.workspaceRoot, NODE_DB), () => {});
   h.node.io.event = (...a) => void sent.push(send(...a));

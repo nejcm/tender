@@ -50,10 +50,9 @@ async function runLog(io: Io, repo: string, run: string) {
 export const feedbackExtra = (r: Repo): "talk"[] => (r.feedbackAuthors.length ? ["talk"] : []);
 
 // To a live window the cursor is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys.
-// `clear`: nothing left (true), pending or just delivered (false), unchecked (undefined). `delivered`: a round was recorded, never in a dry run.
-export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share: { extra: "talk"[]; pr?: Pr }, relaunch?: (feedback: string) => Promise<void>): Promise<{ clear: boolean | undefined; delivered: boolean }> {
-  let delivered = false;
-  const out = (clear?: boolean) => ({ clear, delivered });
+// `clear`: nothing left (true), pending or just delivered (false), unchecked (undefined).
+export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, dir: string, win: string | undefined, unit: string, state: () => Promise<State>, warned: Set<string>, share: { extra: "talk"[]; pr?: Pr }, relaunch?: (feedback: string) => Promise<void>, before?: () => Promise<void>): Promise<{ clear: boolean | undefined }> {
+  const out = (clear?: boolean) => ({ clear });
   const prFile = join(dir, `${t.id}.pr`);
   const url = existsSync(prFile) ? readFileSync(prFile, "utf8") : "";
   const forge = forgeOf(r.key);
@@ -97,6 +96,8 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   if (win && (await state()) !== "idle") return out(false);
   const pane = win ? await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit) : null;
   if (pane === undefined) return out(false);
+  // Throws to keep the batch, so a reason it carries is still there next poll.
+  await before?.();
   const runs = [...new Set(failed.map((c) => c.run).filter((x): x is string => !!x))].slice(0, MAX_RUNS);
   const logs = await Promise.all(runs.map((id) => runLog(io, r.key, id)));
   const text = [
@@ -109,7 +110,6 @@ export async function deliverFeedback(r: Repo, t: Ticket, tr: Tracker, io: Io, d
   ].join("\n");
   const record = () => {
     put(io, file, JSON.stringify({ seenAt: newest ?? cur.seenAt, ciShas: failed.length ? [...(cur.ciShas ?? []), pr.headSha].slice(-10) : cur.ciShas, dirtyShas: dirty ? [...(cur.dirtyShas ?? []), pr.headSha].slice(-10) : cur.dirtyShas, rounds: cur.rounds + 1 } satisfies FeedbackCursor));
-    delivered = !io.dry;
     io.event?.("feedback-round", r.key, t.id, { round: cur.rounds + 1, comments: items.length, failedChecks: failed.length, conflict: dirty, relaunch: !win });
   };
   const wt = join(dir, t.id);

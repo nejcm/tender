@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { feedbackWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, type AgentName, DEFAULT_AGENT } from "./agents";
 import { tmpHome } from "./agents/agent";
-import { nonoRun, sessionGrants } from "./session/launcher";
+import { hubStatus } from "./ui/hub";
+import { cloned, nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo } from "./types";
-import { secretEnv } from "./trackers";
+import { invalidTracker, makeTracker, secretEnv } from "./trackers";
 import { pluginLines } from "./trackers/plugins";
 import { findBun, GIT, quote, read } from "./util";
 
@@ -29,7 +31,7 @@ const PROBE = {
 // [check, applies only with the sandbox]
 const MANUAL: [string, boolean][] = [
   ...Object.values(AGENTS).flatMap((a) => a.manual),
-  ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender unless the hub writes the tracker", false],
+  ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender", false],
   [`writing under the repos root or another session's clone fails; commit, fetch, rebase and push -u work; ${forgeOf().sandboxProbe}`, true],
   ["a ticket that names a repo not in repos gets one comment and no worktree, also after restarting tender", false],
   ["issue → PR → in-review; closing the issue removes the window and the session clone", false],
@@ -99,6 +101,34 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
     for (const t of c.config?.types ?? []) if (t.agent) agents.add(t.agent.name);
   }
   return agents;
+}
+
+/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker lists its ready tickets, the forge login, each repo's clone or GitHub lookup, and the agents' host logins; true if none fail. */
+export async function preflight(cfg: Config, io: Io, say: (m: string) => void = console.log) {
+  let ok = true;
+  const fail = (m: string) => void ((ok = false), say(m));
+  const ro: Io = { ...io, dry: true, event: undefined };
+  const quiet = { ...ro, log: () => {} };
+  for (const w of feedbackWarnings(cfg)) say(w);
+  const hub = cfg.node && (await hubStatus(ro, cfg.node));
+  if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
+  for (const s of cfg.sources) {
+    try {
+      const tr = makeTracker(s, cfg.host, { ...ro, log: (m) => say(`WARN source ${s.name}: ${m}`) }, cfg.defaultHost, Object.keys(cfg.repos));
+      const why = invalidTracker(tr);
+      if (why) throw new Error(why);
+      await tr.listReady();
+    } catch (e) {
+      fail(`source ${s.name} failed: ${(e as Error).message}`);
+    }
+  }
+  await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
+  for (const r of Object.values(cfg.repos)) {
+    const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
+    if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
+  }
+  for (const [name, a] of Object.entries(AGENTS)) await a.hostRefresh?.(cfg, { ...ro, log: (m) => m.startsWith("dry: ") || say(m) }).catch((e: Error) => fail(`${name} login failed: ${e.message}`));
+  return ok;
 }
 
 /** Runs the automatable first-run checklist probes in a throwaway sandbox per nono profile in use, then lists the manual ones; true if none fail. */

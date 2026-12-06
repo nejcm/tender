@@ -248,7 +248,7 @@ function deliver(opts: { agent?: string; authors?: string[]; open?: string[]; dr
   const order: string[] = [];
   const w = f.worker(cfg, io);
   const comments = w.comments;
-  w.comments = (repo, id, since) => (reads.push(since), comments(repo, id, since));
+  w.comments = (repo, id, after = 0) => (reads.push(after), comments(repo, id, after));
   const run = () => pass(cfg, io, () => f.tr, "/tender", async (_d, id) => (states.push(id), state));
   return {
     ...f, cmds, logs, reads, states, order, run, w,
@@ -280,7 +280,7 @@ test("answer: nothing without an answer, nothing until idle, then delivered once
   expect(existsSync(answered())).toBe(false);
   d.setState("idle");
   await d.run();
-  expect(d.sidecar()).toEqual({ hash: expect.any(String), postedAt, answerId: "ask:1", answeredAt: postedAt, answered: ["ask:1"] });
+  expect(d.sidecar()).toEqual({ hash: expect.any(String), postedAt, answerId: "ask:1", answered: ["ask:1"] });
   expect(readFileSync(answered(), "utf8")).toBe('<answer from="nejc" ticket="gh-1">\nUse Postgres\n</answer>\n');
   expect(d.keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${POINTER}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"]);
   expect(existsSync(question())).toBe(false);
@@ -489,7 +489,7 @@ test("answer: a ticket reply from a feedbackAuthors login answers through the hu
   try {
     await d.run();
     const { postedAt } = d.sidecar();
-    steer(postedAt - 1000);
+    steer(0);
     d.tr.comments = async () => [{ ...answerAt(postedAt), authorId: "42" }];
     // Q2 comes after the reply, so the reply falls in its message window.
     setSystemTime(postedAt + 2000);
@@ -529,8 +529,10 @@ test("agentPane: exactly one pane started by the launcher, else none", async () 
 
 const steerFile = () => join(root, "acme/web/gh-1.steer");
 const message = () => join(root, "acme/web/gh-1/.tender/run/message.md");
-const steer = (seenAt: number) => (mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true }), writeFileSync(steerFile(), JSON.stringify({ seenAt })));
-const seen = () => JSON.parse(readFileSync(steerFile(), "utf8")).seenAt;
+const steer = (seq: number) => (mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true }), writeFileSync(steerFile(), JSON.stringify({ seq })));
+const seen = () => JSON.parse(readFileSync(steerFile(), "utf8")).seq;
+// The hub event that took the comment in.
+const seqOf = (d: { db: ReturnType<typeof deliver>["db"] }, id: string) => d.db.query<{ id: number }, [string]>("SELECT id FROM events WHERE kind = 'task.tracker_comment' AND json_extract(data, '$.comment_id') = ?").get(id)!.id;
 const iso = (ms: number) => new Date(ms).toISOString();
 const listed = (d: ReturnType<typeof deliver>, list: TicketComment[]) => void (d.tr.comments = async () => list);
 const pasted = (line: string) => [`tmux set-buffer -b tender-gh-1 -- ${line}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"];
@@ -541,7 +543,7 @@ test("message: no cursor means no read; with one, nothing until idle, then comme
   await d.run();
   expect(d.reads).toEqual([]);
   expect(d.states).toEqual([]);
-  steer(at);
+  steer(0);
   d.setState("working");
   await d.run();
   expect(d.states).toEqual(["gh-1"]);
@@ -550,31 +552,58 @@ test("message: no cursor means no read; with one, nothing until idle, then comme
   await d.run();
   expect(readFileSync(message(), "utf8")).toBe('<message from="op" ticket="gh-1">\ndo A\n</message>\n<message from="Op" ticket="gh-1">\nand B\n</message>\n');
   expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
-  expect(seen()).toBe(at + 2000);
-  expect(d.reads).toEqual([at]);
+  expect(seen()).toBe(Math.max(seqOf(d, "m1"), seqOf(d, "m2")));
+  expect(d.reads).toEqual([0]);
   await d.run();
   expect(d.keys()).toHaveLength(3);
 });
 
 test("message: unlisted, tender's own, authorless and already-seen comments are never sent; no feedbackAuthors reads nothing", async () => {
   const d = deliver();
-  steer(at);
-  listed(d, [c("a", iso(at + 1000), "mallory"), c("b", iso(at + 1000), "op", "tender: picked up"), c("c", iso(at + 1000), undefined), c("d", iso(at), "op"), c("e", iso(at - 1000), "op")]);
+  const list = [c("d", iso(at), "op"), c("e", iso(at - 1000), "op")];
+  listed(d, list);
+  await d.run();
+  steer(seqOf(d, "e"));
+  list.push(c("a", iso(at + 1000), "mallory"), c("b", iso(at + 1000), "op", "tender: picked up"), c("c", iso(at + 1000), undefined));
   await d.run();
   expect(d.keys()).toEqual([]);
   expect(existsSync(message())).toBe(false);
-  expect(seen()).toBe(at);
+  expect(seen()).toBe(seqOf(d, "e"));
   const none = deliver({ authors: [] });
-  steer(at);
+  steer(0);
   listed(none, [c("a", iso(at + 1000), "op")]);
   await none.run();
   expect(none.reads).toEqual([]);
   expect(none.states).toEqual([]);
 });
 
+test("message: a comment the hub takes in late, older than one already delivered, is still delivered", async () => {
+  const d = deliver();
+  steer(0);
+  const list = [c("m2", iso(at + 2000), "op", "second")];
+  listed(d, list);
+  await d.run();
+  expect(readFileSync(message(), "utf8")).toContain("second");
+  list.push(c("m1", iso(at + 1000), "op", "first, late"));
+  await d.run();
+  expect(readFileSync(message(), "utf8")).toBe('<message from="op" ticket="gh-1">\nfirst, late\n</message>\n');
+  expect([d.keys(), seen()]).toEqual([[...pasted(MESSAGE_POINTER), ...pasted(MESSAGE_POINTER)], seqOf(d, "m1")]);
+});
+
+test("message: a comment with an empty or unparseable date never holds back the ones after it", async () => {
+  for (const bad of ["", "garbage"]) {
+    const d = deliver();
+    steer(0);
+    listed(d, [c("m1", bad, "op", "undated"), c("m2", iso(at + 2000), "op", "dated")]);
+    await d.run();
+    const text = readFileSync(message(), "utf8");
+    expect([text.includes("undated"), text.includes("dated"), seen()]).toEqual([true, true, seqOf(d, "m2")]);
+  }
+});
+
 test("message: Claude with a live inbox waiter gets the pointer in .tender/run/inbox, never keys", async () => {
   const d = deliver({ agent: "claude", respond: waiter(true) });
-  steer(at);
+  steer(0);
   listed(d, [c("m1", iso(at + 1000), "op")]);
   await d.run();
   expect(readFileSync(inbox(), "utf8")).toBe(`${MESSAGE_POINTER}\n`);
@@ -583,7 +612,7 @@ test("message: Claude with a live inbox waiter gets the pointer in .tender/run/i
 
 test("message: a comment before the question goes first; the answer is sent once as an answer, never as a message, nor in the next round", async () => {
   const d = deliver();
-  steer(at);
+  steer(0);
   const list = [c("m1", iso(at + 1000), "op", "first")];
   listed(d, list);
   ask("Which DB?");
@@ -594,7 +623,7 @@ test("message: a comment before the question goes first; the answer is sent once
   d.answer();
   await d.run();
   expect(d.keys().slice(3)).toEqual(pasted(POINTER));
-  expect(d.reads.slice(1)).toEqual([at + 1000]);
+  expect(d.reads.slice(1)).toEqual([seqOf(d, "m1")]);
   expect(readFileSync(message(), "utf8")).toContain("first");
   await d.run();
   expect(d.keys()).toHaveLength(6);
@@ -605,7 +634,6 @@ test("message: a comment before the question goes first; the answer is sent once
   ask("Which port?");
   await d.run();
   await d.run();
-  expect(d.sidecar().answeredAt).toBe(postedAt);
   expect(d.sidecar().answerId).toBeUndefined();
   expect(d.keys()).toHaveLength(9);
   expect(existsSync(question())).toBe(true);
@@ -613,7 +641,7 @@ test("message: a comment before the question goes first; the answer is sent once
 
 test("message: one delivered ahead of a lagging host clock is never taken as the next question's answer", async () => {
   const d = deliver();
-  steer(Date.now());
+  steer(0);
   const ahead = c("m1", iso(Date.now() + 60_000), "op");
   listed(d, [ahead]);
   await d.run();
@@ -621,7 +649,6 @@ test("message: one delivered ahead of a lagging host clock is never taken as the
   ask("Which DB?");
   await d.run();
   await d.run();
-  expect(d.sidecar().postedAt).toBe(Date.parse(ahead.createdAt));
   expect(d.sidecar().answerId).toBeUndefined();
   expect(d.keys()).toHaveLength(3);
   expect(existsSync(answered())).toBe(false);
@@ -629,24 +656,24 @@ test("message: one delivered ahead of a lagging host clock is never taken as the
 
 test("message: the cursor is recorded before message.md; a failed write is logged, never retried", async () => {
   const d = deliver();
-  steer(at);
+  steer(0);
   listed(d, [c("m1", iso(at + 1000), "op")]);
   const push = d.cmds.push.bind(d.cmds);
   d.cmds.push = (...xs: string[]) => {
-    if (xs[0]?.startsWith("tmux paste-buffer")) d.order.push(`keys seenAt=${seen()} message=${existsSync(message())}`);
+    if (xs[0]?.startsWith("tmux paste-buffer")) d.order.push(`keys seq=${seen()} message=${existsSync(message())}`);
     return push(...xs);
   };
   await d.run();
-  expect(d.order).toEqual([`keys seenAt=${at + 1000} message=true`]);
+  expect(d.order).toEqual([`keys seq=${seqOf(d, "m1")} message=true`]);
   const e = deliver();
-  steer(at);
+  steer(0);
   listed(e, [c("m1", iso(at + 1000), "op")]);
   rmSync(message());
   writeFileSync(join(root, "outside"), "keep");
   symlinkSync(join(root, "outside"), message());
   await e.run();
   await e.run();
-  expect(seen()).toBe(at + 1000);
+  expect(seen()).toBe(seqOf(e, "m1"));
   expect(e.keys()).toEqual([]);
   expect(readFileSync(join(root, "outside"), "utf8")).toBe("keep");
   expect(e.logs.filter((l) => l.includes("message gh-1 not delivered"))).toHaveLength(1);
@@ -655,38 +682,38 @@ test("message: the cursor is recorded before message.md; a failed write is logge
 test("message: delivered while parked; nothing once a PR exists", async () => {
   const d = deliver();
   (await d.tr.listInProgress())[0]!.labels = ["needs-human"];
-  steer(at);
+  steer(0);
   listed(d, [c("m1", iso(at + 1000), "op")]);
   await d.run();
   expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
   const pr = deliver({ respond: (a) => (a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : undefined) });
-  steer(at);
+  steer(0);
   listed(pr, [c("m1", iso(at + 1000), "op")]);
   await pr.run();
   expect(pr.reads).toEqual([]);
   expect(pr.keys()).toEqual([]);
-  expect(seen()).toBe(at);
+  expect(seen()).toBe(0);
 });
 
 test("message: dry-run writes no cursor, file or keys; a pane in copy mode keeps the cursor; a corrupt cursor is logged and the answer still goes", async () => {
   const dry = deliver({ dry: true });
-  steer(at);
+  steer(0);
   listed(dry, [c("m1", iso(at + 1000), "op")]);
   await dry.run();
-  expect(seen()).toBe(at);
+  expect(seen()).toBe(0);
   expect(existsSync(message())).toBe(false);
   expect(dry.keys()).toEqual([]);
   expect(dry.logs).toEqual(expect.arrayContaining([`[tender] dry: message gh-1 from op to ${join(root, "acme/web/gh-1")}/.tender/run/message.md`, `[tender] dry: tmux set-buffer -b tender-gh-1 -- ${MESSAGE_POINTER}`]));
   let mode = "1";
   const copy = deliver({ respond: (a) => (a[1] === "list-panes" ? { out: `%5 ${mode} ${join(root, "acme/web/gh-1")}.sh\n` } : undefined) });
-  steer(at);
+  steer(0);
   listed(copy, [c("m1", iso(at + 1000), "op")]);
   await copy.run();
-  expect(seen()).toBe(at);
+  expect(seen()).toBe(0);
   expect(copy.keys()).toEqual([]);
   mode = "0";
   await copy.run();
-  expect(seen()).toBe(at + 1000);
+  expect(seen()).toBe(seqOf(copy, "m1"));
   expect(copy.keys()).toEqual(pasted(MESSAGE_POINTER));
   const bad = deliver();
   ask("Which DB?");
@@ -705,9 +732,8 @@ test("message: a fresh start writes the cursor, drops a stale message.md and pas
   steer(1);
   writeFileSync(message(), "stale");
   f.tr.comments = async () => [c("m1", iso(at), "op")];
-  const before = Date.now();
   await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] }), io, () => f.tr, "/tender", async () => "idle");
-  expect(seen()).toBeGreaterThanOrEqual(before);
+  expect(seen()).toBe(seqOf(f, "m1"));
   expect(existsSync(message())).toBe(false);
   expect(cmds.some((c) => c.startsWith("tmux send-keys"))).toBe(false);
 });
@@ -765,7 +791,7 @@ function restart(list: TicketComment[]) {
   const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(open) : panes(a) ?? noPr(a)));
   const run = () => pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] }), io, () => f.tr, "/tender", async () => "idle");
   const later = async () => ((ready.length = 0), (inProgress[0] = ticket(1)), (open = ["acme/web/gh-1"]), run());
-  return { run, later, keys: () => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c)) };
+  return { db: f.db, run, later, keys: () => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c)) };
 }
 
 test("restart: history is never re-sent as a message, even from a tracker clock ahead; a later comment is", async () => {
@@ -773,7 +799,7 @@ test("restart: history is never re-sent as a message, even from a tracker clock 
   const list = [c("t1", iso(at), "bot", "tender: picked up on box"), c("m1", iso(ahead), "op", "early bird")];
   const r = restart(list);
   await r.run();
-  expect(seen()).toBe(ahead);
+  expect(seen()).toBe(seqOf(r, "m1"));
   expect(readFileSync(join(root, "acme/web/gh-1/.tender/run/history.md"), "utf8")).toContain("early bird");
   await r.later();
   expect(existsSync(message())).toBe(false);
@@ -844,13 +870,13 @@ test("hub messages: queued by the node for a held worker ticket, they appear onc
 test("hub messages: delivered with the operator's comments in one message.md, after them, under the operator pointer", async () => {
   const d = await hubDeliver();
   d.setState("idle");
-  steer(at);
+  steer(0);
   d.tr.comments = async () => [c("m1", iso(at + 1000), "op", "do A")];
   await d.say("T-1", "status", "rebased on main");
   await d.follow();
   await d.run();
   expect(readFileSync(message(), "utf8")).toBe('<message from="op" ticket="gh-1">\ndo A\n</message>\n<hub-message from="peer via nejc" trust="cloud-agent" task="T-1" kind="status">rebased on main</hub-message>\n');
   expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
-  expect(seen()).toBe(at + 1000);
+  expect(seen()).toBe(seqOf(d, "m1"));
   expect(d.queued()).toEqual([]);
 });

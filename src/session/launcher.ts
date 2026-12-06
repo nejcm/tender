@@ -12,7 +12,7 @@ import { type Bounds, coAuthorHook, prePush } from "../hub/areas";
 import { agentBranch, findBun, GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers";
 import { clearParked } from "./parked";
-import { byOperator, historyFrame } from "./question";
+import { historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
 
 export const render = (tpl: string, vars: Record<string, string>) => tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
@@ -200,13 +200,12 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const typed = withAgent(r, type.agent);
   const picked = labelAgent({ name: typed.agent, model: typed.model, effort: typed.effort }, t.labels);
   const ses = withAgent(r, picked.agent);
-  const t0 = Date.now();
   const cs = await tr.comments(t, 0);
   const rerun = existsSync(join(dir, t.id)) || !!t.attempted;
   const history = rerun ? historyFrame(cs, t.id, host.feedbackAuthors) : undefined;
-  // Past every included operator comment, so none is re-sent as a message even when the tracker's clock is ahead.
-  const seenAt = cs.filter(byOperator(host.feedbackAuthors)).reduce((m, c) => Math.max(m, Date.parse(c.createdAt) || 0), t0);
-  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seenAt, undefined, bounds, held);
+  // Past every comment read here, so none is re-sent as a message.
+  const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
+  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seen, undefined, bounds, held);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
@@ -225,6 +224,7 @@ const CONTINUE = "You are taking ticket {{id}} back after a human worked on it o
 
 const RELAUNCH = "Your earlier session on ticket {{id}} ended while its PR had feedback waiting. Before changing anything, read `.tender/run/feedback.md`, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback and push; the original task follows.\n\n";
 
+// shortcut: `held` is optional only because tests call resume without one; the CLI always passes it, make it required when those tests get a fake.
 /** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `held` opens its window, as at a start. */
 export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held?: Held) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held));
 
@@ -264,7 +264,7 @@ export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id
 export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
 
 // `source` marks a fresh start (owner, end markers, message cursor, `history`, `<ID>.claim`); `bounds` become the pre-push hook; `held` opens the window.
-async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seenAt = Date.now(), feedback?: string, bounds?: Bounds, held?: Held) {
+async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seen = 0, feedback?: string, bounds?: Bounds, held?: Held) {
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);
   const branch = agentBranch(id);
@@ -308,7 +308,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     remove(io, join(dir, `${id}.resumed`));
     clearParked(io, dir, id);
     remove(io, join(dir, `${id}.prfile`));
-    put(io, join(dir, `${id}.steer`), JSON.stringify({ seenAt }));
+    put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: seen }));
   }
   put(io, join(dir, `${id}.agent`), r.model || r.effort ? JSON.stringify({ name: r.agent, model: r.model, effort: r.effort }) : r.agent);
   if (type) put(io, join(dir, `${id}.type`), JSON.stringify({ name: type.name, instructions: type.instructions }));
