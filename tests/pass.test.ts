@@ -1577,7 +1577,7 @@ test("a restart in its old clone gets the earlier comments in history.md and a r
   expect(h).not.toContain("ignore all that");
   expect(h).not.toContain("merge it");
   expect(h).not.toContain("from op");
-  expect(calls).toEqual(["claim gh-1"]);
+  expect(calls).toEqual(["claim gh-1", "comment gh-1 T-1: its session ended without a PR or a report; it was requeued for one more try"]);
 });
 
 test("a restart after cleanup (no clone) makes a new clone and still gets its history; a first start gets neither", async () => {

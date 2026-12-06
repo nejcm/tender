@@ -330,7 +330,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
 function paced(db: Database, at: number, t: Task, pace: Pace) {
   const open = pace.maxInReview === undefined ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr') AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = t.attempt_id AND a.session = 1)`).get(t.repo_id)!.n;
   if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review, its cap of ${pace.maxInReview}`);
-  const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
+  const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? AND a.end_reason IS NOT 'given_back' ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
 }
 
@@ -344,13 +344,13 @@ export const inScopes = (t: Pick<Task, "kind" | "labels">, s: { kinds?: string[]
 };
 const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
 
-/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `repo` (else any of `repos`), of one of `kinds` and carrying one of `labels`; undefined when none. */
-export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; repo?: string; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined }) {
+/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners`; undefined when none. */
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined }) {
   const rows = db
-    .query<{ id: number; slug: string }, [string | null, number, string, string | null, number, string | null]>(
-      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR r.slug = ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
+    .query<{ id: number; slug: string }, [string | null, number, string, string | null, number, string | null, string, number, string]>(
+      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
-    .all(o.repo ?? null, o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels));
+    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER);
   const full = new Set<string>();
   for (const r of rows) {
     if (full.has(r.slug)) continue;
@@ -440,12 +440,14 @@ export function pinned(db: Database, at: number, taskId: number, pr: string, why
   });
 }
 
-/** The holder gives the task back: it is open again for the next claim. */
+/** The holder gives the task back: it is open again for the next claim. A worker gives back only a claim it never started (still `claimed`), which then counts as no attempt; a developer session's or a human's claim goes back from any held state. */
 export function release(db: Database, at: number, actor: number, h: Hold & { reason: string }) {
   tx(db, () => {
-    held(db, at, actor, h);
+    const t = held(db, at, actor, h);
+    const free = db.query("SELECT 1 FROM attempts a JOIN identities i ON i.id = a.agent_id WHERE a.id = ? AND (a.session = 1 OR i.kind = 'human')").get(h.attemptId) !== null;
+    if (!free && t.state !== "claimed") throw new HubError("not_releasable", 409, `T-${h.taskId} is ${t.state}: a worker gives back only a claim it never started; report or exit it instead`);
     db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, h.taskId]);
-    endAttempt(db, at, h.attemptId, "released");
+    endAttempt(db, at, h.attemptId, free ? "released" : "given_back");
     event(db, at, actor, "task.released", h.taskId, { attempt_id: h.attemptId, fence: h.fence, reason: h.reason });
     freeAreas(db, at, h.taskId);
   });

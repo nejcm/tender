@@ -87,8 +87,7 @@ test("two worker nodes racing for one ready ticket start exactly one session, ev
     await Promise.all([a.run(ta.tr), b.run(tb.tr)]);
     expect(a.starts() + b.starts()).toBe(1);
     expect([...ta.calls, ...tb.calls]).toEqual(["claim gh-1"]);
-    expect([...a.logs, ...b.logs].filter((l) => l.startsWith("skip gh-1: not claimed"))).toHaveLength(1);
-    expect(h.count("task.claimed")).toBe(1);
+      expect(h.count("task.claimed")).toBe(1);
   }
 });
 
@@ -432,7 +431,7 @@ test("a report the hub took whose answer was lost keeps its session, found by th
 test("a claim whose answer was lost is sent again with its key, so the hub replays it and the session starts", async () => {
   const h = setup();
   const a = h.node("a");
-  a.live.drop = "/claim";
+  a.live.drop = "/claim-next";
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   a.live.drop = "";
   expect([h.state(), a.starts()]).toEqual(["claimed", 0]);
@@ -440,25 +439,114 @@ test("a claim whose answer was lost is sent again with its key, so the hub repla
   expect([a.starts(), h.count("task.claimed"), a.hold().state]).toEqual([1, 1, "held"]);
 });
 
-test("a claim refused because its task is paused is tried again with a fresh key once a human unparks it", async () => {
+test("a pull passes over a paused task and grants it once a human unparks it", async () => {
   const h = setup();
   const a = h.node("a");
   h.db.run("UPDATE tasks SET paused = 1 WHERE id = 1");
-  expect(await a.w.lease({ ...t1(), repo: "acme/web", externalId: "T-1" })).toBe(false);
+  const pull = () => a.w.next({ max: 1, repos: ["acme/web"] });
+  expect(await pull()).toEqual([]);
   unpark(h.db, T0, 1, 1);
-  expect(await a.w.lease({ ...t1(), repo: "acme/web", externalId: "T-1" })).toEqual({ taken: [] });
+  expect((await pull()).map((g) => g.task.id)).toEqual(["T-1"]);
   expect(h.state()).toBe("claimed");
 });
 
 test("a claim is renewed while its session still starts, with no window yet", async () => {
   const h = setup();
   const a = h.node("a");
-  expect(await a.w.lease({ ...t1(), repo: "acme/web", externalId: "T-1" })).toEqual({ taken: [] });
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  expect(await a.w.hold("acme/web", "gh-1", g!)).toEqual({ taken: [] });
   await a.w.tick();
   expect(h.renews()).toBe(1);
   a.w.started("acme/web", "gh-1");
   await a.w.tick();
   expect(h.renews()).toBe(1);
+});
+
+test("a pull whose answer was lost is sent again unchanged but for its wait, so the hub replays its grant; a stored refusal is not", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const sent: string[] = [];
+  const fetch0 = a.io.fetch;
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/claim-next") && sent.push(`${r.headers.get("idempotency-key")} ${await r.clone().text()}|${new URL(r.url).search}`), fetch0(r))) as typeof fetch;
+  a.live.drop = "/claim-next";
+  expect(await a.w.next({ max: 2, repos: ["acme/web"], wait: 0.01 })).toEqual([]);
+  a.live.drop = "";
+  expect((await a.w.next({ max: 1, repos: ["acme/web"] })).map((g) => g.task.id)).toEqual(["T-1"]);
+  expect([sent[0]!.split("|")[0] === sent[1]!.split("|")[0], sent.map((x) => x.split("|")[1]), h.count("task.claimed")]).toEqual([true, ["?wait=0.01", ""], 1]);
+  expect(await a.w.next({ max: 0, repos: ["acme/web"] })).toEqual([]);
+  await a.w.next({ max: 1, repos: ["acme/web"] });
+  expect(sent.at(-1)).toContain('"max":1');
+});
+
+test("a pull refused before the hub ran it (429) leaves nothing to resend: the next pull asks anew", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const bodies: string[] = [];
+  const fetch0 = a.io.fetch;
+  let limited = true;
+  a.io.fetch = (async (r: Request) => {
+    if (!new URL(r.url).pathname.endsWith("/claim-next")) return fetch0(r);
+    bodies.push(await r.clone().text());
+    return limited ? Response.json({ error: "rate_limited", message: "slow down" }, { status: 429 }) : fetch0(r);
+  }) as typeof fetch;
+  expect(await a.w.next({ max: 1, repos: ["acme/api"] })).toEqual([]);
+  limited = false;
+  expect((await a.w.next({ max: 2, repos: ["acme/web"] })).map((g) => g.task.id)).toEqual(["T-1"]);
+  expect(JSON.parse(bodies[1]!)).toEqual({ max: 2, repos: ["acme/web"], skip: [] });
+  expect(h.count("task.claimed")).toBe(1);
+});
+
+test("a give-back that never reached the hub is sent again before the next pull; one refused for a lapsed lease ends with proof of exit", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const fetch0 = a.io.fetch;
+  let cut = true;
+  a.io.fetch = (async (r: Request) => {
+    if (cut && new URL(r.url).pathname.endsWith("/release")) throw new Error("connection refused");
+    return fetch0(r);
+  }) as typeof fetch;
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.giveBack(g!, "window open");
+  expect(h.state()).toBe("claimed");
+  cut = false;
+  expect(await a.w.next({ max: 1, repos: ["acme/other"] })).toEqual([]);
+  expect([h.state(), h.count("task.released")]).toEqual(["open", 1]);
+  const b = h.node("b");
+  const [g2] = await b.w.next({ max: 1, repos: ["acme/web"] });
+  h.step(LEASE + 1);
+  await b.w.giveBack(g2!, "window open");
+  expect([h.count("task.released"), h.count("task.requeued")]).toEqual([1, 1]);
+  expect((await a.w.next({ max: 1, repos: ["acme/web"] })).map((x) => x.task.id)).toEqual(["T-1"]);
+});
+
+test("a give-back sent again waits at most 5 s on a hub that never answers", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const fetch0 = a.io.fetch;
+  let hang = false;
+  a.io.fetch = (async (r: Request) => {
+    if (!new URL(r.url).pathname.endsWith("/release")) return fetch0(r);
+    if (!hang) throw new Error("connection refused");
+    return new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)));
+  }) as typeof fetch;
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.giveBack(g!, "window open");
+  hang = true;
+  const t0 = Date.now();
+  await a.w.next({ max: 1, repos: ["acme/other"] });
+  expect(Date.now() - t0).toBeLessThan(7000);
+}, 10_000);
+
+test("a replayed grant whose lease lapsed is not started, and its proof of exit frees the task at once", async () => {
+  const h = setup();
+  const a = h.node("a");
+  a.live.drop = "/claim-next";
+  await a.w.next({ max: 1, repos: ["acme/web"] });
+  a.live.drop = "";
+  h.step(LEASE + 1);
+  expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+  expect(h.count("task.requeued")).toBe(1);
+  expect((await h.node("b").w.next({ max: 1, repos: ["acme/web"] })).map((g) => g.task.id)).toEqual(["T-1"]);
 });
 
 test("a session whose claim went a whole lease unrenewed (hub down) is stopped; proof of exit follows once the hub answers", async () => {

@@ -18,7 +18,7 @@ import { POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment, Tracker } from "../src/types";
 import { parseArgs } from "../tender";
-import { config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, windowsOut, worktree, nodeStore } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, windowsOut, worktree, nodeStore, claimFor } from "./helpers";
 import { watches } from "../src/trackers";
 
 useTempRoot();
@@ -184,7 +184,7 @@ test("a worker session's question opens a hub ask; the owner's hub answer unbloc
   io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
   const cfg = config({ node: { hub: node.hub, token: `file:${node.tokenFile}` }, repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: [] }] });
   const w = worker({ ...cfg, node: cfg.node! }, io, nodeStore(join(root, NODE_DB)));
-  expect(await w.lease({ ...t1(), repo: "acme/web", externalId: "T-1" })).toBeTruthy();
+  await claimFor(w, io, node, "T-1", "acme/web", "gh-1");
   w.started("acme/web", "gh-1");
   let state: State = "working";
   h.routeTo(f.tr);
@@ -276,7 +276,7 @@ test("a ticket comment by a runner-only feedback author (not in the hub's feedba
   io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
   const cfg = config({ node: { hub: node.hub, token: `file:${node.tokenFile}` }, repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["mallory"] }] });
   const w = worker({ ...cfg, node: cfg.node! }, io, nodeStore(join(root, NODE_DB)));
-  expect(await w.lease({ ...t1(), repo: "acme/web", externalId: "T-1" })).toBeTruthy();
+  await claimFor(w, io, node, "T-1", "acme/web", "gh-1");
   w.started("acme/web", "gh-1");
   let state: State = "working";
   h.routeTo(f.tr);

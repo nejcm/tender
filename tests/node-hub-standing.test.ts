@@ -7,7 +7,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
-import { config, fakeIo, root, ticket, useTempRoot, windowsOut, nodeStore } from "./helpers";
+import { config, fakeIo, root, ticket, useTempRoot, windowsOut, nodeStore, claimFor } from "./helpers";
 
 useTempRoot();
 
@@ -35,27 +35,27 @@ function setup(rewrite: (standing: unknown) => unknown) {
     return Response.json(standing === undefined ? { ...body, standing: undefined } : { ...body, standing }, { status: res.status });
   }) as typeof fetch;
   const w = worker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
-  return { db, owner, api, w, f, seen };
+  return { db, owner, api, w, f, seen, cfg };
 }
 
 test("the hub's fenced task answer says how the asking attempt stands", async () => {
-  const { w, seen } = setup((s) => s);
-  expect(await w.lease(t1)).toBeTruthy();
+  const { w, seen, f, cfg } = setup((s) => s);
+  await claimFor(w, f.io, cfg.node!, "T-1", "acme/web", "gh-1");
   expect(await w.check(t1)).toBe("mine");
   expect(seen).toEqual([{ as: "holder", mine: true, live: true }]);
 });
 
 test("a reported attempt stands in review on its work", async () => {
-  const { w, seen } = setup((s) => s);
-  expect(await w.lease(t1)).toBeTruthy();
+  const { w, seen, f, cfg } = setup((s) => s);
+  await claimFor(w, f.io, cfg.node!, "T-1", "acme/web", "gh-1");
   expect(await w.report("acme/web", "gh-1", "https://github.com/acme/web/pull/7")).toBe(true);
   expect(await w.check(t1)).toBe("mine");
   expect(seen).toEqual([{ as: "review", of: "work", mine: true }]);
 });
 
 test("a node follows the hub's standing over the task's state", async () => {
-  const { w, f } = setup(() => ({ as: "stale", mine: true }));
-  expect(await w.lease(t1)).toBeTruthy();
+  const { w, f, cfg } = setup(() => ({ as: "stale", mine: true }));
+  await claimFor(w, f.io, cfg.node!, "T-1", "acme/web", "gh-1");
   expect(await w.check(t1)).toBeUndefined();
   expect(f.logs.some((l) => l.includes("stopped acme/web/gh-1"))).toBe(true);
 });

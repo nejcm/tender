@@ -19,11 +19,13 @@ import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { apply, readBlockers } from "../src/hub/intake";
 import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
-import { claim, findTask, propose, release } from "../src/hub/tasks";
+import { claim, exited, findTask, propose } from "../src/hub/tasks";
 import { LOCAL_HUB } from "../src/node/client";
 import type { GithubApp } from "../src/forges/github/app";
 import { forward, openNodeDb } from "../src/node/client";
 import { type Worker, worker } from "../src/node/worker";
+import { call } from "../src/node/cli";
+import type { Grant } from "../src/trackers/tender";
 import { pass, worktreeIds } from "../src/pass";
 import type { liveStates } from "../src/session/question";
 
@@ -95,7 +97,6 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
   const asked: string[] = [];
   const tr: FullTracker & HubTracker = {
     describe: () => "fake",
-    listReady: async () => s.ready ?? [],
     listInProgress: async () => s.inProgress ?? [],
     listInReview: async () => s.inReview ?? [],
     closed: async (id, repo) => {
@@ -145,7 +146,7 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     listPhases: async () => subs.map((x) => ({ body: "", ...x })),
     setPhase: async (_t, ref, st) => void calls.push(`set ${ref} ${st}`),
   };
-  return { tr, calls, subs, asked };
+  return { tr, calls, subs, asked, ready: () => s.ready ?? [] };
 }
 
 const OPTIONAL: string[] = [...PHASES, ...INTAKE, "ownComments", "createTicket", "blockers", "toReadyToMerge", "linkPr"];
@@ -516,14 +517,14 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
     known.set(extOf(t), t);
     return taskOf(extOf(t)) ?? propose(db, Date.now(), 1, { repo: t.repo ?? "acme/web", title: t.title, body: t.body, refs: [{ system: "github", externalId: extOf(t), kind: "ticket", url: t.url }], labels: [], priority: t.priority }).task;
   };
-  // An attempt of another host's before this one, which posted `bodies` on the ticket through the hub, then released it.
+  // An attempt of another host's before this one, which posted `bodies` on the ticket through the hub, then exited.
   const earlier = async (t: Ticket, bodies: string[] = []) => {
     const task = proposed(t);
     const { agentId } = redeem(db, Date.now(), newAgent(db, Date.now(), "other-host"));
     const h = { taskId: task.id, ...claim(db, Date.now(), agentId, task.id) };
     tx(db, () => bodies.forEach((body, i) => enqueue(db, Date.now(), agentId, task.id, { op: "comment", body }, `earlier:${task.id}:${i}`, h)));
+    exited(db, Date.now(), agentId, h);
     await drain(db, Date.now, route, () => {});
-    release(db, Date.now(), agentId, { ...h, reason: "test" });
   };
   const close = async (t: Ticket, ext: string) => {
     const end = await f.tr.closed(t.id, t.repo ?? "acme/web");
@@ -536,7 +537,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
   };
   // A worktree the tracker no longer lists is held by this node only once its ticket is closed, and closed at once: the hub caps a node's open claims.
   const sync = async (cfg: Config, w: Worker) => {
-    const [ready, prog, rev] = [await f.tr.listReady(), await f.tr.listInProgress(), await f.tr.listInReview()];
+    const [ready, prog, rev] = [f.ready(), await f.tr.listInProgress(), await f.tr.listInReview()];
     const listed = [...ready, ...prog, ...rev];
     const onDisk = Object.values(cfg.repos).flatMap((r) => worktreeIds(repoDir(cfg, r.key)).flatMap((id) => (/^gh-\d+$/.test(id) && !listed.some((t) => t.id === id && (t.repo ?? "acme/web") === r.key) ? [{ ...ticket(Number(id.slice(3)), r.key), id }] : [])));
     for (const t of [...listed, ...onDisk]) {
@@ -547,7 +548,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
       const task = proposed(t);
       if (fresh) {
         if (unlisted || prog.includes(t) || rev.includes(t)) {
-          await w.lease({ ...t, repo: t.repo ?? "acme/web", externalId: `T-${task.id}` });
+          await claimFor(w, { fetch: hubFetch }, { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") }, `T-${task.id}`, t.repo ?? "acme/web", t.id);
           w.started(t.repo ?? "acme/web", t.id);
         }
         if (rev.includes(t)) {
@@ -577,6 +578,13 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
     f.calls.splice(0, f.calls.length, ...f.calls.map((c) => c.replace(/\n\ntender-hub: T-\d+ \S+$/, "")));
   };
   return { ...f, db, api, run, taskOf, wire, earlier, worker: (cfg: Config, io: Io) => node(cfg, io).w };
+}
+
+/** Claims hub task `task` as `node` and records it in `w` as ticket `id` of `repo`, as a pull's grant is; the grant, or the hub's refusal thrown. */
+export async function claimFor(w: Worker, io: Pick<Io, "fetch">, node: { hub: string; tokenFile: string }, task: string, repo: string, id: string) {
+  const g = { ...(await call(io, node, "POST", `/v1/tasks/${task}/claim`)), at: Date.now() } as Grant;
+  await w.hold(repo, id, g);
+  return g;
 }
 
 const hubs = new WeakMap<Tracker, ReturnType<typeof onHub>>();

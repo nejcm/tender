@@ -183,8 +183,8 @@ export const printable = (e: unknown) => {
   }
 };
 
-/** Reads the blockers of up to `BLOCKER_READS` claimable tasks' own tickets per tracker, never-read first by creation time with one slot kept for the least recently attempted re-read, through the source `route` sends each to, and a ticket's labels while the task has none; stores why each is held as `blocked` as each read settles (one with no answer in `ms` is unknown), and clears a ticket whose route has no `blockers` and needs no labels. */
-export async function readBlockers(db: Database, now: () => number, route: Route, log: (m: string) => void, ms = BLOCKER_READ_MS) {
+/** Reads the blockers of up to `BLOCKER_READS` claimable tasks' own tickets per tracker, never-read first by creation time with one slot kept for the least recently attempted re-read, through the source `route` sends each to, and a ticket's labels while the task has none; stores why each is held as `blocked` as each read settles (one with no answer in `ms` is unknown), and clears a ticket whose route has no `blockers` and needs no labels; `saved` runs for each task it clears. */
+export async function readBlockers(db: Database, now: () => number, route: Route, log: (m: string) => void, ms = BLOCKER_READ_MS, saved: () => void = () => {}) {
   const start = now();
   const mark = db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()!.id ?? 0;
   const failed = new Map<string, string>();
@@ -192,7 +192,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
   const late = () => Bun.sleep(ms).then(() => Promise.reject(new Error(`no answer in ${ms < 1000 ? `${ms} ms` : `${ms / 1000} s`}`)));
   const save = (r: { id: number; system: string; b: string | null; l: string | null }) => {
     // An event since the pass began (a reopen) keeps the mark, and labels only fill an empty slot, as a listing during the read is newer.
-    db.run("UPDATE tasks SET blocked = ?1, blocked_at = ?2, labels = ifnull(labels, ?3) WHERE id = ?4 AND NOT EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = ?4 AND id > ?5)", [r.b, now(), r.l, r.id, mark]);
+    if (db.run("UPDATE tasks SET blocked = ?1, blocked_at = ?2, labels = ifnull(labels, ?3) WHERE id = ?4 AND NOT EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = ?4 AND id > ?5)", [r.b, now(), r.l, r.id, mark]).changes && r.b === null) saved();
     if (r.b?.startsWith("blockers unknown: ")) failed.set(r.system, r.b);
   };
   // A pass waits for every started read and its save attempt to settle, even if setup or another save fails, so no newer pass runs under an older write.
@@ -215,7 +215,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
     for (const t of rows) {
       const { id, labels, r } = t;
       if (unrouted(t)) {
-        db.run("UPDATE tasks SET blocked = NULL, blocked_at = ? WHERE id = ? AND blocked IS NOT NULL", [start, id]);
+        if (db.run("UPDATE tasks SET blocked = NULL, blocked_at = ? WHERE id = ? AND blocked IS NOT NULL", [start, id]).changes) saved();
         continue;
       }
       if (!picked.has(id)) continue;

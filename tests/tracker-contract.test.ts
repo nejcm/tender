@@ -143,8 +143,8 @@ function trackerContract(name: string, make: () => World) {
 
 const fakeTicket = (n: number): Ticket => ({ id: `gh-${n}`, ref: String(n), externalId: `acme/web#${n}`, title: `Fix ${n}`, body: "", url: `https://x/${n}`, repo: "acme/web" });
 trackerContract("fakeTracker", () => {
-  const { tr, calls } = fakeTracker({ ready: [fakeTicket(12), fakeTicket(15)], done: ["gh-13"], canceled: ["gh-14"], comments: {} });
-  const changes = async () => ({ tickets: (await tr.listReady()).map((t) => ({ ...t, externalId: t.id, state: "ready" as const })), comments: [], cursor: "c" });
+  const { tr, calls, ready } = fakeTracker({ ready: [fakeTicket(12), fakeTicket(15)], done: ["gh-13"], canceled: ["gh-14"], comments: {} });
+  const changes = async () => ({ tickets: ready().map((t) => ({ ...t, externalId: t.id, state: "ready" as const })), comments: [], cursor: "c" });
   return { tr: { ...tr, changes }, done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], writes: () => calls.length };
 });
 

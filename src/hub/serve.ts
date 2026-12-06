@@ -49,7 +49,7 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
   const readAll = () => {
     if (reading) return;
     reading = true;
-    readBlockers(db, now, route, log)
+    readBlockers(db, now, route, log, undefined, api.notify)
       .catch((e) => log(`blocker reads failed: ${printable(e)}`))
       .finally(() => (reading = false));
   };

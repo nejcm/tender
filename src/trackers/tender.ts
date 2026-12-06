@@ -22,8 +22,8 @@ export const tenderAdapter: Adapter = {
   secretEnv: [],
 };
 
-type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null; closes: string | null };
-type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; fence: number; paused: number; needs_met: number; blocked: string | null; labels: string[] | null; park_queued: boolean; priority: number | null; ticket: HubTicket | null };
+export type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null; closes: string | null };
+export type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; attempts: number; paused: number; labels: string[] | null; park_queued: boolean; priority: number | null; ticket: HubTicket | null };
 
 const PAGE = 500;
 // A kind is the task type's label, so one the core reads as a workflow label is left off.
@@ -32,18 +32,25 @@ const workflowLabel = (kind: string) => hasLabel([kind], NATIVE.needsHumanLabel)
 const LISTED = ["open", "claimed", "working", "blocked", "orphaned", "in_review", "verifying"];
 const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned"];
 const parkedTask = (t: Task) => !!t.paused || t.park_queued || (!!t.ticket?.label && hasLabel(t.labels ?? [], t.ticket.label));
+/** A claim-next grant, with when it was asked for by this host's clock. */
+export type Grant = { task: Task; attempt_id: number; fence: number; area?: { paths: string[] }; taken: { task: string; paths: string[] }[]; at: number };
 
-/** The hub's tasks in `repos`, read with `worker`'s token once per instance; a task with a ticket is named by its ticket's id, so its worktree and branch keep that name. State writes are the lease, the fenced report and the gate; ticket writes are queued on the hub. */
+/** The ticket a hub task runs as: a task with a ticket is named by its ticket's id, so its worktree and branch keep that name. */
+export const hubTicket = (t: Task): Ticket => {
+  const k = t.ticket;
+  const hold = parkedTask(t) ? [NATIVE.needsHumanLabel] : [];
+  const extra = { ...(t.priority !== null && { priority: t.priority }), ...(t.attempts > 0 && { attempted: true }) };
+  if (!k) return { id: t.id, ref: t.id, externalId: t.id, title: t.title, body: t.body, url: "", repo: t.repo, labels: [...(workflowLabel(t.kind) ? [] : [t.kind]), ...hold], ...extra };
+  const labels = (t.labels ?? []).filter((l) => !hasLabel([l], NATIVE.needsHumanLabel) && !(k.label && hasLabel([l], k.label)));
+  return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, ...(k.ready_head && { readyToMerge: true }), hub: { system: k.system, phases: k.phases, filing: k.filing, ready: k.ready, ...(k.ready_head && { readyHead: k.ready_head }), ...(k.closes && { closes: k.closes }) } };
+};
+/** Why a task with a ticket cannot run here, if it cannot. */
+export const unnamed = (t: Task) => (t.ticket && (t.ticket.id === null || !SAFE_ID.test(t.ticket.id)) ? `its ticket ${t.ticket.system}:${t.ticket.external_id} has no usable id here` : undefined);
+
+/** The hub's tasks in `repos`, read with `worker`'s token once per instance, as `hubTicket` names them. State writes are the lease, the fenced report and the gate; ticket writes are queued on the hub. */
 export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTracker {
   const serves = (repo: string) => repos.some((k) => k.toLowerCase() === repo.toLowerCase());
-  const ticket = (t: Task): Ticket => {
-    const k = t.ticket;
-    const hold = parkedTask(t) ? [NATIVE.needsHumanLabel] : [];
-    const extra = { ...(t.priority !== null && { priority: t.priority }), ...(t.fence > 0 && { attempted: true }) };
-    if (!k) return { id: t.id, ref: t.id, externalId: t.id, title: t.title, body: t.body, url: "", repo: t.repo, labels: [...(workflowLabel(t.kind) ? [] : [t.kind]), ...hold], ...extra };
-    const labels = (t.labels ?? []).filter((l) => !hasLabel([l], NATIVE.needsHumanLabel) && !(k.label && hasLabel([l], k.label)));
-    return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, ...(k.ready_head && { readyToMerge: true }), hub: { system: k.system, phases: k.phases, filing: k.filing, ready: k.ready, ...(k.ready_head && { readyHead: k.ready_head }), ...(k.closes && { closes: k.closes }) } };
-  };
+  const ticket = hubTicket;
   let listing: Promise<Task[]> | undefined;
   const list = () =>
     (listing ??= (async () => {
@@ -58,7 +65,8 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
       const seen = new Map<string, number>();
       for (const t of all) seen.set(name(t), (seen.get(name(t)) ?? 0) + 1);
       return all.filter((t) => {
-        if (t.ticket && (t.ticket.id === null || !SAFE_ID.test(t.ticket.id))) return void once(io, `skip ${t.id}: its ticket ${t.ticket.system}:${t.ticket.external_id} has no usable id here`), false;
+        const why = unnamed(t);
+        if (why) return void once(io, `skip ${t.id}: ${why}`), false;
         if (seen.get(name(t))! > 1) return void once(io, `skip ${t.id}: another hub task also names ${name(t)}`), false;
         return true;
       });
@@ -70,7 +78,6 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
   const ticketed = (t: Ticket) => t.hub !== undefined;
   return {
     describe: () => NATIVE_DESCRIBE,
-    listReady: () => listed((t) => t.state === "open" && t.attempt_id === null && !parkedTask(t) && t.needs_met === 1 && t.blocked === null),
     listInProgress: () => listed((t) => IN_PROGRESS.includes(t.state) || (t.state === "open" && t.attempt_id !== null)),
     listInReview: () => listed((t) => t.state === "in_review" || t.state === "verifying"),
     closed: async (id, repo) => {

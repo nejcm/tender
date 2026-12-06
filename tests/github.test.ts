@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { github, githubUserId } from "../src/trackers/github";
 import { linear, linearTicket } from "../src/trackers/linear";
-import { byPriority, Kept, labelPriority } from "../src/util";
+import { Kept, labelPriority } from "../src/util";
 import { openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/pass";
 import { BadPr } from "../src/forges/forge";
 import { findPr, githubForge } from "../src/forges/github";
@@ -138,11 +138,6 @@ test("priority: Linear field and GitHub priority:* labels map to one rank", () =
   expect(labelPriority(["priority:low", "priority:urgent"])).toBe(1);
   expect(labelPriority(["priority:medium"])).toBe(3);
   for (const l of [[], ["priority:p0"], ["p1"], ["prio:high"], ["priority: high"], ["priority:highest"]]) expect(labelPriority(l)).toBeUndefined();
-});
-
-test("priority: sort is stable with no priority last", () => {
-  const t = (n: number, priority?: number) => ({ ...ticket(n), priority });
-  expect([t(1), t(2, 4), t(3, 1), t(4), t(5, 4), t(6, 1)].sort(byPriority).map((x) => x.id)).toEqual(["gh-3", "gh-6", "gh-2", "gh-5", "gh-1", "gh-4"]);
 });
 
 test("trackers: done closes the GitHub issue, moves the Linear ticket to the first done state", async () => {

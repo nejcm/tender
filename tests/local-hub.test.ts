@@ -197,8 +197,8 @@ test("a crash whose tmux session survived the lease: the restarted run stops it 
   expect(h.row().state).toBe("orphaned");
   h.restart();
   await h.once();
-  // The lapsed lease stops the surviving session, as on any worker host down past a lease; its exit proof requeues the task.
-  expect([h.row().state, h.node.logs.some((l) => l.startsWith("stopped acme/web/T-1: T-1 lease lost"))]).toEqual(["orphaned", true]);
+  // The lapsed lease stops the surviving session, as on any worker host down past a lease; the pull's grant meets its still-open window and is given back.
+  expect([h.row().state, h.node.logs.some((l) => l.startsWith("stopped acme/web/T-1: T-1 lease lost")), h.node.logs.some((l) => l.includes("gave back T-1: acme/web/T-1 has a window open"))]).toEqual(["open", true, true]);
   h.live.wins = [];
   await h.once();
   expect([h.row().state, h.starts()]).toEqual(["claimed", ["acme/web/T-1", "acme/web/T-1"]]);

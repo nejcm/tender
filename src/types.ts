@@ -231,7 +231,6 @@ export interface Tracker {
 
 /** The hub's tasks as the runner's pass lists them (`tenderTracker`); tracker adapters list nothing, the hub reads them through `changes` and `webhook`. */
 export type HubTracker = Tracker & {
-  listReady(): Promise<Ticket[]>;
   listInProgress(): Promise<Ticket[]>;
   /** In Review and Ready to merge tasks. */
   listInReview(): Promise<Ticket[]>;

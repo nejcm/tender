@@ -9,6 +9,7 @@ import { doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
 import { localHub, runsLocal } from "./src/local";
 import { notifying } from "./src/notify";
+import { MAX_PULL_WAIT } from "./src/hub/api";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { backup, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
@@ -31,7 +32,7 @@ import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
 import { cloned, cloneAll, resume } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
-import { pass } from "./src/pass";
+import { idle, pass } from "./src/pass";
 import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/trackers/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
@@ -706,7 +707,8 @@ async function main(argv: string[]) {
   setInterval(tick, RENEW_MS);
   for (;;) {
     await poll();
-    await Bun.sleep(cfg.pollIntervalMs);
+    for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; )
+      await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`));
   }
 }
 

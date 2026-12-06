@@ -69,7 +69,7 @@ Sign in once on the host, interactively over SSH: `claude auth login` (or `claud
 
 ## GitHub App for cloud workers
 
-Required for workers: without it the hub refuses a worker's claims of tasks in GitHub repos (`skip <ID>: not claimed: hub: not_configured …` each pass), so it never starts one. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
+Required for workers: without it the hub refuses a worker's `claim-next` for GitHub repos (`not claimed: hub: not_configured …` each pass), so it never starts one. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
 
 1. Create the App under your organization's (or account's) Settings → Developer settings → GitHub Apps → New GitHub App. Any name and homepage URL; turn the webhook off (tender does not use one). Repository permissions: **Contents** read and write, **Pull requests** read and write; Metadata read-only is added by GitHub. Nothing else: tender asks for exactly these two, and a token cannot get more than the App has. Install only on this account.
 2. Note the App ID on its settings page, then generate a private key there and copy the downloaded `.pem` to the hub host, readable only by the user running `hub serve` (`chmod 600`).

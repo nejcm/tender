@@ -75,6 +75,9 @@ test("one JSON line per finished attempt, with every run-log field; a task still
 
   const d = await h.claim("T-4");
   await h.post(h.worker, "/v1/tasks/T-4/release", { ...h.hold(d), reason: "no time" });
+  // A give-back is no attempt: no line, and the next claim is attempt 1.
+  const d2 = await h.claim("T-4");
+  await h.post(h.worker, "/v1/tasks/T-4/exited", h.hold(d2));
 
   const r = await h.lines();
   expect(r.text.endsWith("\n")).toBe(true);
@@ -85,7 +88,7 @@ test("one JSON line per finished attempt, with every run-log field; a task still
     { ...base, task: "T-1", attempt_id: 1, external_ref: "github:acme/web#1", repo: "acme/web", attempts: 1, cli: "claude", model: "claude-opus-5-5", rounds: 2, end_reason: "completed", handoff: true, parked: true, merged: true, started_at: at(0), finished_at: at(2 * MIN) },
     { ...base, task: "T-2", attempt_id: 2, external_ref: "github:acme/web#2", repo: "acme/web", attempts: 1, end_reason: "orphaned", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
     { ...base, task: "T-2", attempt_id: 3, external_ref: "github:acme/web#2", repo: "acme/web", attempts: 2, end_reason: "failed", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
-    { ...base, task: "T-4", attempt_id: 5, external_ref: "github:acme/api#4", repo: "acme/api", attempts: 1, end_reason: "released", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
+    { ...base, task: "T-4", attempt_id: 6, external_ref: "github:acme/api#4", repo: "acme/api", attempts: 1, end_reason: "orphaned", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
   ]);
   expect(Object.keys(runs[0]).sort()).toEqual(["attempt_id", "attempts", "cli", "cost_usd", "end_reason", "external_ref", "finished_at", "handoff", "kind", "merged", "model", "parked", "repo", "rounds", "started_at", "task", "tokens_in", "tokens_out"]);
 

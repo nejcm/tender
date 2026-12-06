@@ -27,6 +27,8 @@ import { webhook } from "./webhook";
 export const WRITES_PER_MINUTE = 120;
 export const OPEN_CLAIMS = 8;
 export const MAX_WAIT = 30;
+export const MAX_PULL_WAIT = 25;
+const PULL_RETRY_MS = 50;
 export const MAX_AREA_PATHS = 100;
 export const MAX_OBSERVED_SESSIONS = 100;
 
@@ -256,11 +258,13 @@ const HOUR = 3_600_000;
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace` and worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires; `notify` wakes feed waiters after a write made outside it. */
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false) {
   const waiters = new Set<Waiter>();
+  const pulls = new Set<() => void>();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
   const wire = (t: Task) => {
     const r = safeRouted(db, route, t.id);
-    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), park_queued: parkQueued(db, t.id), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id), closes: (r.hit && adapter(r.ref.system)?.closes?.(r.hit.ticket)) || null } : null };
+    const attempts = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM attempts WHERE task_id = ? AND end_reason IS NOT 'given_back'").get(t.id)!.n;
+    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), attempts, parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), park_queued: parkQueued(db, t.id), ticket: r ? { ...r.ref, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id), closes: (r.hit && adapter(r.ref.system)?.closes?.(r.hit.ticket)) || null } : null };
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
   const ticketHold = (t: Task) => {
@@ -275,7 +279,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
   };
 
+  let waking: Timer | undefined;
   const notify = () => {
+    // Coalesced: each woken pull runs a write, so a burst of writes costs a waiting pull one try per PULL_RETRY_MS.
+    waking ??= setTimeout(() => {
+      waking = undefined;
+      for (const wake of pulls) wake();
+    }, PULL_RETRY_MS);
     for (const w of waiters) {
       try {
         const page = feed(db, w.caller, w.after);
@@ -323,6 +333,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const room = (c: Ctx) => {
     const open = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ${inSet(HOLDING)}`).get(c.caller.identityId)!.n;
     if (open >= openClaims) throw new Limited(60, `${open} open claims; report or release one first`);
+    return openClaims - open;
   };
   // Read inside the write: a poll or webhook may change the task's labels at any time.
   const covered = (c: Ctx) => {
@@ -490,15 +501,25 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/claim-next",
       action: "tasks:claim",
       run: (c) => {
-        room(c);
-        const repo = optStr(c.body, "repo");
-        if (repo !== undefined) inScope(c.caller, repo);
+        const free = room(c);
+        const max = c.body.max === undefined ? 1 : int(c.body, "max");
+        if (max < 1) throw bad("max must be at least 1");
+        const only = c.body.repos === undefined ? undefined : list(c.body, "repos");
+        if (only?.some((r) => typeof r !== "string")) throw bad("repos must be an array of strings");
+        for (const r of (only ?? []) as string[]) inScope(c.caller, r);
+        const reservedOnly = c.caller.scopes.claim === "reserved";
+        const runner = c.caller.kind !== "human" && !reservedOnly;
+        const pushable = (only as string[] | undefined)?.filter((r) => !(runner && needsApp && !app && forgeOf(r).repoToken));
+        if (only?.length && !pushable!.length) throw new HubError("not_configured", 409, `this hub has no GitHub App, so a runner cannot push to ${(only as string[]).join(", ")}: set hub.githubApp`);
+        const skip = list(c.body, "skip").map(taskId);
         const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
         const { kinds: scoped, labels } = c.caller.scopes;
         const asked = kinds as string[] | undefined;
-        const r = claimNext(db, c.at, c.caller.identityId, { repos: c.caller.scopes.repos, repo, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly: c.caller.scopes.claim === "reserved", pace, ticketHold });
-        return r ? granted(c.at, r) : NOTHING;
+        const o = { repos: c.caller.scopes.repos, only: pushable, skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", pace, ticketHold };
+        const grants = [];
+        for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) grants.push(granted(c.at, r));
+        return grants.length ? { grants } : NOTHING;
       },
     },
     { method: "POST", path: "/v1/tasks/:id/reserve", action: "tasks:claim", run: (c) => (covered(c), { task: wire(reserve(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved")) }) },
@@ -710,20 +731,21 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
 
   // Every write runs once per (identity, Idempotency-Key): a retry replays the stored answer; a 429 or 5xx is not stored.
-  const write = (c: Ctx, key: string, request: string, run: () => unknown) => {
+  const write = (c: Ctx, key: string, request: string, run: () => unknown, counted = false) => {
     const res = tx(db, () => {
       db.run("DELETE FROM idempotency WHERE created_at < ?", [c.at - KEEP_KEYS]);
       const prior = db.query<{ request_hash: string; status: number; body: string }, [number, string]>("SELECT request_hash, status, body FROM idempotency WHERE identity_id = ? AND key = ?").get(c.caller.identityId, key);
       if (prior && prior.request_hash !== request) throw new HubError("idempotency_conflict", 409, `Idempotency-Key ${key} was used for a different request`);
       if (prior) return prior;
-      limit(c.caller.identityId, c.at);
+      if (!counted) limit(c.caller.identityId, c.at);
       let status = 200;
       let body: string;
       try {
         const out = db.transaction(run)();
         // A refusal returned, not thrown, keeps its writes: a claim refused for its area leaves the task blocked.
         if (out instanceof HubError) (status = out.status), (body = failure(out));
-        else if (out === NOTHING) (status = 204), (body = "");
+        // Nothing granted is not kept: a long poll's next try and a retry run again.
+        else if (out === NOTHING) return { status: 204, body: "" };
         else body = JSON.stringify(out ?? { ok: true });
       } catch (e) {
         if (!(e instanceof HubError) || e instanceof Limited || e.status >= 500) throw e;
@@ -733,8 +755,34 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       db.run("INSERT INTO idempotency (identity_id, key, request_hash, status, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", [c.caller.identityId, key, request, status, body, c.at]);
       return { status, body };
     });
-    notify();
+    // A 204 wrote nothing; waking the other waiting pulls would only have them wake this one.
+    if (res.status !== 204) notify();
     return new Response(res.status === 204 ? null : res.body, { status: res.status, headers: JSON_TYPE });
+  };
+
+  // claim-next's long poll: each try is its own write, woken by `notify`, so no transaction spans the wait; an aborted request tries no more.
+  const pull = async (c: Ctx, key: string, request: string, run: () => unknown) => {
+    const wait = Number(c.query.get("wait") ?? 0);
+    if (!(wait >= 0 && wait <= MAX_PULL_WAIT)) throw bad(`wait must be 0 to ${MAX_PULL_WAIT} seconds`);
+    let over = wait === 0;
+    let wake = () => {};
+    const timer = setTimeout(() => ((over = true), wake()), wait * 1000);
+    const abort = () => wake();
+    c.signal.addEventListener("abort", abort);
+    try {
+      for (let counted = false; !c.signal.aborted; counted = true) {
+        const res = write(c, key, request, run, counted);
+        if (res.status !== 204 || over) return res;
+        await new Promise<void>((resolve) => void pulls.add((wake = resolve)));
+        pulls.delete(wake);
+        c.at = now();
+      }
+      return new Response(null, { status: 204 });
+    } finally {
+      clearTimeout(timer);
+      pulls.delete(wake);
+      c.signal.removeEventListener("abort", abort);
+    }
   };
 
   const handle = async (req: Request) => {
@@ -788,7 +836,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
     const key = req.headers.get("idempotency-key");
     if (!key || !KEY.test(key)) throw new HubError("idempotency_key_required", 400, "a write needs an Idempotency-Key header of 1-200 printable characters");
-    return write(c, key, createHash("sha256").update(`${req.method} ${url.pathname}\n${text}`).digest("hex"), () => m.route.run(c));
+    const hash = createHash("sha256").update(`${req.method} ${url.pathname}\n${text}`).digest("hex");
+    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, key, hash, () => m.route.run(c));
   };
 
   const fetch = async (req: Request) => {

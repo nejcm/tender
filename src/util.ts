@@ -1,7 +1,7 @@
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import type { Config, Io, Run, Ticket, TicketComment, Tracker, With } from "./types";
+import type { Config, Io, Run, TicketComment, Tracker, With } from "./types";
 
 export const COMPILED = import.meta.dir.startsWith("/$bunfs/");
 // A compiled binary lives in <checkout>/dist and reads profile/, prompts/ and nono/ from that checkout.
@@ -218,7 +218,6 @@ export const labelPriority = (labels: string[]) => {
   const ranks = labels.map((x) => PRIORITIES.indexOf(/^priority:(\w+)$/i.exec(x)?.[1]?.toLowerCase() ?? "") + 1).filter((r) => r > 0);
   return ranks.length ? Math.min(...ranks) : undefined;
 };
-export const byPriority = (a: Ticket, b: Ticket) => (a.priority ?? 5) - (b.priority ?? 5);
 
 /** Sessions run in systemd scopes on Linux only; elsewhere the tmux window is the only handle. */
 export const SYSTEMD = process.platform === "linux";

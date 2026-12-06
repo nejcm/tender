@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { claim, LEASE, propose, report } from "../src/hub/tasks";
-import { fakeTracker, ticket, useTempRoot } from "./helpers";
+import { idle } from "../src/pass";
+import { fakeTracker, useTempRoot } from "./helpers";
 import { nodeSetup, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -11,7 +12,7 @@ useTempRoot();
 test("a claim whose answer was lost, then canceled by a human, is not replayed and starts no session", async () => {
   const h = nodeSetup();
   const a = h.node("a");
-  a.live.drop = "/claim";
+  a.live.drop = "/claim-next";
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect(h.state()).toBe("claimed");
   expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
@@ -51,71 +52,79 @@ test("hub tasks with a priority start first, then the rest oldest first", async 
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual(["acme/web/gh-3", "acme/web/gh-1", "acme/web/T-2", "acme/web/T-4"]);
 });
 
-const claims = (a: { io: { fetch: typeof fetch } }) => {
-  const sent: string[] = [];
+// The bodies of the node's claim-next calls.
+const pulls = (a: { io: { fetch: typeof fetch } }) => {
+  const sent: object[] = [];
   const fetch0 = a.io.fetch;
-  a.io.fetch = ((r: Request) => (r.url.endsWith("/claim") && sent.push(decodeURIComponent(new URL(r.url).pathname.split("/")[3]!)), fetch0(r))) as typeof fetch;
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/claim-next") && sent.push(await r.clone().json()), fetch0(r))) as typeof fetch;
   return sent;
 };
 
-test("hub tasks waiting on an open task are not tried: 130 of them cost no claim, and the ready ticket starts", async () => {
+test("a pass pulls its free slots in one claim-next and starts a session per grant; tasks waiting on an open task cost nothing", async () => {
   const h = nodeSetup();
   const blocker = propose(h.db, T0, 1, { repo: "acme/other", title: "blocker" }).task.id;
   for (let i = 0; i < 130; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `waits ${i}`, needs: [blocker] });
+  const ready = propose(h.db, T0, 1, { repo: "acme/web", title: "native" }).task.id;
   const a = h.node("a");
-  const sent = claims(a);
+  a.cfg.maxConcurrent = 3;
+  const sent = pulls(a);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent).toEqual(["T-1"]);
-  expect(a.starts()).toBe(1);
-  expect(a.logs.filter((l) => l.includes("rate_limited"))).toEqual([]);
+  expect(sent).toEqual([{ max: 3, repos: ["acme/web"], skip: [] }]);
+  expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual(["acme/web/gh-1", `acme/web/T-${ready}`]);
 });
 
-test("130 hub tasks the hub refuses cost three claims a pass, so the ready ticket starts and the held lease still renews", async () => {
-  const pace = { on: false };
-  const h = nodeSetup(undefined, (repo) => (pace.on && repo === "acme/api" ? { maxInReview: 0 } : {}));
-  for (let i = 0; i < 130; i++) propose(h.db, T0, 1, { repo: "acme/api", title: `refused ${i}`, priority: 1 });
+test("a grant the host cannot start is given back at once with no orphaning, skipped for the pass, and the next task starts", async () => {
+  const h = nodeSetup();
+  const next = propose(h.db, T0, 1, { repo: "acme/web", title: "native" }).task.id;
   const a = h.node("a");
-  a.cfg.repos["acme/api"] = { ...a.cfg.repos["acme/web"]! };
-  a.cfg.maxConcurrent = 4;
-  pace.on = true;
-  const sent = claims(a);
-  await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent).toEqual(["T-2", "T-3", "T-4", "T-1"]);
-  expect(a.starts()).toBe(1);
-  expect(a.logs.filter((l) => l.includes("the rest wait for the next"))).toEqual(["[tender] acme/api: the hub refused 3 hub tasks this pass; the rest wait for the next"]);
+  a.cfg.maxConcurrent = 2;
   a.live.wins = ["acme/web/gh-1"];
-  for (let i = 0; i < 3; i++) {
-    h.step(60_000);
-    await a.run(fakeTracker({ inProgress: [t1()] }).tr);
-    await a.w.tick();
-  }
-  expect(a.logs.filter((l) => l.includes("rate_limited") || l.includes("renew"))).toEqual([]);
-  expect(h.db.query("SELECT state, lease_expires_at - ? AS left FROM tasks WHERE id = 1").get(h.now())).toMatchObject({ state: "claimed", left: LEASE });
+  const sent = pulls(a);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(sent).toEqual([{ max: 1, repos: ["acme/web"], skip: [] }, { max: 1, repos: ["acme/web"], skip: ["T-1"] }]);
+  expect([h.state(), h.count("task.released"), h.count("task.requeued"), a.rows()]).toEqual(["open", 1, 0, [{ attempt_id: 2, fence: 1, state: "held" }]]);
+  expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual([`acme/web/T-${next}`]);
 });
 
-test("refused tracker tickets do not count toward the hub task cap: a hub task in the same repo still starts", async () => {
+test("a repo at its own maxConcurrent is left out of the pull, so another repo's task starts", async () => {
   const h = nodeSetup();
-  const id = propose(h.db, T0, 1, { repo: "acme/web", title: "native" }).task.id;
+  const api = propose(h.db, T0, 1, { repo: "acme/api", title: "api" }).task.id;
   const a = h.node("a");
-  a.cfg.maxConcurrent = 9;
-  await a.run(fakeTracker({ ready: [5, 6, 7].map((n) => ({ ...ticket(n), externalId: `acme/web#${n}`, priority: 1 })) }).tr);
-  expect(a.cmds.some((c) => c.includes(`acme/web/T-${id}`))).toBe(true);
-});
-
-test("a claim the hub refuses for its write rate ends the pass's claims", async () => {
-  const h = nodeSetup();
-  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 2", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
-  const a = h.node("a");
+  a.cfg.repos["acme/api"] = { ...a.cfg.repos["acme/web"]!, key: "acme/api" };
+  a.cfg.repos["acme/web"]!.maxConcurrent = 1;
   a.cfg.maxConcurrent = 4;
+  a.live.wins = ["acme/web/gh-9"];
+  const sent = pulls(a);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(sent).toEqual([{ max: 3, repos: ["acme/api"], skip: [] }]);
+  expect([a.cmds.some((c) => c.includes(`acme/api/T-${api}`)), h.state()]).toEqual([true, "open"]);
+});
+
+test("between passes the runner waits on claim-next and starts a task within a second of it opening", async () => {
+  const h = nodeSetup();
+  h.db.run("UPDATE tasks SET state = 'canceled'");
+  const a = h.node("a");
+  const waiting = idle(a.cfg, a.io, a.w, 5, "/tender");
+  await Bun.sleep(20);
+  const opened = Date.now();
+  expect((await h.send(h.owner, "/v1/tasks/propose", { repo: "acme/web", title: "new" })).status).toBe(200);
+  await waiting;
+  expect(Date.now() - opened).toBeLessThan(1000);
+  expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual(["acme/web/T-2"]);
+});
+
+test("a pull refused for the write rate starts nothing and ends the pass's pulls", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
   const sent: string[] = [];
   const fetch0 = a.io.fetch;
   a.io.fetch = (async (r: Request) => {
-    if (!r.url.endsWith("/claim")) return fetch0(r);
+    if (!r.url.endsWith("/claim-next")) return fetch0(r);
     sent.push(r.url);
-    return Response.json({ error: { code: "rate_limited", message: "more than 120 writes a minute" } }, { status: 429 });
+    return Response.json({ error: "rate_limited", message: "more than 120 writes a minute" }, { status: 429 });
   }) as typeof fetch;
-  await a.run(fakeTracker({ ready: [t1(), { ...ticket(2), externalId: "acme/web#2" }] }).tr);
-  expect(sent).toHaveLength(1);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([sent.length, a.starts()]).toEqual([1, 0]);
 });
 
 test("maxInReview counts only this node's hub tasks in review", async () => {
@@ -130,4 +139,48 @@ test("maxInReview counts only this node's hub tasks in review", async () => {
   a.cfg.maxInReview = 1;
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect(a.starts()).toBe(1);
+});
+
+test("a start that throws before its claim is held gives the grant back", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  a.w.hold = async () => {
+    throw new Error("disk full");
+  };
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), h.state(), h.count("task.released"), a.logs.some((l) => l.includes("gave back T-1: start failed: disk full"))]).toEqual([0, "open", 1, true]);
+});
+
+test("between passes a grant the host cannot start is given back once, then passed over, and the wait is slept out", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  a.live.wins = ["acme/web/gh-1"];
+  a.cfg.maxConcurrent = 2;
+  const sent = pulls(a);
+  const t0 = Date.now();
+  await idle(a.cfg, a.io, a.w, 0.3, "/tender");
+  expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
+  await idle(a.cfg, a.io, a.w, 0.1, "/tender");
+  expect([h.count("task.claimed"), h.count("task.released"), sent.map((b) => (b as { skip: string[] }).skip)]).toEqual([1, 1, [[], ["T-1"]]]);
+});
+
+test("between passes a throw inside the pass lock gives every grant back, then rethrows", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const flock = idle(a.cfg, a.io, a.w, 0, "/tender", async () => {
+    throw new Error("flock failed");
+  });
+  expect(flock).rejects.toThrow("flock failed");
+  await flock.catch(() => {});
+  expect([a.starts(), h.state(), h.count("task.released"), a.logs.some((l) => l.includes("gave back T-1: pass lock: flock failed"))]).toEqual([0, "open", 1, true]);
+});
+
+test("between passes a throw still waits out the rest of the wait, so the run loop never spins", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const t0 = Date.now();
+  await idle(a.cfg, a.io, a.w, 0.3, "/tender", async () => {
+    throw new Error("flock failed");
+  }).catch(() => {});
+  expect([Date.now() - t0 >= 250, h.count("task.released")]).toEqual([true, 1]);
 });

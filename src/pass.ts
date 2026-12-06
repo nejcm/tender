@@ -16,10 +16,10 @@ import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
 import { lastSay, transcript } from "./ui/tail";
 import { withoutTrackerSecrets } from "./trackers";
-import { NATIVE, tenderTracker } from "./trackers/tender";
+import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./trackers/tender";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, Repo, Session, Source, Ticket } from "./types";
-import { agentBranch, TENDER_DIR, byPriority, clean, excerpt, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
+import { agentBranch, TENDER_DIR, clean, excerpt, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
@@ -80,8 +80,6 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
 }
 
 const SCAN_CAP = 100_000;
-// Per repo and pass; the rest of a repo's hub tasks wait for the next pass.
-const NATIVE_REFUSALS = 3;
 
 // Old-form submodules, --separate-git-dir pointers, bare repos and other nested repos hold commits no check here sees.
 function nestedGit(wt: string) {
@@ -110,22 +108,27 @@ function workRepo(cfg: Config, s: Source, t: Ticket) {
   return (owner === undefined ? !existsSync(join(repoDir(cfg, key), t.id)) : owner === s.name) ? key : undefined;
 }
 
-async function startReady(cfg: Config, s: Source, tr: HubTracker, io: Io, t: Ticket, wins: Map<string, string>, running: (key: string) => number, reviewing: Map<string, number>, tenderDir: string, worker: Worker) {
-  if (!SAFE_ID.test(t.id)) return;
+// Undefined once started; else why this host gives the grant back.
+async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Grant, wins: Map<string, string>, running: (key?: string) => number, reviewing: Map<string, number>, tenderDir: string, worker: Worker) {
+  const why = unnamed(g.task);
+  if (why) return why;
+  // Only an attempt before this grant's makes it a restart.
+  const t = hubTicket({ ...g.task, attempts: g.task.attempts - 1 });
+  if (!SAFE_ID.test(t.id)) return `${t.id} is not a usable worktree name`;
   const key = allowedRepo(cfg, t.repo);
-  if (!key) return;
+  if (!key) return `${t.repo} is not served here`;
   const r = cfg.repos[key]!;
-  if (wins.has(winName(key, t.id)) || handedOff(repoDir(cfg, key), t.id) || running(key) >= (r.maxConcurrent ?? Infinity) || (reviewing.get(key) ?? 0) >= (r.maxInReview ?? Infinity)) return;
+  if (wins.has(winName(key, t.id))) return `${key}/${t.id} has a window open`;
+  if (handedOff(repoDir(cfg, key), t.id)) return `${key}/${t.id} is handed off`;
+  if (running() >= cfg.maxConcurrent || running(key) >= (r.maxConcurrent ?? Infinity) || (reviewing.get(key) ?? 0) >= (r.maxInReview ?? Infinity)) return `${key} is at its cap`;
   const owner = sourceOf(repoDir(cfg, key), t.id);
-  if (owner !== undefined && owner !== s.name) return io.log(`skip ${t.id}: ${key}/${t.id} belongs to source ${JSON.stringify(owner)}`);
+  if (owner !== undefined && owner !== s.name) return `${key}/${t.id} belongs to source ${JSON.stringify(owner)}`;
   // Uncached: a transfer must stop new clones and starts at once, not after the listing cache expires.
-  const name = await forgeOf(key).canonical(io, key, true);
-  if (!name) return;
-  if (!forgeOf(key).sameRepo(name, key)) return once(io, `skip ${t.id}: repo ${key} now resolves to ${name} on GitHub, which is not in the tender allowlist`);
-  let refused = false as boolean;
+  const name = await forgeOf(key).canonical(io, key, true).catch(() => undefined);
+  if (!name) return `${key} does not resolve on its forge`;
+  if (!forgeOf(key).sameRepo(name, key)) return once(io, `skip ${t.id}: repo ${key} now resolves to ${name} on GitHub, which is not in the tender allowlist`), `${key} moved to ${name}`;
+  const bounds = await worker.hold(key, t.id, g);
   await step(io, `start ${t.id}`, async () => {
-    const bounds = await worker.lease({ ...t, repo: key });
-    if (bounds === false) return void (refused = true);
     let started = false;
     try {
       const coAuthor = await worker.github(key, t.id);
@@ -136,7 +139,6 @@ async function startReady(cfg: Config, s: Source, tr: HubTracker, io: Io, t: Tic
     }
     if (started) wins.set(winName(key, t.id), "new");
   });
-  return refused;
 }
 
 function lastMessage(dir: string, id: string) {
@@ -186,17 +188,13 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   put(io, file, String(at));
 }
 
-// Returns the in-progress tickets whose hub task waits for a node, to start like ready ones.
 async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, sessions: Map<string, Promise<Session | undefined>>, room: (key: string) => boolean, tenderDir: string, parks: ParkPoll, worker: Worker) {
-  const free: Ticket[] = [];
   await step(io, "list in-progress", async () => {
     for (const t of await tr.listInProgress())
       await step(io, `check ${t.id}`, async () => {
         const key = SAFE_ID.test(t.id) && workRepo(cfg, s, t);
         if (!key) return;
-        const held = await worker.check({ ...t, repo: key });
-        if (held === "free" && !hasLabel(t.labels, s.needsHumanLabel)) free.push(t);
-        if (held !== "mine") return clearParked(io, repoDir(cfg, key), t.id);
+        if ((await worker.check({ ...t, repo: key })) !== "mine") return clearParked(io, repoDir(cfg, key), t.id);
         const w = { ...t, repo: key };
         const dir = repoDir(cfg, key);
         parks.listed(io, dir, t.id, hasLabel(t.labels, s.needsHumanLabel));
@@ -267,7 +265,6 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
       await reviewRound(poll, w, parked);
     }
   });
-  return free;
 }
 
 export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.test(d));
@@ -300,8 +297,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutTrackerSecrets() }).catch((e) => io.log(`tmux: ${e.message}`));
   const sessions = new Map<string, Promise<Session | undefined>>();
-  const sio = { ...io, log: (m: string) => io.log(`[${NATIVE.name}] ${m}`) };
-  const x = { s: NATIVE, io: sio, tr: tenderTracker(worker, Object.keys(cfg.repos), sio) };
+  const x = native(cfg, io, worker);
   const wins = await windows(cfg, io);
   // Every start, count and ended notice reads `wins`; an empty map from a failed listing would read as no live sessions.
   if (!wins.listed) return io.log("tmux windows unknown, so this pass is skipped");
@@ -391,37 +387,88 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     }
   }
 
-  // Read from `wins` each time, so a start, relaunch or stop this pass counts at once.
-  const running = (key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => Object.hasOwn(cfg.repos, k) && (key === undefined || k === key)).length;
-  const room = (key: string) => running() < cfg.maxConcurrent && running(key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
+  const room = (key: string) => running(cfg, wins) < cfg.maxConcurrent && running(cfg, wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
   // Before new starts, so a session relaunched for PR feedback gets a slot ahead of new work.
-  const ready: { s: Source; io: Io; tr: HubTracker; t: Ticket }[] = [];
-  try {
-    for (const t of await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, parks, worker)) ready.push({ ...x, t });
-  } catch (e) {
-    x.io.log(`source failed: ${(e as Error).message}`);
-  }
+  await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, parks, worker).catch((e) => x.io.log(`source failed: ${(e as Error).message}`));
   await parks.reread();
   const reviewing = await countInReview(cfg, io, x, worker);
-  if (reviewing && running() < cfg.maxConcurrent && [...reviewing.values()].reduce((a, b) => a + b, 0) < (cfg.maxInReview ?? Infinity)) {
-    await step(x.io, "list ready", async () => void ready.push(...(await x.tr.listReady()).map((t) => ({ ...x, t }))));
-    // Stable sort: equal priorities keep listing order.
-    ready.sort((a, b) => byPriority(a.t, b.t));
-    // A refused claim still spends the hub's write budget, which renews share; the listing filters what it can see.
-    const refusedIn = new Map<string, number>();
-    const capped = new Set<string>();
-    const limits = worker.rateLimits();
-    for (const { s, io: sio, tr, t } of ready) {
-      if (running() >= cfg.maxConcurrent || worker.rateLimits() !== limits) break;
-      const repo = t.repo?.toLowerCase() ?? "";
-      if ((refusedIn.get(repo) ?? 0) >= NATIVE_REFUSALS) {
-        if (!capped.has(repo)) sio.log(`${t.repo}: the hub refused ${NATIVE_REFUSALS} hub tasks this pass; the rest wait for the next`);
-        capped.add(repo);
-        continue;
-      }
-      let refused = false as boolean;
-      await step(sio, `ready ${t.id}`, async () => void (refused = (await startReady(cfg, s, tr, sio, t, wins, running, reviewing, tenderDir, worker)) === true));
-      if (refused) refusedIn.set(repo, (refusedIn.get(repo) ?? 0) + 1);
+  if (reviewing) await pull(cfg, x, worker, wins, reviewing, tenderDir);
+}
+
+// Live windows per configured repo, or in all of them: read from `wins` each time, so a start, relaunch or stop counts at once.
+const running = (cfg: Config, wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => Object.hasOwn(cfg.repos, k) && (key === undefined || k === key)).length;
+
+// What a claim-next may grant this host: up to its free slots, in the repos below their own caps.
+function ask(cfg: Config, wins: Map<string, string>, reviewing: Map<string, number>) {
+  const free = cfg.maxConcurrent - running(cfg, wins);
+  if ([...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity)) return;
+  const repos = Object.values(cfg.repos).filter((r) => running(cfg, wins, r.key) < (r.maxConcurrent ?? Infinity) && (reviewing.get(r.key) ?? 0) < (r.maxInReview ?? Infinity)).map((r) => r.key);
+  return free > 0 && repos.length ? { max: free, repos } : undefined;
+}
+
+// Starts each grant, giving back (and logging why) those never tried; the host's pulls pass over every one not started. Answers how many started.
+async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[], wins: Map<string, string>, reviewing: Map<string, number>, tenderDir: string) {
+  let started = 0;
+  for (const g of grants) {
+    const open = wins.size;
+    // A throw escapes startGrant only before its claim is held, so the grant is still this host's to give back.
+    const why = await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => running(cfg, wins, key), reviewing, tenderDir, worker).catch((e: Error) => `start failed: ${e.message}`);
+    if (wins.size > open) {
+      started++;
+      continue;
     }
+    if (why) x.io.log(`gave back ${g.task.id}: ${why}`), await worker.giveBack(g, why);
+    worker.passOver(g.task.id);
+  }
+  return started;
+}
+
+// A grant not started is passed over until the next pass, so a task this host cannot start never holds a slot from the next.
+const PULLS = 3;
+async function pull(cfg: Config, x: Native, worker: Worker, wins: Map<string, string>, reviewing: Map<string, number>, tenderDir: string) {
+  worker.newPass();
+  for (let i = 0; i < PULLS; i++) {
+    const o = ask(cfg, wins, reviewing);
+    if (!o) return;
+    const grants = await worker.next(o);
+    if (!grants.length || (await startAll(cfg, x, worker, grants, wins, reviewing, tenderDir)) === grants.length) return;
+  }
+}
+
+type Native = { s: Source; io: Io; tr: HubTracker };
+const native = (cfg: Config, io: Io, worker: Worker): Native => {
+  const sio = { ...io, log: (m: string) => io.log(`[${NATIVE.name}] ${m}`) };
+  return { s: NATIVE, io: sio, tr: tenderTracker(worker, Object.keys(cfg.repos), sio) };
+};
+
+/** Between passes: waits up to `wait` s on the hub for work while this host has a free slot, and starts what it grants inside `locked`. */
+export async function idle(cfg: Config, io: Io, worker: Worker, wait: number, tenderDir = TENDER_DIR, locked: (f: () => Promise<void>) => Promise<void> = (f) => f()) {
+  const until = Date.now() + wait * 1000;
+  // A new tracker each time: its listing is cached, and the in-review count must be read after the wait.
+  const slots = async () => {
+    const x = native(cfg, io, worker);
+    const wins = await windows(cfg, io);
+    const reviewing = wins.listed ? await countInReview(cfg, io, x, worker) : undefined;
+    return reviewing && { x, wins, reviewing };
+  };
+  let started = 0;
+  const giveBack = (grants: Grant[], why: string) => Promise.all(grants.map((g) => (io.log(`gave back ${g.task.id}: ${why}`), worker.giveBack(g, why))));
+  try {
+    const now = await slots();
+    const o = now && ask(cfg, now.wins, now.reviewing);
+    const grants = o ? await worker.next({ ...o, wait }) : [];
+    if (grants.length)
+      await locked(async () => {
+        const fresh = await slots();
+        if (!fresh) return void (await giveBack(grants, "free slots unknown"));
+        started = await startAll(cfg, fresh.x, worker, grants, fresh.wins, fresh.reviewing, tenderDir);
+      }).catch(async (e: Error) => {
+        // Only the lock or the slot read throws here (startAll never does), so no grant was tried.
+        await giveBack(grants, `pass lock: ${e.message}`);
+        throw e;
+      });
+  } finally {
+    // Nothing started (a throw, a refusal, an unreachable hub, no free slot, a grant given back) waits out the rest, so the loop never spins.
+    if (!started && Date.now() < until) await Bun.sleep(until - Date.now());
   }
 }

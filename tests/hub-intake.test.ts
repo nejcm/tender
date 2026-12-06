@@ -75,7 +75,7 @@ const claimer = (db: Database, route: Route) => {
   const tokens = { agent: redeem(db, T0, newAgent(db, T0, "runner")).token, human: ownerToken(db, T0, "nejc") };
   const call = async (path: string, body: object = {}, as: keyof typeof tokens = "agent") => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${tokens[as]}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
-    return { ok: res.ok, body: (await res.json()) as { error?: string; task: { id: string; blocked: string | null } } };
+    return { ok: res.ok, body: (await res.json()) as { error?: string; task: { id: string; blocked: string | null }; grants: { task: { id: string } }[] } };
   };
   const claim = async (id: number, as: keyof typeof tokens = "agent") => {
     const r = await call(`/v1/tasks/T-${id}/claim`, {}, as);
@@ -479,7 +479,7 @@ test("a ticket route that throws holds only its own task as unknown; the pass go
   const logs: string[] = [];
   await readBlockers(db, () => T0 + 2, route, (m) => void logs.push(m));
   const next = await claimer(db, route).call("/v1/claim-next");
-  expect([findTask(db, `T-${broken}`)!.blocked, findTask(db, `T-${broken}`)!.blocked_at, findTask(db, `T-${healthy}`)!.blocked, f.asked, logs, next.body.task.id]).toEqual(["blockers unknown: plugin ticket() failed", T0 + 2, null, ["gh-2"], ["plugin: a blocker read failed (blockers unknown: plugin ticket() failed); its tasks wait"], `T-${healthy}`]);
+  expect([findTask(db, `T-${broken}`)!.blocked, findTask(db, `T-${broken}`)!.blocked_at, findTask(db, `T-${healthy}`)!.blocked, f.asked, logs, next.body.grants[0].task.id]).toEqual(["blockers unknown: plugin ticket() failed", T0 + 2, null, ["gh-2"], ["plugin: a blocker read failed (blockers unknown: plugin ticket() failed); its tasks wait"], `T-${healthy}`]);
 });
 
 test("a fenced task GET answers how its attempt stands when the ticket route throws", async () => {
@@ -509,13 +509,13 @@ test("a ticket route that throws leaves the task list readable with no ticket id
   const token = redeem(db, T0, newAgent(db, T0, "runner")).token;
   const call = async (method: string, path: string) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: method === "POST" ? "{}" : undefined }));
-    return { status: res.status, body: (await res.json()) as { error?: string; task: { id: string; ticket: { id: string | null } | null }; tasks: { id: string; ticket: { id: string | null } | null }[] } };
+    return { status: res.status, body: (await res.json()) as { error?: string; task: { id: string; ticket: { id: string | null } | null }; tasks: { id: string; ticket: { id: string | null } | null }[]; grants: { task: { id: string } }[] } };
   };
   const list = await call("GET", "/v1/tasks");
   const one = await call("GET", `/v1/tasks/T-${broken}`);
   const held = await call("POST", `/v1/tasks/T-${broken}/claim`);
   const next = await call("POST", "/v1/claim-next");
-  expect([list.status, list.body.tasks.find((t) => t.id === `T-${broken}`)?.ticket?.id, one.status, one.body.task.ticket?.id, held.status, held.body.error, next.status, next.body.task.id]).toEqual([200, null, 200, null, 409, "needs_open", 200, `T-${healthy}`]);
+  expect([list.status, list.body.tasks.find((t) => t.id === `T-${broken}`)?.ticket?.id, one.status, one.body.task.ticket?.id, held.status, held.body.error, next.status, next.body.grants[0].task.id]).toEqual([200, null, 200, null, 409, "needs_open", 200, `T-${healthy}`]);
 });
 
 test("the hub's timers keep polling and reconciling while a blocker read hangs", async () => {
@@ -1044,5 +1044,22 @@ test("a batch without tickets or comments fails the poll or delivery: no cursor,
     expect(db.query("SELECT cursor FROM tracker_cursors").all()).toEqual([]);
     await expect(webhook(db, () => T0, [w], new Request("http://hub/v1/hooks/plug", { method: "POST", body: "{}" }), () => {})).rejects.toThrow();
     expect(db.query("SELECT 1 FROM events WHERE kind = 'hook.delivered'").all()).toEqual([]);
+  }
+});
+
+test("a blocker read that clears a task wakes the hub's waiting pulls", async () => {
+  const { db, agent } = hub();
+  const tr = { ...fakeTracker({}).tr, blockers: async () => [] };
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  unread(db, id);
+  let woken = 0;
+  const api = { ...hubApi(db, () => T0), reconcile: () => {}, notify: () => void woken++ };
+  const stop = loops(db, api, () => {}, (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), [], async () => 0, 60_000, {}, () => T0);
+  try {
+    for (let i = 0; findTask(db, `T-${id}`)!.blocked !== null && i < 100; i++) await Bun.sleep(5);
+    await Bun.sleep(5);
+    expect([findTask(db, `T-${id}`)!.blocked, woken > 0]).toEqual([null, true]);
+  } finally {
+    stop();
   }
 });

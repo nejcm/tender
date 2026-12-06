@@ -149,7 +149,7 @@ test("a remote hub with no App refuses a runner's claim of a GitHub repo's task,
   await n.run();
   await n.run();
   expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(0);
-  expect(n.logs.filter((l) => /^skip gh-1: not claimed: .*has no GitHub App/.test(l))).toHaveLength(2);
+  expect(n.logs.filter((l) => /not claimed: .*has no GitHub App/.test(l))).toHaveLength(2);
   expect(n.db.query("SELECT state, attempt_id, fence FROM tasks WHERE id = 1").get()).toEqual({ state: "open", attempt_id: null, fence: 0 });
 });
 

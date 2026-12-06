@@ -8,25 +8,26 @@ import { kinds, nodeSetup, PR, stateOf, T0, t1 } from "./lifecycle";
 
 useTempRoot();
 
-test("a claim whose answer was lost before a worker restart is replayed, and its expired grant is given back", async () => {
+test("a claim-next whose answer was lost before a worker restart is not replayed: its lease lapses, the sweep requeues it, and it is claimed again", async () => {
   const h = nodeSetup();
   const a = h.node("a");
-  a.live.drop = "/claim";
+  a.live.drop = "/claim-next";
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   a.live.drop = "";
   a.restart();
-  h.step(LEASE + 1);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect([a.starts(), h.count("task.claimed"), h.count("task.requeued")]).toEqual([0, 1, 1]);
-  expect(a.rows().map((r) => r.state)).toEqual(["lost"]);
-  expect(a.ndb.query("SELECT * FROM claim_keys").all()).toEqual([]);
+  expect([a.starts(), h.count("task.claimed"), a.rows()]).toEqual([0, 1, []]);
+  h.step(3 * LEASE);
+  h.sweep();
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), h.count("task.claimed"), h.count("task.requeued")]).toEqual([1, 2, 1]);
 });
 
 for (const status of [401, 429]) {
   test(`a lost claim answer is still replayed after a retry refused with ${status} before reaching the claim`, async () => {
     const h = nodeSetup();
     const a = h.node("a");
-    a.live.drop = "/claim";
+    a.live.drop = "/claim-next";
     await a.run(fakeTracker({ ready: [t1()] }).tr);
     a.live.drop = "";
     const fetch0 = a.io.fetch;
@@ -45,7 +46,7 @@ for (const [kind, body, type] of [
   test(`a lost claim answer is still replayed after a 404 ${kind} from before the claim`, async () => {
     const h = nodeSetup();
     const a = h.node("a");
-    a.live.drop = "/claim";
+    a.live.drop = "/claim-next";
     await a.run(fakeTracker({ ready: [t1()] }).tr);
     a.live.drop = "";
     const fetch0 = a.io.fetch;
@@ -81,18 +82,14 @@ test("an answer after its question's lease ran out, before the sweep, orphans th
   expect(sweep(db, T0 + 3 * LEASE + 2).requeued).toEqual([1]);
 });
 
-test("a claim refused scope_denied, its task relabelled after the listing, is skipped and drops its key, so the task is claimed once its labels match again", async () => {
+test("a task relabelled out of the token's labels is not granted, and is once its labels match again", async () => {
   const h = nodeSetup();
   const a = h.node("a");
   h.db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["*"], actions: ["*"], labels: ["gpu"] }), authenticate(h.db, T0, a.token).tokenId]);
   const relabel = (labels: string[]) => h.db.run("UPDATE tasks SET labels = ?", [JSON.stringify(labels)]);
-  const fetch0 = a.io.fetch;
-  let onClaim: () => unknown = () => relabel(["cpu"]);
-  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/claim") && onClaim(), fetch0(r))) as typeof fetch;
-  relabel(["gpu"]);
+  relabel(["cpu"]);
   await a.run(fakeTracker({ ready: [t1(["gpu"])] }).tr);
-  expect([a.starts(), h.count("task.claimed"), a.ndb.query("SELECT * FROM claim_keys").all(), h.db.query("SELECT count(*) AS n FROM idempotency WHERE body LIKE '%scope_denied%'").get()]).toEqual([0, 0, [], { n: 1 }]);
-  onClaim = () => {};
+  expect([a.starts(), h.count("task.claimed")]).toEqual([0, 0]);
   relabel(["gpu"]);
   await a.run(fakeTracker({ ready: [t1(["gpu"])] }).tr);
   expect([a.starts(), h.count("task.claimed")]).toEqual([1, 1]);

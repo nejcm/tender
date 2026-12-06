@@ -67,10 +67,10 @@ export const hubEvents =
 export function runs(db: Database, since: number, repos: string[]) {
   const rows = db
     .query<Attempt, [number, number, string]>(
-      `SELECT a.*, t.kind, r.slug AS repo, (SELECT count(*) FROM attempts p WHERE p.task_id = a.task_id AND p.id <= a.id) AS n,
+      `SELECT a.*, t.kind, r.slug AS repo, (SELECT count(*) FROM attempts p WHERE p.task_id = a.task_id AND p.id <= a.id AND p.end_reason IS NOT 'given_back') AS n,
         (SELECT system || ':' || external_id FROM external_refs WHERE task_id = a.task_id AND kind <> 'pr' ORDER BY role <> 'origin', rowid LIMIT 1) AS ref
       FROM attempts a JOIN tasks t ON t.id = a.task_id JOIN repos r ON r.id = t.repo_id
-      WHERE a.ended_at IS NOT NULL AND (a.ended_at >= ?1 OR (a.end_reason = 'completed' AND t.updated_at >= ?1)) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3)))
+      WHERE a.ended_at IS NOT NULL AND a.end_reason <> 'given_back' AND (a.ended_at >= ?1 OR (a.end_reason = 'completed' AND t.updated_at >= ?1)) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3)))
       ORDER BY a.id`,
     )
     .all(since, repos.includes("*") ? 1 : 0, JSON.stringify(repos));

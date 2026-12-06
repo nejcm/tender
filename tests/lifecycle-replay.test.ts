@@ -41,17 +41,16 @@ test("TakenOverNeverMergedByGate: claim, hand-off (the needs-human label) while 
   expect([g.state(), g.merges()]).toEqual(["in_review", []]);
 });
 
-test("OneLiveClaim: a claim whose answer was lost, then taken and ready in the tracker and claimed by b, is given back by a's replay", async () => {
+test("OneLiveClaim: a claim whose answer was lost, then taken and ready in the tracker and claimed by b, is dropped by a's replay", async () => {
   const h = nodeSetup();
   const [a, b] = [h.node("a"), h.node("b")];
-  a.live.drop = "/claim";
+  a.live.drop = "/claim-next";
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   a.live.drop = "";
   expect([follow(h.db, h.now(), 1, 1, "taken"), follow(h.db, h.now(), 1, 1, "ready")]).toEqual([true, true]);
   await b.run(fakeTracker({ ready: [t1()] }).tr);
-  a.restart();
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect([a.starts(), b.starts(), h.state()]).toEqual([0, 1, "claimed"]);
-  expect(a.rows().map((r) => r.state)).toEqual(["lost"]);
+  expect(a.rows()).toEqual([]);
   expect(b.rows().map((r) => [r.fence, r.state])).toEqual([[2, "held"]]);
 });

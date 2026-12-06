@@ -209,11 +209,10 @@ test("a requeued hub task is restarted; reserved, plan and other-repo tasks are 
   const starts = () => h.node.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" -n ")[1]!.split(" ")[0]);
   await h.run();
   expect(starts()).toEqual(["acme/web/T-1"]);
-  // The window is gone: the session died, so the worker reports its exit and the hub requeues the task.
-  await h.run();
-  expect(h.task().state).toBe("orphaned");
+  // The window is gone: the session died, so the worker reports its exit, the hub requeues the task and the same pass's pull restarts it.
   await h.run();
   expect([h.task().state, starts()]).toEqual(["claimed", ["acme/web/T-1", "acme/web/T-1"]]);
+  expect(h.db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.requeued'").get()).toEqual({ n: 1 });
   expect(h.db.query("SELECT state FROM tasks WHERE id > 1 ORDER BY id").all()).toEqual([{ state: "open" }, { state: "open" }, { state: "open" }]);
 });
 

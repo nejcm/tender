@@ -6,6 +6,7 @@ import { memoryDb, openHubDb } from "../src/db";
 import { hub as api } from "../src/hub/api";
 import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { trackerWrite } from "../src/hub/outbox";
+import { runs } from "../src/hub/runs";
 import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, heartbeat, LEASE, linkRef, MAX_ORPHANED, park, propose, release, renew, reopen, report, sweep, unpark } from "../src/hub/tasks";
 import { root, useTempRoot } from "./helpers";
 
@@ -284,20 +285,21 @@ test("at its repo's cap of agent PRs in review, claim-next answers 204 for that 
   const api2 = propose(db, T0, 1, { repo: "acme/api", title: "five" }).task.id;
   const mine = propose(db, T0, 1, { repo: "acme/web", title: "mine", reservedFor: 1 }).task.id;
   for (const id of [1, 2]) {
-    const c = await call("/v1/claim-next", { repo: "acme/web" });
-    expect([c.status, c.body.task.id]).toEqual([200, `T-${id}`]);
-    expect((await call(`/v1/tasks/T-${id}/report`, { attempt_id: c.body.attempt_id, fence: c.body.fence, outcome: "in_review", pr: `https://github.com/acme/web/pull/${id}` })).status).toBe(200);
+    const c = await call("/v1/claim-next", { repos: ["acme/web"] });
+    const g = c.body.grants[0];
+    expect([c.status, g.task.id]).toEqual([200, `T-${id}`]);
+    expect((await call(`/v1/tasks/T-${id}/report`, { attempt_id: g.attempt_id, fence: g.fence, outcome: "in_review", pr: `https://github.com/acme/web/pull/${id}` })).status).toBe(200);
   }
-  expect(await call("/v1/claim-next", { repo: "acme/web" })).toEqual({ status: 204, body: null });
+  expect(await call("/v1/claim-next", { repos: ["acme/web"] })).toEqual({ status: 204, body: null });
   expect(await call("/v1/tasks/T-3/claim", {})).toMatchObject({ status: 409, body: { error: "backpressure" } });
   expect(state(db, 3)).toBe("open");
-  expect((await call("/v1/claim-next", {})).body.task.id).toBe(`T-${api2}`);
+  expect((await call("/v1/claim-next", {})).body.grants[0].task.id).toBe(`T-${api2}`);
   expect((await call(`/v1/tasks/T-${mine}/claim`, {}, owner)).status).toBe(200);
   expect((await call("/v1/tasks/T-1/cancel", {}, owner)).status).toBe(200);
-  const three = await call("/v1/claim-next", { kinds: ["task"] });
-  expect(three.body.task.id).toBe("T-3");
-  await call("/v1/tasks/T-3/report", { attempt_id: three.body.attempt_id, fence: three.body.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/3" });
-  expect(await call("/v1/claim-next", { repo: "acme/web" })).toEqual({ status: 204, body: null });
+  const three = (await call("/v1/claim-next", { kinds: ["task"] })).body.grants[0];
+  expect(three.task.id).toBe("T-3");
+  await call("/v1/tasks/T-3/report", { attempt_id: three.attempt_id, fence: three.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/3" });
+  expect(await call("/v1/claim-next", { repos: ["acme/web"] })).toEqual({ status: 204, body: null });
 });
 
 test("only a human parks a task with no ticket that is not closed, and unparks any; a repeat changes nothing", () => {
@@ -394,4 +396,22 @@ test("claimNext with labels grants only a task carrying one of them, any case, a
   expect(claimNext(db, T0, agent, { repos: ["*"], labels: ["gpu"] })!.task.id).toBe(gpu);
   expect(claimNext(db, T0, agent, { repos: ["*"], labels: ["gpu"] })).toBeUndefined();
   expect(claimNext(db, T0, agent, { repos: ["*"] })!.task.id).toBe(plain);
+});
+
+test("a runner gives back only a claim that never started; the give-back is not an attempt for runs, stagger or a restart", async () => {
+  const { db, owner, agent, other } = hub();
+  const parent = propose(db, T0, owner, { repo: "acme/web", title: "plan", kind: "plan" }).task.id;
+  const [a, b] = [1, 2].map((n) => propose(db, T0, owner, { repo: "acme/web", title: `child ${n}`, parentId: parent }).task.id);
+  const c = claim(db, T0, agent, a!);
+  release(db, T0 + 1, agent, { taskId: a!, ...c, reason: "window open" });
+  expect(db.query("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "given_back" }]);
+  expect(refusal(() => claim(db, T0 + 2, other, b!, false, undefined, { staggerMs: 60_000 }))).toBe("accepted");
+  const api0 = api(db, () => T0 + 3);
+  const token = redeem(db, T0, newAgent(db, T0, "x")).token;
+  const res = await api0.fetch(new Request(`http://hub/v1/claim-next`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": "k" }, body: "{}" }));
+  expect(((await res.json()) as { grants: { task: { id: string; attempts: number } }[] }).grants[0]!.task).toMatchObject({ id: `T-${a}`, attempts: 1 });
+  expect(runs(db, 0, ["*"]).map((r) => r.task)).toEqual([]);
+  const w = claim(db, T0 + 4, agent, parent);
+  report(db, T0 + 5, agent, { taskId: parent, ...w, outcome: "working" });
+  expect(refusal(() => release(db, T0 + 6, agent, { taskId: parent, ...w, reason: "gave up" }))).toBe("409 not_releasable");
 });
