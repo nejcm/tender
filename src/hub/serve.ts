@@ -3,7 +3,7 @@ import { hub, MAX_WAIT } from "./api";
 import { poll, POLL_MS, printable, readBlockers, unlinkedSources, type Watch } from "./intake";
 import type { Io } from "../types";
 import { drain, notifyOwners, type Route } from "./outbox";
-import { extendLapsed, sweep } from "./tasks";
+import { sweep } from "./tasks";
 
 export const SWEEP_MS = 10_000;
 export const MAX_BODY = 1 << 20;
@@ -23,7 +23,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
   };
 }
 
-/** The hub's timers: first it logs each source with no linked user whose comments only a link can trust (`unlinkedSources`) and gives every claim a whole lease from start, then every `SWEEP_MS` it sweeps expired leases, queues owner alerts as ticket comments starting with `mention[tracker]` (or PR comments, sent with `io`, for a task with no ticket) and sends due outbox rows through `route`, every `POLL_MS` it polls `watches` and then starts a blocker pass unless one is still running, every `gateMs` it runs a `gate` round, and it wakes `api`'s feed waiters on a change. Returns a stop. */
+/** The hub's timers: first it logs each source with no linked user whose comments only a link can trust (`unlinkedSources`), then every `SWEEP_MS` it sweeps expired leases, queues owner alerts as ticket comments starting with `mention[tracker]` (or PR comments, sent with `io`, for a task with no ticket) and sends due outbox rows through `route`, every `POLL_MS` it polls `watches` and then starts a blocker pass unless one is still running, every `gateMs` it runs a `gate` round, and it wakes `api`'s feed waiters on a change. Returns a stop. */
 export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string) => void, route: Route, watches: Watch[], gate: () => Promise<number>, gateMs: number, mention: Record<string, string> = {}, now = Date.now, io?: Io) {
   let draining = false;
   const tick = () => {
@@ -75,7 +75,6 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
       .finally(() => (gating = false));
   };
   for (const m of unlinkedSources(db, watches)) log(m);
-  extendLapsed(db, now());
   tick();
   pollAll();
   gateAll();

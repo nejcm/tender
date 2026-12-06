@@ -96,10 +96,10 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
     return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
-// The standings of its attempt a holder's park or to_review still goes out under; comments always go.
+// The standings of its attempt a holder's park or to_review still goes out under; comments always go. An orphan the renew may still revive holds.
 const DELIVERS: Partial<Record<Op["op"], (s: Standing) => boolean>> = {
-  park: (s) => s.as === "holder" || (s.as === "review" && s.of === "work" && s.pr() !== null),
-  claim: (s) => s.as === "holder" || (s.as === "review" && s.of === "work"),
+  park: (s) => s.as === "holder" || (s.as === "orphan" && !s.ended) || (s.as === "review" && s.of === "work" && s.pr() !== null),
+  claim: (s) => s.as === "holder" || (s.as === "orphan" && !s.ended) || (s.as === "review" && s.of === "work"),
   to_ready: (s) => s.as === "review" && s.of === "work" && s.pr() !== null,
   to_review: (s) => (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work" && s.pr() !== null),
 };

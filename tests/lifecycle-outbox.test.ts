@@ -56,6 +56,20 @@ test("a park or to_review queued before its attempt exited is not sent", async (
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded", "to_review:superseded"]]);
 });
 
+test("a park or claim queued before its lease ran out still goes while the orphan may be revived; once requeued it is superseded", async () => {
+  for (const requeued of [false, true]) {
+    const { db, f } = hubOnly();
+    const c = claim(db, T0, 1, 1);
+    const h = { taskId: 1, attemptId: c.attemptId, fence: c.fence };
+    trackerWrite(db, T0, 1, { ...h, op: "park" });
+    trackerWrite(db, T0, 1, { ...h, op: "claim" });
+    sweep(db, T0 + LEASE);
+    if (requeued) sweep(db, T0 + 4 * LEASE);
+    await drain(db, () => T0 + 4 * LEASE, () => ({ tracker: f.tr, ticket: t1() }), () => {});
+    expect([db.query<{ requeue_ok: number }, []>("SELECT requeue_ok FROM tasks WHERE state = 'orphaned'").get()!.requeue_ok, outcomes(db)]).toEqual(requeued ? [1, ["park:superseded", "claim:superseded"]] : [0, ["park:null", "claim:null"]]);
+  }
+});
+
 test("a park and to_review queued before the same attempt reported its PR are still sent", async () => {
   const { db, f, flush } = hubOnly();
   const c = claim(db, T0, 1, 1);

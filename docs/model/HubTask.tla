@@ -4,6 +4,7 @@
 \* the outbox keeps only a holder's park; a start needs a live lease (standing() holder and live).
 \* reserve(): a human reserves only an open, unclaimed task. A developer's session ("dev") claims with `session`, and the sweep
 \* reopens its lapsed claim, reserved for its owner, instead of orphaning it; a worker's (any node) lapses as before.
+\* A worker's renew takes its lapsed lease, and revives its orphan, until the sweep requeues the task.
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANT Nodes
@@ -106,7 +107,7 @@ Start(n) ==
           /\ UNCHANGED startedAfterCancel
   /\ UNCHANGED <<fence, holder, prMerged, trk, nfence, key, handoff, hfence, doneBy, mergedOver, humanCanceled, cleared>>
 
-\* A refused renew (lease out, attempt ended, canceled) stops the session and sends proof of exit.
+\* A renew refused (task requeued, attempt ended, canceled), or the runner's own deadline, stops the session and sends proof of exit.
 Lose(n) ==
   /\ row[n] = "held" /\ ~Holds(n)
   /\ sess' = [sess EXCEPT ![n] = "none"] /\ row' = [row EXCEPT ![n] = "lost"] /\ ExitProof(n, nfence[n])
@@ -138,6 +139,13 @@ LetsGo(n) ==
 LeaseExpires ==
   /\ st \in Holding /\ lease = "live" /\ lease' = "expired"
   /\ UNCHANGED <<st, fence, holder, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts>>
+
+\* renew(): a lapsed lease, or its orphan before the requeue, is renewed for the same holder and fence; the orphan holds again.
+Renews(n) ==
+  /\ row[n] = "held" /\ holder = n /\ nfence[n] = fence /\ lease = "expired"
+  /\ (st \in Holding \/ (st = "orphaned" /\ ~requeueOk))
+  /\ st' = (IF st = "orphaned" THEN "claimed" ELSE st) /\ lease' = "live"
+  /\ UNCHANGED <<fence, holder, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts>>
 
 SweepOrphans ==
   /\ st \in Holding /\ lease = "expired" /\ holder # "dev" /\ st' = "orphaned"
@@ -171,11 +179,11 @@ HolderParks(n) ==
   /\ q' = "park" /\ qfence' = fence
   /\ UNCHANGED <<hub, needsHuman, node, ghosts>>
 
-\* drain(): a park goes out while its attempt still holds the task, is in review or is blocked on its PR; otherwise it is superseded.
+\* drain(): a park goes out while its attempt still holds the task (an orphan not yet requeued included), is in review or is blocked on its PR; otherwise it is superseded.
 Deliver ==
   /\ q = "park"
   /\ q' = "none" /\ qfence' = 0
-  /\ needsHuman' = (needsHuman \/ (qfence = fence /\ (st \in Holding \cup Reviewing \/ PinBlocked)))
+  /\ needsHuman' = (needsHuman \/ (qfence = fence /\ (st \in Holding \cup Reviewing \/ PinBlocked \/ (st = "orphaned" /\ ~requeueOk))))
   /\ UNCHANGED <<hub, node, ghosts>>
 
 \* Only a human ends a hand-off's hold, by removing the label.
@@ -291,7 +299,7 @@ Next ==
   \/ /\ (Reserve \/ DevClaim \/ DevReleases \/ DevUnbinds \/ SweepReopens) /\ UNCHANGED pinFence
   \/ /\ UNCHANGED <<rsv, pinFence>>
      /\ \/ \E n \in Nodes :
-             \/ Claim(n) \/ ClaimAnswerLost(n) \/ Replay(n) \/ Start(n) \/ Lose(n) \/ SessionEnds(n)
+             \/ Claim(n) \/ ClaimAnswerLost(n) \/ Replay(n) \/ Start(n) \/ Renews(n) \/ Lose(n) \/ SessionEnds(n)
              \/ ReportsPR(n) \/ ReportsFailed(n) \/ LetsGo(n) \/ TakesOver(n) \/ Resumes(n) \/ HolderParks(n)
         \/ LeaseExpires \/ SweepOrphans \/ SweepRequeues \/ Deliver \/ HumanUnlabels
         \/ GateApproves \/ GateMerges \/ GateSendsBack \/ HumanMergesPR \/ GateCloses
@@ -311,4 +319,6 @@ RequeuedOnceUntilOwnerReopens == reqs < MaxOrphaned
 HeldNeverReserved == ~reservedHeld
 OneLiveClaimWithDev == Cardinality({n \in Nodes : Holds(n)}) + (IF DevHolds THEN 1 ELSE 0) <= 1
 SessionClaimNeverOrphaned == ~(st = "orphaned" /\ holder = "dev")
+\* A requeued task is claimable until claimed again, so renew never revives it.
+RequeuedNeverHeld == st \in Holding => ~requeueOk
 ====

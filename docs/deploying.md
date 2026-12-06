@@ -94,7 +94,7 @@ Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) a
 
 ## Availability
 
-The hub is a single instance on a local SQLite file: no failover, and recovery is a restore from the last backup. Runners ride out a short stop of the hub process: renewals retry, the hub extends the leases that lapsed while it was down when it starts again, and a running session is stopped only 10 seconds before the hub may requeue it (2 leases past its 5-minute lease; a claim still starting, at its 3.5-minute start lease). A runner cut off from a hub that keeps running gets no such grace: its claims lapse on the hub's clock, and the hub requeues them as above. Planned: a remote database option and a quick restore of the service on another host.
+The hub is a single instance on a local SQLite file: no failover, and recovery is a restore from the last backup. Runners ride out a short stop of the hub process: renewals retry, a claim stays renewable until the hub requeues it (an orphaned one is revived by its runner's next renew), and a running session is stopped only 10 seconds before the hub may requeue it (2 leases past its 5-minute lease; a claim still starting, at its 3.5-minute start lease). A runner cut off from a hub that keeps running gets the same grace, on the hub's clock. Planned: a remote database option and a quick restore of the service on another host.
 
 ## Verify a deployment
 

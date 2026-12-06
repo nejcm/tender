@@ -1005,6 +1005,16 @@ test("concurrency: per-repo limit and global limit both apply", async () => {
   expect(busy.calls.filter((c) => c.startsWith("claim"))).toEqual(["claim gh-6"]);
 });
 
+test("concurrency: a pull asks for no more than each capped repo's free slots, also beside an uncapped repo, so a repo cap gives nothing back", async () => {
+  for (const repos of [[{ name: "acme/web", maxConcurrent: 1 }], [{ name: "acme/web", maxConcurrent: 1 }, { name: "acme/api" }]]) {
+    const c = config({ maxConcurrent: 4, repos });
+    const h = fakeTracker({ ready: [ticket(1), ticket(2), ticket(3), ticket(4)] });
+    const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+    await pass(c, io, () => h.tr, "/tender");
+    expect([h.calls, h.db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.released'").get()]).toEqual([["claim gh-1"], { n: 0 }]);
+  }
+});
+
 test("blockers: the hub holds a blocked ticket and one whose blockers are unknown, which hold no concurrency slot; one starts once unblocked", async () => {
   const blocked: Record<string, string[] | Error> = { "gh-41": ["#43", "#42"], "gh-44": new Error("blocker list truncated or malformed") };
   const { tr, calls } = fakeTracker({ ready: [ticket(41), ticket(44), ticket(46)], blocked });

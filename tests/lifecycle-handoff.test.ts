@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
@@ -103,23 +103,26 @@ test("resume after a report the hub committed but whose answer was lost launches
   expect([a.starts(), a.rows()[0]!.state]).toEqual([2, "ended"]);
 });
 
-test("the start check refuses an answer slower than the launch margin", async () => {
-  let opened = false;
-
-  const slow = await handedOff();
-  const real = slow.a.io.fetch;
-  const now = Date.now;
-  slow.a.io.fetch = (async (r: Request) => {
-    const res = await real(r);
-    if (r.method === "GET") Date.now = () => now() + LAUNCH_MARGIN;
-    return res;
-  }) as typeof fetch;
-  try {
-    expect(await slow.a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(false);
-  } finally {
-    Date.now = now;
+test("the start check refuses an answer slower than the launch margin, by the monotonic clock or by the wall clock across a suspend", async () => {
+  const now = performance.now.bind(performance);
+  const late = { mono: () => (performance.now = () => now() + LAUNCH_MARGIN), wall: () => setSystemTime(Date.now() + LAUNCH_MARGIN) };
+  for (const clock of ["mono", "wall"] as const) {
+    let opened = false;
+    const slow = await handedOff(clock);
+    const real = slow.a.io.fetch;
+    slow.a.io.fetch = (async (r: Request) => {
+      const res = await real(r);
+      if (r.method === "GET") late[clock]();
+      return res;
+    }) as typeof fetch;
+    try {
+      expect(await slow.a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(false);
+    } finally {
+      performance.now = now;
+      setSystemTime();
+    }
+    expect(opened).toBe(false);
   }
-  expect(opened).toBe(false);
 });
 
 test("a lease too short to launch on is renewed and the start goes on, with no exit sent", async () => {

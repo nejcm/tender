@@ -47,7 +47,7 @@ export function prText(raw: string) {
 }
 
 /** Opens the PR from the session's `.tender/run/pr.md` once per version of that file, labeled `tender`; the URL, or undefined if there is nothing to open (or a dry run). */
-export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string): Promise<string | undefined> {
+export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, fresh: () => Promise<unknown> = async () => {}): Promise<string | undefined> {
   const bad = (m: string) => new BadPr(`pr.md: ${m}`, `${t.repo}/${t.id}:pr:${m}`);
   let raw: string | undefined;
   try {
@@ -69,6 +69,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     const a = recordedAgentConfig(dir, t.id);
     const closes = t.hub?.closes;
     const footer = ["---", ...(t.url ? [`Ticket: ${t.url}`] : []), ...(closes ? [closes] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");
+    await fresh();
     const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base: await baseBranch(io, r), title, body: `${body ? `${body}\n\n` : ""}${footer}` });
     if (!url) return;
     put(io, mark, hash);
@@ -226,8 +227,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (!pr && !parked)
           await step(io, `open pr ${t.id}`, async () => {
             try {
-              await worker.fresh(key, t.id);
-              pr = await openPr(cfg.repos[key]!, w, io, dir);
+              pr = await openPr(cfg.repos[key]!, w, io, dir, () => worker.fresh(key, t.id));
             } catch (e) {
               pending = !(e instanceof BadPr);
               throw e;
@@ -420,14 +420,16 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
 // Live windows per configured repo, or in all of them: read from `wins` each time, so a start, relaunch or stop counts at once.
 const running = (cfg: Config, wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => Object.hasOwn(cfg.repos, k) && (key === undefined || k === key)).length;
 
-// What a claim-next may grant this host: up to its free slots, in the repos below their own caps that resolve on their forge (cached), so an outage grants nothing to give back.
+// What a claim-next may grant this host: up to its free slots, and in each capped repo up to that repo's free slots, in the repos below their own caps that resolve on their forge (cached), so an outage grants nothing to give back.
 async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>) {
   const free = cfg.maxConcurrent - running(cfg, wins);
   if (free <= 0 || [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity)) return;
   const open = Object.values(cfg.repos).filter((r) => running(cfg, wins, r.key) < (r.maxConcurrent ?? Infinity) && (reviewing.get(r.key) ?? 0) < (r.maxInReview ?? Infinity)).map((r) => r.key);
   const repos: string[] = [];
   for (const key of open) if (forgeOf(key).sameRepo((await forgeOf(key).canonical(io, key)) ?? "", key)) repos.push(key);
-  return repos.length ? { max: free, repos } : undefined;
+  const limits = Object.fromEntries(repos.flatMap((k) => (cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, cfg.repos[k]!.maxConcurrent! - running(cfg, wins, k)]])));
+  const slots = repos.reduce((n, k) => n + (limits[k] ?? Infinity), 0);
+  return repos.length ? { max: Math.min(free, slots), repos, ...(Object.keys(limits).length && { limits }) } : undefined;
 }
 
 // Starts each grant, giving back (and logging why) those never tried; the host's pulls pass over every one not started. Answers how many started.

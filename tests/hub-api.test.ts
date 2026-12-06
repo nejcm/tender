@@ -384,6 +384,13 @@ test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its tick
   expect((await h.call(h.agent, "GET", url())).body.error).toBe("fence_stale");
 });
 
+test("claim-next grants no more of a repo than its limit (any case), and refuses a limit below 1", async () => {
+  const h = setup();
+  for (const repo of ["acme/web", "acme/web", "acme/web", "acme/api"]) propose(h.db, T0, 1, { repo, title: repo });
+  for (const limits of [{ "acme/web": 0 }, { "Acme/Web": 0, "acme/web": 2 }, { "Acme/Web": 1, "acme/web": 1 }]) expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits })).status).toBe(400);
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits: { "Acme/Web": 1 } })).body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual(["T-1", "T-4"]);
+});
+
 test("a token scoped to labels and kinds is never granted a task outside them: claim-next skips it, the claimable listing hides it, a claim or reserve is refused scope_denied", async () => {
   const h = setup();
   h.scoped(h.agent, { repos: ["*"], actions: ["*"], kinds: ["task"], labels: ["gpu"] });

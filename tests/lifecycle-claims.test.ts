@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { LEASE } from "../src/hub/tasks";
 import { fakeTracker, useTempRoot } from "./helpers";
 import { nodeSetup, t1 } from "./lifecycle";
@@ -8,8 +8,12 @@ useTempRoot();
 test("a start whose lease ran out before the sweep opens no window", async () => {
   const h = nodeSetup();
   const a = h.node("a");
-  a.live.onClone = async () => void h.step(LEASE + 1);
-  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.onClone = async () => void (h.step(LEASE + 1), setSystemTime(Date.now() + LEASE + 1));
+  try {
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+  } finally {
+    setSystemTime();
+  }
   expect([a.starts(), a.rows().map((r) => r.state)]).toEqual([0, ["lost"]]);
 });
 

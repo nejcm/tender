@@ -8,7 +8,7 @@ import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
-import { claim, extendLapsed, LEASE, propose, START_LEASE, sweep, unpark } from "../src/hub/tasks";
+import { claim, LEASE, propose, START_LEASE, sweep, unpark } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { RENEW_MS, STOP_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
@@ -407,7 +407,7 @@ test("a stop that fails keeps the claim held, so the next tick stops it again", 
   expect(a.hold().state).toBe("lost");
 });
 
-test("a lost lease on an orphaned task sends proof of exit, so it is requeued at once", async () => {
+test("an orphaned task's holder revives it with its next renew; once the hub requeued it, the renew is refused and the session stopped", async () => {
   const h = setup();
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -415,7 +415,57 @@ test("a lost lease on an orphaned task sends proof of exit, so it is requeued at
   h.step(LEASE);
   h.sweep();
   await a.w.tick();
-  expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "orphaned", 1]);
+  expect([a.hold().state, h.state(), h.count("task.revived")]).toEqual(["held", "working", 1]);
+  h.step(LEASE);
+  h.sweep();
+  h.step(3 * LEASE);
+  h.sweep();
+  await a.w.tick();
+  expect([a.hold().state, h.state(), h.count("task.requeued"), a.cmds.filter((c) => /kill-window/.test(c))]).toEqual(["lost", "orphaned", 1, ["tmux kill-window -t @0"]]);
+});
+
+test("a pass that reaches the hub before the renew keeps a session whose claim lapsed: its orphan is revived, and its refused report renews the lease and goes through", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const kills = () => a.cmds.filter((c) => /kill-window/.test(c));
+  h.step(LEASE);
+  h.sweep();
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect([a.hold().state, h.state(), h.count("task.revived"), h.count("alert.session_dead"), kills()]).toEqual(["held", "working", 1, 0, []]);
+  h.step(LEASE + 1);
+  a.live.pr = "https://github.com/acme/web/pull/1";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect([a.hold().state, h.state(), h.count("alert.session_dead"), kills()]).toEqual(["ended", "in_review", 0, []]);
+});
+
+test("a resume of a hand-off whose claim was orphaned meanwhile renews it and opens, rather than stopping it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  h.step(LEASE);
+  h.sweep();
+  let opened = 0;
+  expect([await a.w.resumed("acme/web", "gh-1", async () => void opened++), opened, a.hold().state, h.state(), h.count("task.revived")]).toEqual([true, 1, "held", "working", 1]);
+});
+
+test("a renew answered after the stop timer stopped the session still ends the claim, so a revived claim never outlives its session", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const real = a.io.fetch;
+  let renews = 0;
+  a.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname.endsWith("/renew") && renews++ === 0) return Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" }] });
+    if (new URL(r.url).pathname.endsWith("/renew")) await Bun.sleep(300);
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  await a.w.tick();
+  await Bun.sleep(50);
+  expect([a.hold().state, a.cmds.includes("tmux kill-window -t @0"), h.count("task.requeued")]).toEqual(["lost", true, 1]);
 });
 
 test("a report the hub took whose answer was lost keeps its session, found by the next renew or pass; the hub moved the ticket to review with the report", async () => {
@@ -547,16 +597,17 @@ test("a give-back sent again waits at most 5 s on a hub that never answers", asy
   expect(Date.now() - t0).toBeLessThan(7000);
 }, 10_000);
 
-test("a replayed grant whose lease lapsed is not started, and its proof of exit gives it back at once, with no alert", async () => {
-  const h = setup();
-  const a = h.node("a");
-  a.live.drop = "/claim-next";
-  await a.w.next({ max: 1, repos: ["acme/web"] });
-  a.live.drop = "";
-  h.step(LEASE + 1);
-  expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
-  expect([h.count("task.requeued"), h.count("task.released"), h.count("alert.session_dead")]).toEqual([0, 1, 0]);
-  expect((await h.node("b").w.next({ max: 1, repos: ["acme/web"] })).map((g) => g.task.id)).toEqual(["T-1"]);
+test("a replayed grant whose lease lapsed is renewed while the hub has not requeued it; once requeued it is not started, with no alert", async () => {
+  for (const swept of [false, true]) {
+    const h = setup();
+    const a = h.node("a");
+    a.live.drop = "/claim-next";
+    await a.w.next({ max: 1, repos: ["acme/web"] });
+    a.live.drop = "";
+    h.step(LEASE + 1);
+    if (swept) h.sweep();
+    expect([(await a.w.next({ max: 1, repos: ["acme/web"] })).map((g) => g.task.id), h.state(), h.count("alert.session_dead")]).toEqual([swept ? [] : ["T-1"], swept ? "orphaned" : "claimed", 0]);
+  }
 });
 
 test("a session whose claim went unrenewed (hub down) is stopped before the hub may requeue it; proof of exit follows once the hub answers", async () => {
@@ -576,15 +627,15 @@ test("a session whose claim went unrenewed (hub down) is stopped before the hub 
     await a.w.tick();
     expect(a.cmds).toContain("tmux kill-window -t @0");
     expect(a.hold().state).toBe("held");
+    a.live.down = false;
+    a.live.wins = [];
+    h.step(LEASE);
+    h.sweep();
+    await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+    expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "orphaned", 1]);
   } finally {
     setSystemTime();
   }
-  a.live.down = false;
-  a.live.wins = [];
-  h.step(LEASE);
-  h.sweep();
-  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
-  expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "orphaned", 1]);
 });
 
 test("a lost lease is not reported as exited while tmux cannot list windows", async () => {
@@ -880,16 +931,17 @@ test("a claim on its start lease outlives one renew that timed out, but not two"
   }
 });
 
-test("a worker restarted after a stop longer than its claim's lease renews the claim the restarted hub extended; a worker that never ticks stops nothing", async () => {
+test("a worker restarted after a stop longer than its claim's lease, short of the hub's requeue, revives the orphaned claim with its first renew; a worker that never ticks stops nothing", async () => {
   const h = setup();
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   a.live.wins = ["acme/web/gh-1"];
   const now = Date.now();
   try {
-    setSystemTime(now + 4 * LEASE);
-    h.step(4 * LEASE);
-    extendLapsed(h.db, T0 + 4 * LEASE);
+    setSystemTime(now + 2 * LEASE);
+    h.step(2 * LEASE);
+    h.sweep();
+    expect(h.state()).toBe("orphaned");
     const b = a.restart();
     await Bun.sleep(20);
     expect(a.cmds.filter((c) => /kill-window/.test(c))).toEqual([]);
@@ -897,7 +949,7 @@ test("a worker restarted after a stop longer than its claim's lease renews the c
   } finally {
     setSystemTime();
   }
-  expect([a.cmds.filter((c) => /kill-window/.test(c)), a.hold().state, h.state()]).toEqual([[], "held", "working"]);
+  expect([a.cmds.filter((c) => /kill-window/.test(c)), a.hold().state, h.state(), h.count("task.revived"), h.count("task.requeued")]).toEqual([[], "held", "working", 1, 0]);
 });
 
 test("a restarted worker stops a claim with no kept deadline as soon as its first renew fails, before a slow startup call answers", async () => {
@@ -1019,6 +1071,200 @@ test("a give-back sent again never drops a newer grant of its task", async () =>
   const before = h.renews();
   await a.w.tick();
   expect(h.renews()).toBe(before + 1);
+});
+
+test("a give-back that fails again keeps the newer grant of its task over an older one still unreturned", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const real = a.io.fetch;
+  let cut = true;
+  a.io.fetch = (async (r: Request) => (cut && /\/(release|exited)$/.test(new URL(r.url).pathname) ? Promise.reject(new Error("timeout")) : real(r))) as typeof fetch;
+  const [g1] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.giveBack(g1!, "test");
+  expect((await h.send(a.token, "/v1/tasks/T-1/release", { attempt_id: g1!.attempt_id, fence: g1!.fence, reason: "test" })).status).toBe(200);
+  const [g2] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.giveBack(g2!, "test");
+  await a.w.giveBack(g1!, "test");
+  cut = false;
+  await a.w.tick();
+  expect([h.state(), h.count("task.released")]).toEqual(["open", 2]);
+});
+
+test("a stopped claim empties its App token file, and no token refresh or push goes through a claim that is lost or past its stop deadline", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const file = join(root, "a/acme/web/gh-1.ghtoken");
+  writeFileSync(file, "ghs_x");
+  await a.w.fresh("acme/web", "gh-1");
+  a.ndb.run("UPDATE attempts SET lease_until = ?", [Date.now()]);
+  await expect(a.w.fresh("acme/web", "gh-1")).rejects.toThrow("no live claim of this node to push with");
+  a.ndb.run("UPDATE attempts SET lease_until = ?", [Date.now() + LEASE]);
+  expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+  await a.w.tick();
+  expect([a.hold().state, readFileSync(file, "utf8")]).toEqual(["lost", ""]);
+  await expect(a.w.fresh("acme/web", "gh-1")).rejects.toThrow("no live claim of this node to push with");
+});
+
+test("a claim's stop deadline holds on the monotonic clock: a wall clock stepped back never lets the session outlive the hub's requeue", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const real = a.io.fetch;
+  let first = true;
+  a.io.fetch = (async (r: Request) => {
+    if (first && new URL(r.url).pathname.endsWith("/renew")) return (first = false), Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" }] });
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  try {
+    setSystemTime(Date.now() - 10 * 60_000);
+    await Bun.sleep(300);
+  } finally {
+    setSystemTime();
+  }
+  expect(a.cmds).toContain("tmux kill-window -t @0");
+});
+
+test("the stop timer keeps a starting claim, which has no window to stop, when a renew answered meanwhile", async () => {
+  const h = setup();
+  await batch(h, 1);
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  const real = a.io.fetch;
+  let renews = 0;
+  a.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname.endsWith("/renew") && renews++ === 0) return Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "claimed" }] });
+    if (new URL(r.url).pathname.endsWith("/renew")) await Bun.sleep(300);
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  await a.w.tick();
+  await Bun.sleep(50);
+  expect([a.hold().state, h.state(), a.cmds.filter((c) => c.includes("kill-window"))]).toEqual(["held", "claimed", []]);
+});
+
+test("a window a resume is opening when its claim's stop timer fires is left to the stop's queued turn, which a hanging working report holds for no more than a second", async () => {
+  const h = setup();
+  await batch(h, 1);
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  const real = a.io.fetch;
+  let first = true;
+  a.io.fetch = (async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (first && path.endsWith("/renew")) return (first = false), Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 300, state: "claimed" }] });
+    if (path.endsWith("/report")) return new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)));
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  a.w.started("acme/web", "gh-1");
+  const t = performance.now();
+  let during: string[] = [];
+  const opened = await a.w.resumed("acme/web", "gh-1", async () => {
+    await Bun.sleep(600);
+    during = a.cmds.filter((c) => /systemctl|kill-window/.test(c));
+    a.live.wins = ["acme/web/gh-1"];
+  });
+  await Bun.sleep(50);
+  expect([opened, during, a.hold().state, a.cmds.includes("tmux kill-window -t @0")]).toEqual([true, [], "lost", true]);
+  expect(performance.now() - t).toBeLessThan(2_500);
+}, 10_000);
+
+test("the stop timer stops a claim whose window it cannot rule out, as when tmux fails to list windows, even while a resume opens it", async () => {
+  const h = setup();
+  await batch(h, 1);
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  const real = a.io.fetch;
+  let first = true;
+  a.io.fetch = (async (r: Request) => {
+    if (first && new URL(r.url).pathname.endsWith("/renew")) return (first = false), Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 300, state: "claimed" }] });
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  a.w.started("acme/web", "gh-1");
+  let during: string[] = [];
+  await a.w.resumed("acme/web", "gh-1", async () => {
+    a.live.listFail = true;
+    await Bun.sleep(600);
+    during = a.cmds.filter((c) => c.startsWith("systemctl"));
+  });
+  expect(during).toHaveLength(1);
+}, 10_000);
+
+test("a start opens no window once its stop deadline here is near, even when the hub still says it holds", async () => {
+  const h = setup();
+  await batch(h, 1);
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  a.ndb.run("UPDATE attempts SET lease_until = ?", [Date.now()]);
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname.endsWith("/renew")) throw new Error("timeout");
+    return real(r);
+  }) as typeof fetch;
+  let opened = false;
+  expect(await a.w.held("acme/web", "gh-1", async () => (opened = true))).toBe(false);
+  expect([opened, a.logs.some((l) => l.includes("claim unconfirmed: timeout"))]).toEqual([false, true]);
+});
+
+test("a pass does not revive the orphan of a session whose window is gone: proof of exit follows at once", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = [];
+  h.step(LEASE);
+  h.sweep();
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect([a.hold().state, h.count("task.revived"), h.count("task.requeued")]).toEqual(["ended", 0, 1]);
+});
+
+test("a claim's monotonic deadline is taken when its renew is sent, and from node.db at a restart, so a wall clock stepped back meanwhile never stretches it", async () => {
+  for (const when of ["answer", "restart"]) {
+    const h = setup();
+    const a = h.node(`a${when}`);
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    a.live.wins = ["acme/web/gh-1"];
+    const real = a.io.fetch;
+    let first = true;
+    let w = a.w;
+    try {
+      if (when === "answer")
+        a.io.fetch = (async (r: Request) => {
+          if (!first || !new URL(r.url).pathname.endsWith("/renew")) return real(r);
+          first = false;
+          setSystemTime(Date.now() - 10 * 60_000);
+          return Response.json({ leases: [{ task: "T-1", lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" }] });
+        }) as typeof fetch;
+      else {
+        a.ndb.run("UPDATE attempts SET lease_until = ?", [Date.now() + STOP_MS + 100]);
+        a.live.down = true;
+        w = a.restart();
+      }
+      await w.tick();
+      if (when === "restart") setSystemTime(Date.now() - 10 * 60_000);
+      await Bun.sleep(300);
+    } finally {
+      setSystemTime();
+    }
+    expect([when, a.cmds.includes("tmux kill-window -t @0")]).toEqual([when, true]);
+  }
+});
+
+test("a held claim past its stop deadline with no PR file and no window still sends proof of exit, with no PR attempt", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.ndb.run("UPDATE attempts SET lease_until = ?", [Date.now()]);
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect([a.hold().state, h.count("task.requeued"), a.logs.filter((l) => l.includes("open pr"))]).toEqual(["ended", 1, []]);
 });
 
 test("a replayed grant's time is when its renew was sent, not when the answer came", async () => {

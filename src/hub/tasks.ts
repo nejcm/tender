@@ -16,7 +16,7 @@ export const START_LEASE = 210_000;
 export const RETRIES = { infra: 3, agent: 1 } as const;
 /** Give-backs in a row (since a runner last reported the task `working` or its owner reopened it) that block it. */
 export const MAX_GIVEN_BACK = 10;
-/** Such a run blocks only once it falls in as many clock-aligned 10-minute spans as this holds (6, so just over 40 minutes from first to last at the least), so a runner's passing fault (a forge outage, a failed clone) blocks nothing healthy; only those of the last two `GIVEN_BACK_SPAN`s count. */
+/** Such a run blocks only once it falls in as many clock-aligned 10-minute spans as this holds (6, so just over 40 minutes from first to last at the least), so a runner's passing fault (a forge outage, a failed clone) blocks nothing healthy. */
 export const GIVEN_BACK_SPAN = 60 * 60_000;
 /** The end reasons that requeue a task, by who is at fault; the hub counts an unknown cause as infrastructure. */
 export const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", failed: "agent", stalled: "agent" } as const;
@@ -209,13 +209,13 @@ export function alert(db: Database, at: number, who: number | null, taskId: numb
 // Attempt `id` is a developer session's or a human's: no start lease, no retry budget, gives back as `released`.
 const FREE = (id: string) => `EXISTS (SELECT 1 FROM attempts a JOIN identities i ON i.id = a.agent_id WHERE a.id = ${id} AND (a.session = 1 OR i.kind = 'human'))`;
 const free = (db: Database, attemptId: number | null) => db.query(`SELECT 1 WHERE ${FREE("?1")}`).get(attemptId) !== null;
-// Task events of `kind` whose `field` is `value`, and the 10-minute spans they fall in, at or after `from`, since the owner last reopened the task or the last `reset` event.
-const since = (db: Database, taskId: number, kind: string, field: string, value: string | number, reset = "", from = "") =>
+// Task events of `kind` whose `field` is `value`, and the 10-minute spans they fall in, since the owner last reopened the task or the last `reset` event.
+const since = (db: Database, taskId: number, kind: string, field: string, value: string | number, reset = "") =>
   db
-    .query<{ n: number; spread: number }, [number, string, string, string | number, string, string]>(
-      "SELECT count(*) AS n, count(DISTINCT substr(at, 1, 15)) AS spread FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = ?2 AND json_extract(data, '$.' || ?3) = ?4 AND at >= ?6 AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND ((kind = 'task.reopened' AND json_extract(data, '$.by') = 'owner') OR kind = ?5)), 0)",
+    .query<{ n: number; spread: number }, [number, string, string, string | number, string]>(
+      "SELECT count(*) AS n, count(DISTINCT substr(at, 1, 15)) AS spread FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = ?2 AND json_extract(data, '$.' || ?3) = ?4 AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND ((kind = 'task.reopened' AND json_extract(data, '$.by') = 'owner') OR kind = ?5)), 0)",
     )
-    .get(taskId, kind, field, value, reset, from)!;
+    .get(taskId, kind, field, value, reset)!;
 
 function exhausted(db: Database, at: number, actor: number | null, t: Task, reason: string) {
   const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause: "retries_exhausted", end_reason: reason };
@@ -236,13 +236,13 @@ function requeue(db: Database, at: number, actor: number | null, t: Task, reason
   return true;
 }
 
-// A runner's claim that never started goes back open as no attempt, blocking at MAX_GIVEN_BACK in a row spread over GIVEN_BACK_SPAN's 10-minute spans, counting those of the last two spans.
+// A runner's claim that never started goes back open as no attempt, blocking at MAX_GIVEN_BACK in a row spread over GIVEN_BACK_SPAN's 10-minute spans.
 function givenBack(db: Database, at: number, actor: number, t: Task, reason: string) {
   db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
   endAttempt(db, at, t.attempt_id, "given_back");
   event(db, at, actor, "task.released", t.id, { attempt_id: t.attempt_id, fence: t.fence, reason, given_back: true });
   freeAreas(db, at, t.id);
-  const run = since(db, t.id, "task.released", "given_back", 1, "task.working", new Date(at - 2 * GIVEN_BACK_SPAN).toISOString());
+  const run = since(db, t.id, "task.released", "given_back", 1, "task.working");
   if (run.n >= MAX_GIVEN_BACK && run.spread >= GIVEN_BACK_SPAN / 600_000) exhausted(db, at, actor, { ...t, claimed_by: actor }, "given_back");
 }
 
@@ -377,13 +377,13 @@ export const inScopes = (t: Pick<Task, "kind" | "labels">, s: { kinds?: string[]
 const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
 
 /** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners`; undefined when none. */
-export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined }) {
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined }) {
   const rows = db
     .query<{ id: number; slug: string }, [string | null, number, string, string | null, number, string | null, string, number, string]>(
       `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
     .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER);
-  const full = new Set<string>();
+  const full = new Set(o.full);
   for (const r of rows) {
     if (full.has(r.slug)) continue;
     try {
@@ -410,15 +410,25 @@ export function reserve(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Extends the holder's lease to `at + LEASE`, or `at + START_LEASE` while a runner's claim has not reported `working`. */
+/** Extends the holder's lease to `at + LEASE`, or `at + START_LEASE` while a runner's claim has not reported `working`; a lapsed lease is renewable until the sweep requeues the task, and an orphan goes back to the state it held. */
 export function renew(db: Database, at: number, actor: number, h: Hold) {
   return tx(db, () => {
-    const t = held(db, at, actor, h);
+    const s = standing(db, at, actor, h);
+    const t = accepted(s, actor, h, s.as === "holder" || (s.as === "orphan" && !s.ended));
+    if (s.as === "orphan") revive(db, at, actor, t);
     const until = at + (t.state === "claimed" && !free(db, h.attemptId) ? START_LEASE : LEASE);
     // No event: one a minute per held slot would grow the log without bound, and the lease is on the task.
     db.run("UPDATE tasks SET lease_expires_at = ?, updated_at = ? WHERE id = ?", [until, at, h.taskId]);
     return lease(db, at, h.taskId);
   });
+}
+
+// An orphan's holder is back before the requeue: blocked again while its question is still open, else working.
+function revive(db: Database, at: number, actor: number, t: Task) {
+  const asking = db.query("SELECT 1 FROM asks WHERE task_id = ? AND attempt_id = ? AND kind = 'question' AND state = 'open'").get(t.id, t.attempt_id) !== null;
+  t.state = asking ? "blocked" : "working";
+  db.run("UPDATE tasks SET state = ?, updated_at = ? WHERE id = ?", [t.state, at, t.id]);
+  event(db, at, actor, "task.revived", t.id, { attempt_id: t.attempt_id, fence: t.fence, state: t.state });
 }
 
 /** A held task's lease as its holder reads it: its state, when the lease lapses, and how long after `at` the sweep may requeue it at the earliest (see `grace`). */
@@ -620,9 +630,6 @@ export function startup(db: Database, at: number, actor: number, holds: Hold[]) 
     return moved.map((t) => t.id);
   });
 }
-
-/** At hub start: every claim, lapsed while the hub was down or not, gets a whole lease from start, so its runner can renew before the first sweep. */
-export const extendLapsed = (db: Database, at: number) => void db.run(`UPDATE tasks SET lease_expires_at = ?1 WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at < ?1`, [at + LEASE]);
 
 /** Takes back each claim whose lease expired by `at` once its `grace` passed: an expired `session` claim (a developer's session's, not a worker run's) reopens, reserved for the holder's owner and listed as requeued, so their node claims it again; a runner's claim still starting is requeued (or, its retries spent, blocked); any other is orphaned, then requeued or blocked once `ORPHAN_GRACE` passed since its expiry and its holder's last heartbeat. */
 export function sweep(db: Database, at: number) {

@@ -92,7 +92,6 @@ test("renew, report and release with a stale fence or wrong attempt are refused 
   const before = snapshot(db);
   for (const h of stale) for (const w of writes(h, other)) expect(refusal(w)).toBe("409 fence_stale");
   for (const w of writes({ taskId: id, attemptId: second.attemptId, fence: second.fence })) expect(refusal(w)).toBe("403 forbidden");
-  expect(refusal(() => renew(db, T0 + 2 + LEASE, other, { taskId: id, ...second }))).toBe("409 fence_stale");
   expect(refusal(() => renew(db, T0, other, { taskId: 99, attemptId: 1, fence: 1 }))).toBe("404 not_found");
   expect(snapshot(db)).toEqual(before);
 
@@ -102,6 +101,35 @@ test("renew, report and release with a stale fence or wrong attempt are refused 
   const after = snapshot(db);
   for (const w of writes({ taskId: id, attemptId: second.attemptId, fence: second.fence }, other)) expect(refusal(w)).toBe("409 fence_stale");
   expect(snapshot(db)).toEqual(after);
+});
+
+test("renew takes a lapsed lease until the sweep requeues the task: an orphan of the same attempt goes back to working, or blocked while its question is open; report, release and a new claim keep to the live lease", () => {
+  const { db, owner, agent, other } = hub();
+  const h = (id: number, c: { attemptId: number; fence: number }) => ({ taskId: id, ...c });
+  const id = task(db, owner);
+  const c = claim(db, T0, agent, id);
+  report(db, T0, agent, { ...h(id, c), outcome: "working" });
+  expect(refusal(() => report(db, T0 + LEASE, agent, { ...h(id, c), outcome: "working" }))).toBe("409 fence_stale");
+  expect(refusal(() => release(db, T0 + LEASE, agent, { ...h(id, c), reason: "x" }))).toBe("409 fence_stale");
+  expect(renew(db, T0 + LEASE + 1, agent, h(id, c))).toEqual({ lease_expires_at: T0 + 2 * LEASE + 1, requeue_ms: 3 * LEASE, state: "working" });
+  expect(sweep(db, T0 + 2 * LEASE + 1).orphaned).toEqual([id]);
+  expect(refusal(() => renew(db, T0 + 2 * LEASE + 2, other, h(id, c)))).toBe("403 forbidden");
+  expect(renew(db, T0 + 4 * LEASE, agent, h(id, c))).toEqual({ lease_expires_at: T0 + 5 * LEASE, requeue_ms: 3 * LEASE, state: "working" });
+  expect(db.query("SELECT json_extract(data, '$.state') AS state FROM events WHERE kind = 'task.revived'").all()).toEqual([{ state: "working" }]);
+
+  ask(db, T0 + 4 * LEASE, agent, { ...h(id, c), question: "which?" });
+  sweep(db, T0 + 5 * LEASE);
+  expect(state(db, id)).toBe("orphaned");
+  expect(renew(db, T0 + 5 * LEASE + 1, agent, h(id, c)).state).toBe("blocked");
+  sweep(db, T0 + 6 * LEASE + 1);
+  expect(sweep(db, T0 + 8 * LEASE + 1).requeued).toEqual([id]);
+  expect(refusal(() => renew(db, T0 + 8 * LEASE + 2, agent, h(id, c)))).toBe("409 fence_stale");
+
+  const started = task(db, owner, "Start");
+  const s = claim(db, T0, agent, started);
+  expect(renew(db, T0 + START_LEASE + 1, agent, h(started, s)).state).toBe("claimed");
+  sweep(db, T0 + 2 * START_LEASE + 1);
+  expect(refusal(() => renew(db, T0 + 2 * START_LEASE + 2, agent, h(started, s)))).toBe("409 fence_stale");
 });
 
 test("an expired lease orphans the task; it is requeued only by proof of exit or 2·L without a heartbeat, with a higher fence", () => {
@@ -218,11 +246,11 @@ test("after a restart, leases are read from the db and expire at the same instan
   expect(renew(db, T0 + 120_000, 2, h)).toEqual({ lease_expires_at: T0 + 120_000 + LEASE, requeue_ms: 3 * LEASE, state: "working" });
   db.close();
   db = openHubDb(file);
-  expect(refusal(() => renew(db, T0 + 120_000 + LEASE, 2, h))).toBe("409 fence_stale");
   expect(sweep(db, T0 + 120_000 + LEASE)).toEqual({ orphaned: [id], requeued: [], blocked: [] });
   db.close();
   db = openHubDb(file);
   expect(sweep(db, T0 + 120_000 + 3 * LEASE)).toEqual({ orphaned: [], requeued: [id], blocked: [] });
+  expect(refusal(() => renew(db, T0 + 120_000 + 3 * LEASE, 2, h))).toBe("409 fence_stale");
   db.close();
 });
 
@@ -521,21 +549,17 @@ test("a runner's startup requeues at once every claim of its own it does not lis
   expect(claim(db, T0 + 2, other, started!).fence).toBe(s.fence + 1);
 });
 
-test("only give-backs within twice GIVEN_BACK_SPAN count toward the cap, so an old one never makes a later quick run block", () => {
+test("give-backs a pass apart block at MAX_GIVEN_BACK however long the passes are apart; a burst in a few spans never does", () => {
   const { db, owner, agent } = hub();
   const id = task(db, owner);
   const back = (at: number) => release(db, at, agent, { taskId: id, ...claim(db, at, agent, id), reason: "window open" });
-  back(T0);
-  for (let i = 0; i < MAX_GIVEN_BACK - 1; i++) back(T0 + 2 * GIVEN_BACK_SPAN + i * 60_000);
-  expect([state(db, id), alerts(db, "retries_exhausted")]).toEqual(["open", 0]);
-  // Inside the window too: one, a 65 min pause, then a burst; or a burst, then one an hour later.
-  for (const [first, rest] of [[[0], 65], [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 61]] as const) {
-    const again = task(db, owner, `Again ${rest}`);
-    const backAgain = (at: number) => release(db, at, agent, { taskId: again, ...claim(db, at, agent, again), reason: "window open" });
-    for (const m of first) backAgain(T0 + m * 30_000);
-    for (let i = 0; i < MAX_GIVEN_BACK - first.length + 1; i++) backAgain(T0 + rest * 60_000 + i * 60_000);
-    expect(state(db, again)).toBe("open");
-  }
+  for (let i = 0; i < MAX_GIVEN_BACK - 1; i++) back(T0 + i * 14 * 60_000);
+  expect(state(db, id)).toBe("open");
+  back(T0 + (MAX_GIVEN_BACK - 1) * 14 * 60_000);
+  expect([state(db, id), alerts(db, "retries_exhausted")]).toEqual(["blocked", 1]);
+  const burst = task(db, owner, "Burst");
+  for (let i = 0; i < 3 * MAX_GIVEN_BACK; i++) release(db, T0 + i * 60_000, agent, { taskId: burst, ...claim(db, T0 + i * 60_000, agent, burst), reason: "window open" });
+  expect(state(db, burst)).toBe("open");
 });
 
 test("a renew's requeue_ms is never later than the sweep's requeue: a question asked while claimed, then answered, and a session's claim", () => {

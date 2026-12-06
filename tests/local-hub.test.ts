@@ -187,7 +187,7 @@ test("a crash mid-session: the lease lapses, the sweeper orphans the task, and t
   expect([h.row().state, h.starts()]).toEqual(["working", ["acme/web/T-1", "acme/web/T-1"]]);
 });
 
-test("a crash whose tmux session survived the lease: the restarted run stops it and takes the task again", async () => {
+test("a crash whose tmux session survived the lease: the restarted run renews before the requeue and keeps the session", async () => {
   const h = single();
   await h.cli("new", ["acme/web", "Native work"]);
   await h.once();
@@ -197,11 +197,7 @@ test("a crash whose tmux session survived the lease: the restarted run stops it 
   expect(h.row().state).toBe("orphaned");
   h.restart();
   await h.once();
-  // The lapsed lease stops the surviving session, as on any worker host down past a lease; the pull's grant meets its still-open window and is given back.
-  expect([h.row().state, h.node.logs.some((l) => l.startsWith("stopped acme/web/T-1: T-1 lease lost")), h.node.logs.some((l) => l.includes("gave back T-1: acme/web/T-1 has a window open"))]).toEqual(["open", true, true]);
-  h.live.wins = [];
-  await h.once();
-  expect([h.row().state, h.starts()]).toEqual(["working", ["acme/web/T-1", "acme/web/T-1"]]);
+  expect([h.row().state, h.node.logs.some((l) => l.startsWith("stopped acme/web/T-1")), h.starts()]).toEqual(["working", false, ["acme/web/T-1"]]);
 });
 
 test("a local hub caps its runner's open claims at the host's maxConcurrent, not the hub's default", async () => {

@@ -296,10 +296,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   let waking: Timer | undefined;
   const notify = () => {
     // Coalesced: each woken pull runs a write, so a burst of writes costs a waiting pull one try per PULL_RETRY_MS.
-    waking ??= setTimeout(() => {
-      waking = undefined;
-      for (const wake of pulls) wake();
-    }, PULL_RETRY_MS);
+    if (pulls.size)
+      waking ??= setTimeout(() => {
+        waking = undefined;
+        for (const wake of pulls) wake();
+      }, PULL_RETRY_MS);
     for (const w of waiters) {
       try {
         const page = feed(db, w.caller, w.after);
@@ -530,9 +531,22 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
         const { kinds: scoped, labels } = c.caller.scopes;
         const asked = kinds as string[] | undefined;
-        const o = { repos: c.caller.scopes.repos, only: pushable, skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", pace, ticketHold };
+        const limits = new Map<string, number>();
+        for (const [k, n] of Object.entries(c.body.limits === undefined ? {} : obj(c.body.limits, "limits"))) {
+          if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) throw bad("limits must map repos to integers of at least 1");
+          if (limits.has(k.toLowerCase())) throw bad(`limits names ${k} twice`);
+          limits.set(k.toLowerCase(), n);
+        }
+        const full: string[] = [];
+        const o = { repos: c.caller.scopes.repos, only: pushable, full, skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", pace, ticketHold };
         const grants = [];
-        for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) grants.push(granted(c.at, r));
+        for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
+          grants.push(granted(c.at, r));
+          const s = slug(r.task.repo_id);
+          const n = limits.get(s.toLowerCase()) ?? Infinity;
+          limits.set(s.toLowerCase(), n - 1);
+          if (n <= 1) full.push(s);
+        }
         return grants.length ? { grants } : NOTHING;
       },
     },
