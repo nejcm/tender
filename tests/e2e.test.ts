@@ -78,7 +78,7 @@ const delegate = async (h: ReturnType<typeof world>) => {
   expect(await h.poll()).toBe(0);
   expect(h.state()).toEqual(["open"]);
   await h.run();
-  expect(h.state()).toEqual(["claimed"]);
+  expect(h.state()).toEqual(["working"]);
   h.lists.ready = [];
   h.lists.inProgress = [{ ...ticket(1), externalId: "acme/web#1" }];
   h.live.wins = ["acme/web/gh-1"];
@@ -94,7 +94,7 @@ test("a delegated ticket becomes one task a worker claims and opens a PR for, wh
   await delegate(h);
   expect(await h.round()).toBe(2);
   expect(h.state()).toEqual(["done"]);
-  expect(h.kinds()).toEqual(["task.created", "task.claimed", "task.tracker_queued", "task.tracker_sent", "task.in_review", "task.tracker_queued", "task.tracker_sent", "task.verifying", "task.done"]);
+  expect(h.kinds()).toEqual(["task.created", "task.claimed", "task.working", "task.tracker_queued", "task.tracker_sent", "task.in_review", "task.tracker_queued", "task.tracker_sent", "task.verifying", "task.done"]);
   expect(h.f.calls.map((c) => c.replace(/\n\ntender-hub: T-1 [\da-f-]{36}$/, ""))).toEqual(["claim gh-1", `review gh-1 PR: ${PR}`, `comment gh-1 auto-merged ${PR}: autoMerge all\n\ntender-hub: T-1 gate:1`, "done gh-1"]);
   expect(await h.round()).toBe(0);
 });
@@ -159,9 +159,9 @@ for (const sources of [true, false])
     const h = nativeWorld({ sources });
     expect(await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {})).toContain(`"id": "${h.id}"`);
     await h.run();
-    expect(h.task().state).toBe("claimed");
+    expect(h.task().state).toBe("working");
     expect(h.node.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" -n ")[1]!.split(" ")[0])).toEqual(sources ? ["acme/web/gh-1", `acme/web/${h.id}`] : [`acme/web/${h.id}`]);
-    if (sources) expect(h.db.query("SELECT state FROM tasks WHERE id = 1").get()).toEqual({ state: "claimed" });
+    if (sources) expect(h.db.query("SELECT state FROM tasks WHERE id = 1").get()).toEqual({ state: "working" });
     h.live.wins = [`acme/web/${h.id}`, ...(sources ? ["acme/web/gh-1"] : [])];
     h.writePr();
     await h.run();
@@ -183,12 +183,12 @@ test("a paused hub task is not started; paused while running it opens no PR and 
   expect(h.task()).toEqual({ state: "open", paused: 1 });
   unpark(h.db, T0, 1, 1);
   await h.run();
-  expect(h.task()).toEqual({ state: "claimed", paused: 0 });
+  expect(h.task()).toEqual({ state: "working", paused: 0 });
   park(h.db, T0, 1, 1);
   h.live.wins = ["acme/web/T-1"];
   h.writePr();
   await h.run();
-  expect([h.task().state, h.pulls()]).toEqual(["claimed", []]);
+  expect([h.task().state, h.pulls()]).toEqual(["working", []]);
   unpark(h.db, T0, 1, 1);
   await h.run();
   expect([h.task().state, h.pulls().length]).toEqual(["in_review", 1]);
@@ -211,7 +211,7 @@ test("a requeued hub task is restarted; reserved, plan and other-repo tasks are 
   expect(starts()).toEqual(["acme/web/T-1"]);
   // The window is gone: the session died, so the worker reports its exit, the hub requeues the task and the same pass's pull restarts it.
   await h.run();
-  expect([h.task().state, starts()]).toEqual(["claimed", ["acme/web/T-1", "acme/web/T-1"]]);
+  expect([h.task().state, starts()]).toEqual(["working", ["acme/web/T-1", "acme/web/T-1"]]);
   expect(h.db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.requeued'").get()).toEqual({ n: 1 });
   expect(h.db.query("SELECT state FROM tasks WHERE id > 1 ORDER BY id").all()).toEqual([{ state: "open" }, { state: "open" }, { state: "open" }]);
 });
@@ -228,7 +228,7 @@ test("a hub task the pass parks is paused through its holder and counts as parke
   writeFileSync(join(h.cfg.workspaceRoot, "acme/web/T-1/.tender/run/question.md"), "why\x07?");
   await h.run();
   await Promise.all(sent);
-  expect(h.task()).toEqual({ state: "claimed", paused: 1 });
+  expect(h.task()).toEqual({ state: "working", paused: 1 });
   unpark(h.db, T0, 1, 1);
   h.writePr();
   await h.run();

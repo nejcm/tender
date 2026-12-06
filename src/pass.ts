@@ -398,12 +398,14 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
 // Live windows per configured repo, or in all of them: read from `wins` each time, so a start, relaunch or stop counts at once.
 const running = (cfg: Config, wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => Object.hasOwn(cfg.repos, k) && (key === undefined || k === key)).length;
 
-// What a claim-next may grant this host: up to its free slots, in the repos below their own caps.
-function ask(cfg: Config, wins: Map<string, string>, reviewing: Map<string, number>) {
+// What a claim-next may grant this host: up to its free slots, in the repos below their own caps that resolve on their forge (cached), so an outage grants nothing to give back.
+async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>) {
   const free = cfg.maxConcurrent - running(cfg, wins);
-  if ([...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity)) return;
-  const repos = Object.values(cfg.repos).filter((r) => running(cfg, wins, r.key) < (r.maxConcurrent ?? Infinity) && (reviewing.get(r.key) ?? 0) < (r.maxInReview ?? Infinity)).map((r) => r.key);
-  return free > 0 && repos.length ? { max: free, repos } : undefined;
+  if (free <= 0 || [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity)) return;
+  const open = Object.values(cfg.repos).filter((r) => running(cfg, wins, r.key) < (r.maxConcurrent ?? Infinity) && (reviewing.get(r.key) ?? 0) < (r.maxInReview ?? Infinity)).map((r) => r.key);
+  const repos: string[] = [];
+  for (const key of open) if (forgeOf(key).sameRepo((await forgeOf(key).canonical(io, key)) ?? "", key)) repos.push(key);
+  return repos.length ? { max: free, repos } : undefined;
 }
 
 // Starts each grant, giving back (and logging why) those never tried; the host's pulls pass over every one not started. Answers how many started.
@@ -428,7 +430,7 @@ const PULLS = 3;
 async function pull(cfg: Config, x: Native, worker: Worker, wins: Map<string, string>, reviewing: Map<string, number>, tenderDir: string) {
   worker.newPass();
   for (let i = 0; i < PULLS; i++) {
-    const o = ask(cfg, wins, reviewing);
+    const o = await ask(cfg, x.io, wins, reviewing);
     if (!o) return;
     const grants = await worker.next(o);
     if (!grants.length || (await startAll(cfg, x, worker, grants, wins, reviewing, tenderDir)) === grants.length) return;
@@ -455,7 +457,7 @@ export async function idle(cfg: Config, io: Io, worker: Worker, wait: number, te
   const giveBack = (grants: Grant[], why: string) => Promise.all(grants.map((g) => (io.log(`gave back ${g.task.id}: ${why}`), worker.giveBack(g, why))));
   try {
     const now = await slots();
-    const o = now && ask(cfg, now.wins, now.reviewing);
+    const o = now && (await ask(cfg, io, now.wins, now.reviewing));
     const grants = o ? await worker.next({ ...o, wait }) : [];
     if (grants.length)
       await locked(async () => {

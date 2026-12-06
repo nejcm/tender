@@ -47,7 +47,7 @@ test("each task subcommand round-trips against an in-process hub", async () => {
   const hold = { "--attempt": "1", "--fence": "1" };
   expect((await run("renew", ["T-1"], hold)).lease_expires_at).toBeGreaterThan(Date.now());
   await expect(run("renew", ["T-1"], { ...hold, "--fence": "2" })).rejects.toThrow("hub: fence_stale");
-  expect(await run("report", ["T-1", "working"], hold)).toEqual({ ok: true });
+  expect(await run("report", ["T-1", "working"], hold)).toMatchObject({ state: "working" });
   await run("report", ["T-1", "in_review"], { ...hold, "--pr": "https://github.com/acme/web/pull/3" });
   expect(await run("ls", [], { "--state": "in_review" })).toBe("T-1\tin_review\tacme/web\tFix login");
   expect((await run("show", ["T-1"])).refs.map((r: { system: string }) => r.system)).toEqual(["github", "pr"]);

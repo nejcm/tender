@@ -8,7 +8,7 @@ import { kinds, nodeSetup, PR, stateOf, T0, t1 } from "./lifecycle";
 
 useTempRoot();
 
-test("a claim-next whose answer was lost before a worker restart is not replayed: its lease lapses, the sweep requeues it, and it is claimed again", async () => {
+test("a claim-next whose answer was lost before a worker restart is given back by its startup call at once and claimed again once its blockers are read", async () => {
   const h = nodeSetup();
   const a = h.node("a");
   a.live.drop = "/claim-next";
@@ -16,11 +16,10 @@ test("a claim-next whose answer was lost before a worker restart is not replayed
   a.live.drop = "";
   a.restart();
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect([a.starts(), h.count("task.claimed"), a.rows()]).toEqual([0, 1, []]);
-  h.step(3 * LEASE);
-  h.sweep();
+  expect([h.state(), h.count("task.released"), h.count("task.requeued")]).toEqual(["open", 1, 0]);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect([a.starts(), h.count("task.claimed"), h.count("task.requeued")]).toEqual([1, 2, 1]);
+  expect([a.starts(), h.count("task.claimed")]).toEqual([1, 2]);
+  expect(a.fetched.filter((p) => p === "/v1/startup")).toHaveLength(2);
 });
 
 for (const status of [401, 429]) {

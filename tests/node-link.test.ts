@@ -6,7 +6,7 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
-import { cancel, claim, findTask, LEASE, park, propose, release, reserve, sweep, unpark } from "../src/hub/tasks";
+import { cancel, claim, findTask, LEASE, park, propose, release, report, reserve, sweep, unpark } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { bindClaim, repoShare, tend } from "../src/node/link";
 import { observe } from "../src/node/observe";
@@ -414,7 +414,8 @@ test("a worker's lapsed claim on a reserved task is orphaned as before; a sessio
   const laptop = createIdentity(db, T0, "agent", "laptop", nejc);
   const reserved = propose(db, T0, nejc, { repo: "acme/web", title: "a", reservedFor: nejc }).task.id;
   const open = propose(db, T0, nejc, { repo: "acme/web", title: "b" }).task.id;
-  claim(db, T0, laptop, reserved, true);
+  const w = claim(db, T0, laptop, reserved, true);
+  report(db, T0, laptop, { taskId: reserved, attemptId: w.attemptId, fence: w.fence, outcome: "working" });
   claim(db, T0, nejc, open, false, undefined, {}, true);
   expect(sweep(db, T0 + LEASE)).toEqual({ orphaned: [reserved], requeued: [open], blocked: [] });
   expect(findTask(db, `T-${reserved}`)).toMatchObject({ state: "orphaned", reserved_for: nejc });

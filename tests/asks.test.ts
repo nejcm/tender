@@ -121,7 +121,7 @@ test("a tracker comment answers only when its author is allowlisted and mapped t
   ]);
   expect([h.task().state, h.ask(1)]).toEqual(["blocked", { state: "open", answer: null }]);
   seen([comment("c7", "111", "Use Postgres")]);
-  expect([h.task().state, h.ask(1)]).toEqual(["claimed", { state: "answered", answer: "Use Postgres" }]);
+  expect([h.task().state, h.ask(1)]).toEqual(["working", { state: "answered", answer: "Use Postgres" }]);
   const answered = h.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'ask.answered'").get()!;
   expect(JSON.parse(answered.data)).toEqual({ ask_id: 1, answer: "Use Postgres", via: "tracker" });
 
@@ -202,7 +202,7 @@ test("a worker session's question opens a hub ask; the owner's hub answer unbloc
   expect(cmds.filter((c) => c.includes("kill-window"))).toEqual([]);
 
   expect((await h.call(h.owner, "/v1/asks/1/answer", { answer: "Use Postgres" })).status).toBe(200);
-  expect(h.task().state).toBe("claimed");
+  expect(h.task().state).toBe("working");
   await run();
   expect(keys()).toEqual([]);
   state = "idle";
@@ -327,15 +327,16 @@ test("each owner alert queues one tracker comment that mentions the owner, never
   h.db.run("UPDATE external_refs SET kind = 'ticket'");
   const first = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
   const hold = { attempt_id: first.attempt_id, fence: first.fence };
-  for (const quiet of [42, 50]) expect((await h.call(h.agent, "/v1/events", { kind: "stall", repo: "acme/web", ticket: "gh-1", task: "T-1", data: { quietMinutes: quiet } })).status).toBe(200);
+  expect((await h.call(h.agent, "/v1/tasks/T-1/report", { ...hold, outcome: "working" })).status).toBe(200);
+  for (const quiet of [42, 50]) expect((await h.call(h.agent, "/v1/events", { kind: "stall", repo: "acme/web", ticket: "gh-1", task: "T-1", attempt_id: first.attempt_id, data: { quietMinutes: quiet } })).status).toBe(200);
   expect((await h.call(h.agent, "/v1/tasks/T-1/tracker", { ...hold, op: "comment", body: "hi" })).status).toBe(200);
   expect((await h.call(h.agent, "/v1/tasks/T-1/exited", hold)).status).toBe(200);
   const second = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
-  expect((await h.call(h.agent, "/v1/tasks/T-1/exited", { attempt_id: second.attempt_id, fence: second.fence })).status).toBe(200);
+  expect((await h.call(h.agent, "/v1/tasks/T-1/report", { attempt_id: second.attempt_id, fence: second.fence, outcome: "failed" })).status).toBe(200);
   expect(h.task().state).toBe("blocked");
   const down = () => undefined;
   for (let i = 0; i < ALERT_AFTER; i++) await drain(h.db, () => T0 + i * 3_600_000, down, () => {});
-  expect(["alert.stall", "alert.session_dead", "alert.orphaned_twice", "alert.sync_failed"].map(count)).toEqual([1, 1, 1, 1]);
+  expect(["alert.stall", "alert.session_dead", "alert.retries_exhausted", "alert.sync_failed"].map(count)).toEqual([1, 1, 1, 1]);
   expect(h.db.query("SELECT DISTINCT subject_type, subject_id FROM events WHERE kind LIKE 'alert.%'").all()).toEqual([{ subject_type: "identity", subject_id: 1 }]);
 
   expect(notifyOwners(h.db, T0, { github: "@nejc" })).toBe(4);
@@ -348,8 +349,8 @@ test("each owner alert queues one tracker comment that mentions the owner, never
   const said = tr.calls.filter((c) => c.startsWith("comment gh-1 @nejc ")).map((c) => c.split("\n")[0]);
   expect(said).toEqual([
     "comment gh-1 @nejc T-1: its session had no activity for 42 minutes and was parked",
-    "comment gh-1 @nejc T-1: its session ended without a PR or a report; it was requeued for one more try",
-    "comment gh-1 @nejc T-1: its session was lost a second time (session_dead), so it stays blocked until `tender task reopen T-1`",
+    "comment gh-1 @nejc T-1: its session ended without a PR or a report; it was requeued for another try",
+    "comment gh-1 @nejc T-1: it ran out of retries (last end: failed), so it stays blocked until `tender task reopen T-1`",
     "comment gh-1 @nejc T-1: a tracker write (comment) failed 5 times and is still retried: no configured tracker for github:acme/web#1",
   ]);
 });

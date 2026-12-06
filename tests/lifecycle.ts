@@ -86,8 +86,10 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
       return run0(argv, ...rest);
     };
     // `drop`: the hub handles the call and its answer is lost; `down`: the hub is unreachable.
+    const fetched: string[] = [];
     f.io.fetch = (async (r: Request) => {
       if (live.down) throw new Error("connection refused");
+      fetched.push(new URL(r.url).pathname);
       const res = await api.fetch(r);
       if (live.drop && new URL(r.url).pathname.endsWith(live.drop)) throw new Error("timeout: answer lost");
       return res;
@@ -103,7 +105,7 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
       await drain(db, () => clock, routed, () => {});
     };
     const rows = () => ndb.query<{ attempt_id: number; fence: number; state: string }, []>("SELECT attempt_id, fence, state FROM attempts").all();
-    return { ...f, cfg, ws, get w() { return n.w; }, restart: () => void (n.w = make()), ndb, live, run, token, rows, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
+    return { ...f, cfg, ws, get w() { return n.w; }, restart: () => void (n.w = make()), ndb, live, run, token, rows, fetched, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };
   const count = (kind: string) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(kind)!.n;
   return { db, api, owner, send, node, count, state: () => stateOf(db), step: (ms: number) => (clock += ms), now: () => clock, sweep: () => sweep(db, clock) };

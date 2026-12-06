@@ -69,7 +69,7 @@ const held = () => {
 const claimed = async (h: ReturnType<typeof world>) => {
   await h.poll();
   await h.run();
-  expect(h.state()).toBe("claimed");
+  expect(h.state()).toBe("working");
   h.lists.ready = [];
   h.lists.inProgress = [h.t1];
 };
@@ -104,7 +104,7 @@ test("a session that ends without a PR gets the hub's notice from its exit, not 
   expect(h.ops()).toEqual([]);
   expect(notifyOwners(h.db, T0)).toBe(1);
   await h.drain();
-  expect(h.f.calls).toEqual(["claim gh-1 by box", expect.stringMatching(/^comment gh-1 T-1: its session ended without a PR or a report; it was requeued for one more try\n\ntender-hub: T-1 alert:/)]);
+  expect(h.f.calls).toEqual(["claim gh-1 by box", expect.stringMatching(/^comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try\n\ntender-hub: T-1 alert:/)]);
 });
 
 test("outbox: a move waits for the task's earlier move, and a write still queued for the attempt is not queued twice", async () => {
@@ -141,9 +141,9 @@ test("outbox: an earlier attempt's move waiting out its backoff does not hold ba
 });
 
 test("stall: each stall of an attempt alerts once, and a retried stall event does not alert again", async () => {
-  const { db, token } = held();
+  const { db, token, hold } = held();
   const api = hub(db, () => T0, [], () => {});
-  const stall = (once: string) => api.fetch(new Request("http://hub/v1/events", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ kind: "stall", repo: "acme/web", ticket: "gh-12", task: "T-1", data: { quietMinutes: 31 }, once }) }));
+  const stall = (once: string) => api.fetch(new Request("http://hub/v1/events", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ kind: "stall", repo: "acme/web", ticket: "gh-12", task: "T-1", attempt_id: hold.attemptId, data: { quietMinutes: 31 }, once }) }));
   for (const once of ["100", "100", "200"]) expect((await stall(once)).status).toBe(200);
   expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'alert.stall'").get()!.n).toBe(2);
 });

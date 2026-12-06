@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub as api } from "../src/hub/api";
 import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
-import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, heartbeat, LEASE, linkRef, MAX_ORPHANED, park, propose, release, renew, reopen, report, sweep, unpark } from "../src/hub/tasks";
+import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, propose, RETRIES, release, renew, reopen, report, START_LEASE, startup, sweep, unpark } from "../src/hub/tasks";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -49,8 +50,7 @@ test("50 claimer processes racing for one task get one attempt and fence and 49 
     await ready;
     for (let round = 0; round < 200; round++) {
       if (round === 100) {
-        expect(sweep(db, T0 + LEASE).orphaned).toEqual(ids);
-        expect(sweep(db, T0 + 3 * LEASE).requeued).toEqual(ids);
+        expect(sweep(db, T0 + START_LEASE).requeued).toEqual(ids);
       }
       replies = [];
       const done = all();
@@ -96,7 +96,7 @@ test("renew, report and release with a stale fence or wrong attempt are refused 
   expect(refusal(() => renew(db, T0, other, { taskId: 99, attemptId: 1, fence: 1 }))).toBe("404 not_found");
   expect(snapshot(db)).toEqual(before);
 
-  expect(renew(db, T0 + 3, other, { taskId: id, ...second })).toBe(T0 + 3 + LEASE);
+  expect(renew(db, T0 + 3, other, { taskId: id, ...second })).toEqual({ lease_expires_at: T0 + 3 + START_LEASE, requeue_ms: START_LEASE, state: "claimed" });
   release(db, T0 + 4, other, { taskId: id, ...second, reason: "gave up" });
   expect(state(db, id)).toBe("open");
   const after = snapshot(db);
@@ -106,8 +106,13 @@ test("renew, report and release with a stale fence or wrong attempt are refused 
 
 test("an expired lease orphans the task; it is requeued only by proof of exit or 2·L without a heartbeat, with a higher fence", () => {
   const { db, owner, agent, other } = hub();
+  const working = (id: number) => {
+    const c = claim(db, T0, agent, id);
+    report(db, T0, agent, { taskId: id, ...c, outcome: "working" });
+    return c;
+  };
   const id = task(db, owner);
-  const first = claim(db, T0, agent, id);
+  const first = working(id);
   expect(sweep(db, T0 + LEASE - 1)).toEqual({ orphaned: [], requeued: [], blocked: [] });
   expect(sweep(db, T0 + LEASE)).toEqual({ orphaned: [id], requeued: [], blocked: [] });
   expect(state(db, id)).toBe("orphaned");
@@ -115,14 +120,15 @@ test("an expired lease orphans the task; it is requeued only by proof of exit or
   expect(sweep(db, T0 + 3 * LEASE - 1)).toEqual({ orphaned: [], requeued: [], blocked: [] });
   expect(sweep(db, T0 + 3 * LEASE)).toEqual({ orphaned: [], requeued: [id], blocked: [] });
   const second = claim(db, T0 + 3 * LEASE, other, id);
+  report(db, T0 + 3 * LEASE, other, { taskId: id, ...second, outcome: "working" });
   expect(second.fence).toBeGreaterThan(first.fence);
   expect(db.query("SELECT id, fence, ended_at, end_reason FROM attempts ORDER BY id").all()).toEqual([
-    { id: first.attemptId, fence: 1, ended_at: T0 + 3 * LEASE, end_reason: "orphaned" },
+    { id: first.attemptId, fence: 1, ended_at: T0 + 3 * LEASE, end_reason: "lease_lost" },
     { id: second.attemptId, fence: 2, ended_at: null, end_reason: null },
   ]);
 
   const beating = task(db, owner, "Beat");
-  const held = claim(db, T0, agent, beating);
+  const held = working(beating);
   sweep(db, T0 + LEASE);
   heartbeat(db, T0 + 2 * LEASE, agent);
   expect(sweep(db, T0 + 3 * LEASE).requeued).toEqual([]);
@@ -131,12 +137,12 @@ test("an expired lease orphans the task; it is requeued only by proof of exit or
   expect(claim(db, T0 + 4 * LEASE, other, beating).fence).toBe(held.fence + 1);
 
   const dead = task(db, owner, "Dead");
-  const live = claim(db, T0, agent, dead);
+  const live = working(dead);
   exited(db, T0 + 1, agent, { taskId: dead, ...live });
   expect(claim(db, T0 + 2, other, dead).fence).toBe(live.fence + 1);
   expect(db.query("SELECT kind, json_extract(data, '$.cause') AS cause FROM events WHERE kind = 'task.requeued' ORDER BY id").all()).toEqual([
-    { kind: "task.requeued", cause: "no_heartbeat" },
-    { kind: "task.requeued", cause: "no_heartbeat" },
+    { kind: "task.requeued", cause: "lease_lost" },
+    { kind: "task.requeued", cause: "lease_lost" },
     { kind: "task.requeued", cause: "session_dead" },
   ]);
 });
@@ -177,7 +183,7 @@ test("no function sets done: a report reaches only working, in_review or failed"
   expect(findTask(db, "pr:https://github.com/acme/web/pull/7")).toMatchObject({ id, state: "in_review", lease_expires_at: null });
   expect(sweep(db, T0 + 10 * LEASE)).toEqual({ orphaned: [], requeued: [], blocked: [] });
   const bad = task(db, owner, "Bad");
-  report(db, T0, agent, { taskId: bad, ...claim(db, T0, agent, bad), outcome: "failed" });
+  report(db, T0, owner, { taskId: bad, ...claim(db, T0, owner, bad), outcome: "failed" });
   expect(db.query("SELECT state FROM tasks ORDER BY id").all()).toEqual([{ state: "in_review" }, { state: "failed" }]);
   expect(db.query("SELECT end_reason FROM attempts ORDER BY id").all()).toEqual([{ end_reason: "completed" }, { end_reason: "failed" }]);
   expect(readFileSync(join(import.meta.dir, "../src/hub/tasks.ts"), "utf8")).not.toMatch(/state = 'done'|state: "done"|"done" as/);
@@ -199,38 +205,17 @@ test("a claim waits for its needs; only a human cancels, and cancel ends the liv
   expect(refusal(() => claim(db, T0 + 2, agent, next))).toBe("409 not_claimable");
 });
 
-test("a task is requeued once; its second orphaning blocks it and alerts the holder's owner, and a human's reopen resets the count", () => {
-  expect(MAX_ORPHANED).toBe(2);
-  const { db, owner, agent, other } = hub();
-  const id = task(db, owner);
-  const first = claim(db, T0, agent, id);
-  exited(db, T0 + 1, agent, { taskId: id, ...first });
-  claim(db, T0 + 2, other, id);
-  expect(sweep(db, T0 + 2 + LEASE)).toEqual({ orphaned: [id], requeued: [], blocked: [] });
-  expect(sweep(db, T0 + 2 + 3 * LEASE)).toEqual({ orphaned: [], requeued: [], blocked: [id] });
-  expect([state(db, id), refusal(() => claim(db, T0 + 4 * LEASE, agent, id))]).toEqual(["blocked", "409 not_claimable"]);
-  expect(db.query("SELECT kind, subject_type, subject_id, json_extract(data, '$.cause') AS cause, json_extract(data, '$.orphaned_by') AS orphaned_by FROM events WHERE kind IN ('task.blocked', 'alert.orphaned_twice') ORDER BY id").all()).toEqual([
-    { kind: "task.blocked", subject_type: "task", subject_id: id, cause: "orphaned_twice", orphaned_by: "no_heartbeat" },
-    { kind: "alert.orphaned_twice", subject_type: "identity", subject_id: owner, cause: "orphaned_twice", orphaned_by: "no_heartbeat" },
-  ]);
-  expect(refusal(() => reopen(db, T0 + 4 * LEASE, agent, id))).toBe("403 forbidden");
-  reopen(db, T0 + 4 * LEASE, owner, id);
-  expect(refusal(() => reopen(db, T0 + 4 * LEASE, owner, id))).toBe("409 not_blocked");
-  const again = claim(db, T0 + 4 * LEASE, agent, id);
-  exited(db, T0 + 4 * LEASE, agent, { taskId: id, ...again });
-  expect([state(db, id), db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.requeued'").get()]).toEqual(["orphaned", { n: 2 }]);
-});
-
 test("after a restart, leases are read from the db and expire at the same instants", () => {
   const file = join(root, "tender.db");
   let db = openHubDb(file);
   const id = task(db, 1);
   const h = { taskId: id, ...claim(db, T0, 2, id) };
+  report(db, T0, 2, { ...h, outcome: "working" });
   renew(db, T0 + 60_000, 2, h);
   db.close();
   db = openHubDb(file);
   expect(sweep(db, T0 + 60_000 + LEASE - 1).orphaned).toEqual([]);
-  expect(renew(db, T0 + 120_000, 2, h)).toBe(T0 + 120_000 + LEASE);
+  expect(renew(db, T0 + 120_000, 2, h)).toEqual({ lease_expires_at: T0 + 120_000 + LEASE, requeue_ms: 3 * LEASE, state: "working" });
   db.close();
   db = openHubDb(file);
   expect(refusal(() => renew(db, T0 + 120_000 + LEASE, 2, h))).toBe("409 fence_stale");
@@ -331,6 +316,7 @@ test("a paused task is refused by claim and skipped by claimNext, and stays paus
   expect(claimNext(db, T0, agent, { repos: ["*"] })!.task.id).toBe(second);
   unpark(db, T0, owner, first);
   const c = claim(db, T0, agent, first);
+  report(db, T0, agent, { taskId: first, ...c, outcome: "working" });
   trackerWrite(db, T0, agent, { taskId: first, attemptId: c.attemptId, fence: c.fence, op: "park" });
   exited(db, T0, agent, { taskId: first, attemptId: c.attemptId, fence: c.fence });
   expect(findTask(db, `T-${first}`)).toMatchObject({ state: "orphaned", requeue_ok: 1, paused: 1 });
@@ -414,4 +400,159 @@ test("a runner gives back only a claim that never started; the give-back is not 
   const w = claim(db, T0 + 4, agent, parent);
   report(db, T0 + 5, agent, { taskId: parent, ...w, outcome: "working" });
   expect(refusal(() => release(db, T0 + 6, agent, { taskId: parent, ...w, reason: "gave up" }))).toBe("409 not_releasable");
+});
+
+const ends = (db: Database) => db.query<{ end_reason: string | null }, []>("SELECT end_reason FROM attempts ORDER BY id").all().map((a) => a.end_reason);
+const alerts = (db: Database, cause: string) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(`alert.${cause}`)!.n;
+
+test("a runner's claim holds a start lease until it reports working; one never started is requeued when it lapses, without the 2·L wait", () => {
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const c = claim(db, T0, agent, id);
+  expect(findTask(db, `T-${id}`)!.lease_expires_at).toBe(T0 + START_LEASE);
+  expect(renew(db, T0 + 60_000, agent, { taskId: id, ...c })).toEqual({ lease_expires_at: T0 + 60_000 + START_LEASE, requeue_ms: START_LEASE, state: "claimed" });
+  heartbeat(db, T0 + 60_000 + START_LEASE, agent);
+  expect(sweep(db, T0 + 60_000 + START_LEASE)).toEqual({ orphaned: [], requeued: [id], blocked: [] });
+  expect([state(db, id), ends(db)]).toEqual(["orphaned", ["never_started"]]);
+  expect(db.query("SELECT json_extract(data, '$.cause') AS cause, json_extract(data, '$.fault') AS fault FROM events WHERE kind = 'task.requeued'").get()).toEqual({ cause: "never_started", fault: "infra" });
+
+  const started = task(db, owner, "Started");
+  const s = claim(db, T0, agent, started);
+  report(db, T0 + 1, agent, { taskId: started, ...s, outcome: "working" });
+  expect(findTask(db, `T-${started}`)!.lease_expires_at).toBe(T0 + 1 + LEASE);
+  expect(renew(db, T0 + 2, agent, { taskId: started, ...s })).toEqual({ lease_expires_at: T0 + 2 + LEASE, requeue_ms: 3 * LEASE, state: "working" });
+
+  const mine = task(db, owner, "Human");
+  claim(db, T0, owner, mine);
+  const session = task(db, owner, "Session");
+  claim(db, T0, owner, session, false, undefined, {}, true);
+  expect([mine, session].map((t) => findTask(db, `T-${t}`)!.lease_expires_at)).toEqual([T0 + LEASE, T0 + LEASE]);
+  expect(sweep(db, T0 + START_LEASE).requeued).toEqual([]);
+});
+
+test("infrastructure ends requeue a task 3 times and agent faults once, then it blocks with one owner alert; a human's reopen resets both", () => {
+  expect(RETRIES).toEqual({ infra: 3, agent: 1 });
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const run = (at: number) => {
+    const c = claim(db, at, agent, id);
+    report(db, at, agent, { taskId: id, ...c, outcome: "working" });
+    return { taskId: id, ...c };
+  };
+  exited(db, T0 + 1, agent, run(T0));
+  claim(db, T0 + 2, agent, id);
+  sweep(db, T0 + 2 + START_LEASE);
+  run(T0 + 3 * LEASE);
+  sweep(db, T0 + 4 * LEASE);
+  sweep(db, T0 + 6 * LEASE);
+  expect([state(db, id), ends(db)]).toEqual(["orphaned", ["session_dead", "never_started", "lease_lost"]]);
+  report(db, T0 + 7 * LEASE, agent, { ...run(T0 + 7 * LEASE), outcome: "failed" });
+  expect([state(db, id), ends(db).at(-1)]).toEqual(["orphaned", "failed"]);
+  exited(db, T0 + 8 * LEASE, agent, run(T0 + 8 * LEASE));
+  expect([state(db, id), ends(db).at(-1), alerts(db, "retries_exhausted")]).toEqual(["blocked", "session_dead", 1]);
+  expect(db.query("SELECT json_extract(data, '$.cause') AS cause, json_extract(data, '$.end_reason') AS end_reason FROM events WHERE kind = 'task.blocked'").get()).toEqual({ cause: "retries_exhausted", end_reason: "session_dead" });
+
+  expect([refusal(() => claim(db, T0 + 9 * LEASE, agent, id)), refusal(() => reopen(db, T0 + 9 * LEASE, agent, id))]).toEqual(["409 not_claimable", "403 forbidden"]);
+  reopen(db, T0 + 9 * LEASE, owner, id);
+  expect(refusal(() => reopen(db, T0 + 9 * LEASE, owner, id))).toBe("409 not_blocked");
+  report(db, T0 + 9 * LEASE, agent, { ...run(T0 + 9 * LEASE), outcome: "failed" });
+  expect(state(db, id)).toBe("orphaned");
+  report(db, T0 + 9 * LEASE, agent, { ...run(T0 + 9 * LEASE), outcome: "failed" });
+  expect([state(db, id), alerts(db, "retries_exhausted")]).toEqual(["blocked", 2]);
+
+  const mine = task(db, owner, "Human");
+  report(db, T0, owner, { taskId: mine, ...claim(db, T0, owner, mine), outcome: "failed" });
+  expect(state(db, mine)).toBe("failed");
+});
+
+test("exit proof after the holder's stall event ends the attempt stalled, an agent fault; one for a claim never reported working is a give-back with no alert", () => {
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const c = { taskId: id, ...claim(db, T0, agent, id) };
+  report(db, T0, agent, { ...c, outcome: "working" });
+  // Its clock stepped back: the stall still follows the claim.
+  db.run("INSERT INTO events (at, host, repo, ticket, kind, actor_id, subject_type, subject_id) VALUES (?, 'a', 'acme/web', 'gh-1', 'stall', ?, 'run', ?)", [new Date(T0 - 60_000).toISOString(), agent, id]);
+  exited(db, T0 + 2, agent, c);
+  expect(db.query("SELECT json_extract(data, '$.fault') AS fault FROM events WHERE kind = 'task.requeued'").get()).toEqual({ fault: "agent" });
+  expect(ends(db)).toEqual(["stalled"]);
+
+  const next = { taskId: id, ...claim(db, T0 + 3, agent, id) };
+  exited(db, T0 + 4, agent, next);
+  expect([state(db, id), ends(db).at(-1), alerts(db, "session_dead"), db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.requeued'").get()]).toEqual(["open", "given_back", 1, { n: 1 }]);
+
+  // An earlier attempt's stall, stamped after this one's start, is not this attempt's.
+  db.run("INSERT INTO events (at, host, repo, ticket, kind, actor_id, subject_type, subject_id) VALUES (?, 'a', 'acme/web', 'gh-1', 'stall', ?, 'run', ?)", [new Date(T0 + 3_600_000).toISOString(), agent, id]);
+  const third = { taskId: id, ...claim(db, T0 + 5, agent, id) };
+  report(db, T0 + 5, agent, { ...third, outcome: "working" });
+  exited(db, T0 + 6, agent, third);
+  expect(ends(db).at(-1)).toBe("session_dead");
+});
+
+test("a task given back MAX_GIVEN_BACK times in a row over GIVEN_BACK_SPAN blocks with one owner alert; a runner reporting it working resets the count", () => {
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const back = (at: number) => release(db, at, agent, { taskId: id, ...claim(db, at, agent, id), reason: "window open" });
+  for (let i = 0; i < MAX_GIVEN_BACK - 1; i++) back(T0 + i);
+  const c = claim(db, T0 + 100, agent, id);
+  report(db, T0 + 100, agent, { taskId: id, ...c, outcome: "working" });
+  exited(db, T0 + 101, agent, { taskId: id, ...c });
+  for (let i = 0; i < MAX_GIVEN_BACK - 1; i++) back(T0 + 200 + i);
+  expect(state(db, id)).toBe("open");
+  // A runner fault (a forge outage, a failing clone) gives everything back quickly: no block until the run spreads over GIVEN_BACK_SPAN.
+  for (let i = 0; i < 5; i++) back(T0 + 300 + i);
+  back(T0 + 200 + GIVEN_BACK_SPAN);
+  expect([state(db, id), alerts(db, "retries_exhausted")]).toEqual(["open", 0]);
+  for (let i = 1; i < 5; i++) back(T0 + 200 + i * 10 * 60_000);
+  expect([state(db, id), alerts(db, "retries_exhausted")]).toEqual(["blocked", 1]);
+  expect(db.query("SELECT json_extract(data, '$.end_reason') AS r FROM events WHERE kind = 'task.blocked'").get()).toEqual({ r: "given_back" });
+});
+
+test("a runner's startup requeues at once every claim of its own it does not list: one never started is a give-back", () => {
+  const { db, owner, agent, other } = hub();
+  const [kept, lost, started, theirs] = ["Kept", "Lost", "Started", "Theirs"].map((t) => task(db, owner, t));
+  const k = claim(db, T0, agent, kept!);
+  claim(db, T0, agent, lost!);
+  const s = claim(db, T0, agent, started!);
+  report(db, T0, agent, { taskId: started!, ...s, outcome: "working" });
+  claim(db, T0, other, theirs!);
+  expect(startup(db, T0 + 1, agent, [{ taskId: kept!, attemptId: k.attemptId, fence: k.fence }, { taskId: started!, attemptId: s.attemptId, fence: s.fence + 1 }])).toEqual([lost!, started!]);
+  expect([kept, lost, started, theirs].map((t) => state(db, t!))).toEqual(["claimed", "open", "orphaned", "claimed"]);
+  expect(ends(db)).toEqual([null, "given_back", "session_dead", null]);
+  expect(claim(db, T0 + 2, other, started!).fence).toBe(s.fence + 1);
+});
+
+test("only give-backs within twice GIVEN_BACK_SPAN count toward the cap, so an old one never makes a later quick run block", () => {
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const back = (at: number) => release(db, at, agent, { taskId: id, ...claim(db, at, agent, id), reason: "window open" });
+  back(T0);
+  for (let i = 0; i < MAX_GIVEN_BACK - 1; i++) back(T0 + 2 * GIVEN_BACK_SPAN + i * 60_000);
+  expect([state(db, id), alerts(db, "retries_exhausted")]).toEqual(["open", 0]);
+  // Inside the window too: one, a 65 min pause, then a burst; or a burst, then one an hour later.
+  for (const [first, rest] of [[[0], 65], [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 61]] as const) {
+    const again = task(db, owner, `Again ${rest}`);
+    const backAgain = (at: number) => release(db, at, agent, { taskId: again, ...claim(db, at, agent, again), reason: "window open" });
+    for (const m of first) backAgain(T0 + m * 30_000);
+    for (let i = 0; i < MAX_GIVEN_BACK - first.length + 1; i++) backAgain(T0 + rest * 60_000 + i * 60_000);
+    expect(state(db, again)).toBe("open");
+  }
+});
+
+test("a renew's requeue_ms is never later than the sweep's requeue: a question asked while claimed, then answered, and a session's claim", () => {
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const h = { taskId: id, ...claim(db, T0, agent, id) };
+  ask(db, T0 + 1, agent, { ...h, question: "Which DB?" });
+  const told = renew(db, T0 + 2, agent, h);
+  expect([told.state, told.requeue_ms]).toEqual(["blocked", 3 * LEASE]);
+  answer(db, T0 + 3, owner, 1, "Postgres");
+  expect(state(db, id)).toBe("working");
+  expect(sweep(db, T0 + 1 + told.requeue_ms).requeued).toEqual([]);
+  expect(sweep(db, T0 + 2 + told.requeue_ms).requeued).toEqual([id]);
+
+  const mine = task(db, owner, "Session");
+  const s = { taskId: mine, ...claim(db, T0, agent, mine, false, undefined, {}, true) };
+  const lease = renew(db, T0 + 1, agent, s);
+  expect(lease.requeue_ms).toBe(LEASE);
+  expect(sweep(db, T0 + 1 + lease.requeue_ms).requeued).toContain(mine);
 });

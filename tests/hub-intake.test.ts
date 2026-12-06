@@ -9,7 +9,7 @@ import type { Route } from "../src/hub/outbox";
 import { hubMarker } from "../src/hub/outbox";
 import { loops, serve } from "../src/hub/serve";
 import { webhook } from "../src/hub/webhook";
-import { cancel, claim, exited, findTask, follow, linkRef, propose, release, renew, reopen, UNREAD, unread } from "../src/hub/tasks";
+import { cancel, claim, exited, findTask, follow, linkRef, propose, release, renew, reopen, report, UNREAD, unread } from "../src/hub/tasks";
 import { intake } from "../src/intake";
 import { refRouter, watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
@@ -255,6 +255,7 @@ test("a task back to claimable from blocked, closed, released or a dead session 
   expect(await as(held)).toBe("needs_open");
   db.run("UPDATE tasks SET blocked = NULL WHERE id = ?", [held]);
   const d = claim(db, T0, agent, held);
+  report(db, T0, agent, { taskId: held, attemptId: d.attemptId, fence: d.fence, outcome: "working" });
   exited(db, T0, agent, { taskId: held, attemptId: d.attemptId, fence: d.fence });
   expect(findTask(db, `T-${held}`)).toMatchObject({ state: "orphaned", requeue_ok: 1, blocked: UNREAD });
 });

@@ -49,6 +49,14 @@ test("a store at schema 3, from before the tasks' ticket facts, is refused", () 
   expect(() => openDb(file())).toThrow(`(application_id ${SCHEMA.id}, schema 3); delete it`);
 });
 
+test("a node store at schema 1, from before its kept lease deadline, is refused", () => {
+  const node = join(root, NODE_DB);
+  const db = openNodeDb(node);
+  db.run("PRAGMA user_version = 1");
+  db.close();
+  expect(() => openNodeDb(node)).toThrow("(application_id 1953394532, schema 1); delete it");
+});
+
 test("a hub store and a node store refuse to open as each other", () => {
   const node = join(root, NODE_DB);
   openNodeDb(node).close();

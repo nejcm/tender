@@ -1,15 +1,16 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/config";
+import { canonCache } from "../src/forges/github";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
-import { claim, LEASE, propose, sweep, unpark } from "../src/hub/tasks";
+import { claim, extendLapsed, LEASE, propose, START_LEASE, sweep, unpark } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
-import { RENEW_MS, worker } from "../src/node/worker";
+import { RENEW_MS, STOP_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
@@ -23,6 +24,7 @@ const NEW = "tmux new-window -d -t =tender: -n acme/web/gh-1";
 
 const setup = () => {
   let clock = T0;
+  let renewed = 0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const cur = { tr: undefined as Tracker | undefined };
@@ -44,8 +46,9 @@ const setup = () => {
     const token = redeem(db, T0, newAgent(db, T0, name, undefined, { interactive })).token;
     writeFileSync(join(ws, "token"), token);
     const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` }, ...over });
-    const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false, view: undefined as object | undefined, files: "" };
+    const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false, view: undefined as object | undefined, files: "", noForge: false };
     const f = fakeIo((a) => {
+      if (a[1] === "repo" && a[2] === "view" && live.noForge) return { code: 1, err: "gh: HTTP 502" };
       if (a[1] === "list-windows") return live.listFail ? { code: 1, err: "server busy" } : windowsOut(live.wins);
       if (a[1] === "kill-window" && live.kill) return { code: live.kill, err: "kill failed" };
       if (a.includes("clone") && live.clone) return { code: live.clone, err: "clone failed" };
@@ -58,6 +61,7 @@ const setup = () => {
     f.io.fetch = (async (r: Request) => {
       if (live.down) throw new Error("connection refused");
       const res = await api.fetch(r);
+      if (res.status === 200 && new URL(r.url).pathname.endsWith("/renew")) renewed++;
       if (live.drop && new URL(r.url).pathname.endsWith(live.drop)) throw new Error("timeout: answer lost");
       return res;
     }) as typeof fetch;
@@ -71,10 +75,12 @@ const setup = () => {
       await drain(db, () => clock, route, () => {});
     };
     const hold = () => ndb.query<{ attempt_id: number; fence: number; state: string }, []>("SELECT attempt_id, fence, state FROM attempts").get()!;
-    return { ...f, w, live, run, token, hold, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
+    // The same node.db and token under a new worker, as after `tender run` restarts.
+    const restart = () => worker({ ...cfg, node: cfg.node! }, f.io, ndb);
+    return { ...f, w, live, run, token, hold, restart, ndb, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };
   const count = (kind: string) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(kind)!.n;
-  const renews = () => db.query<{ n: number }, []>("SELECT count(*) AS n FROM idempotency WHERE status = 200 AND body LIKE '{\"lease_expires_at\":%'").get()!.n;
+  const renews = () => renewed;
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
   return { db, owner, send, node, count, renews, state, step: (ms: number) => (clock += ms), sweep: () => sweep(db, clock) };
 };
@@ -98,7 +104,7 @@ test("a dead session's report requeues its task at once and only once", async ()
   expect(a.starts()).toBe(1);
   const tr = fakeTracker({ inProgress: [t1()] });
   await a.run(tr.tr);
-  expect(tr.calls).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for one more try"]);
+  expect(tr.calls).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try"]);
   expect(h.count("task.requeued")).toBe(1);
   expect(a.hold().state).toBe("ended");
   h.step(3 * LEASE);
@@ -141,27 +147,29 @@ test("a killed worker's task is requeued once after the grace period, and its ol
   expect(a.cmds.filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(1);
 });
 
-test("a requeued task restarts once from in progress; its second orphaning blocks it and alerts the owner until reopened", async () => {
+test("a requeued task restarts from in progress; its fourth dead session blocks it and alerts the owner once until reopened", async () => {
   const h = setup();
   const [a, b] = [h.node("a"), h.node("b")];
   const progress = () => fakeTracker({ inProgress: [t1()] });
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   await a.run(progress().tr);
   expect([h.state(), h.count("task.requeued")]).toEqual(["orphaned", 1]);
-  await b.run(progress().tr);
-  expect(b.starts()).toBe(1);
-  await b.run(progress().tr);
-  expect([h.state(), h.count("task.requeued"), h.count("alert.orphaned_twice")]).toEqual(["blocked", 1, 1]);
-  expect(h.db.query("SELECT subject_id, json_extract(data, '$.cause') AS cause FROM events WHERE kind = 'alert.orphaned_twice'").get()).toEqual({ subject_id: 1, cause: "orphaned_twice" });
+  for (const n of [b, a, b]) {
+    await n.run(progress().tr);
+    await n.run(progress().tr);
+  }
+  expect([a.starts(), b.starts()]).toEqual([2, 2]);
+  expect([h.state(), h.count("task.requeued"), h.count("alert.retries_exhausted")]).toEqual(["blocked", 3, 1]);
+  expect(h.db.query("SELECT subject_id, json_extract(data, '$.cause') AS cause, json_extract(data, '$.end_reason') AS end_reason FROM events WHERE kind = 'alert.retries_exhausted'").get()).toEqual({ subject_id: 1, cause: "retries_exhausted", end_reason: "session_dead" });
   await Promise.all([a.run(progress().tr), b.run(progress().tr)]);
-  expect(a.starts() + b.starts()).toBe(2);
+  expect(a.starts() + b.starts()).toBe(4);
 
   expect((await h.send(b.token, "/v1/tasks/T-1/reopen")).body.error).toBe("forbidden");
   expect((await h.send(h.owner, "/v1/tasks/T-1/reopen")).status).toBe(200);
   await a.run(progress().tr);
-  expect(a.starts()).toBe(2);
+  expect(a.starts()).toBe(3);
   await a.run(progress().tr);
-  expect([h.state(), h.count("task.requeued"), h.count("alert.orphaned_twice")]).toEqual(["orphaned", 2, 1]);
+  expect([h.state(), h.count("task.requeued"), h.count("alert.retries_exhausted")]).toEqual(["orphaned", 4, 1]);
 });
 
 test("a reported attempt stays its node's only while the hub task is in review: a canceled or blocked one is stopped", async () => {
@@ -183,8 +191,10 @@ test("a reported attempt stays its node's only while the hub task is in review: 
   const progress = () => fakeTracker({ inProgress: [t1()] });
   await b.run(fakeTracker({ ready: [t1()] }).tr);
   await b.run(progress().tr);
-  await c.run(progress().tr);
-  await c.run(progress().tr);
+  for (const n of [c, b, c]) {
+    await n.run(progress().tr);
+    await n.run(progress().tr);
+  }
   expect(g.state()).toBe("blocked");
   c.live.pr = "https://pr/1";
   const tc = progress();
@@ -496,7 +506,7 @@ test("a pull refused before the hub ran it (429) leaves nothing to resend: the n
   expect(h.count("task.claimed")).toBe(1);
 });
 
-test("a give-back that never reached the hub is sent again before the next pull; one refused for a lapsed lease ends with proof of exit", async () => {
+test("a give-back that never reached the hub is sent again before the next pull; one refused for a lapsed lease falls back to proof of exit, which gives it back", async () => {
   const h = setup();
   const a = h.node("a");
   const fetch0 = a.io.fetch;
@@ -515,7 +525,7 @@ test("a give-back that never reached the hub is sent again before the next pull;
   const [g2] = await b.w.next({ max: 1, repos: ["acme/web"] });
   h.step(LEASE + 1);
   await b.w.giveBack(g2!, "window open");
-  expect([h.count("task.released"), h.count("task.requeued")]).toEqual([1, 1]);
+  expect([h.count("task.released"), h.count("task.requeued"), h.count("alert.session_dead")]).toEqual([2, 0, 0]);
   expect((await a.w.next({ max: 1, repos: ["acme/web"] })).map((x) => x.task.id)).toEqual(["T-1"]);
 });
 
@@ -537,7 +547,7 @@ test("a give-back sent again waits at most 5 s on a hub that never answers", asy
   expect(Date.now() - t0).toBeLessThan(7000);
 }, 10_000);
 
-test("a replayed grant whose lease lapsed is not started, and its proof of exit frees the task at once", async () => {
+test("a replayed grant whose lease lapsed is not started, and its proof of exit gives it back at once, with no alert", async () => {
   const h = setup();
   const a = h.node("a");
   a.live.drop = "/claim-next";
@@ -545,11 +555,11 @@ test("a replayed grant whose lease lapsed is not started, and its proof of exit 
   a.live.drop = "";
   h.step(LEASE + 1);
   expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
-  expect(h.count("task.requeued")).toBe(1);
+  expect([h.count("task.requeued"), h.count("task.released"), h.count("alert.session_dead")]).toEqual([0, 1, 0]);
   expect((await h.node("b").w.next({ max: 1, repos: ["acme/web"] })).map((g) => g.task.id)).toEqual(["T-1"]);
 });
 
-test("a session whose claim went a whole lease unrenewed (hub down) is stopped; proof of exit follows once the hub answers", async () => {
+test("a session whose claim went unrenewed (hub down) is stopped before the hub may requeue it; proof of exit follows once the hub answers", async () => {
   const h = setup();
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -558,10 +568,11 @@ test("a session whose claim went a whole lease unrenewed (hub down) is stopped; 
   const started = a.cmds.length;
   const now = Date.now();
   try {
-    setSystemTime(now + LEASE - 1000);
+    // The hub requeues a working claim 2 leases after it lapses; the worker stops it STOP_MS before.
+    setSystemTime(now + 3 * LEASE - RENEW_MS);
     await a.w.tick();
     expect(a.cmds.slice(started).filter((c) => /kill/.test(c))).toEqual([]);
-    setSystemTime(now + LEASE);
+    setSystemTime(now + 3 * LEASE - STOP_MS);
     await a.w.tick();
     expect(a.cmds).toContain("tmux kill-window -t @0");
     expect(a.hold().state).toBe("held");
@@ -590,3 +601,462 @@ test("a lost lease is not reported as exited while tmux cannot list windows", as
   await a.w.tick();
   expect([a.hold().state, a.cmds.includes("tmux kill-window -t @0")]).toEqual(["lost", true]);
 });
+
+test("a worker reports working once the session window opens, ending its start lease; one whose answer was lost is not sent again, as the hub's lease shows it landed", async () => {
+  const h = setup();
+  const a = h.node("a");
+  a.live.drop = "/report";
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.drop = "";
+  expect([a.starts(), h.state(), h.count("task.working"), h.db.query("SELECT lease_expires_at FROM tasks").get()]).toEqual([1, "working", 1, { lease_expires_at: T0 + LEASE }]);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  await a.w.tick();
+  expect(h.count("task.working")).toBe(1);
+});
+
+test("a worker's startup call lists the claims it holds before its first pull, once; one that fails is sent again before the next pull", async () => {
+  const h = setup();
+  const a = h.node("a");
+  a.live.down = true;
+  expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+  a.live.down = false;
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  await a.w.next({ max: 1, repos: ["acme/web"] });
+  expect(h.db.query("SELECT body FROM idempotency WHERE body LIKE '{\"requeued\":%'").all()).toEqual([{ body: '{"requeued":[]}' }]);
+  expect(h.state()).toBe("claimed");
+});
+
+test("a worker's first tick sends its startup call, so a runner at capacity that never pulls still frees the claims it no longer holds", async () => {
+  const h = setup();
+  const a = h.node("a");
+  expect((await h.send(a.token, "/v1/tasks/T-1/claim")).status).toBe(200);
+  a.live.down = true;
+  await a.w.tick();
+  a.live.down = false;
+  expect(h.state()).toBe("claimed");
+  await a.w.tick();
+  expect([h.state(), h.count("task.released")]).toEqual(["open", 1]);
+});
+
+test("every grant of a batch is renewed by the tick until it is held or given back, so none lapses as never started while another starts", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 2", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  await readBlockers(h.db, () => T0, () => undefined, () => {});
+  h.db.run("UPDATE tasks SET blocked = NULL");
+  const a = h.node("a");
+  const grants = await a.w.next({ max: 2, repos: ["acme/web"] });
+  expect(grants.length).toBe(2);
+  await a.w.hold("acme/web", "gh-1", grants[0]!);
+  const now = Date.now();
+  try {
+    for (const ms of [RENEW_MS, 2 * RENEW_MS]) {
+      setSystemTime(now + ms);
+      h.step(RENEW_MS);
+      await a.w.tick();
+    }
+    h.step(START_LEASE - 2 * RENEW_MS);
+    expect(h.sweep().requeued).toEqual([]);
+    await a.w.giveBack(grants[1]!, "test");
+    const before = h.renews();
+    setSystemTime(now + 3 * RENEW_MS);
+    await a.w.tick();
+    expect(h.renews()).toBe(before + 1);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a working report refused for now (429) is sent again; a restarted worker reports every held claim still claimed again; an answered question puts its task back working", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/report") ? Response.json({ error: "rate_limited", message: "slow down" }, { status: 429 }) : real(r))) as typeof fetch;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.io.fetch = real;
+  expect([a.starts(), h.state()]).toEqual([1, "claimed"]);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  expect(h.state()).toBe("working");
+
+  h.db.run("UPDATE tasks SET state = 'claimed'");
+  await a.restart().tick();
+  expect([h.state(), h.count("task.working")]).toEqual(["working", 2]);
+
+  h.db.run("UPDATE tasks SET state = 'claimed'");
+  const b = a.restart();
+  await b.ask("acme/web", "gh-1", "Which DB?");
+  let reports = 0;
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/report") && reports++, real(r))) as typeof fetch;
+  for (const _ of [1, 2, 3]) await b.tick();
+  expect([h.state(), h.count("task.working"), reports]).toEqual(["blocked", 2, 0]);
+  expect((await h.send(h.owner, "/v1/asks/1/answer", { answer: "Postgres" })).status).toBe(200);
+  await b.tick();
+  expect([h.state(), h.count("task.working")]).toEqual(["working", 2]);
+});
+
+test("a session whose working report never landed is stopped after a start lease unrenewed, as the hub requeues it then", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/report") ? Promise.reject(new Error("timeout")) : real(r))) as typeof fetch;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.io.fetch = real;
+  expect(h.state()).toBe("claimed");
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.down = true;
+  const now = Date.now();
+  try {
+    setSystemTime(now + START_LEASE);
+    await a.w.tick();
+    expect(a.cmds).toContain("tmux kill-window -t @0");
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a held working claim whose clone is gone is stopped with proof of exit, not left refused by release", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([h.state(), existsSync(join(root, "a", "acme/web/gh-1"))]).toEqual(["working", true]);
+  rmSync(join(root, "a", "acme/web/gh-1"), { recursive: true, force: true });
+  await expect(a.w.check({ ...t1(), repo: "acme/web" })).resolves.toBeUndefined();
+  expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "orphaned", 1]);
+});
+
+test("a repo whose forge lookup fails is left out of the pull for a minute, so a forge outage gives nothing back", async () => {
+  const h = setup();
+  const a = h.node("a");
+  a.live.noForge = true;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), h.count("task.claimed"), h.count("task.released"), h.state()]).toEqual([0, 0, 0, "open"]);
+  a.live.noForge = false;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(a.starts()).toBe(0);
+  canonCache.clear();
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(a.starts()).toBe(1);
+});
+
+test("a pull racing the tick sends one startup call and claims only once it lands, so the startup never frees the new claim", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const real = a.io.fetch;
+  let startups = 0;
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname === "/v1/startup" && startups++, real(r))) as typeof fetch;
+  a.live.down = true;
+  await a.w.tick();
+  a.live.down = false;
+  const [grants] = await Promise.all([a.w.next({ max: 1, repos: ["acme/web"] }), a.w.tick()]);
+  expect(startups).toBe(2);
+  expect(grants.map((g) => g.task.id)).toEqual(["T-1"]);
+  expect([h.state(), h.count("task.released")]).toEqual(["claimed", 0]);
+});
+
+test("a batch grant's renew moves its time, and a stale renew refused never drops the task's newer grant", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  const now = Date.now();
+  try {
+    setSystemTime(now + RENEW_MS);
+    await a.w.tick();
+  } finally {
+    setSystemTime();
+  }
+  expect(g!.at).toBeGreaterThanOrEqual(now + RENEW_MS);
+  const real = a.io.fetch;
+  let g2: Awaited<ReturnType<typeof a.w.next>>[number] | undefined;
+  a.io.fetch = (async (r: Request) => {
+    if (!g2 && new URL(r.url).pathname.endsWith("/renew")) {
+      expect((await h.send(a.token, "/v1/tasks/T-1/release", { attempt_id: g!.attempt_id, fence: g!.fence, reason: "test" })).status).toBe(200);
+      [g2] = await a.w.next({ max: 1, repos: ["acme/web"] });
+    }
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  a.io.fetch = real;
+  expect(g2!.attempt_id).not.toBe(g!.attempt_id);
+  const before = h.renews();
+  await a.w.tick();
+  expect(h.renews()).toBe(before + 1);
+});
+
+test("a give-back that got no answer is sent again by the tick, so a runner that pulls no more never lets it lapse as never started", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 2", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  await readBlockers(h.db, () => T0, () => undefined, () => {});
+  h.db.run("UPDATE tasks SET blocked = NULL");
+  const a = h.node("a");
+  const grants = await a.w.next({ max: 2, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", grants[0]!);
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/release") ? Promise.reject(new Error("timeout")) : real(r))) as typeof fetch;
+  await a.w.giveBack(grants[1]!, "test");
+  a.io.fetch = real;
+  expect(h.count("task.released")).toBe(0);
+  await a.w.tick();
+  expect(h.count("task.released")).toBe(1);
+});
+
+const batch = async (h: ReturnType<typeof setup>, n: number) => {
+  for (let i = 2; i <= n; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `Fix thing ${i}`, refs: [{ system: "github", externalId: `acme/web#${i}`, kind: "ticket" }] });
+  await readBlockers(h.db, () => T0, () => undefined, () => {});
+  h.db.run("UPDATE tasks SET blocked = NULL");
+};
+
+test("a worker restarted while the hub is down keeps a working session until near the hub's requeue, from the deadline node.db kept", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(h.state()).toBe("working");
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.down = true;
+  const b = a.restart();
+  const now = Date.now();
+  try {
+    for (const ms of [1000, RENEW_MS + 1000, START_LEASE + RENEW_MS]) {
+      setSystemTime(now + ms);
+      await b.tick();
+    }
+    expect(a.cmds.filter((c) => /kill-window/.test(c))).toEqual([]);
+    setSystemTime(now + 3 * LEASE);
+    await b.tick();
+    expect(a.cmds).toContain("tmux kill-window -t @0");
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a worker restarted after its claim's start lease ran out, with the hub down, stops the session at its first tick", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  a.w.started("acme/web", "gh-1");
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.down = true;
+  const now = Date.now();
+  try {
+    setSystemTime(now + START_LEASE);
+    await a.restart().tick();
+    expect(a.cmds).toContain("tmux kill-window -t @0");
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a claim on its start lease outlives one renew that timed out, but not two", async () => {
+  for (const misses of [1, 2]) {
+    const h = setup();
+    const a = h.node(`a${misses}`);
+    const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+    await a.w.hold("acme/web", "gh-1", g!);
+    const real = a.io.fetch;
+    let fails = misses;
+    a.io.fetch = (async (r: Request) => {
+      if (!fails || !new URL(r.url).pathname.endsWith("/renew")) return real(r);
+      fails--;
+      setSystemTime(Date.now() + 30_000);
+      throw new Error("timeout");
+    }) as typeof fetch;
+    const now = Date.now();
+    let hub = 0;
+    try {
+      for (const s of [61, 151, 211]) {
+        h.step(s * 1000 - hub);
+        hub = s * 1000;
+        h.sweep();
+        setSystemTime(now + s * 1000);
+        await a.w.tick();
+        if (s === 151) expect(a.hold().state).toBe("held");
+      }
+    } finally {
+      setSystemTime();
+    }
+    expect([a.hold().state, h.state()]).toEqual(misses === 1 ? ["held", "claimed"] : ["lost", "orphaned"]);
+  }
+});
+
+test("a worker restarted after a stop longer than its claim's lease renews the claim the restarted hub extended; a worker that never ticks stops nothing", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const now = Date.now();
+  try {
+    setSystemTime(now + 4 * LEASE);
+    h.step(4 * LEASE);
+    extendLapsed(h.db, T0 + 4 * LEASE);
+    const b = a.restart();
+    await Bun.sleep(20);
+    expect(a.cmds.filter((c) => /kill-window/.test(c))).toEqual([]);
+    await b.tick();
+  } finally {
+    setSystemTime();
+  }
+  expect([a.cmds.filter((c) => /kill-window/.test(c)), a.hold().state, h.state()]).toEqual([[], "held", "working"]);
+});
+
+test("a restarted worker stops a claim with no kept deadline as soon as its first renew fails, before a slow startup call answers", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.ndb.run("UPDATE attempts SET lease_until = NULL");
+  a.io.fetch = (async (r: Request): Promise<Response> => {
+    if (new URL(r.url).pathname.endsWith("/startup")) await Bun.sleep(1000);
+    throw new Error("connection refused");
+  }) as typeof fetch;
+  const ticked = a.restart().tick();
+  await Bun.sleep(300);
+  expect(a.cmds).toContain("tmux kill-window -t @0");
+  await ticked;
+});
+
+test("a stop timer firing while the session's PR report is in flight, or after its answer was lost, leaves the claim ended", async () => {
+  for (const lost of [false, true]) {
+    const h = setup();
+    const a = h.node(`a${lost}`);
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    a.live.wins = ["acme/web/gh-1"];
+    const real = a.io.fetch;
+    let first = true;
+    a.io.fetch = (async (r: Request) => {
+      const path = new URL(r.url).pathname;
+      if (first && path.endsWith("/renew")) return (first = false), Response.json({ lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" });
+      const res = await real(r);
+      if (path.endsWith("/report")) {
+        await Bun.sleep(300);
+        if (lost) throw new Error("timeout: answer lost");
+      }
+      return res;
+    }) as typeof fetch;
+    await a.w.tick();
+    await a.w.report("acme/web", "gh-1", "https://pr/1").catch(() => {});
+    await Bun.sleep(100);
+    expect([h.state(), a.hold().state]).toEqual(["in_review", "ended"]);
+  }
+});
+
+test("a renew that fails outright never frees the queue while the tick's other renews are out", async () => {
+  const h = setup();
+  await batch(h, 2);
+  const a = h.node("a");
+  for (const g of await a.w.next({ max: 2, repos: ["acme/web"] })) {
+    const ticket = `gh-${g.task.id.slice(2)}`;
+    await a.w.hold("acme/web", ticket, g);
+    a.w.started("acme/web", ticket);
+    a.live.wins.push(`acme/web/${ticket}`);
+  }
+  const real = a.io.fetch;
+  let answered = false;
+  a.io.fetch = (async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/v1/tasks/T-1/renew") return Response.json({ error: "fence_stale", message: "stale" }, { status: 409 });
+    if (path === "/v1/tasks/T-1") return Response.json({ error: "busy", message: "retry" }, { status: 503 });
+    if (path === "/v1/tasks/T-2/renew") {
+      await Bun.sleep(200);
+      answered = true;
+    }
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick().catch(() => {});
+  expect(answered).toBe(true);
+});
+
+test("a tick renews every claim at once and sends their proofs of exit at once, briefly, so 4 claims on a hanging hub take one call's time", async () => {
+  const h = setup();
+  await batch(h, 4);
+  const a = h.node("a");
+  const grants = await a.w.next({ max: 4, repos: ["acme/web"] });
+  expect(grants.length).toBe(4);
+  for (const g of grants) {
+    const ticket = `gh-${g.task.id.slice(2)}`;
+    await a.w.hold("acme/web", ticket, g);
+    a.w.started("acme/web", ticket);
+    a.live.wins.push(`acme/web/${ticket}`);
+  }
+  let pending = 0;
+  let most = 0;
+  const waiting: (() => void)[] = [];
+  a.io.fetch = (async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (path.endsWith("/renew")) {
+      most = Math.max(most, ++pending);
+      await new Promise<void>((done) => (waiting.push(done), pending === 4 ? waiting.forEach((w) => w()) : setTimeout(done, 300)));
+      pending--;
+      throw new Error("timeout");
+    }
+    return new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)));
+  }) as typeof fetch;
+  const now = Date.now();
+  const t0 = performance.now();
+  try {
+    setSystemTime(now + START_LEASE);
+    await a.w.tick();
+  } finally {
+    setSystemTime();
+  }
+  expect([most, a.cmds.filter((c) => /kill-window/.test(c)).length]).toEqual([4, 4]);
+  expect(performance.now() - t0).toBeLessThan(9000);
+}, 30_000);
+
+test("a give-back sent again never drops a newer grant of its task", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const real = a.io.fetch;
+  let cut = true;
+  a.io.fetch = (async (r: Request) => (cut && /\/(release|exited)$/.test(new URL(r.url).pathname) ? Promise.reject(new Error("timeout")) : real(r))) as typeof fetch;
+  const [g1] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.giveBack(g1!, "test");
+  expect((await h.send(a.token, "/v1/tasks/T-1/release", { attempt_id: g1!.attempt_id, fence: g1!.fence, reason: "test" })).status).toBe(200);
+  const [g2] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  expect(g2!.attempt_id).not.toBe(g1!.attempt_id);
+  cut = false;
+  await a.w.tick();
+  const before = h.renews();
+  await a.w.tick();
+  expect(h.renews()).toBe(before + 1);
+});
+
+test("a replayed grant's time is when its renew was sent, not when the answer came", async () => {
+  const h = setup();
+  const a = h.node("a");
+  a.live.drop = "/claim-next";
+  await a.w.next({ max: 1, repos: ["acme/web"] });
+  a.live.drop = "";
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => {
+    const res = await real(r);
+    if (new URL(r.url).pathname.endsWith("/renew")) setSystemTime(Date.now() + 20_000);
+    return res;
+  }) as typeof fetch;
+  const before = Date.now();
+  try {
+    const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+    expect(g!.at).toBeLessThan(before + 10_000);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a session is stopped STOP_MS before the hub may requeue its claim, by its own timer, while every hub call hangs", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const real = a.io.fetch;
+  let first = true;
+  a.io.fetch = (async (r: Request) => {
+    if (first && new URL(r.url).pathname.endsWith("/renew")) return (first = false), Response.json({ lease_expires_at: 0, requeue_ms: STOP_MS + 100, state: "working" });
+    return first ? real(r) : new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)));
+  }) as typeof fetch;
+  await a.w.tick();
+  expect(a.cmds).not.toContain("tmux kill-window -t @0");
+  void a.w.tick();
+  await Bun.sleep(300);
+  expect(a.cmds).toContain("tmux kill-window -t @0");
+}, 10_000);

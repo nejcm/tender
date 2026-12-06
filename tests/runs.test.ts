@@ -66,6 +66,7 @@ test("one JSON line per finished attempt, with every run-log field; a task still
   h.done(1);
 
   const b1 = await h.claim("T-2");
+  await h.post(h.worker, "/v1/tasks/T-2/report", { ...h.hold(b1), outcome: "working" });
   await h.post(h.worker, "/v1/tasks/T-2/exited", h.hold(b1));
   const b2 = await h.claim("T-2");
   await h.post(h.worker, "/v1/tasks/T-2/report", { ...h.hold(b2), outcome: "failed" });
@@ -77,6 +78,7 @@ test("one JSON line per finished attempt, with every run-log field; a task still
   await h.post(h.worker, "/v1/tasks/T-4/release", { ...h.hold(d), reason: "no time" });
   // A give-back is no attempt: no line, and the next claim is attempt 1.
   const d2 = await h.claim("T-4");
+  await h.post(h.worker, "/v1/tasks/T-4/report", { ...h.hold(d2), outcome: "working" });
   await h.post(h.worker, "/v1/tasks/T-4/exited", h.hold(d2));
 
   const r = await h.lines();
@@ -86,9 +88,9 @@ test("one JSON line per finished attempt, with every run-log field; a task still
   const base = { cli: null, model: null, tokens_in: null, tokens_out: null, cost_usd: null, rounds: 0, handoff: false, parked: false, merged: false, kind: "task" };
   expect(runs).toEqual([
     { ...base, task: "T-1", attempt_id: 1, external_ref: "github:acme/web#1", repo: "acme/web", attempts: 1, cli: "claude", model: "claude-opus-5-5", rounds: 2, end_reason: "completed", handoff: true, parked: true, merged: true, started_at: at(0), finished_at: at(2 * MIN) },
-    { ...base, task: "T-2", attempt_id: 2, external_ref: "github:acme/web#2", repo: "acme/web", attempts: 1, end_reason: "orphaned", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
+    { ...base, task: "T-2", attempt_id: 2, external_ref: "github:acme/web#2", repo: "acme/web", attempts: 1, end_reason: "session_dead", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
     { ...base, task: "T-2", attempt_id: 3, external_ref: "github:acme/web#2", repo: "acme/web", attempts: 2, end_reason: "failed", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
-    { ...base, task: "T-4", attempt_id: 6, external_ref: "github:acme/api#4", repo: "acme/api", attempts: 1, end_reason: "orphaned", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
+    { ...base, task: "T-4", attempt_id: 6, external_ref: "github:acme/api#4", repo: "acme/api", attempts: 1, end_reason: "session_dead", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
   ]);
   expect(Object.keys(runs[0]).sort()).toEqual(["attempt_id", "attempts", "cli", "cost_usd", "end_reason", "external_ref", "finished_at", "handoff", "kind", "merged", "model", "parked", "repo", "rounds", "started_at", "task", "tokens_in", "tokens_out"]);
 
@@ -190,7 +192,7 @@ test("a node forwards its events to the hub with the task it holds, and stats on
   writeFileSync(node.tokenFile, `${h.worker}\n`);
   const c = await h.claim("T-1");
   const ndb = nodeStore(path(root, NODE_DB));
-  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held')", [c.attempt_id, c.fence]);
+  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held', NULL)", [c.attempt_id, c.fence]);
   ndb.close();
   const logs: string[] = [];
   const event = forward({ fetch: (r: Request) => h.api.fetch(r) } as never, node, path(root, NODE_DB), (m) => logs.push(m));
@@ -203,6 +205,11 @@ test("a node forwards its events to the hub with the task it holds, and stats on
     ...[1, 2, 3].map(() => ({ ticket: "gh-1", subject_type: "run", subject_id: 1 })),
     { ticket: "gh-9", subject_type: null, subject_id: null },
   ]);
+  await event("stall", "acme/web", "gh-1", { quietMinutes: 30 });
+  // One sent under an earlier attempt that lands after the task's next claim is not that claim's stall.
+  await h.post(h.worker, "/v1/events", { kind: "stall", repo: "acme/web", ticket: "gh-1", task: "T-1", attempt_id: c.attempt_id + 1 });
+  expect(db.query("SELECT subject_type FROM events WHERE kind = 'stall' ORDER BY id").all()).toEqual([{ subject_type: "run" }, { subject_type: null }]);
+  expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'alert.stall'").get()).toEqual({ n: 1 });
 
   const down = forward({ fetch: async () => new Response('{"error":"busy","message":"retry"}', { status: 503 }) } as never, node, path(root, NODE_DB), (m) => logs.push(m));
   await down("stall", "acme/web", "gh-1");

@@ -65,7 +65,7 @@ test("question: oversized is not posted but parks with one comment per content; 
   const gone = setup([]);
   ask("Which DB?");
   await gone.run();
-  expect(gone.calls).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for one more try"]);
+  expect(gone.calls).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try"]);
   expect(existsSync(sidecar())).toBe(false);
 });
 
@@ -854,7 +854,7 @@ async function hubDeliver() {
   const owner = ownerToken(d.db, Date.now(), "nejc");
   const peer = redeem(d.db, Date.now(), newAgent(d.db, Date.now(), "peer")).token;
   const node = nodeStore(join(root, NODE_DB));
-  node.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', 1, 1, 'held')");
+  node.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', 1, 1, 'held', NULL)");
   d.w.inbox = (repo, id) => ticketInbox(node, repo, id);
   let n = 0;
   let cursor = 0;

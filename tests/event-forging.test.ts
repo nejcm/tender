@@ -85,7 +85,7 @@ test("a node's feedback round counts for guardrails only from the attempt that h
   const node = { hub: "http://hub.test", tokenFile: path(root, "node.token") };
   await Bun.write(node.tokenFile, `${h.agent}\n`);
   const ndb = nodeStore(path(root, NODE_DB));
-  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held')", [c.attempt_id, c.fence]);
+  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held', NULL)", [c.attempt_id, c.fence]);
   ndb.close();
   const logs: string[] = [];
   await forward({ fetch: (r: Request) => h.api.fetch(r) } as never, node, path(root, NODE_DB), (m) => logs.push(m))("feedback-round", "acme/web", "gh-1", { round: 1 });

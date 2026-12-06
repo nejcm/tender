@@ -24,7 +24,7 @@ test("a gateway 504 on a granted claim-next is resent with its key, and the repl
   await expect(a.run(fakeTracker({ ready: [t1()] }).tr)).resolves.toBeUndefined();
   a.io.fetch = real;
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect([a.starts(), h.count("task.claimed"), h.state()]).toEqual([1, 1, "claimed"]);
+  expect([a.starts(), h.count("task.claimed"), h.state()]).toEqual([1, 1, "working"]);
 });
 
 test("a replayed grant whose renew got a 503 is given back, and claimed again later", async () => {
@@ -40,6 +40,6 @@ test("a replayed grant whose renew got a 503 is given back, and claimed again la
   // A released task waits for its ticket's next blocker read before it is claimed again.
   expect([a.starts(), h.state(), h.count("task.released"), a.rows()]).toEqual([0, "open", 1, []]);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect([a.starts(), h.state(), h.count("task.released")]).toEqual([1, "claimed", 1]);
+  expect([a.starts(), h.state(), h.count("task.released")]).toEqual([1, "working", 1]);
   expect(a.rows().map((r) => [r.fence, r.state])).toEqual([[2, "held"]]);
 });

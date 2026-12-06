@@ -245,9 +245,9 @@ type Alert = { task: string; thread?: { pr: string; branch?: string }; [k: strin
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
-  orphaned_twice: (p) => `its session was lost a second time (${p.orphaned_by}), so it stays blocked until \`tender task reopen ${p.task}\``,
+  retries_exhausted: (p) => `it ran out of retries (last end: ${p.end_reason}), so it stays blocked until \`tender task reopen ${p.task}\``,
   pr_unmergeable: (p) => `its PR ${p.pr} was ${p.why}, so it is blocked; fix that PR and it goes back to review, or, for a new PR, \`tender task reopen ${p.task}\` then \`tender task claim ${p.task}\` in the session on its branch; if the work is abandoned, \`tender task cancel ${p.task}\``,
-  session_dead: () => "its session ended without a PR or a report; it was requeued for one more try",
+  session_dead: () => "its session ended without a PR or a report; it was requeued for another try",
   need_closed: (p) => `it was claimed though ${(p.needs as { task: string; state: string }[]).map((n) => `${n.task} (${n.state})`).join(", ")}, which it needs, will not be done`,
   merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,
   sync_failed: (p) => (p.outcome === "unconfirmed" ? `a tracker write (${p.op}) may have landed and is not retried: ${p.error}` : `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`),

@@ -7,7 +7,7 @@ import { hold } from "../src/hub/asks";
 import { apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
-import { COMMENTS_PAGE, LEASE, propose, sweep, UNREAD } from "../src/hub/tasks";
+import { COMMENTS_PAGE, LEASE, propose, START_LEASE, sweep, UNREAD } from "../src/hub/tasks";
 import { fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
@@ -42,6 +42,7 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/:id/refs": { system: "linear", external_id: "ENG-1" },
   "POST /v1/tasks/:id/claim": {},
   "POST /v1/claim-next": {},
+  "POST /v1/startup": { holds: [] },
   "POST /v1/tasks/:id/reserve": {},
   "POST /v1/tasks/:id/renew": { attempt_id: 1, fence: 1 },
   "POST /v1/tasks/:id/report": { attempt_id: 1, fence: 1, outcome: "working" },
@@ -209,7 +210,8 @@ test("propose declares named areas and globs, answers a possible duplicate with 
 test("any authenticated request is its identity's heartbeat, so an orphaned task waits while its holder still calls", async () => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Held" });
-  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).status).toBe(200);
+  const c = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/report", { attempt_id: c.attempt_id, fence: c.fence, outcome: "working" })).status).toBe(200);
   h.step(LEASE);
   expect(sweep(h.db, T0 + LEASE).orphaned).toEqual([1]);
   h.step(2 * LEASE);
@@ -249,7 +251,7 @@ test("GET /v1/tasks names each task's holder and its owner; held=1 lists live cl
   const rows = async (q: string) => ((await h.call(h.owner, "GET", `/v1/tasks?${q}`)).body.tasks as { id: string; state: string; holder: string | null; holder_owner: string | null }[]).map((t) => `${t.id} ${t.state} ${t.holder} ${t.holder_owner}`);
   expect(await rows("")).toEqual(["T-1 claimed claude nejc", "T-2 claimed claude nejc", "T-3 blocked claude nejc", "T-4 open null null"]);
   expect(await rows("held=1")).toEqual(["T-1 claimed claude nejc", "T-2 claimed claude nejc", "T-3 blocked claude nejc"]);
-  h.step(LEASE - 1);
+  h.step(START_LEASE - 1);
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-2/renew", { attempt_id: claims[1].attempt_id, fence: claims[1].fence })).status).toBe(200);
   h.step(1);
   expect((await rows("state=claimed"))[0]).toBe("T-1 claimed claude nejc");
@@ -544,4 +546,15 @@ test("on a served hub with no App, claim-next refuses a runner only the GitHub r
   expect(await call(owner, { repos: ["acme/web"] })).toEqual([200, "granted"]);
   const h = setup();
   expect((await h.call(h.agent, "POST", "/v1/claim-next", { repos: [] })).status).toBe(204);
+});
+
+test("a runner's startup call requeues at once each of its claims it does not list; a malformed hold is 400", async () => {
+  const h = setup();
+  for (const t of ["One", "Two"]) propose(h.db, T0, 1, { repo: "acme/web", title: t });
+  const { grants } = (await h.call(h.agent, "POST", "/v1/claim-next", { max: 2 })).body;
+  const [one, two] = grants as { task: { id: string }; attempt_id: number; fence: number }[];
+  expect((await h.call(h.agent, "POST", "/v1/startup", { holds: [{ task: one!.task.id, attempt_id: one!.attempt_id, fence: one!.fence }] })).body).toEqual({ requeued: [two!.task.id] });
+  expect((await h.call(h.agent, "GET", "/v1/tasks?state=open")).body.tasks.map((t: { id: string }) => t.id)).toEqual([two!.task.id]);
+  expect((await h.call(h.agent, "POST", "/v1/startup", { holds: [{ task: "T-1" }] })).status).toBe(400);
+  expect((await h.call(h.agent, "POST", "/v1/startup", { holds: [] })).body).toEqual({ requeued: [one!.task.id] });
 });

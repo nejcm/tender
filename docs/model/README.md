@@ -2,7 +2,7 @@
 
 [HubTask.tla](HubTask.tla) is a TLA+ model of one hub task (`src/hub/tasks.ts`, `gate.ts`, `outbox.ts`) worked by two nodes (`src/node/worker.ts`), as of main after #142. It covers:
 
-- **Claims and fencing:** claim, a lost claim answer replayed by its idempotency key, lease expiry, orphan sweep and requeue (blocked after two orphanings until a human reopens), and proof of exit, which an old fence cannot use to change the task.
+- **Claims and fencing:** claim, a lost claim answer replayed by its idempotency key, lease expiry, orphan sweep and requeue (blocked after `MaxOrphaned` orphanings until a human reopens; the model keeps one fault class with one retry, where the hub allows 3 infra and 1 agent retry), and proof of exit, which an old fence cannot use to change the task.
 - **Standing:** a session starts, and `resume` reopens a held attempt, only after the hub confirms a live lease.
 - **Hand-off:** `tender open` labels the ticket itself, only with a park target from the hub; `resume` keeps the label; only a human removes it.
 - **Park and deliver:** a holder queues a park through the outbox only under a live lease; delivery applies it while its attempt still holds the task or is in review, and an undelivered park of the current attempt holds the gate as the label does.

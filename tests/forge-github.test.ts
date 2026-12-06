@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { canonCache, prFeed } from "../src/forges/github";
+import { expect, setSystemTime, test } from "bun:test";
+import { canonCache, canonical, prFeed } from "../src/forges/github";
 import { toFile, toPr as mapPr } from "../src/forges/github/pr";
 import { prItems } from "../src/session/feedback";
 import { fakeIo } from "./helpers";
@@ -95,15 +95,41 @@ test("the PR feed logs a repo's failed lookup or issues page once, until a succe
   const errs = ["HTTP 502", "timeout"];
   expect(await polls(4, () => void (lookup = errs.reverse()[0]!))).toEqual(["repo acme/quiet: lookup failed, skipped: gh repo view: timeout"]);
   lookup = "";
+  canonCache.delete("acme/quiet");
   expect(await polls(2)).toEqual([]);
   canonCache.delete("acme/quiet");
   lookup = "gh auth login";
   expect(await polls(2)).toEqual(["repo acme/quiet: lookup failed, skipped: gh repo view: gh auth login"]);
   lookup = "";
+  canonCache.delete("acme/quiet");
   page = "HTTP 500";
   expect(await polls(3)).toEqual(["repo acme/quiet: changes skipped: gh api --paginate: HTTP 500"]);
   page = "";
   expect(await polls(1)).toEqual([]);
   page = "HTTP 500";
   expect(await polls(2)).toHaveLength(1);
+});
+
+test("canonical: a failed lookup is bounded in time and cached a minute, and a fresh one that fails drops the cached name", async () => {
+  let fail = false;
+  const secs: (number | undefined)[] = [];
+  const fake = fakeIo((a) => (a[2] === "view" && fail ? { code: 1, err: "HTTP 502" } : undefined));
+  const run = fake.io.run;
+  fake.io.run = (argv, cwd, s, o) => (secs.push(s), run(argv, cwd, s, o));
+  const views = () => fake.cmds.filter((c) => c.startsWith("gh repo view")).length;
+  expect(await canonical(fake.io, "acme/canon")).toBe("acme/canon");
+  fail = true;
+  expect(await canonical(fake.io, "acme/canon", true)).toBeUndefined();
+  expect(await canonical(fake.io, "acme/canon")).toBeUndefined();
+  expect(views()).toBe(2);
+  fail = false;
+  expect(await canonical(fake.io, "acme/canon")).toBeUndefined();
+  try {
+    setSystemTime(Date.now() + 60_000);
+    expect(await canonical(fake.io, "acme/canon")).toBe("acme/canon");
+  } finally {
+    setSystemTime();
+  }
+  expect([views(), secs.every((s) => s !== undefined && s <= 30)]).toEqual([3, true]);
+  canonCache.delete("acme/canon");
 });

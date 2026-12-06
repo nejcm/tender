@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { readBlockers } from "../src/hub/intake";
-import { cancel, LAUNCH_MARGIN, LEASE, propose, release } from "../src/hub/tasks";
+import { cancel, exited, LAUNCH_MARGIN, LEASE, propose } from "../src/hub/tasks";
 import { handoff, nodePark } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
 import { config, fakeTracker, root, src, useTempRoot } from "./helpers";
@@ -147,10 +147,10 @@ test("a stale node queues no park once another attempt claimed the task; the rev
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   const aId = a.rows()[0]!;
   const actor = h.db.query<{ claimed_by: number }, []>("SELECT claimed_by FROM tasks WHERE id = 1").get()!.claimed_by;
-  release(h.db, h.now(), actor, { taskId: 1, attemptId: aId.attempt_id, fence: aId.fence, reason: "test" });
+  exited(h.db, h.now(), actor, { taskId: 1, attemptId: aId.attempt_id, fence: aId.fence });
   await readBlockers(h.db, h.now, route, () => {});
   await h.node("b").run(fakeTracker({ ready: [t1()] }).tr);
-  expect(h.state()).toBe("claimed");
+  expect(h.state()).toBe("working");
   await expect(handoff(a.cfg, a.io, "gh-1", undefined, stores(), undefined, nodePark(a.w))).rejects.toThrow("hub: ");
   expect([h.db.query("SELECT 1 FROM outbox WHERE op = 'park'").all(), existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"))]).toEqual([[], false]);
 

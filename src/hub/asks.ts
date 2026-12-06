@@ -23,13 +23,13 @@ function ownerOf(db: Database, id: number) {
 const insert = (db: Database, at: number, a: Omit<Ask, "id" | "state">) =>
   Number(db.run("INSERT INTO asks (task_id, kind, from_id, to_owner_id, attempt_id, session, question, state, from_state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)", [a.task_id, a.kind, a.from_id, a.to_owner_id, a.attempt_id, a.session, a.question, a.from_state, at]).lastInsertRowid);
 
-/** The holder's question to its human owner: the task is `blocked: awaiting_human`, its claim kept, until the owner answers; it replaces the task's open question. */
+/** The holder's question to its human owner: the task is `blocked: awaiting_human`, its claim kept, until the owner answers, which puts it back `working` (a question shows its session started); it replaces the task's open question. */
 export function ask(db: Database, at: number, actor: number, h: Hold & { question: string }) {
   return tx(db, () => {
     const t = held(db, at, actor, h);
     const prior = db.query<{ from_state: State }, [number]>("SELECT from_state FROM asks WHERE task_id = ? AND kind = 'question' AND state = 'open'").get(t.id);
     db.run("UPDATE asks SET state = 'dismissed' WHERE task_id = ? AND kind = 'question' AND state = 'open'", [t.id]);
-    const id = insert(db, at, { task_id: t.id, kind: "question", from_id: actor, to_owner_id: ownerOf(db, actor), attempt_id: h.attemptId, session: null, question: h.question, from_state: t.state === "blocked" ? prior!.from_state : t.state });
+    const id = insert(db, at, { task_id: t.id, kind: "question", from_id: actor, to_owner_id: ownerOf(db, actor), attempt_id: h.attemptId, session: null, question: h.question, from_state: t.state === "blocked" ? prior!.from_state : t.state === "claimed" ? "working" : t.state });
     db.run("UPDATE tasks SET state = 'blocked', updated_at = ? WHERE id = ?", [at, t.id]);
     append(db, { at, actorId: actor, kind: "task.blocked", subjectType: "task", subjectId: t.id, payload: { by: "hub", cause: "awaiting_human", ask_id: id, attempt_id: h.attemptId, fence: h.fence } });
     const ref = ticketRef(db, t.id);

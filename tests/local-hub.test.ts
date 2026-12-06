@@ -79,7 +79,7 @@ test("no node, no sources: tender task new, a run pass picks it up, reports it i
   expect(existsSync(join(h.ws, "owner.token")) && existsSync(join(h.ws, "node.token"))).toBe(true);
   expect(await h.cli("new", ["acme/web", "Native work"])).toContain(`"id": "T-1"`);
   await h.once();
-  expect(h.row().state).toBe("claimed");
+  expect(h.row().state).toBe("working");
   expect(h.starts()).toEqual(["acme/web/T-1"]);
   h.live.wins = ["acme/web/T-1"];
   h.writePr();
@@ -99,7 +99,7 @@ test("park and unpark through tender task with the local owner token hold the ta
   expect(await h.cli("ls", [])).toContain("T-1\topen paused");
   await h.cli("unpark", ["T-1"]);
   await h.once();
-  expect(h.row()).toEqual({ state: "claimed", paused: 0 });
+  expect(h.row()).toEqual({ state: "working", paused: 0 });
   h.live.wins = ["acme/web/T-1"];
   h.writePr();
   await h.once();
@@ -120,10 +120,10 @@ test("tender task park while the task runs holds its session as on a node host, 
   const parked = join(h.ws, "acme/web/T-1.parked");
   await h.cli("park", ["T-1"]);
   await h.once();
-  expect([h.row(), existsSync(parked), h.node.cmds.some((c) => c.includes("kill-window"))]).toEqual([{ state: "claimed", paused: 1 }, true, false]);
+  expect([h.row(), existsSync(parked), h.node.cmds.some((c) => c.includes("kill-window"))]).toEqual([{ state: "working", paused: 1 }, true, false]);
   await h.cli("unpark", ["T-1"]);
   await h.once();
-  expect([h.row(), existsSync(parked), h.starts()]).toEqual([{ state: "claimed", paused: 0 }, false, ["acme/web/T-1"]]);
+  expect([h.row(), existsSync(parked), h.starts()]).toEqual([{ state: "working", paused: 0 }, false, ["acme/web/T-1"]]);
 });
 
 test("a local run's start gates, and its feed follow brings a gate bounce and a tender msg to the session", async () => {
@@ -174,7 +174,7 @@ test("a crash mid-session: the lease lapses, the sweeper orphans the task, and t
   const h = single();
   await h.cli("new", ["acme/web", "Native work"]);
   await h.once();
-  expect(h.row().state).toBe("claimed");
+  expect(h.row().state).toBe("working");
   h.clock.at += LEASE + 1;
   h.tick();
   expect(h.row().state).toBe("orphaned");
@@ -184,7 +184,7 @@ test("a crash mid-session: the lease lapses, the sweeper orphans the task, and t
   expect(h.row().state).toBe("orphaned");
   h.restart();
   await h.once();
-  expect([h.row().state, h.starts()]).toEqual(["claimed", ["acme/web/T-1", "acme/web/T-1"]]);
+  expect([h.row().state, h.starts()]).toEqual(["working", ["acme/web/T-1", "acme/web/T-1"]]);
 });
 
 test("a crash whose tmux session survived the lease: the restarted run stops it and takes the task again", async () => {
@@ -201,7 +201,7 @@ test("a crash whose tmux session survived the lease: the restarted run stops it 
   expect([h.row().state, h.node.logs.some((l) => l.startsWith("stopped acme/web/T-1: T-1 lease lost")), h.node.logs.some((l) => l.includes("gave back T-1: acme/web/T-1 has a window open"))]).toEqual(["open", true, true]);
   h.live.wins = [];
   await h.once();
-  expect([h.row().state, h.starts()]).toEqual(["claimed", ["acme/web/T-1", "acme/web/T-1"]]);
+  expect([h.row().state, h.starts()]).toEqual(["working", ["acme/web/T-1", "acme/web/T-1"]]);
 });
 
 test("a local hub caps its runner's open claims at the host's maxConcurrent, not the hub's default", async () => {
@@ -245,7 +245,7 @@ test("the node token survives past SESSION_LIFE: the route re-mints it, and a ca
   expect(readFileSync(h.local.node.tokenFile, "utf8").trim()).toBe(fresh);
   await h.cli("new", ["acme/web", "Native work"]);
   await h.once();
-  expect(h.row().state).toBe("claimed");
+  expect(h.row().state).toBe("working");
 });
 
 // The real CLI over the harness's workspace, with tmux, systemctl, codex and gh stubbed; tmux calls are logged.

@@ -21,7 +21,7 @@ import { notice } from "./overlap";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, COMMENTS_PAGE, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, LAUNCH_MARGIN, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, type Task, UNREAD, unpark, unread } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, COMMENTS_PAGE, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, LAUNCH_MARGIN, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, STATES, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 
 export const WRITES_PER_MINUTE = 120;
@@ -522,8 +522,20 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         return grants.length ? { grants } : NOTHING;
       },
     },
+    {
+      method: "POST",
+      path: "/v1/startup",
+      action: "tasks:claim",
+      run: (c) => {
+        const holds = list(c.body, "holds").map((v) => {
+          const b = obj(v, "a hold");
+          return hold({ ...c, body: b }, taskId(b.task));
+        });
+        return { requeued: startup(db, c.at, c.caller.identityId, holds).map((id) => `T-${id}`) };
+      },
+    },
     { method: "POST", path: "/v1/tasks/:id/reserve", action: "tasks:claim", run: (c) => (covered(c), { task: wire(reserve(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved")) }) },
-    { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => ({ lease_expires_at: renew(db, c.at, c.caller.identityId, hold(c)) }) },
+    { method: "POST", path: "/v1/tasks/:id/renew", action: "tasks:claim", run: (c) => renew(db, c.at, c.caller.identityId, hold(c)) },
     {
       method: "POST",
       path: "/v1/tasks/:id/report",
@@ -536,7 +548,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const was = findTask(db, `T-${c.task.id}`)!.state;
           const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body) });
           if (outcome === "in_review" && !REVIEWING.includes(was) && ticketOf(db, c.task.id)) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
-          return out;
+          return outcome === "working" ? lease(db, c.at, c.task.id) : out;
         });
       },
     },
@@ -585,7 +597,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const ref = optStr(c.body, "task");
         const t = ref === undefined ? undefined : findTask(db, ref);
         // Only the holder's events count in a task's run log.
-        const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo ? t.id : undefined;
+        // A stall binds only to the attempt it was sent under, so one landing after the next claim is not that claim's.
+        const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo && (kind !== "stall" || c.body.attempt_id === t.attempt_id) ? t.id : undefined;
         const attemptId = kind === "feedback-round" && taskId !== undefined && c.body.attempt_id !== undefined ? boundAttempt(db, now(), c.caller.identityId, hold(c, taskId), repo, ticket, route) : undefined;
         const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
         record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId, attemptId });

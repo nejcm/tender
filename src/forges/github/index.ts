@@ -8,15 +8,18 @@ import { agentBranch, GIT, Kept, mtime, put, quote, read, signed, SLOW_SECS, val
 
 const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
-export const canonCache = new Map<string, { name: string; branch?: string; at: number }>();
+export const canonCache = new Map<string, { name?: string; branch?: string; at: number }>();
 const CANON_TTL_MS = 5 * 60_000;
+// A failed lookup is kept a minute, so a forge outage costs each pull one bounded call per repo at most.
+const CANON_FAIL_MS = 60_000;
+const CANON_SECS = 20;
 
 // GitHub serves a renamed/transferred repo under its old name, so the allowlist is checked against the name it resolves to.
 export async function canonical(io: Io, key: string, fresh = false): Promise<string | undefined> {
   const hit = canonCache.get(key);
-  if (!fresh && hit && Date.now() - hit.at < CANON_TTL_MS) return hit.name;
+  if (!fresh && hit && Date.now() - hit.at < (hit.name ? CANON_TTL_MS : CANON_FAIL_MS)) return hit.name;
   try {
-    const v = JSON.parse(await read(io, ["gh", "repo", "view", key, "--json", "nameWithOwner,defaultBranchRef"]));
+    const v = JSON.parse(await read(io, ["gh", "repo", "view", key, "--json", "nameWithOwner,defaultBranchRef"], undefined, CANON_SECS));
     const name = v.nameWithOwner;
     if (typeof name !== "string") throw new Error("no nameWithOwner");
     const branch = v.defaultBranchRef?.name;
@@ -24,6 +27,7 @@ export async function canonical(io: Io, key: string, fresh = false): Promise<str
     if (!sameRepo(name, key)) io.log(`repo ${key}: GitHub resolves it to ${JSON.stringify(name.slice(0, 100))}, skipped`);
     return name;
   } catch (e) {
+    canonCache.set(key, { at: Date.now() });
     io.log(`repo ${key}: lookup failed, skipped: ${(e as Error).message}`);
   }
 }

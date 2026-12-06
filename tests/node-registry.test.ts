@@ -215,7 +215,7 @@ test("observed paths: a held worker clone is read under the tender-check profile
   const d = db();
   for (const [repo, ticket] of [["acme/web", "gh-1"], ["acme/api", "gh-2"], ["acme/web", "gh-3"]]) {
     mkdirSync(join(root, repo!, ticket!, ".git"), { recursive: true });
-    d.run("INSERT INTO attempts VALUES (?, ?, ?, 1, 1, ?)", [repo!, ticket!, "T-1", ticket === "gh-3" ? "ended" : "held"]);
+    d.run("INSERT INTO attempts VALUES (?, ?, ?, 1, 1, ?, NULL)", [repo!, ticket!, "T-1", ticket === "gh-3" ? "ended" : "held"]);
   }
   register(d, NOW, { cli: "codex", id: "big", address: null, repo: "acme/web", mode: null, cwd: "/w/big" });
   register(d, NOW, { cli: "codex", id: "huge", address: null, repo: "acme/web", mode: null, cwd: "/w/huge" });

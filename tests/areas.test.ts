@@ -141,7 +141,8 @@ test("the waiting task opens when the holder fails, is canceled, ends its sessio
   report(h.db, T0, h.agent, { taskId: a, attemptId: won.attemptId, fence: won.fence, outcome: "in_review", pr: PR });
   expect(refusal(() => claim(h.db, T0, h.agent, b, false, ex("src/x.ts")))).toBe("409 scope_conflict");
   const d = h.task("d");
-  claim(h.db, T0, h.agent, d, false, ex("web/**"));
+  const dw = claim(h.db, T0, h.agent, d, false, ex("web/**"));
+  report(h.db, T0, h.agent, { taskId: d, attemptId: dw.attemptId, fence: dw.fence, outcome: "working" });
   sweep(h.db, T0 + LEASE);
   expect([state(h.db, b), state(h.db, d), refusal(() => claim(h.db, T0 + LEASE, h.agent, c, false, ex("web/x.ts")))]).toEqual(["blocked", "orphaned", "409 scope_conflict"]);
 });

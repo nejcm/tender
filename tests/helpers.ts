@@ -19,7 +19,7 @@ import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { apply, readBlockers } from "../src/hub/intake";
 import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
-import { claim, exited, findTask, propose } from "../src/hub/tasks";
+import { claim, exited, findTask, propose, report } from "../src/hub/tasks";
 import { LOCAL_HUB } from "../src/node/client";
 import type { GithubApp } from "../src/forges/github/app";
 import { forward, openNodeDb } from "../src/node/client";
@@ -522,6 +522,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
     const task = proposed(t);
     const { agentId } = redeem(db, Date.now(), newAgent(db, Date.now(), "other-host"));
     const h = { taskId: task.id, ...claim(db, Date.now(), agentId, task.id) };
+    report(db, Date.now(), agentId, { ...h, outcome: "working" });
     tx(db, () => bodies.forEach((body, i) => enqueue(db, Date.now(), agentId, task.id, { op: "comment", body }, `earlier:${task.id}:${i}`, h)));
     exited(db, Date.now(), agentId, h);
     await drain(db, Date.now, route, () => {});
@@ -550,6 +551,8 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
         if (unlisted || prog.includes(t) || rev.includes(t)) {
           await claimFor(w, { fetch: hubFetch }, { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") }, `T-${task.id}`, t.repo ?? "acme/web", t.id);
           w.started(t.repo ?? "acme/web", t.id);
+          const held = db.query<{ attempt_id: number; fence: number; agent_id: number }, [number]>("SELECT t.attempt_id, t.fence, a.agent_id FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?").get(task.id)!;
+          report(db, Date.now(), held.agent_id, { taskId: task.id, attemptId: held.attempt_id, fence: held.fence, outcome: "working" });
         }
         if (rev.includes(t)) {
           await w.report(t.repo ?? "acme/web", t.id, `https://github.com/${t.repo ?? "acme/web"}/pull/${t.ref}`);
