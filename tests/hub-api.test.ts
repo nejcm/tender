@@ -765,6 +765,15 @@ test("a session token reaches only its own task's allowlisted routes", async () 
   expect(feed.every((e) => e.subject_type === "task" && e.subject_id === 1)).toBe(true);
 });
 
+test("a write bucket whose minute has passed is dropped, so session tokens leave none behind", async () => {
+  const h = await sessionSetup();
+  expect((await h.call(h.s, "POST", "/v1/tasks/T-1/messages", { kind: "status", body: "on it" })).status).toBe(200);
+  expect(h.api.writes.size).toBe(2);
+  h.step(60_000);
+  expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 })).status).toBe(200);
+  expect([...h.api.writes.keys()]).toEqual([authenticate(h.db, T0, h.agent).identityId]);
+});
+
 test("a session token dies when its attempt ends", async () => {
   const h = await sessionSetup();
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/release", { ...h.held, reason: "never_started" })).status).toBe(200);

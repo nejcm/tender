@@ -87,6 +87,8 @@ test("parseArgs says why the arguments are invalid", () => {
   expect(parseArgs(["status", "PER-1"])).toEqual({ error: "unexpected argument PER-1" });
   expect(parseArgs(["nope"])).toEqual({ error: "unknown command nope" });
   expect(parseArgs(["runner", "open", "PER-1", "--tool"])).toEqual({ error: "--tool needs a value" });
+  expect(parseArgs(["pool", "new", "p", "--max", "--config", "x.json"])).toEqual({ error: "--max needs a value" });
+  expect(parseArgs(["pool", "new", "p", "--max", "--config=x.json"])).toEqual({ error: "--max needs a value" });
   expect(parseArgs(["runner", "run", "--tool", "t3"])).toEqual({ error: "runner run does not take --tool" });
   for (const cmd of ["run", "open", "resume", "tail", "doctor"]) expect(parseArgs([cmd, "PER-1"])).toEqual({ error: `unknown command ${cmd}` });
 });

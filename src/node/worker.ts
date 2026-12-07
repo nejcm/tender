@@ -850,6 +850,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       }),
     /** Whether a session is this node's and not lost; false for one started without a claim. */
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
+    /** Whether this node still holds the ticket's claim: a session not ended, released or lost. */
+    holds: (repo: string, ticket: string) => row(repo, ticket)?.state === "held",
     /** Forgets the claim of a closed ticket; the hub follows the tracker's close itself. */
     drop: (repo: string, ticket: string) => {
       db.transaction(() => {

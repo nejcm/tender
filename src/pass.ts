@@ -144,7 +144,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
   const r = cfg.repos[key]!;
   if (wins.has(winName(key, t.id))) return `${key}/${t.id} has a window open`;
   if (handedOff(repoDir(cfg, key), t.id)) return `${key}/${t.id} is handed off`;
-  if (running() >= cfg.maxConcurrent || running(key) >= (r.maxConcurrent ?? Infinity) || (!g.task.feedback && (reviewing.get(key) ?? 0) >= (r.maxInReview ?? Infinity))) return `${key} is at its cap`;
+  if (running() >= cfg.maxConcurrent || running(key) >= (r.maxConcurrent ?? Infinity) || (!g.task.feedback && ((reviewing.get(key) ?? 0) >= (r.maxInReview ?? Infinity) || [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity)))) return `${key} is at its cap`;
   const owner = sourceOf(repoDir(cfg, key), t.id);
   if (owner !== undefined && owner !== s.name) return `${key}/${t.id} belongs to source ${JSON.stringify(owner)}`;
   // Uncached: a transfer must stop new clones and starts at once, not after the listing cache expires.
@@ -166,7 +166,9 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
       worker.started(key, t.id);
       if (!started) await worker.release(key, t.id, "session not started", broken).catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
     }
-    if (started) wins.set(winName(key, t.id), "new");
+    if (!started) return;
+    wins.set(winName(key, t.id), "new");
+    if (!g.task.feedback) reviewing.set(key, (reviewing.get(key) ?? 0) + 1);
   });
 }
 
@@ -286,15 +288,18 @@ export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.t
 
 export const IN_REVIEW_FILE = ".in-review";
 
-// This host's In Review plus Ready to merge tickets per repo, only when a limit is set (else an empty map); undefined if a listing failed.
+// This host's In Review plus Ready to merge tickets per repo, and the claims it still holds that will open a PR, only when a limit is set (else an empty map); undefined if a listing failed.
 async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: HubTracker }, worker: Worker) {
   const counts = new Map<string, number>();
   if (cfg.maxInReview === undefined && Object.values(cfg.repos).every((r) => r.maxInReview === undefined)) return counts;
   try {
-    for (const t of await x.tr.listInReview()) {
+    const add = (t: Ticket, counted: (repo: string, id: string) => boolean) => {
       const key = SAFE_ID.test(t.id) && workRepo(cfg, x.s, t);
-      if (key && worker.mine(key, t.id)) counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
+      if (key && counted(key, t.id)) counts.set(key, (counts.get(key) ?? 0) + 1);
+    };
+    for (const t of await x.tr.listInReview()) add(t, worker.mine);
+    // A round's ticket is listed in review already.
+    for (const t of await x.tr.listInProgress()) if (!t.round) add(t, worker.holds);
   } catch (e) {
     x.io.log(`list in-review failed, so no new starts: ${(e as Error).message}`);
     return;

@@ -164,6 +164,40 @@ test("maxInReview counts only this node's hub tasks in review", async () => {
   expect(a.starts()).toBe(1);
 });
 
+test("maxInReview counts the node's sessions still on their way to a PR, in a pass and the next", async () => {
+  const h = nodeSetup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "second" });
+  const a = h.node("a");
+  a.cfg.maxInReview = 1;
+  const windows = () => a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6]);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(windows()).toEqual(["acme/web/gh-1"]);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(windows()).toEqual(["acme/web/gh-1"]);
+});
+
+test("maxInReview does not count a claim the node released or whose session died", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  a.cfg.maxInReview = 1;
+  const windows = () => a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6]);
+  const github = a.w.github;
+  a.w.github = async () => {
+    throw new Error("app down");
+  };
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([windows(), h.state()]).toEqual([[], "open"]);
+  a.w.github = github;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(windows()).toEqual(["acme/web/gh-1"]);
+  h.step(1000);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(h.state()).not.toBe("working");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(windows()).toEqual(["acme/web/gh-1", "acme/web/gh-1"]);
+});
+
 test("a start that throws before its claim is held gives the grant back", async () => {
   const h = nodeSetup();
   const a = h.node("a");

@@ -58,7 +58,7 @@ export type Ref = { system: string; externalId: string; kind?: "ticket" | "error
 /** `paths`: the globs the task expects to touch; `labels` and `priority`: its ticket's; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it; `parentId`: the planner task it is a child of. */
 export type Proposal = { repo: string; title: string; body?: string; kind?: string; dedupeKey?: string; refs?: Ref[]; needs?: number[]; paths?: string[]; labels?: string[]; priority?: number; untilReady?: true; reservedFor?: number; parentId?: number };
 export type Hold = { taskId: number; attemptId: number; fence: number };
-/** A repo's claim pacing: no claims while `maxInReview` of its agent PRs are in review, and a planner's children start at least `staggerMs` apart. */
+/** A repo's claim pacing: no claims while `maxInReview` of its agent PRs are in review or on their way, and a planner's children start at least `staggerMs` apart. */
 export type Pace = { maxInReview?: number; staggerMs?: number };
 
 export const HOLDING: State[] = ["claimed", "working"];
@@ -377,9 +377,9 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
 
 // Under the claim's write lock, so two racing siblings never both start inside the stagger.
 function paced(db: Database, at: number, t: Task, pace: Pace) {
-  // A feedback round's task already has its PR, so it adds none to review; its PR still counts while the round runs.
-  const open = pace.maxInReview === undefined || t.kind === INTAKE_KIND || t.feedback !== null ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND ((state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr')) OR feedback IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = t.attempt_id AND a.session = 1)`).get(t.repo_id)!.n;
-  if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review, its cap of ${pace.maxInReview}`);
+  // A feedback round's task already has its PR, so it adds none to review; its PR still counts while the round runs, and so does each claim still held on its way to one.
+  const open = pace.maxInReview === undefined || t.kind === INTAKE_KIND || t.feedback !== null ? 0 : db.query<{ n: number }, [number, number, string, string]>(`SELECT count(*) AS n FROM tasks WHERE repo_id = ? AND id <> ? AND ((state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = tasks.id AND r.system = 'pr')) OR feedback IS NOT NULL OR ((state IN ${inSet(HOLDING)} OR ${AWAITING} OR (state = 'orphaned' AND requeue_ok = 0)) AND kind NOT IN (?, ?) AND reserved_for IS NULL)) AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = tasks.attempt_id AND a.session = 1)`).get(t.repo_id, t.id, INTAKE_KIND, PLANNER)!.n;
+  if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review or on their way, its cap of ${pace.maxInReview}`);
   const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? AND a.end_reason IS NOT 'given_back' ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
 }

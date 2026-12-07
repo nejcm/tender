@@ -419,7 +419,7 @@ test("a blocker pass whose save fails holds off the next pass until its other re
   globalThis.setInterval = ((fn: () => void, ms: number) => ((ms === POLL_MS && (poll = fn)), real(fn, ms))) as typeof setInterval;
   const logs: string[] = [];
   const api = hubApi(db, () => T0);
-  api.reconcile = () => {};
+  api.reconcile = async () => {};
   const stop = loops(db, api, (m) => void logs.push(m), (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), [], async () => 0, 60_000, {}, () => T0);
   try {
     await Bun.sleep(20);
@@ -450,7 +450,7 @@ test("a blocker pass whose setup fails is logged by its message once the reads a
   const route = (_s: string, x: string) => (x === "acme/web#2" ? undefined : { tracker: tr, ticket: { ...ticket(1), externalId: x } });
   const logs: string[] = [];
   const api = hubApi(db, () => T0);
-  api.reconcile = () => {};
+  api.reconcile = async () => {};
   const stop = loops(db, api, (m) => void logs.push(m), route, [], async () => 0, 60_000, {}, () => T0);
   try {
     await Bun.sleep(20);
@@ -528,7 +528,7 @@ test("the hub's timers keep polling and reconciling while a blocker read hangs",
   let reconciled = 0;
   const w: Watch = { adapter: "a", system: "github", tracker: { verifyWebhook: async () => true, changes: async () => (polls++, { tickets: [], comments: [], cursor: "c" }) } };
   const api = hubApi(db, () => T0);
-  api.reconcile = () => void reconciled++;
+  api.reconcile = async () => void reconciled++;
   const stop = loops(db, api, () => {}, () => ({ tracker: stuck, ticket: ticket(1) }), [w], async () => 0, 60_000, {}, () => T0);
   try {
     for (let i = 0; !reconciled && i < 100; i++) await Bun.sleep(5);
@@ -1050,7 +1050,7 @@ test("a blocker read that clears a task wakes the hub's waiting pulls", async ()
   const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
   unread(db, id);
   let woken = 0;
-  const api = { ...hubApi(db, () => T0), reconcile: () => {}, notify: () => void woken++ };
+  const api = { ...hubApi(db, () => T0), reconcile: async () => {}, notify: () => void woken++ };
   const stop = loops(db, api, () => {}, (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), [], async () => 0, 60_000, {}, () => T0);
   try {
     for (let i = 0; findTask(db, `T-${id}`)!.blocked !== null && i < 100; i++) await Bun.sleep(5);

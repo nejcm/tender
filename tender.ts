@@ -338,7 +338,7 @@ export function parseArgs(argv: string[]) {
     // Its name only: an inline value may be a secret.
     else if (!FLAGS.includes(a)) return fail(`unknown flag ${a.replace(/=.*/s, "")}`);
     else if (!VALUED.includes(a)) vals.set(a, "");
-    else if (!argv[i + 1]) return fail(`${a} needs a value`);
+    else if (!argv[i + 1] || FLAGS.includes(argv[i + 1]!.replace(/=.*/s, ""))) return fail(`${a} needs a value`);
     else vals.set(a, argv[++i]!);
   }
   const [cmd, id, ...extra] = pos;
@@ -534,7 +534,12 @@ async function main(argv: string[]) {
     const { areasOf, pace, app } = hubPolicy(cfg, io);
     const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
     const logins = hubLogins(hubDb, brokers, io, lockFd);
-    return console.error(`hub on ${serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins).url}, store ${hubDb}`);
+    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins);
+    let asked = false;
+    // A second signal does not wait for the loops' running work.
+    const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
+    for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
+    return console.error(`hub on ${served.url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {

@@ -121,7 +121,7 @@ test("linear: readyToMerge unset keeps tickets in review; set, it is a state mov
   expect(bodies.filter((b) => b.query.includes("issueUpdate")).map((b) => b.variables.i.stateId)).toEqual(["s-rtm", "s-rev"]);
 });
 
-test("maxInReview: host-wide and per repo, counting this node's in-review tickets", async () => {
+test("maxInReview: host-wide and per repo, counting this node's in-review tickets and the ones it starts", async () => {
   const run = async (over: object, repoOver: object = {}, inReview: Ticket[] = [ticket(1), ticket(2)]) => {
     const c = { ...two(repoOver), ...over };
     const { tr, calls } = fakeTracker({ ready: [ticket(3), ticket(4, "acme/api")], inReview });
@@ -130,7 +130,8 @@ test("maxInReview: host-wide and per repo, counting this node's in-review ticket
   };
   expect(await run({})).toEqual({ claims: ["claim gh-3", "claim gh-4"], limit: undefined });
   expect(await run({ maxInReview: 2 })).toEqual({ claims: [], limit: "maxInReview reached, no new starts: 2/2 on this host" });
-  expect(await run({ maxInReview: 3 })).toMatchObject({ claims: ["claim gh-3", "claim gh-4"], limit: undefined });
+  expect(await run({ maxInReview: 3 })).toEqual({ claims: ["claim gh-3"], limit: undefined });
+  expect(await run({ maxInReview: 4 })).toEqual({ claims: ["claim gh-3", "claim gh-4"], limit: undefined });
   const perRepo = await run({}, {}, [ticket(1, "acme/api"), ticket(2, "acme/api")]);
   expect(perRepo.claims).toEqual(["claim gh-3", "claim gh-4"]);
   const capped = await run({}, { maxInReview: 2 }, [ticket(1, "acme/api"), ticket(2, "acme/api")]);

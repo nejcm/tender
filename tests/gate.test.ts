@@ -71,6 +71,12 @@ test("green checks and a passing merge decision move a task in_review → verify
   expect(h.f.calls).toHaveLength(2);
 });
 
+test("a gate round stopped before its next task merges nothing", async () => {
+  const h = setup();
+  expect(await gate(h.db, () => T0, config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] }), h.io, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: h.f.tr, ticket: t1() } : undefined), () => true)).toBe(0);
+  expect([h.state(), h.merges()]).toEqual(["in_review", []]);
+});
+
 test("a task with no ticket is judged on its own agent/T-<n> branch and reaches done with no tracker write", async () => {
   const h = setup();
   h.db.run("DELETE FROM external_refs");

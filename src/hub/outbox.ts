@@ -294,8 +294,9 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
 }
 
 /** Sends every due outbox row once (a superseded holder write, or an alert's PR no longer the task's own, is dropped) through `route`, or `io`'s code host for a PR, backing off after each try and alerting the owner on the 5th failure; returns the rows tried. */
-export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void, io?: Io) {
+export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void, io?: Io, stopped = () => false) {
   for (let tried = 0; ; tried++) {
+    if (stopped()) return tried;
     const at = now();
     // The try is recorded before the send, so a hub that dies mid-send retries after the backoff, never at once.
     const r = tx(db, () => {

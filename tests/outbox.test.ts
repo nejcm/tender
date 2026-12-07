@@ -281,6 +281,20 @@ test("drain routes a registered tracker's ref through its adapter to the source 
   }, tr);
 });
 
+test("a stopped drain sends no further row", async () => {
+  const { tr, calls } = fakeTracker({ comments: { "gh-12": [] } });
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const { agentId } = join(db, T0, newAgent(db, T0, "claude"));
+  const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Two writes", refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  const c = claim(db, T0, agentId, task.id);
+  const hold = { taskId: task.id, attemptId: c.attemptId, fence: c.fence };
+  trackerWrite(db, T0, agentId, { ...hold, op: "comment", body: "one" });
+  trackerWrite(db, T0, agentId, { ...hold, op: "comment", body: "two" });
+  expect(await drain(db, () => T0, () => ({ tracker: tr, ticket: TICKET }), () => {}, undefined, () => calls.length > 0)).toBe(1);
+  expect(calls).toHaveLength(1);
+});
+
 test("an owner alert is escaped by the tracker of the ticket it is posted to, and only by that one", async () => {
   const { tr, calls } = fakeTracker({ comments: { "odd-7": [], "gh-12": [] } });
   await withOdd(async () => {

@@ -316,7 +316,7 @@ async function dropRound(db: Database, now: () => number, io: Io, id: number, sl
 }
 
 /** One gate round on the hub: each task in review is judged on the PR its attempt reported, with the same decision and merge as a single-host poll, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
-export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route) {
+export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route, stopped = () => false) {
   await reconcile(db, io);
   const sessions = new Map<string, Promise<Session | undefined>>();
   const load = (r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, cloned(cfg, io, r).then((ok) => (ok ? loadSession(io, r) : undefined))).get(r.key)!;
@@ -336,6 +336,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     return [{ ...t, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFile[] | undefined }];
   });
   for (const t of open) {
+    if (stopped()) return 0;
     const forge = forgeOf(t.slug);
     const n = forge.numberOf(t.rep?.pr ?? "");
     const r = cfg.repos[t.slug];
@@ -349,6 +350,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
   const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
   for (const { id, slug, repo_id, rep, hit, files, state } of open) {
+    if (stopped()) return steps;
     const url = rep?.pr;
     const r = cfg.repos[slug];
     if (!rep || !url || !hit || !r || (hit.ticket.repo ?? slug) !== slug) {
@@ -420,8 +422,10 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       io.log(`gate T-${id} failed: ${(e as Error).message}`);
     }
   }
+  if (stopped()) return steps;
   await mergedAfterCancel(db, now(), io);
   for (const p of rolledUp(db)) {
+    if (stopped()) return steps;
     const r = safeRouted(db, route, p.id);
     if (r && "error" in r) {
       unrouted(io, p.id, r);

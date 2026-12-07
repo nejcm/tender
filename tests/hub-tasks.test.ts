@@ -8,7 +8,7 @@ import { authenticate, createIdentity, HubError, issue, join as redeem, newAgent
 import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
-import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, propose, RETRIES, release, renew, reopen, report, startup, sweep, unpark } from "../src/hub/tasks";
+import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, propose, RETRIES, release, renew, reopen, report, startup, sweep, unpark } from "../src/hub/tasks";
 import { START_LEASE } from "../src/protocol";
 import { root, useTempRoot } from "./helpers";
 
@@ -316,6 +316,59 @@ test("at its repo's cap of agent PRs in review, claim-next answers 204 for that 
   expect(three.task.id).toBe("T-3");
   await call("/v1/tasks/T-3/report", { attempt_id: three.attempt_id, fence: three.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/3" });
   expect(await call("/v1/claim-next", { repos: ["acme/web"] })).toEqual({ status: 204, body: null });
+});
+
+test("maxInReview bounds a burst of claims across runners, counting claims still on their way to a PR", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const runners = [0, 1, 2].map((i) => redeem(db, T0, newAgent(db, T0, `r${i}`)).token);
+  const h = api(db, () => T0, [], () => {}, undefined, undefined, () => ({ maxInReview: 3 }));
+  const send = async (token: string, url: string, body: object) => {
+    const res = await h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+    return res.status === 204 ? null : res.json();
+  };
+  for (let i = 0; i < 10; i++) await send(owner, "/v1/tasks/propose", { repo: "acme/web", title: `t${i}` });
+  const grants = (await Promise.all(runners.map((r) => send(r, "/v1/claim-next", { max: 4 })))).flatMap((g, i) => (g?.grants ?? []).map((x: { task: { id: string }; attempt_id: number; fence: number }) => ({ x, token: runners[i]! })));
+  expect(grants).toHaveLength(3);
+  for (const { x, token } of grants) await send(token, `/v1/tasks/${x.task.id}/report`, { attempt_id: x.attempt_id, fence: x.fence, outcome: "in_review", pr: `https://github.com/acme/web/pull/${x.task.id.slice(2)}` });
+  expect(await send(runners[0]!, "/v1/claim-next", { max: 4 })).toBeNull();
+  expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM tasks WHERE state = 'in_review'").get()!.n).toBe(3);
+});
+
+test("maxInReview counts only claims still held: a requeued, exhausted or tracker-taken task holds no slot, an open question does", () => {
+  const db = memoryDb();
+  const owner = createIdentity(db, T0, "human", "nejc");
+  const agent = createIdentity(db, T0, "agent", "claude", owner);
+  const pace = () => ({ maxInReview: 2 });
+  const next = (at: number) => claimNext(db, at, agent, { repos: ["*"], pace });
+  const working = (at: number) => {
+    const g = next(at)!;
+    report(db, at, agent, { taskId: g.task.id, attemptId: g.attemptId, fence: g.fence, outcome: "working" });
+    return g;
+  };
+  for (const t of ["a", "b"]) propose(db, T0, owner, { repo: "acme/web", title: t });
+  working(T0);
+  working(T0);
+  propose(db, T0, owner, { repo: "acme/web", title: "urgent", priority: 1 });
+  expect(next(T0)).toBeUndefined();
+  startup(db, T0 + 1000, agent, []);
+  const urgent = next(T0 + 2000)!;
+  expect(urgent.task.id).toBe(3);
+  report(db, T0 + 2000, agent, { taskId: 3, attemptId: urgent.attemptId, fence: urgent.fence, outcome: "failed" });
+  const again = next(T0 + 3000)!;
+  expect(again.task.id).toBe(3);
+  report(db, T0 + 3000, agent, { taskId: 3, attemptId: again.attemptId, fence: again.fence, outcome: "failed" });
+  expect(findTask(db, "T-3")!.state).toBe("blocked");
+  const one = working(T0 + 4000);
+  follow(db, T0 + 4000, owner, one.task.id, "taken");
+  expect(findTask(db, `T-${one.task.id}`)!.state).toBe("blocked");
+  const two = working(T0 + 5000);
+  ask(db, T0 + 5000, agent, { taskId: two.task.id, attemptId: two.attemptId, fence: two.fence, question: "Which one?" });
+  expect(findTask(db, `T-${two.task.id}`)!.state).toBe("blocked");
+  propose(db, T0, owner, { repo: "acme/web", title: "c" });
+  working(T0 + 6000);
+  propose(db, T0, owner, { repo: "acme/web", title: "d" });
+  expect(next(T0 + 7000)).toBeUndefined();
 });
 
 test("only a human parks a task with no ticket that is not closed, and unparks any; a repeat changes nothing", () => {

@@ -305,6 +305,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
   const waiters = new Set<Waiter>();
   const pulls = new Set<() => void>();
+  const closing = new AbortController();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
   const wire = (t: Task) => {
@@ -359,8 +360,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
   };
 
+  let swept = 0;
   const limit = (identityId: number, at: number) => {
     const window = Math.floor(at / MINUTE);
+    // Session tokens come and go, so a bucket whose window has passed is dropped.
+    if (window > swept) {
+      swept = window;
+      for (const [k, v] of writes) if (v.window < window) writes.delete(k);
+    }
     const w = writes.get(identityId);
     const n = w?.window === window ? w.n + 1 : 1;
     writes.set(identityId, { window, n });
@@ -374,7 +381,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!(wait >= 0 && wait <= MAX_WAIT)) throw bad(`wait must be 0 to ${MAX_WAIT} seconds`);
     const after = raw !== null ? Number(raw) : c.caller.bound ? 0 : position(db, c.caller.identityId);
     const page = feed(db, c.caller, after);
-    if (page.events.length || wait === 0 || c.signal.aborted) return page;
+    if (page.events.length || wait === 0 || c.signal.aborted || closing.signal.aborted) return page;
     return new Promise<Page>((resolve) => {
       const abort = () => w.done(page);
       const w: Waiter = {
@@ -383,12 +390,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         done: (p) => {
           clearTimeout(timer);
           c.signal.removeEventListener("abort", abort);
+          closing.signal.removeEventListener("abort", abort);
           waiters.delete(w);
           resolve(p);
         },
       };
       const timer = setTimeout(abort, wait * 1000);
       c.signal.addEventListener("abort", abort, { once: true });
+      closing.signal.addEventListener("abort", abort, { once: true });
       waiters.add(w);
     });
   };
@@ -423,30 +432,29 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const failed = new Map<string, { until: number; fails: number }>();
   // Per task and URL, until when a read is skipped: once that task's read found the PR another task's, or (`sweep`) once reconciliation applied it.
   const held = new Map<string, number>();
-  const recheck = (repoId?: number, taskId?: number) => (url: string) => {
+  const recheck = (repoId?: number, taskId?: number) => (url: string): Promise<unknown> => {
     const key = `${taskId ?? "sweep"} ${url}`;
     const skip = () => (failed.get(url)?.until ?? 0) > now() || (held.get(key) ?? 0) > now();
-    if (skip()) return;
-    for (const w of watches)
-      if (w.forge && w.tracker.pr)
-        void serial(w, async () => {
-          if (skip()) return;
-          const pr = await w.tracker.pr!(url).catch((e) => void log(`${url}: unread: ${(e as Error).message}`));
-          if (!pr) {
-            const fails = (failed.get(url)?.fails ?? 0) + 1;
-            return void failed.set(url, { until: now() + Math.min(60_000 * 2 ** (fails - 1), HOUR), fails });
-          }
-          failed.delete(url);
-          try {
-            if (tx(db, () => linkPr(db, now(), adapterIdentity(db, now(), w.adapter), pr, log, repoId))) notify();
-            if (taskId === undefined) held.set(key, now() + HOUR);
-          } catch (e) {
-            log(`${url}: not linked: ${(e as Error).message}`);
-          }
-          const owner = taskId === undefined ? undefined : prOwner(db, url);
-          if (owner !== undefined && owner !== taskId) held.set(key, now() + HOUR);
-          else if (taskId !== undefined) held.delete(key);
-        });
+    if (skip()) return Promise.resolve();
+    const read = async (w: Watch) => {
+      if (skip() || closing.signal.aborted) return;
+      const pr = await w.tracker.pr!(url).catch((e) => void log(`${url}: unread: ${(e as Error).message}`));
+      if (!pr) {
+        const fails = (failed.get(url)?.fails ?? 0) + 1;
+        return void failed.set(url, { until: now() + Math.min(60_000 * 2 ** (fails - 1), HOUR), fails });
+      }
+      failed.delete(url);
+      try {
+        if (tx(db, () => linkPr(db, now(), adapterIdentity(db, now(), w.adapter), pr, log, repoId))) notify();
+        if (taskId === undefined) held.set(key, now() + HOUR);
+      } catch (e) {
+        log(`${url}: not linked: ${(e as Error).message}`);
+      }
+      const owner = taskId === undefined ? undefined : prOwner(db, url);
+      if (owner !== undefined && owner !== taskId) held.set(key, now() + HOUR);
+      else if (taskId !== undefined) held.delete(key);
+    };
+    return Promise.all(watches.filter((w) => w.forge && w.tracker.pr).map((w) => serial(w, () => read(w))));
   };
 
   const routes: Route[] = [
@@ -956,11 +964,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const pull = async (c: Ctx, key: string, request: string, run: () => unknown) => {
     const wait = Number(c.query.get("wait") ?? 0);
     if (!(wait >= 0 && wait <= MAX_PULL_WAIT)) throw bad(`wait must be 0 to ${MAX_PULL_WAIT} seconds`);
-    let over = wait === 0;
+    let over = wait === 0 || closing.signal.aborted;
     let wake = () => {};
-    const timer = setTimeout(() => ((over = true), wake()), wait * 1000);
+    const end = () => ((over = true), wake());
+    const timer = setTimeout(end, wait * 1000);
     const abort = () => wake();
     c.signal.addEventListener("abort", abort);
+    closing.signal.addEventListener("abort", end);
     try {
       for (let counted = false; !c.signal.aborted; counted = true) {
         const res = write(c, key, request, run, counted);
@@ -974,6 +984,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       clearTimeout(timer);
       pulls.delete(wake);
       c.signal.removeEventListener("abort", abort);
+      closing.signal.removeEventListener("abort", end);
     }
   };
 
@@ -1064,11 +1075,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
 
   // Reads each cached PR a ticket's task now matches, so one seen before that task gets its ref; `hub serve` runs it after each poll round.
-  const reconcile = () => {
+  const reconcile = (): Promise<unknown> => {
     const at = now();
     for (const [k, until] of held) if (until <= at) held.delete(k);
     for (const [url, f] of failed) if (f.until <= at - HOUR) failed.delete(url);
-    unlinked(db).forEach(recheck());
+    return Promise.all(unlinked(db).map(recheck()));
   };
-  return { fetch, notify, reconcile, routes: routes.map(({ method, path, action }) => ({ method, path, action: action! })) };
+  return { fetch, notify, reconcile, writes, close: () => closing.abort(), routes: routes.map(({ method, path, action }) => ({ method, path, action: action! })) };
 }
