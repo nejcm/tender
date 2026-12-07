@@ -155,15 +155,16 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
   const bounds = await worker.hold(key, t.id, g);
   await step(io, `start ${t.id}`, async () => {
     let started = false;
+    let broken: AgentName | undefined;
     try {
       const coAuthor = await worker.github(key, t.id);
       started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open));
     } catch (e) {
-      if (e instanceof BrokenAuth) worker.waitFor(g.task.id, e.agent);
+      if (e instanceof BrokenAuth) await worker.waitFor(g.task.id, (broken = e.agent));
       throw e;
     } finally {
       worker.started(key, t.id);
-      if (!started) await worker.release(key, t.id, "session not started").catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
+      if (!started) await worker.release(key, t.id, "session not started", broken).catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
     }
     if (started) wins.set(winName(key, t.id), "new");
   });

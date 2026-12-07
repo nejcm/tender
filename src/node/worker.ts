@@ -2,9 +2,10 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { AGENT_NAMES, AGENTS, type AgentName, authSource, authState } from "../agents";
 import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
-import { type AuthState, COMMENTS_PAGE, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, type HubLoginState, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
 import type { Bounds } from "../session/launcher";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { handedOff, hubTokenFile, INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk, intakeRuns, stopSession, windows, winName } from "../session/launcher";
@@ -13,6 +14,7 @@ import type { Grant } from "./tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, renewed, save, TOKEN_EXIT, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
+import { once } from "../util";
 
 // `lease_until`: when the hub may requeue the claim, by this clock, from its last lease answer; kept across restarts.
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost"; lease_until: number | null };
@@ -29,7 +31,12 @@ const RETRY_MS = 5_000;
 export const STOP_MS = 10_000;
 // Above nono's 15 min capture cache plus a tick, so a cached App token never outlives its hour.
 export const APP_REFRESH_MS = 20 * 60_000;
+// A hub-held agent login is asked for again hourly, so a session's copy follows the hub's weekly refresh, and sooner once under 20 h is left.
+export const LOGIN_REFRESH_MS = 20 * 3_600_000;
+export const LOGIN_ASK_MS = 3_600_000;
+const LOGIN_RETRY_MS = 5 * 60_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
+const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" ? { status: "broken", reason: String(s.reason).slice(0, 500) } : s?.status === "ok" ? { status: "ok" } : undefined);
 // A claim-next the hub may have run with no answer back: a timeout, a dropped connection or a 5xx.
 const unknown = (e: { status?: number }) => e.status === undefined || e.status >= 500;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -62,7 +69,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // Only from the state `r` was read in, so a stop never overwrites a report that landed meanwhile.
   const mark = (r: Row, state: Row["state"]) => {
     if (db.run("UPDATE attempts SET state = ? WHERE repo = ? AND ticket = ? AND attempt_id = ? AND state = ?", [state, r.repo, r.ticket, r.attempt_id, r.state]).changes) disarm(r);
-    if (state !== "held") unseat(r);
+    if (state !== "held") unseat(r), unloginLater(r);
   };
   const at = (r: Row, op: string) => `/v1/tasks/${r.task}/${op}`;
   const hold = (r: Row) => ({ attempt_id: r.attempt_id, fence: r.fence });
@@ -73,9 +80,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   let auth: Record<string, AuthState> | undefined;
   // Tasks this host gave back because their agent's credential is broken here, passed over until it is not.
   const waiting = new Map<string, string>();
+  // The hub's own state of the agent logins it holds, which a `hub` source's health follows.
+  const heard = (x: Wire) => {
+    for (const n of AGENT_NAMES) for (const s of Object.values(AGENTS[n].auth)) s.hubState?.(hubLogin(x.logins?.[n]));
+    return x;
+  };
   const renew = (holds: object[], ms?: number): Promise<Wire>[] => {
     if (!holds.length) return [];
-    const got = post("/v1/renew", { holds, ...(auth && { auth }) }, undefined, ms);
+    const got = post("/v1/renew", { holds, ...(auth && { auth }) }, undefined, ms).then(heard);
     return holds.map((_, i) => got.then((x) => renewed(x.leases?.[i])));
   };
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "") || (!!dead && Object.hasOwn(TOKEN_EXIT, (e as { code?: string }).code ?? ""));
@@ -156,7 +168,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     await stopSession(cfg, io, r.repo, r.ticket, wins);
     if (!wins.listed && !wins.absent) throw new Error(`tmux windows unknown, so ${winName(r.repo, r.ticket)} may still run`);
     // Before the exit proof: once the window is gone no renew retries, so a lost answer would strand it.
-    const failed = [() => clearParked(io, repoDir(cfg, r.repo), r.ticket), () => existsSync(appFile(r)) && save(appFile(r), ""), () => unseat(r)].flatMap((f) => {
+    const failed = [() => clearParked(io, repoDir(cfg, r.repo), r.ticket), () => existsSync(appFile(r)) && save(appFile(r), ""), () => unseat(r), () => unlogin(r)].flatMap((f) => {
       try {
         f();
         return [];
@@ -215,6 +227,52 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       if (!revived && (await revive(r))) return mint(r, true);
       save(appFile(r), "");
       throw e;
+    }
+  };
+  // When each claim's hub-held agent logins (`runner.auth` source `hub`) are next asked for, by this clock; unknown after a restart, so asked at once.
+  const loginDue = new Map<string, number>();
+  const claimFiles = (r: Pick<Row, "repo" | "ticket">, all = false) => AGENT_NAMES.flatMap((n) => {
+    const sources = all ? Object.values(AGENTS[n].auth) : [authSource(cfg, n)];
+    return sources.flatMap((s) => {
+      const file = s.claimFile?.(join(repoDir(cfg, r.repo), r.ticket));
+      return file ? [[n, file] as const] : [];
+    });
+  });
+  // Gone with the live claim, whichever source wrote it.
+  const unlogin = (r: Pick<Row, "repo" | "ticket">) => {
+    for (const [n, file] of claimFiles(r, true)) {
+      rmSync(file, { force: true });
+      loginDue.delete(`${winName(r.repo, r.ticket)} ${n}`);
+    }
+  };
+  // A failure is logged, and the tick removes the files of every row no longer held again.
+  const unloginLater = (r: Pick<Row, "repo" | "ticket">) => {
+    try {
+      unlogin(r);
+    } catch (e) {
+      once(io, `${r.repo}/${r.ticket}: agent login files not removed, tried again each tick: ${(e as Error).message}`);
+    }
+  };
+  // Asked for only by the live holder: at a start for the configured sources, where a failed ask empties the file, so only a session that needs the login fails; then by the tick for the files the session started with, keeping a served one.
+  const logins = async (r: Row, start = true) => {
+    if (start) unlogin(r);
+    if (r.state !== "held") return;
+    for (const [n, file] of start ? claimFiles(r) : claimFiles(r, true).filter(([, f]) => existsSync(f))) {
+      const k = `${winName(r.repo, r.ticket)} ${n}`;
+      if (!start && (loginDue.get(k) ?? 0) > Date.now()) continue;
+      let got: Wire | undefined;
+      try {
+        got = await post(at(r, "agent-token"), { ...hold(r), agent: n });
+        loginDue.set(k, Math.max(Math.min(Number(got.expires_at) - LOGIN_REFRESH_MS, Date.now() + LOGIN_ASK_MS), Date.now() + LOGIN_RETRY_MS));
+      } catch (e) {
+        loginDue.set(k, Date.now() + LOGIN_RETRY_MS);
+        once(io, `${n} login ${r.task}: the hub served none: ${(e as Error).message}`);
+      }
+      // An answer that lands after the claim ended would bring back a file its end removed.
+      const now = row(r.repo, r.ticket);
+      if (now?.state !== "held" || now.attempt_id !== r.attempt_id) return;
+      if (got) save(file, String(got.login));
+      else if (start) save(file, "");
     }
   };
   const hubFile = (r: Pick<Row, "repo" | "ticket">) => hubTokenFile(repoDir(cfg, r.repo), r.ticket);
@@ -381,7 +439,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       for (const [g, run] of intakes) if (!unsent.has(g) && intakeLeft(run) <= 0) run.stop.abort(new Error("lease ran out unrenewed"));
       const grants = [...granted.values()].filter((g) => !intakes.get(g)?.stop.signal.aborted);
       // An idle runner still heartbeats, so the hub keeps its pool slot and the runner learns of a refused token.
-      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [], ...(auth && { auth }) }).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
+      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [], ...(auth && { auth }) }).then(heard).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
       const sent = stamp();
       const late: Row[] = [], rest: Row[] = [];
       for (const r of rows) (due(r) ? late : rest).push(r);
@@ -509,7 +567,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const startup = () =>
     serial(async (): Promise<string[]> => {
       const holds = db.query<Row, []>("SELECT * FROM attempts WHERE state = 'held'").all().map((r) => ({ task: r.task, ...hold(r) }));
-      const got = await post("/v1/startup", { holds });
+      const got = heard(await post("/v1/startup", { holds }));
       announced = true;
       return got.requeued;
     });
@@ -568,8 +626,12 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       auth = states;
       for (const [id, agent] of waiting) if (states[agent]?.status !== "broken") waiting.delete(id);
     },
-    /** Has this host's pulls pass over task `id` while `agent`'s credential stays broken. */
-    waitFor: (id: string, agent: string) => void waiting.set(id, agent),
+    /** Has this host's pulls pass over task `id` while `agent`'s credential stays broken, and tells the hub so before the give-back, which it then may leave uncounted. */
+    waitFor: async (id: string, agent: AgentName) => {
+      waiting.set(id, agent);
+      auth = { ...auth, [agent]: authState(cfg, io, agent) };
+      await post("/v1/renew", { holds: [], auth }).then(heard, (e: Error) => io.log(`heartbeat failed: ${e.message}`));
+    },
     /** Lets the next pull try again the tasks passed over. */
     newPass: () => void (passed.clear(), (countLogged = false)),
     /** Records grant `g` as the ticket's claim before its session starts, answering the areas its PR must keep to. */
@@ -688,26 +750,30 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
         return false;
       }),
-    /** Mints the claim's session token into `<ID>.hubtoken`, or removes it, before a resume builds its session. */
+    /** Mints the claim's session token into `<ID>.hubtoken` and fetches its hub-held agent logins, or removes them, before a resume builds its session. */
     seated: (repo: string, ticket: string) =>
       serial(async () => {
         const r = row(repo, ticket);
-        return r ? seat(r) : unseat({ repo, ticket });
+        if (!r) return unseat({ repo, ticket }), unlogin({ repo, ticket });
+        await seat(r);
+        if (r.state === "lost") unlogin(r);
+        else await logins(r);
       }),
     /** Mints the claim's GitHub App token into `<ID>.ghtoken` before its session starts, answering the `Co-authored-by` trailer for its task's human; a local hub with no App leaves the host's gh login. */
     github: (repo: string, ticket: string) =>
       serial(async () => {
         const r = row(repo, ticket);
-        if (r && r.state !== "lost") return seat(r).then(() => mint(r));
+        if (r && r.state !== "lost") return seat(r).then(() => mint(r)).then(async (co) => (await logins(r), co));
         rmSync(forgeOf(repo).tokenFile(repoDir(cfg, repo), ticket), { force: true });
+        unlogin({ repo, ticket });
         rmSync(hubTokenFile(repoDir(cfg, repo), ticket), { force: true });
       }),
     /** Mints the claim's App token again when it nears expiry; the tick does this for every live session. */
     fresh,
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
-    /** Gives back a claim whose session did not start. */
-    release: (repo: string, ticket: string, reason: string) => end(repo, ticket, "release", { reason }),
+    /** Gives back a claim whose session did not start, because `broken`'s credential is, if set. */
+    release: (repo: string, ticket: string, reason: string, broken?: AgentName) => end(repo, ticket, "release", { reason, ...(broken && { broken }) }).finally(() => unloginLater({ repo, ticket })),
     /** "mine" while the hub counts this node's attempt on `t` current; a claim recorded but never started is given back, and a session of this node that is neither is stopped. */
     check: (t: Ticket & { repo: string }) =>
       serial(async (): Promise<"mine" | undefined> => {
@@ -756,6 +822,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ?", [repo, ticket]);
       })();
       unseat({ repo, ticket });
+      unlogin({ repo, ticket });
     },
     /** The task messages `tender node` queued for the ticket's session. */
     inbox: (repo: string, ticket: string) => ticketInbox(db, repo, ticket),
@@ -868,7 +935,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           }
         }
         await giveBackAgain();
-        for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state IN ('held', 'ended')").all()) if (wins.has(winName(r.repo, r.ticket))) await fresh(r.repo, r.ticket).catch((e: Error) => io.log(`github token ${r.task}: not refreshed: ${e.message}`));
+        for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state != 'held'").all()) unloginLater(r);
+        for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state IN ('held', 'ended')").all()) if (wins.has(winName(r.repo, r.ticket))) {
+          await fresh(r.repo, r.ticket).catch((e: Error) => io.log(`github token ${r.task}: not refreshed: ${e.message}`));
+          await serial(async () => {
+            const now = row(r.repo, r.ticket);
+            if (now) await logins(now, false);
+          });
+        }
       } finally {
         ticking = false;
       }

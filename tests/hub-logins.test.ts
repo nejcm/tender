@@ -1,0 +1,444 @@
+import { expect, setSystemTime, test } from "bun:test";
+import { closeSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { AGENTS } from "../src/agents";
+import { codexBroker, codexHubFile } from "../src/agents/codex/login";
+import { codexHome } from "../src/agents/codex";
+import { memoryDb, openHubDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { backup } from "../src/hub/backup";
+import { hubLogins, LOGIN_RETRY_MS, loginFile } from "../src/hub/logins";
+import { claim, propose, report } from "../src/hub/tasks";
+import { config, fakeApp, fakeIo, fakeTracker, repoFiles, root, useTempRoot } from "./helpers";
+import { INTAKE_KIND } from "../src/protocol";
+import { winName } from "../src/session/launcher";
+import { nodeSetup, t1, T0 } from "./lifecycle";
+import { hubStore, lockFd } from "../tender";
+
+useTempRoot();
+
+const DAY = 86_400_000;
+const jwt = (o: object) => `x.${Buffer.from(JSON.stringify(o)).toString("base64url")}.x`;
+const ID_TOKEN = jwt({ sub: "fixture-user" });
+const access = (exp: number, n = 0) => jwt({ exp: exp / 1000, n });
+const stored = (exp: number, lastRefresh = T0, refresh = "rt-1") => JSON.stringify({ auth_mode: "chatgpt", last_refresh: new Date(lastRefresh).toISOString(), tokens: { access_token: access(exp), refresh_token: refresh, id_token: ID_TOKEN, account_id: "fixture-account" } });
+
+// A fake token endpoint: each call rotates the refresh token and mints a 10-day access token.
+function openai(now: () => number, answer?: () => Response) {
+  const calls: { url: string; body: any }[] = [];
+  const fake = (async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    calls.push({ url, body });
+    if (answer) return answer();
+    return Response.json({ access_token: access(now() + 10 * DAY, calls.length), refresh_token: `rt-${calls.length + 1}`, id_token: ID_TOKEN });
+  }) as unknown as typeof fetch;
+  return { fetch: fake, calls };
+}
+
+test("the hub refreshes a due login once however many ask, writes it 0600 beside its store, and a restarted hub serves it", async () => {
+  const db = join(root, "hub.db");
+  const file = loginFile(db, "codex");
+  writeFileSync(file, stored(T0 + DAY / 2), { mode: 0o600 });
+  const o = openai(() => T0);
+  const logs: string[] = [];
+  const logins = hubLogins(db, { codex: codexBroker }, { fetch: o.fetch, log: (m) => logs.push(m) }, lockFd);
+  const [a, b] = await Promise.all([logins.serve("codex", T0), logins.serve("codex", T0)]);
+  expect(o.calls).toEqual([{ url: "https://auth.openai.com/oauth/token", body: { client_id: "app_EMoamEEZ73f0CkXaXp7hrann", grant_type: "refresh_token", refresh_token: "rt-1" } }]);
+  expect(a).toEqual(b);
+  expect(a!.expires_at).toBe(T0 + 10 * DAY);
+  expect(JSON.parse(a!.login).tokens.refresh_token).toBe("");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  const kept = JSON.parse(readFileSync(file, "utf8"));
+  expect([kept.tokens.refresh_token, kept.last_refresh]).toEqual(["rt-2", new Date(T0).toISOString()]);
+  const again = hubLogins(db, { codex: codexBroker }, { fetch: o.fetch, log: () => {} }, lockFd);
+  expect(await again.serve("codex", T0 + DAY)).toEqual(a);
+  expect(o.calls).toHaveLength(1);
+  expect(logs).toEqual(["codex login refreshed"]);
+});
+
+test("the hub refreshes a login weekly, whatever its access token's expiry, so a session's copy is never 8 days stale", async () => {
+  const db = join(root, "hub.db");
+  writeFileSync(loginFile(db, "codex"), stored(T0 + 9 * DAY), { mode: 0o600 });
+  let now = T0 + 6 * DAY;
+  const o = openai(() => now);
+  const logins = hubLogins(db, { codex: codexBroker }, { fetch: o.fetch, log: () => {} }, lockFd);
+  await logins.tick(now);
+  expect(o.calls).toHaveLength(0);
+  now = T0 + 7 * DAY;
+  await logins.tick(now);
+  expect(o.calls).toHaveLength(1);
+  await logins.tick(now + 1000);
+  expect(o.calls).toHaveLength(1);
+});
+
+test("a refused refresh logs its code but never the token, waits an hour, and still serves a token with an hour left", async () => {
+  const db = join(root, "hub.db");
+  writeFileSync(loginFile(db, "codex"), stored(T0 + 2 * 3_600_000), { mode: 0o600 });
+  const o = openai(() => T0, () => Response.json({ error: { code: "refresh_token_reused", message: "rt-1 was used" } }, { status: 401 }));
+  const logs: string[] = [];
+  const logins = hubLogins(db, { codex: codexBroker }, { fetch: o.fetch, log: (m) => logs.push(m) }, lockFd);
+  expect((await logins.serve("codex", T0))!.expires_at).toBe(T0 + 2 * 3_600_000);
+  expect(logs).toEqual(["codex login not refreshed, tried again in an hour: refresh refused: HTTP 401 refresh_token_reused; run `tender auth codex` on the hub host"]);
+  await logins.tick(T0 + LOGIN_RETRY_MS - 1);
+  expect(o.calls).toHaveLength(1);
+  await expect(logins.serve("codex", T0 + LOGIN_RETRY_MS + 1)).rejects.toThrow("expires within the hour");
+  expect(o.calls).toHaveLength(2);
+  expect(logs.join("\n")).not.toContain("rt-1");
+});
+
+function routeSetup(withLogin = true, login = stored(T0 + 5 * DAY), answer?: () => Response) {
+  const db = memoryDb();
+  const store = join(root, "hub.db");
+  if (withLogin) writeFileSync(loginFile(store, "codex"), login, { mode: 0o600 });
+  const o = openai(() => T0, answer);
+  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, true, hubLogins(store, { codex: codexBroker }, { fetch: o.fetch, log: () => {} }, lockFd));
+  ownerToken(db, T0, "nejc");
+  const agent = redeem(db, T0, newAgent(db, T0, "a")).token;
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  const c = claim(db, T0, 2, 1);
+  const send = async (path: string, body: object, key: string = crypto.randomUUID()) => {
+    const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${agent}`, "idempotency-key": key }, body: JSON.stringify(body) }));
+    return { status: res.status, body: await res.json() };
+  };
+  const call = (body: object, key?: string) => send("/v1/tasks/T-1/agent-token", body, key);
+  return { db, send, call, held: { attempt_id: c.attemptId, fence: c.fence, agent: "codex" } };
+}
+
+test("agent-token serves only the live fenced holder, and its answer is never stored for replay", async () => {
+  const h = routeSetup();
+  const got = await h.call(h.held, "k");
+  expect(got.status).toBe(200);
+  expect(got.body.expires_at).toBe(T0 + 5 * DAY);
+  expect(JSON.parse(got.body.login).tokens).toMatchObject({ refresh_token: "", account_id: "fixture-account" });
+  expect(JSON.stringify(h.db.query("SELECT * FROM idempotency").all())).not.toContain("fixture-account");
+  expect((await h.call(h.held, "k")).status).toBe(200);
+  expect((await h.call({ ...h.held, fence: h.held.fence + 1 })).body.error).toBe("fence_stale");
+  expect((await h.call({ ...h.held, agent: "claude" })).body.error).toBe("not_configured");
+  expect((await h.call({ ...h.held, agent: "Codex!" })).body.error).toBe("bad_request");
+});
+
+test("agent-token without a login on the hub is not_configured", async () => {
+  expect((await routeSetup(false).call(routeSetup(false).held)).body.error).toBe("not_configured");
+});
+
+test("hub backup never copies the login beside the store", () => {
+  const store = join(root, "hub.db");
+  openHubDb(store).close();
+  writeFileSync(loginFile(store, "codex"), stored(T0 + 5 * DAY), { mode: 0o600 });
+  const to = backup(store);
+  expect(readFileSync(to).includes("rt-1")).toBe(false);
+  expect(existsSync(loginFile(to, "codex"))).toBe(false);
+});
+
+test("tender auth codex on a hub host stores the ChatGPT login beside the store, mode 600; a runner host is told to run it there", async () => {
+  const source = AGENTS.codex.auth.hub!;
+  const { io } = fakeIo();
+  const file = loginFile(join(root, "ws", "hub.db"), "codex");
+  const execs: string[][] = [];
+  const exec = async (argv: string[], env?: Record<string, string>) => {
+    execs.push(argv);
+    writeFileSync(join(env!.CODEX_HOME!, "auth.json"), stored(Date.now() + 5 * DAY, Date.now()));
+    return 0;
+  };
+  const flow = { env: {}, tty: true, exec, paste: async () => "" };
+  expect(await source.store(io, { ...flow, hubStore: hubStore(file) })).toBe(file);
+  expect(execs).toEqual([["codex", "login"]]);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(file, "utf8")).tokens.refresh_token).toBe("rt-1");
+  await expect(source.store(io, flow)).rejects.toThrow("on the hub host");
+});
+
+test("the hub source gives a session the claim's login, refreshes its copy from a newer one, and serves no judge", async () => {
+  const source = AGENTS.codex.auth.hub!;
+  const { io } = fakeIo();
+  const wt = join(root, "acme/web/gh-1");
+  const dir = codexHome(wt);
+  const target = { dir, nono: true, purpose: "primary" } as const;
+  await expect(source.resolve(io, target)).rejects.toThrow("live holder");
+  expect(await source.resolve(io, { ...target, purpose: "helper" })).toEqual({});
+  await expect(source.resolve(io, { ...target, purpose: "judge" })).rejects.toThrow("task sessions only");
+  mkdirSync(dir, { recursive: true });
+  const first = codexBroker.serve(stored(T0 + 5 * DAY), T0).login;
+  writeFileSync(source.claimFile!(wt), first);
+  expect(codexHubFile(dir)).toBe(source.claimFile!(wt));
+  const files = (await source.resolve(io, target)).files!();
+  expect(Object.keys(files)).toEqual([join(dir, "auth.json"), `${dir}-account`]);
+  for (const [p, d] of Object.entries(files)) writeFileSync(p, d);
+  const next = codexBroker.serve(JSON.stringify({ ...JSON.parse(stored(T0 + 9 * DAY)), tokens: { ...JSON.parse(stored(T0 + 9 * DAY)).tokens, access_token: access(T0 + 9 * DAY, 1) } }), T0).login;
+  writeFileSync(source.claimFile!(wt), next);
+  await source.passRefresh!(io, () => [{ win: "w", wid: "@1", wt }], async () => ({ listed: true, get: () => "@1" }));
+  expect(JSON.parse(readFileSync(join(dir, "auth.json"), "utf8")).tokens.access_token).toBe(JSON.parse(next).tokens.access_token);
+});
+
+test("a runner with the hub source writes the claim's login beside the clone before its session starts", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  a.cfg.agentAuth = { codex: "hub" };
+  a.restart();
+  const store = join(root, "hub.db");
+  writeFileSync(loginFile(store, "codex"), stored(T0 + 5 * DAY), { mode: 0o600 });
+  const logins = hub(h.db, h.now, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, true, hubLogins(store, { codex: codexBroker }, { fetch: openai(h.now).fetch, log: () => {} }, lockFd));
+  const fetch0 = a.io.fetch;
+  a.io.fetch = ((r: Request) => (new URL(r.url).pathname.endsWith("/agent-token") ? logins.fetch(r) : fetch0(r))) as typeof fetch;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const file = codexHubFile(codexHome(join(a.ws, "acme/web/gh-1")));
+  expect(JSON.parse(readFileSync(file, "utf8")).tokens.refresh_token).toBe("");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+});
+
+test("a refresh answer that is no usable login leaves the stored one, logs no unknown error code, and waits an hour", async () => {
+  const db = join(root, "hub.db");
+  const file = loginFile(db, "codex");
+  for (const answer of [() => Response.json({ access_token: "", refresh_token: "" }), () => Response.json({ error: "rt_1_echoed" }, { status: 400 })]) {
+    writeFileSync(file, stored(T0 + DAY / 2), { mode: 0o600 });
+    const o = openai(() => T0, answer);
+    const logs: string[] = [];
+    const logins = hubLogins(db, { codex: codexBroker }, { fetch: o.fetch, log: (m) => logs.push(m) }, lockFd);
+    await logins.tick(T0);
+    await logins.tick(T0 + 1000);
+    expect(o.calls).toHaveLength(1);
+    expect(readFileSync(file, "utf8")).toBe(stored(T0 + DAY / 2));
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).not.toContain("rt_1");
+  }
+});
+
+test("a refresh holds the login's lock from its read to its write, so a served login is on disk first, and a store under way defers it", async () => {
+  const db = join(root, "hub.db");
+  const file = loginFile(db, "codex");
+  writeFileSync(file, stored(T0 + DAY / 2), { mode: 0o600 });
+  const o = openai(() => T0);
+  let lockedDuring: boolean | undefined;
+  const fetch = (async (url: string, init: RequestInit) => {
+    const fd = lockFd(`${file}.lock`);
+    lockedDuring = fd === undefined;
+    if (fd !== undefined) closeSync(fd);
+    return o.fetch(url, init);
+  }) as typeof globalThis.fetch;
+  const logins = hubLogins(db, { codex: codexBroker }, { fetch, log: () => {} }, lockFd);
+  const fd = lockFd(`${file}.lock`)!;
+  try {
+    expect((await logins.serve("codex", T0))!.expires_at).toBe(T0 + DAY / 2);
+  } finally {
+    closeSync(fd);
+  }
+  expect(o.calls).toHaveLength(0);
+  const got = await logins.serve("codex", T0);
+  expect([lockedDuring, got!.expires_at, JSON.parse(readFileSync(file, "utf8")).tokens.refresh_token]).toEqual([true, T0 + 10 * DAY, "rt-2"]);
+});
+
+test("a refresh answer with an unusable id token leaves the stored login", async () => {
+  const db = join(root, "hub.db");
+  const file = loginFile(db, "codex");
+  writeFileSync(file, stored(T0 + DAY / 2), { mode: 0o600 });
+  const o = openai(() => T0, () => Response.json({ access_token: access(T0 + 10 * DAY), refresh_token: "rt-2", id_token: "" }));
+  await hubLogins(db, { codex: codexBroker }, { fetch: o.fetch, log: () => {} }, lockFd).tick(T0);
+  expect(o.calls).toHaveLength(1);
+  expect(readFileSync(file, "utf8")).toBe(stored(T0 + DAY / 2));
+});
+
+test("the hub serves no login last refreshed 8 days ago, which Codex would try to refresh in the session", () => {
+  expect(() => codexBroker.serve(stored(T0 + 5 * DAY, T0 - 8 * DAY), T0)).toThrow("not refreshed for 8 days");
+  expect(codexBroker.serve(stored(T0 + 5 * DAY, T0 - 7 * DAY), T0).expires_at).toBe(T0 + 5 * DAY);
+});
+
+test("a Codex start on the hub source fails, without reading broken, on an empty claim file or none", async () => {
+  const source = AGENTS.codex.auth.hub!;
+  const { io } = fakeIo();
+  const wt = join(root, "acme/web/gh-1");
+  const dir = codexHome(wt);
+  const target = { dir, nono: true, purpose: "primary" } as const;
+  await expect(source.resolve(io, target)).rejects.toThrow("live holder");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(source.claimFile!(wt), "");
+  await expect(source.resolve(io, target)).rejects.toThrow("no Codex login from the hub");
+  expect(await source.resolve(io, { ...target, purpose: "helper" })).toEqual({});
+  expect(source.health(io, true).status).toBe("ok");
+});
+
+function hubRunner(withLogin = true) {
+  const h = nodeSetup();
+  const a = h.node("a");
+  a.cfg.agentAuth = { codex: "hub" };
+  a.restart();
+  const store = join(root, "hub.db");
+  if (withLogin) writeFileSync(loginFile(store, "codex"), stored(Date.now() + 5 * DAY), { mode: 0o600 });
+  const logins = hub(h.db, h.now, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, true, hubLogins(store, { codex: codexBroker }, { fetch: openai(h.now).fetch, log: () => {} }, lockFd));
+  const fetch0 = a.io.fetch;
+  const asked: string[] = [];
+  const on = { ask: () => {} };
+  a.io.fetch = ((r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (path.endsWith("/agent-token")) return asked.push(r.url), on.ask(), logins.fetch(r);
+    return ["/v1/renew", "/v1/startup"].includes(path) || path.endsWith("/release") ? logins.fetch(r) : fetch0(r);
+  }) as typeof fetch;
+  return { h, a, asked, on, store, file: codexHubFile(codexHome(join(a.ws, "acme/web/gh-1"))) };
+}
+
+test("a runner asks for a live session's login hourly, fetches it before a resume builds its session, and drops it with the claim", async () => {
+  const { a, asked, file } = hubRunner();
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(asked).toHaveLength(1);
+  a.live.wins = [winName("acme/web", "gh-1")];
+  try {
+    setSystemTime(Date.now() + 30 * 60_000);
+    await a.w.tick();
+    expect(asked).toHaveLength(1);
+    setSystemTime(Date.now() + 31 * 60_000);
+    await a.w.tick();
+    expect(asked).toHaveLength(2);
+  } finally {
+    setSystemTime();
+  }
+  rmSync(file);
+  await a.w.seated("acme/web", "gh-1");
+  expect(JSON.parse(readFileSync(file, "utf8")).tokens.refresh_token).toBe("");
+  a.w.drop("acme/web", "gh-1");
+  expect(existsSync(file)).toBe(false);
+});
+
+test("a runner whose Codex login the hub holds claims no judge or intake work", async () => {
+  const { h, a } = hubRunner();
+  const id = propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: "verdict", agent: "codex", model: "gpt-5", prompt: "p", candidates: [] }), kind: INTAKE_KIND, dedupeKey: `intake:judge:x@${T0}`, priority: 1 }).task.id;
+  await a.run(fakeTracker({}).tr);
+  expect(h.db.query<{ state: string; attempt_id: number | null }, [number]>("SELECT state, attempt_id FROM tasks WHERE id = ?").get(id)).toEqual({ state: "open", attempt_id: null });
+});
+
+test("a pass refreshes session copies through every source, so a session outlives a switch of source", async () => {
+  const { a } = hubRunner();
+  const called: string[] = [];
+  const { login, hub: held } = AGENTS.codex.auth;
+  const saved = [login!.passRefresh, held!.passRefresh];
+  login!.passRefresh = async () => void called.push("login");
+  held!.passRefresh = async () => void called.push("hub");
+  try {
+    await a.run(fakeTracker({}).tr);
+  } finally {
+    [login!.passRefresh, held!.passRefresh] = saved;
+  }
+  expect(called).toEqual(["login", "hub"]);
+});
+
+test("a failed ask fails only a start that needs the login: a Claude start goes on, the source stays ok, and the file goes with the claim", async () => {
+  const { a, file } = hubRunner();
+  const fetch1 = a.io.fetch;
+  a.io.fetch = ((r: Request) => (new URL(r.url).pathname.endsWith("/agent-token") ? Promise.reject(new Error("connection reset")) : fetch1(r))) as typeof fetch;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), readFileSync(file, "utf8"), AGENTS.codex.auth.hub!.health(a.io, true).status]).toEqual([1, "", "ok"]);
+  await a.w.report("acme/web", "gh-1", "https://github.com/acme/web/pull/1");
+  expect(existsSync(file)).toBe(false);
+  await a.w.github("acme/web", "gh-1");
+  expect(existsSync(file)).toBe(false);
+});
+
+test("the hub source's health follows the hub's login state from each renew: a dead login gives a Codex task back once, alerts once, and clears once stored", async () => {
+  const { h, a, store } = hubRunner(false);
+  repoFiles["config.yaml"] = "agent: codex\n";
+  try {
+    await a.w.tick();
+    expect(AGENTS.codex.auth.hub!.health(a.io, true)).toMatchObject({ status: "broken", reason: expect.stringContaining("tender auth codex") });
+    for (let i = 0; i < 3; i++) await a.run(fakeTracker({ ready: [t1()] }).tr), await a.w.tick();
+    expect([a.starts(), h.count("task.released"), h.count("alert.auth_broken")]).toEqual([0, 1, 1]);
+    writeFileSync(loginFile(store, "codex"), stored(Date.now() + 5 * DAY), { mode: 0o600 });
+    await a.w.tick();
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    expect(a.starts()).toBe(1);
+  } finally {
+    AGENTS.codex.auth.hub!.hubState!(undefined);
+  }
+});
+
+test("a live session's hub login follows the source it started with, not the config", async () => {
+  const { a, asked, file } = hubRunner();
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.cfg.agentAuth = { codex: "login" };
+  a.restart();
+  a.live.wins = [winName("acme/web", "gh-1")];
+  await a.w.tick();
+  expect([asked.length, existsSync(file)]).toEqual([2, true]);
+  a.w.drop("acme/web", "gh-1");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.cfg.agentAuth = { codex: "hub" };
+  a.restart();
+  await a.w.tick();
+  expect([asked.length, existsSync(file)]).toEqual([2, false]);
+});
+
+test("an agent-token answer that lands after its claim ended writes no file", async () => {
+  const { a, asked, on, file } = hubRunner();
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = [winName("acme/web", "gh-1")];
+  on.ask = () => a.w.drop("acme/web", "gh-1");
+  try {
+    setSystemTime(Date.now() + 61 * 60_000);
+    await a.w.tick();
+  } finally {
+    setSystemTime();
+  }
+  expect([asked.length, existsSync(file)]).toEqual([2, false]);
+});
+
+test("agent-token refuses an attempt whose PR is in review", async () => {
+  const h = routeSetup();
+  report(h.db, T0, 2, { taskId: 1, attemptId: h.held.attempt_id, fence: h.held.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
+  expect((await h.call(h.held)).body.error).toBe("fence_stale");
+});
+
+test("agent-token answers a failed refresh only to a holder that still holds", async () => {
+  let lose = () => {};
+  const h = routeSetup(true, stored(T0 + 5 * DAY, T0 - 8 * DAY), () => (lose(), Response.json({ error: "invalid_grant" }, { status: 400 })));
+  lose = () => void report(h.db, T0, 2, { taskId: 1, attemptId: h.held.attempt_id, fence: h.held.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
+  expect((await h.call(h.held)).body.error).toBe("fence_stale");
+});
+
+test("a dead hub login costs a task no give-back, however many runners or restarts take it meanwhile", async () => {
+  const { h, a } = hubRunner(false);
+  repoFiles["config.yaml"] = "agent: codex\n";
+  try {
+    for (let i = 0; i < 3; i++) a.restart(), await a.run(fakeTracker({ ready: [t1()] }).tr);
+    const released = h.db.query<{ g: string }, []>("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released'").all();
+    expect([a.starts(), released.map((r) => r.g)]).toEqual([0, ["login_outage", "login_outage", "login_outage"]]);
+  } finally {
+    AGENTS.codex.auth.hub!.hubState!(undefined);
+  }
+});
+
+test("a fresh runner hears the hub's login state at startup, before its first claim", async () => {
+  const { a } = hubRunner(false);
+  try {
+    await a.run(fakeTracker({}).tr);
+    expect(AGENTS.codex.auth.hub!.health(a.io, true).status).toBe("broken");
+  } finally {
+    AGENTS.codex.auth.hub!.hubState!(undefined);
+  }
+});
+
+test("a claim file the end of its claim failed to remove goes at the next tick", async () => {
+  const { a, file } = hubRunner();
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = [winName("acme/web", "gh-1")];
+  await a.w.report("acme/web", "gh-1", "https://github.com/acme/web/pull/1");
+  writeFileSync(file, "left");
+  await a.w.tick();
+  expect(existsSync(file)).toBe(false);
+});
+
+test("during the hub login's outage only a release for that broken agent is uncounted", async () => {
+  const h = routeSetup(false);
+  await h.send("/v1/renew", { holds: [], auth: { codex: { source: "hub", status: "broken", reason: "no login" } } });
+  const hold = (c: { attemptId: number; fence: number }) => ({ attempt_id: c.attemptId, fence: c.fence });
+  expect((await h.send("/v1/tasks/T-1/release", { attempt_id: h.held.attempt_id, fence: h.held.fence, reason: "bad session config" })).status).toBe(200);
+  expect((await h.send("/v1/tasks/T-1/release", { ...hold(claim(h.db, T0, 2, 1)), reason: "session not started", broken: "claude" })).status).toBe(200);
+  expect((await h.send("/v1/tasks/T-1/release", { ...hold(claim(h.db, T0, 2, 1)), reason: "session not started", broken: "codex" })).status).toBe(200);
+  expect((await h.send("/v1/tasks/T-1/release", { ...hold(claim(h.db, T0, 2, 1)), reason: "x", broken: "Codex!" })).body.error).toBe("bad_request");
+  const counted = h.db.query<{ g: string | number }, []>("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released' ORDER BY id").all();
+  expect(counted.map((r) => r.g)).toEqual([1, 1, "login_outage"]);
+});
+
+test("a release the hub took is not logged as failed when its claim file will not go", async () => {
+  const { h, a, file } = hubRunner();
+  mkdirSync(join(file, "x"), { recursive: true });
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), h.count("task.released"), a.logs.some((l) => l.includes("release gh-1 failed"))]).toEqual([0, 1, false]);
+});

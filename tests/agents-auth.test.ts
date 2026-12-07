@@ -78,13 +78,14 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
   const keyPath = fakeApiKey(name);
   const results = new Map<string, AuthResolution>();
   for (const [sourceName, source] of Object.entries(agent.auth)) {
-    expect(source.health(empty, true).status).toBe("broken");
+    if (!source.broker) expect(source.health(empty, true).status).toBe("broken");
     checkResolution(await source.resolve(empty, { ...target, purpose: "helper" }));
-    const allowed = name === "codex" && sourceName === "login" ? { [join(dir, "auth.json")]: ACCESS } : {};
+    if (source.claimFile) writeFileSync(source.claimFile(wt), JSON.stringify({ ...JSON.parse(f.contents), tokens: { ...JSON.parse(f.contents).tokens, refresh_token: "" } }));
+    const allowed = name === "codex" && ["login", "hub"].includes(sourceName) ? { [join(dir, "auth.json")]: ACCESS } : {};
     for (const nono of [true, false]) {
       for (const purpose of ["primary", "helper", "judge", "probe"] as const) {
         const resolved = await source.resolve(io, { dir, nono, purpose }).catch((e: Error) => {
-          if (nono || purpose === "helper" || purpose === "probe") throw e;
+          if ((nono && !(source.broker && purpose === "judge")) || purpose === "helper" || purpose === "probe") throw e;
         });
         if (!resolved) continue;
         checkResolution(resolved, allowed);
@@ -137,6 +138,7 @@ test.each([...AGENT_NAMES])("every %s source stores its credential through tende
     return 0;
   };
   for (const [sourceName, source] of Object.entries(AGENTS[name].auth)) {
+    if (source.broker) continue;
     await source.store(io, { env, tty: true, exec, paste: async () => "" });
     expect(`${sourceName} ${source.health(io, true).status}`).not.toEndWith(" broken");
   }

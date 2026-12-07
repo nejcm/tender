@@ -323,6 +323,14 @@ test("the Codex login records the account, user and token hash beside the sessio
   expect(existsSync(`${dir}-account`)).toBe(false);
 });
 
+test("a session seeded from the hub keeps its copy from the hub, not the host login, after its claim ends", async () => {
+  loginAs(Date.now() + 5 * DAY);
+  const live = sessionAuth("gh-1", OLD, { account: "a", user: "u1", token: hash("fake-old-at"), source: "hub" });
+  const ok = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  await pass(config(), ok.io, () => fakeTracker({}).tr, tenderFixture());
+  expect(at(live)).toBe("fake-old-at");
+});
+
 test("a pass refreshes only live sessions' Codex copies, never logging tokens; a failed refresh writes nothing and waits an hour", async () => {
   loginAs(Date.now() + 5 * DAY);
   const tpl = JSON.parse(readFileSync(join(root, CODEX_AUTH), "utf8")).tokens.access_token;

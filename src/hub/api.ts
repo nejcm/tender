@@ -13,6 +13,7 @@ import { authenticate, type Caller, HubError, issue, join, Limited } from "./aut
 import { ack, feed, type Page, position } from "./feed";
 import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
+import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
@@ -295,8 +296,15 @@ const grants = (granted: string[], wanted: string) => granted.includes("*") || g
 const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
 const HOUR = 3_600_000;
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace` and worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false, logins?: HubLogins) {
+  // A release for `agent`'s broken credential, while the hub's login for it is broken and the caller last reported that agent broken on the `hub` source.
+  const loginOutage = (id: number, at: number, agent: unknown) => {
+    if (agent === undefined || !logins) return false;
+    if (typeof agent !== "string" || !/^[a-z]{1,32}$/.test(agent)) throw bad("broken must be an agent name");
+    const mine = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
+    return logins.states(at)[agent]?.status === "broken" && mine[agent]?.source === "hub" && mine[agent]?.status === "broken";
+  };
   const waiters = new Set<Waiter>();
   const pulls = new Set<() => void>();
   const writes = new Map<number, { window: number; n: number }>();
@@ -608,7 +616,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       run: (c) => {
         const holds = holdsIn(c.body).map((h) => ({ ...h, taskId: taskId(h.task) }));
-        return { requeued: startup(db, c.at, c.caller.identityId, holds, c.caller.tokenId).map((id) => `T-${id}`) };
+        return { requeued: startup(db, c.at, c.caller.identityId, holds, c.caller.tokenId).map((id) => `T-${id}`), ...(logins && { logins: logins.states(c.at) }) };
       },
     },
     {
@@ -630,7 +638,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
             return { task: h.task, error: e.code, message: e.message };
           }
         });
-        return { leases };
+        return { leases, ...(logins && { logins: logins.states(c.at) }) };
       },
     },
     { method: "POST", path: "/v1/tasks/:id/reserve", action: "tasks:claim", run: (c) => (covered(c), { task: wire(reserve(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved")) }) },
@@ -661,7 +669,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         });
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }) },
+    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason"), outage: loginOutage(c.caller.identityId, c.at, c.body.broken) }) },
     { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note)) },
     {
       method: "POST",
@@ -683,6 +691,31 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(h.attemptId)) throw new HubError("forbidden", 403, "a session's claim gets no App token; use your own gh login");
         // Again once GitHub answered: the attempt may have lost its standing meanwhile.
         return forge.repoToken(db, app, c.at, repo, c.task).then((t) => (allowed(now()), t));
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/agent-token",
+      action: "tasks:claim",
+      secret: true,
+      run: async (c) => {
+        notIntake(c);
+        const agent = str(c.body, "agent");
+        if (!/^[a-z]{1,32}$/.test(agent)) throw bad("agent must be an agent name");
+        const none = () => new HubError("not_configured", 404, `this hub holds no ${agent} login: run \`tender auth ${agent}\` on the hub host`);
+        // First, as for the App token: a hub with no login refuses no claim.
+        if (!logins?.has(agent)) throw none();
+        const h = hold(c);
+        // Only the live lease holder: a PR in review gets none, unlike the App token.
+        const allowed = (at: number) => holding(db, at, c.caller.identityId, h);
+        allowed(c.at);
+        if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(h.attemptId)) throw new HubError("forbidden", 403, "a session's claim gets no agent login; use your own");
+        const got = await logins.serve(agent, c.at).catch((e: Error) => new HubError("login_failed", 502, e.message));
+        // Again once the refresh answered, before any answer: the attempt may have lost its standing meanwhile.
+        allowed(now());
+        if (got instanceof HubError) throw got;
+        if (!got) throw none();
+        return got;
       },
     },
     {

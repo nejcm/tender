@@ -43,7 +43,8 @@ test("a shared API-key source serves a private file only through a nono route", 
 
 test("runner auth accepts only listed sources and requires nono for api-key", () => {
   expect(config({ runner: { auth: { claude: "api-key", codex: "login" } } }).agentAuth).toEqual({ claude: "api-key", codex: "login" });
-  expect(() => config({ runner: { auth: { codex: "hub" } } })).toThrow("runner.auth.codex: login | api-key");
+  expect(() => config({ runner: { auth: { codex: "hub" } } })).toThrow("runner.auth: hub needs runner.hub");
+  expect(() => config({ runner: { auth: { codex: "nope" } } })).toThrow("runner.auth.codex: login | hub | api-key");
   expect(() => config({ runner: { auth: { other: "login" } } })).toThrow("runner.auth.other: unknown agent");
   expect(() => config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } })).toThrow('api-key requires sandbox: "nono"');
 });

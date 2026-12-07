@@ -248,11 +248,13 @@ export function requeue(db: Database, at: number, actor: number | null, t: Task,
 }
 
 // A runner's claim that never started goes back open as no attempt, blocking at MAX_GIVEN_BACK in a row spread over GIVEN_BACK_SPAN's 10-minute spans.
-function givenBack(db: Database, at: number, actor: number, t: Task, reason: string) {
+function givenBack(db: Database, at: number, actor: number, t: Task, reason: string, outage = false) {
   db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
   endAttempt(db, at, t.attempt_id, "given_back");
-  event(db, at, actor, "task.released", t.id, { attempt_id: t.attempt_id, fence: t.fence, reason, given_back: true });
+  // One given back during an outage of a login the hub holds is not counted, so the outage blocks no task.
+  event(db, at, actor, "task.released", t.id, { attempt_id: t.attempt_id, fence: t.fence, reason, given_back: outage ? "login_outage" : true });
   freeAreas(db, at, t.id);
+  if (outage) return;
   const run = since(db, t.id, "task.released", "given_back", 1, "task.working");
   if (run.n >= MAX_GIVEN_BACK && run.spread >= GIVEN_BACK_SPAN / 600_000) exhausted(db, at, actor, { ...t, claimed_by: actor }, "given_back");
 }
@@ -513,12 +515,12 @@ export function pinned(db: Database, at: number, taskId: number, pr: string, why
 }
 
 /** The holder gives the task back: it is open again for the next claim. A worker gives back only a claim it never started (still `claimed`), which then counts as no attempt (see `givenBack`); a developer session's or a human's claim goes back from any held state. */
-export function release(db: Database, at: number, actor: number, h: Hold & { reason: string }) {
+export function release(db: Database, at: number, actor: number, h: Hold & { reason: string; outage?: boolean }) {
   tx(db, () => {
     const t = held(db, at, actor, h);
     if (!free(db, h.attemptId)) {
       if (t.state !== "claimed") throw new HubError("not_releasable", 409, `T-${h.taskId} is ${t.state}: a worker gives back only a claim it never started; report or exit it instead`);
-      return givenBack(db, at, actor, t, h.reason);
+      return givenBack(db, at, actor, t, h.reason, h.outage);
     }
     db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, h.taskId]);
     endAttempt(db, at, h.attemptId, "released");

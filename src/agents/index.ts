@@ -12,7 +12,7 @@ export const AGENTS: Record<AgentName, Agent> = { claude, codex };
 export const DEFAULT_AGENT: AgentName = "claude";
 
 /** Host env every nono box unsets. */
-export const agentSecrets = () => Object.values(AGENTS).flatMap((a) => Object.values(a.auth).flatMap((s) => s.secretEnv));
+export const agentSecrets = () => [...new Set(Object.values(AGENTS).flatMap((a) => Object.values(a.auth).flatMap((s) => s.secretEnv)))];
 export const authName = (cfg: Pick<Config, "agentAuth">, agent: AgentName) => cfg.agentAuth?.[agent] ?? Object.keys(AGENTS[agent].auth)[0]!;
 export const authSource = (cfg: Config, agent: AgentName) => AGENTS[agent].auth[authName(cfg, agent)]!;
 /** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), and an expiry the host renews itself reads ok. */

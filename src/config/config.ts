@@ -220,6 +220,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(typeof node.token === "string" && /^file:./.test(node.token), `${link}.token: "file:<path>" of the file that holds this machine's hub token, set with ${link}.hub`);
   }
   check(remote || hub || !(run || dev), `${link}.hub: required without a "hub" section, whose in-process hub ${link} would otherwise use`);
+  check(!run || remote || !obj(auth) || !Object.values(auth).includes("hub"), "runner.auth: hub needs runner.hub, the served hub that holds the login");
   check(dev?.share === undefined || remote, `dev.share: needs a hub URL in ${link}.hub`);
   check(dev?.share === undefined || (obj(dev.share) && Object.entries(dev.share).every(([k, v]) => validRepo(k) && SHARES.includes(v as Share))), `dev.share: object of "owner/repo" to ${SHARES.map((m) => `"${m}"`).join(" or ")}`);
   check(remote || AGENT_NAME.test(raw.host), "host: on a local hub it names the run's agent: 1-64 letters, digits, '_', '.' or '-', starting with a letter or digit");

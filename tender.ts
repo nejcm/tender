@@ -15,6 +15,7 @@ import { newPool, pools, revokePool } from "./src/hub/pools";
 import { backup, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
+import { commitLogin, hubLogins, loginFile } from "./src/hub/logins";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { asks, feed, flock, joinHub, say, thread, TOKEN_EXIT, task, tokenLock } from "./src/node/cli";
@@ -165,6 +166,14 @@ export function lockFd(file: string, shared = false) {
     if (!held) closeSync(fd);
   }
 }
+
+/** Where `tender auth` on a hub host stores a login the hub holds, past a refresh the hub may be committing that instant. */
+export const hubStore = (file: string) => ({
+  file,
+  commit(login: string) {
+    if (!commitLogin(file, login, lockFd)) throw new Error(`${file}.lock stayed held for a minute: the hub is refreshing this login; run it again`);
+  },
+});
 
 /** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
 export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
@@ -456,8 +465,10 @@ async function main(argv: string[]) {
   }
   if (cmd === "auth") {
     const agent = id as AgentName;
-    const source = authName(cfg, agent);
+    // A hub-only host stores the login it holds for its runners.
+    const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
     const flow = {
+      ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
       env: process.env,
       tty: !!process.stdin.isTTY,
       exec: (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
@@ -521,7 +532,9 @@ async function main(argv: string[]) {
     }
     const route = refRouter(cfg, io);
     const { areasOf, pace, app } = hubPolicy(cfg, io);
-    return console.error(`hub on ${serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io).url}, store ${hubDb}`);
+    const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
+    const logins = hubLogins(hubDb, brokers, io, lockFd);
+    return console.error(`hub on ${serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins).url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {

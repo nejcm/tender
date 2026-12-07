@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { type Agent, argSummary, jsonl, textOf, tmpHome, UUID } from "../agent";
 import { claudeHome } from "../claude";
 import { writeFileSync } from "node:fs";
-import { codexHooksWarning, codexSource, seedCodex } from "./login";
+import { codexHooksWarning, codexHubSource, codexSource, seedCodex } from "./login";
 import { apiKey } from "../api-key";
 import type { Deliverer } from "../../node/deliver";
 import type { Session } from "../../node/registry";
@@ -50,6 +50,7 @@ export const codex: Agent = {
   },
   auth: {
     login: codexSource(codexHome),
+    hub: codexHubSource(codexHome),
     "api-key": apiKey("openai", API_KEY_FILE, { upstream: "https://api.openai.com/v1", env_var: "OPENAI_API_KEY", credential_format: "Bearer {}" }, { session: API_KEY_SETUP, judge: API_KEY_SETUP }),
   },
   events: (o) => {

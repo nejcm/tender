@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants as C, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants as C, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pick, type AuthSource } from "../agent";
+import type { HubLoginState, LoginBroker } from "../../protocol";
 import type { Io } from "../../types";
 import { inDir, once, write } from "../../util";
 
@@ -57,8 +58,10 @@ export async function codexLogin(io: Io, now = Date.now()) {
     await write(io, codexRefresh(io.home, seen)).catch(() => undefined);
     if (!io.dry && expiresAt((o = loadCodex(file))) - now < REFRESH_MARGIN) throw new Error(`could not refresh the Codex login in ${file}: ${FIX}`);
   }
-  return JSON.stringify({ ...pick(o, LOGIN), tokens: { ...pick(o.tokens, TOKENS), ...(o.tokens.oauth_provenance && { oauth_provenance: pick(o.tokens.oauth_provenance, ["issuer", "client_id"]) }), refresh_token: "" } });
+  return allowlisted(o);
 }
+
+const allowlisted = (o: any) => JSON.stringify({ ...pick(o, LOGIN), tokens: { ...pick(o.tokens, TOKENS), ...(o.tokens.oauth_provenance && { oauth_provenance: pick(o.tokens.oauth_provenance, ["issuer", "client_id"]) }), refresh_token: "" } });
 
 // Host-owned record, beside the session-writable dir, of the account, user and token hash `dir`'s login was last written with.
 const codexAccount = (dir: string) => `${dir}-account`;
@@ -79,25 +82,26 @@ function codexIdentity(o: any) {
 function codexRecorded(dir: string, id: { account: string; user: string }) {
   try {
     const r = JSON.parse(readFileSync(codexAccount(dir), "utf8"));
-    return r.account === id.account && r.user === id.user && typeof r.token === "string" ? (r as { token: string; prev?: string }) : undefined;
+    return r.account === id.account && r.user === id.user && typeof r.token === "string" ? (r as { token: string; prev?: string; source?: string }) : undefined;
   } catch {
     return undefined;
   }
 }
 
-const accountRecord = (id: { account: string; user: string }, token: string, prev?: string) => JSON.stringify({ ...id, token: sha(token), ...(prev && { prev }) });
+// `source`: set for a session seeded from a login the hub holds, which only that source refreshes, for the window's whole life.
+const accountRecord = (id: { account: string; user: string }, token: string, prev?: string, source?: string) => JSON.stringify({ ...id, token: sha(token), ...(prev && { prev }), ...(source && { source }) });
 
-function record(dir: string, id: { account: string; user: string }, token: string, prev?: string) {
-  writeFileSync(`${codexAccount(dir)}.tmp`, accountRecord(id, token, prev), { mode: 0o600 });
+function record(dir: string, id: { account: string; user: string }, token: string, prev?: string, source?: string) {
+  writeFileSync(`${codexAccount(dir)}.tmp`, accountRecord(id, token, prev, source), { mode: 0o600 });
   renameSync(`${codexAccount(dir)}.tmp`, codexAccount(dir));
 }
 
-/** Rewrites a session's existing Codex `auth.json` with `login` when it still holds the token tender last wrote for the same account and user, keeping its `agent_identity`. */
-export function refreshCodexCopy(io: Io, dir: string, login: string): "written" | "same" | "changed" | "skipped" {
+/** Rewrites a session's existing Codex `auth.json` with `login` when it still holds the token tender last wrote for the same account and user, from the same `source`, keeping its `agent_identity`. */
+export function refreshCodexCopy(io: Io, dir: string, login: string, source?: string): "written" | "same" | "changed" | "skipped" {
   const next = JSON.parse(login);
   const id = codexIdentity(next);
   const rec = id && codexRecorded(dir, id);
-  if (io.dry || !rec) return "skipped";
+  if (io.dry || !rec || rec.source !== source) return "skipped";
   try {
     // Pinned no-follow: the session can write `dir`, so every path below goes through the fd.
     return inDir(dir, (d) => {
@@ -120,7 +124,7 @@ export function refreshCodexCopy(io: Io, dir: string, login: string): "written" 
       const token = old?.tokens?.access_token;
       const hash = typeof token === "string" ? sha(token) : "";
       if (token === next.tokens.access_token) {
-        if (rec.token !== hash) record(dir, id, token);
+        if (rec.token !== hash) record(dir, id, token, undefined, source);
         return "same";
       }
       if (hash !== rec.token && hash !== rec.prev) return "changed";
@@ -133,7 +137,7 @@ export function refreshCodexCopy(io: Io, dir: string, login: string): "written" 
         closeSync(out);
       }
       // First, so a crash after the rename still finds the new token recorded; prev covers a lost rename.
-      record(dir, id, next.tokens.access_token, hash);
+      record(dir, id, next.tokens.access_token, hash, source);
       // shortcut: a session `codex login` landing between this re-read and the rename is overwritten; Bun has no flock to take Codex's lock.
       if (read()?.tokens?.access_token !== token) {
         rmSync(tmp, { force: true });
@@ -195,7 +199,7 @@ export async function refreshCodexCopies(io: Io, sessions: () => { win: string; 
     if (io.dry || !existsSync(tpl)) return;
     const id = codexIdentity(JSON.parse(readFileSync(tpl, "utf8")));
     if (!id) return;
-    const bound = sessions().filter((s) => codexRecorded(s.dir, id));
+    const bound = sessions().filter((s) => codexRecorded(s.dir, id) && !codexRecorded(s.dir, id)!.source);
     if (!bound.length) return;
     const stamp = authStamp(tpl);
     if (stamp === codexFailed.stamp && now < codexFailed.until) return;
@@ -260,5 +264,143 @@ export function codexSource(home: (wt: string) => string): AuthSource {
       };
     },
     passRefresh: (io, live, windows) => refreshCodexCopies(io, () => live().map((s) => ({ ...s, dir: home(s.wt) })), windows),
+  };
+}
+
+const DAY = 24 * 3600_000;
+// Codex refreshes a login last refreshed over 8 days ago, which a session's copy cannot.
+const HUB_REFRESH_AFTER = 7 * DAY;
+const STALE_AFTER = 8 * DAY;
+const SERVE_MIN = 3600_000;
+const ISSUER = "https://auth.openai.com";
+// Codex's own OAuth client id, used when the login records none.
+const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+const HUB_FIX = "run `tender auth codex` on the hub host";
+const DEAD = ["invalid_grant", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"];
+
+function hubParsed(login: string) {
+  let o: any;
+  try {
+    o = JSON.parse(login);
+  } catch {
+    throw new Error(`the hub's Codex login is not JSON: ${HUB_FIX}`);
+  }
+  if (typeof o?.tokens?.access_token !== "string" || typeof o.tokens.refresh_token !== "string" || !o.tokens.refresh_token) throw new Error(`the hub's Codex login is not a ChatGPT login: ${HUB_FIX}`);
+  return o;
+}
+
+/** The hub's half of the `hub` source: the hub alone refreshes the ChatGPT login, weekly and when its access token has under a day left, and serves claims its allowlisted copy. */
+export const codexBroker: LoginBroker = {
+  due: (login, now) => {
+    try {
+      const o = hubParsed(login);
+      return expiresAt(o) - now < REFRESH_MARGIN || !(now - Date.parse(o.last_refresh ?? "") < HUB_REFRESH_AFTER);
+    } catch {
+      return false;
+    }
+  },
+  refresh: async (login, io, now) => {
+    const o = hubParsed(login);
+    const p = o.tokens.oauth_provenance;
+    const issuer = typeof p?.issuer === "string" && p.issuer.startsWith("https://") ? p.issuer.replace(/\/+$/, "") : ISSUER;
+    const res = await io.fetch(`${issuer}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: typeof p?.client_id === "string" && p.client_id ? p.client_id : CLIENT_ID, grant_type: "refresh_token", refresh_token: o.tokens.refresh_token }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const got: any = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // The answer may echo the token, so only its error code is kept.
+      const code = DEAD.find((c) => c === (got?.error?.code ?? got?.error));
+      throw new Error(`refresh refused: HTTP ${res.status}${code ? ` ${code}` : ""}${res.status === 401 || code ? `; ${HUB_FIX}` : ""}`);
+    }
+    if (typeof got?.access_token !== "string") throw new Error("refresh answer has no access token");
+    const tokens = { ...o.tokens, access_token: got.access_token, ...(typeof got.id_token === "string" && { id_token: got.id_token }), ...(typeof got.refresh_token === "string" && { refresh_token: got.refresh_token }) };
+    const next = JSON.stringify({ ...o, tokens, last_refresh: new Date(now).toISOString() });
+    if (codexIdentity(o) && !codexIdentity(JSON.parse(next))) throw new Error("refresh answer has an unusable id token");
+    // Checked before the hub replaces its login, which a bad answer would otherwise destroy.
+    codexBroker.serve(next, now);
+    return next;
+  },
+  serve: (login, now) => {
+    const o = hubParsed(login);
+    const exp = expiresAt(o);
+    if (exp - now < SERVE_MIN) throw new Error(`the hub's Codex login expires within the hour and was not refreshed: ${HUB_FIX}`);
+    if (!(now - Date.parse(o.last_refresh ?? "") < STALE_AFTER)) throw new Error(`the hub's Codex login was not refreshed for 8 days: ${HUB_FIX}`);
+    return { login: allowlisted(o), expires_at: exp };
+  },
+};
+
+/** The host-side file, beside a session's CODEX_HOME `dir`, the runner writes its claim's login from the hub to. */
+export const codexHubFile = (dir: string) => `${dir}-hub`;
+
+function hubCopy(dir: string) {
+  try {
+    const login = readFileSync(codexHubFile(dir), "utf8");
+    return typeof JSON.parse(login)?.tokens?.access_token === "string" ? login : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The `hub` source: the hub holds the ChatGPT login and serves each claim its access token, which the runner copies into the session as `login` does. */
+export function codexHubSource(home: (wt: string) => string): AuthSource {
+  let state: HubLoginState | undefined;
+  return {
+    secretEnv: ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
+    claimFile: (wt) => codexHubFile(home(wt)),
+    broker: codexBroker,
+    store: async (_io, flow, now = Date.now()) => {
+      const file = flow.hubStore?.file;
+      if (!file) throw new Error("the hub holds this login: run `tender auth codex` on the hub host, with its tender.json");
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = mkdtempSync(join(dirname(file), ".codex-login-"));
+      try {
+        if (await flow.exec(["codex", "login"], { CODEX_HOME: tmp })) throw new Error("`codex login` failed");
+        let login: string;
+        try {
+          login = readFileSync(join(tmp, "auth.json"), "utf8");
+        } catch {
+          throw new Error('`codex login` wrote no auth.json: leave cli_auth_credentials_store at "file"');
+        }
+        codexBroker.serve(login, now);
+        flow.hubStore!.commit(login);
+        return file;
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+    hubState: (s) => void (state = s),
+    health: () => (state?.status === "broken" ? { status: "broken", reason: state.reason } : { status: "ok" }),
+    resolve: async (_io, { dir, purpose }) => {
+      if (purpose === "probe") return {};
+      if (purpose === "judge") throw new Error("the Codex hub source serves task sessions only: give the judge another agent, or this runner another Codex source");
+      const login = hubCopy(dir);
+      if (!login) {
+        if (purpose === "helper") return {};
+        // An empty file is a failed ask; none, a claim it was never asked under (a PR in review's).
+        if (!existsSync(codexHubFile(dir))) throw new Error("the hub serves its Codex login only to a claim's live holder, so a PR in review's feedback round or resume cannot run Codex on the hub source");
+        throw new Error(`${codexHubFile(dir)} holds no Codex login from the hub: the runner log has the hub's answer`);
+      }
+      const copy = JSON.parse(login);
+      const id = codexIdentity(copy);
+      return { files: () => ({ [join(dir, "auth.json")]: login, ...(id && { [codexAccount(dir)]: accountRecord(id, copy.tokens.access_token, undefined, "hub") }) }) };
+    },
+    passRefresh: async (io, live) => {
+      for (const s of live()) {
+        const dir = home(s.wt);
+        const login = hubCopy(dir);
+        if (!login) continue;
+        const file = join(dir, "auth.json");
+        try {
+          const r = refreshCodexCopy(io, dir, login, "hub");
+          if (r === "written") io.log(`refreshed the Codex login in ${file}`);
+          if (r === "changed") once(io, `${file} not refreshed: the session changed its login, so it is left as is`);
+        } catch (e) {
+          once(io, `${file} not refreshed (${errTag(e)}): it must be a regular file with one link under 64 KiB in a directory of this user`);
+        }
+      }
+    },
   };
 }
