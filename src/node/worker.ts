@@ -725,7 +725,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     /** The hub task this node last claimed for the ticket. */
     taskOf: (repo: string, ticket: string) => row(repo, ticket)?.task,
     /** Attaches a `kind` artifact to the ticket's task, while its claim here holds it or has its PR in review. */
-    attach: (repo: string, ticket: string, kind: "phases" | "finding", body: object) =>
+    attach: (repo: string, ticket: string, kind: "phases" | "finding" | "notes", body: object) =>
       serial(async () => {
         const r = row(repo, ticket);
         if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to attach its ${kind} with`);
@@ -742,6 +742,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           all.push(...(comments as { seq: number; id: string; author: string; trust: string; body: string; created_at: string; answer?: boolean }[]).map((c) => ({ seq: c.seq, id: c.id, author: c.author, trust: c.trust, body: c.body, createdAt: c.created_at, answer: c.answer })));
           if (comments.length < COMMENTS_PAGE) return all;
         }
+      }),
+    /** The task's latest run notes, while this node's claim holds it. */
+    notes: (repo: string, ticket: string) =>
+      serial(async () => {
+        const r = row(repo, ticket);
+        if (!r || r.state === "lost") return;
+        const { artifacts } = await send("GET", fenced(r));
+        return (artifacts as { kind: string; body: { handoff: string } }[]).findLast((a) => a.kind === "notes")?.body;
       }),
     /** A hub read with this node's token. */
     get: (path: string) => send("GET", path),

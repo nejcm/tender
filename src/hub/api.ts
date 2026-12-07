@@ -25,7 +25,7 @@ import { record, runs } from "./runs";
 import { inbox, status } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
-import { type AuthState, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, PLANNER, STATES } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { intakeState, reportResult } from "./intake-rules";
 
@@ -220,7 +220,7 @@ const artifact = (b: Body) => {
   const body = obj(b.body, "body");
   const kind = oneOf(b, "kind", ARTIFACT_KINDS);
   if (kind === "result" || kind === "verdict") throw bad(`a ${kind} is reported with the task's report, not attached`);
-  const max = kind === "phases" ? MAX_PHASES_ARTIFACT : MAX_ARTIFACT;
+  const max = kind === "phases" ? MAX_PHASES_ARTIFACT : kind === "notes" ? MAX_NOTES_ARTIFACT : MAX_ARTIFACT;
   if (JSON.stringify(body).length > max) throw bad(`body must be at most ${max} characters of JSON`);
   const only = (...keys: string[]) => {
     const extra = Object.keys(body).find((k) => !keys.includes(k));
@@ -230,6 +230,10 @@ const artifact = (b: Body) => {
     only("title", "body");
     optStr(body, "body");
     if (!str(body, "title").trim()) throw bad("title must not be empty");
+  }
+  if (kind === "notes") {
+    only("handoff");
+    if (!str(body, "handoff").trim()) throw bad("handoff must not be empty");
   }
   if (kind === "phases") {
     only("phases", "final");

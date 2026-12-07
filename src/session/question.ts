@@ -6,7 +6,7 @@ import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { resolve, type State } from "./state";
 import type { Io, Ticket, TicketComment, Tracker } from "../types";
-import { INVISIBLE, mtime, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
+import { INVISIBLE, mtime, strip, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
 const MAX_QUESTION_CHARS = 8000;
@@ -164,6 +164,12 @@ export function historyFrame(comments: TicketComment[], id: string) {
   while (n && size + items[n - 1]!.length <= MAX_HISTORY_CHARS) size += items[--n]!.length;
   const omitted = n ? `[${n} earlier comment${n === 1 ? "" : "s"} omitted: read them on the ticket]\n` : "";
   return `<history ticket="${id}">\n${omitted}${items.slice(n).join("")}</history>\n`;
+}
+
+/** An earlier session's hand-off notes from the hub, as data: agent-written, so stripped and every tag a run file trusts escaped. */
+export function notesFrame(n: { handoff: string }, id: string) {
+  const text = n.handoff.split("\n").map((l) => strip(l).trimEnd()).join("\n").replace(/<(\s*\/?\s*)(run-notes|history|operator|tender|answer|message|hub-message|feedback)\b/gi, "&lt;$1$2");
+  return `<run-notes ticket="${id}">\n${text}\n</run-notes>\n`;
 }
 
 // answerId is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys. Only the hub's answer counts: the owner's, or the ticket reply it took as one.

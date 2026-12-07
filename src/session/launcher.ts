@@ -254,7 +254,7 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string, push
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
 /** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken here. */
-export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds, held?: Held, feedback?: string) {
+export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds, held?: Held, feedback?: string, notes?: string) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
   // Can be slow after downtime; per-poll fetches keep the 60 s default so one hang cannot stall a pass.
@@ -286,7 +286,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   // Past every comment read here, so none is re-sent as a message.
   const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
-  await launch(cfg, io, ses, t.id, (vars) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seen, feedback, bounds, held);
+  await launch(cfg, io, ses, t.id, (vars) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seen, feedback, bounds, held, notes);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   // A feedback round's ticket stays In Review.
@@ -305,7 +305,7 @@ const RESTART = "You are restarting ticket {{id}}: an earlier session worked on 
 
 const CONTINUE = "You are taking ticket {{id}} back after a human worked on it outside tender. Before changing anything, read `git status`, `git log origin/{{base}}..HEAD`, the PR for branch {{branch}} (" + forgeOf().prLookup + ") if there is one, and `.tender/run/`, then finish the task below from where it stands. Open the PR by writing `.tender/run/pr.md` (first line the title, the rest the body); " + forgeOf().noPrCreate + ".\n\n";
 
-const RELAUNCH = "Your PR for ticket {{id}} has new feedback. Before changing anything, read `.tender/run/feedback.md`, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback, push, and as your last step write `.tender/run/pr.md` again (the PR keeps its title and body): that ends this round. The original task follows.\n\n";
+const RELAUNCH = "Your PR for ticket {{id}} has new feedback. Before changing anything, read `.tender/run/feedback.md`, `.tender/run/notes.md` if present, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback, push, update `.tender/run/handoff.md`, and as your last step write `.tender/run/pr.md` again (the PR keeps its title and body): that ends this round. The original task follows.\n\n";
 
 // shortcut: `held` is optional only because tests call resume without one; the CLI always passes it, make it required when those tests get a fake.
 /** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `mint` runs once the checks pass, `held` opens its window, as at a start. With `reviewing` true (its PR is in review) it only ends the hand-off. */
@@ -346,8 +346,8 @@ export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id
 /** Opens the session's window through `open` only while its hub claim still holds; false when it no longer does. */
 export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
 
-// `source` marks a fresh start (owner, end markers, message cursor, `history`, `<ID>.claim`); `bounds` become the pre-push hook; `held` opens the window.
-async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seen = 0, feedback?: string, bounds?: Bounds, held?: Held) {
+// `source` marks a fresh start (owner, end markers, message cursor, `history`, `notes`, `<ID>.claim`); `bounds` become the pre-push hook; `held` opens the window.
+async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, source?: string, type?: TaskType, history?: string, seen = 0, feedback?: string, bounds?: Bounds, held?: Held, notes?: string) {
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);
   const branch = agentBranch(id);
@@ -427,6 +427,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   }
   io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", ".gitignore")}`);
   if (source !== undefined && history) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "history.md")}`);
+  if (source !== undefined && notes) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "notes.md")}`);
   if (feedback !== undefined) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "feedback.md")}`);
   if (!io.dry) {
     mkdirSync(join(wt, ".tender"), { recursive: true });
@@ -434,8 +435,9 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     // Unlink + exclusive create: never write through a symlink or hardlink the agent left there.
     inRun(wt, (d) => (rmSync(`${d}/.gitignore`, { force: true }), writeFileSync(`${d}/.gitignore`, "*\n", { flag: "wx" })));
     // The last run's question was never asked by this session; its answer would be delivered to it.
-    if (source !== undefined) inRun(wt, (d) => ["question.md", "answer.md", "message.md", "history.md", "pr.md", "feedback.md"].forEach((f) => rmSync(`${d}/${f}`, { recursive: true, force: true })));
+    if (source !== undefined) inRun(wt, (d) => ["question.md", "answer.md", "message.md", "history.md", "notes.md", "handoff.md", "pr.md", "feedback.md"].forEach((f) => rmSync(`${d}/${f}`, { recursive: true, force: true })));
     if (source !== undefined && history) writeRun(wt, "history.md", history);
+    if (source !== undefined && notes) writeRun(wt, "notes.md", notes);
     if (feedback !== undefined) writeRun(wt, "feedback.md", feedback);
   }
   if (bounds) {

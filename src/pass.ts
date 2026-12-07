@@ -13,12 +13,12 @@ import { claim, handedOff, nonoRun, running, scopeUnit, start, stopSession, swee
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
-import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
+import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion } from "./session/question";
 import { lastSay, transcript } from "./ui/tail";
 import { withoutTrackerSecrets } from "./trackers/registry";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
-import { INTAKE_KIND } from "./protocol";
+import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, Repo, Source, Ticket } from "./types";
 import { agentBranch, TENDER_DIR, clean, excerpt, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
@@ -157,7 +157,8 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
     let broken: AgentName | undefined;
     try {
       const coAuthor = await worker.github(key, t.id);
-      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined);
+      const notes = t.attempted ? await worker.notes(key, t.id) : undefined;
+      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined, notes && notesFrame(notes, t.id));
     } catch (e) {
       if (e instanceof BrokenAuth) await worker.waitFor(g.task.id, (broken = e.agent));
       throw e;
@@ -177,6 +178,13 @@ function lastMessage(dir: string, id: string) {
   } catch {
     return undefined;
   }
+}
+
+// Agent-written: read pinned, stripped, and cut to the head so its JSON, at most 2 characters per one kept, fits the hub's cap.
+async function storeNotes(worker: Worker, key: string, dir: string, id: string) {
+  const text = readRun(join(dir, id), "handoff.md", MAX_NOTES_ARTIFACT);
+  const handoff = [...(text ?? "").split("\n").map((l) => strip(l).trimEnd()).join("\n").trim()].slice(0, MAX_NOTES_ARTIFACT / 2 - 16).join("");
+  if (handoff) await worker.attach(key, id, "notes", { handoff });
 }
 
 export const RESUME = "No activity in this session for a while. If a command or tool call is hanging, stop it and go on with the task; if you are blocked, ask in .tender/run/question.md.";
@@ -246,6 +254,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (pr && !round) {
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
+          await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
           // The hub moves the ticket to review with the report.
           if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id)))) return;
           return io.event?.("review", key, t.id, { pr });
@@ -264,7 +273,9 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         }
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked || pending) return;
-        if (existsSync(ended) || (await tr.closed(t.id, key)) || !(await worker.exited(key, t.id, excerpt(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`)))))) return;
+        if (existsSync(ended) || (await tr.closed(t.id, key))) return;
+        await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
+        if (!(await worker.exited(key, t.id, excerpt(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`)))))) return;
         // The hub comments from the exit (`alert.session_dead`).
         put(io, ended, new Date().toISOString());
       });
