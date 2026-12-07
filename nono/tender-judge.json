@@ -3,7 +3,7 @@
   "meta": {
     "name": "tender-judge",
     "version": "0.1.0",
-    "description": "tender: the intake judge, a headless Claude or Codex call with no tools, no repo and only its model provider's network; tender sets the network for Codex per run"
+    "description": "tender: the intake judge, a headless Claude or Codex call with no tools, no repo and only its model provider's network; tender sets the provider network per run"
   },
   "extends": "default",
   "groups": {
@@ -113,35 +113,5 @@
       "DISABLE_AUTOUPDATER",
       "CODEX_HOME"
     ]
-  },
-  "network": {
-    "allow_domain": [
-      "api.anthropic.com"
-    ],
-    "credentials": [
-      "anthropic_oauth"
-    ],
-    "custom_credentials": {
-      "anthropic_oauth": {
-        "upstream": "https://api.anthropic.com",
-        "credential_key": "cmd://anthropic_oauth",
-        "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
-        "credential_format": "Bearer {}"
-      }
-    }
-  },
-  "credential_capture": {
-    "anthropic_oauth": {
-      "command": [
-        "/bin/sh",
-        "-p",
-        "-c",
-        "cd / && exec /usr/bin/env -i HOME=\"$HOME\" \"$TENDER_BUN\" --no-env-file -e \"$1\"",
-        "sh",
-        "try{const f=require(\"node:fs\"),d=process.env.HOME+\"/.claude/\",w=Date.now()+3000;while(f.existsSync(d+\".oauth_refresh.lock\")&&Date.now()<w)Bun.sleepSync(50);const c=JSON.parse(f.readFileSync(d+\".credentials.json\",\"utf8\"));const o=c!==null&&typeof c===\"object\"&&!Array.isArray(c)&&Object.hasOwn(c,\"claudeAiOauth\")?c.claudeAiOauth:null;const t=o?.accessToken,e=o?.expiresAt;if(typeof t===\"string\"&&/^[A-Za-z0-9._-]+$/.test(t)&&Number.isSafeInteger(e)&&e>Date.now()+30000){process.stdout.write(t);process.exit(0)}}catch{}process.exit(1)"
-      ],
-      "timeout_secs": 5,
-      "cache_ttl_secs": 0
-    }
   }
 }

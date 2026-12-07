@@ -18,7 +18,7 @@ import { POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment, Tracker } from "../src/types";
 import { parseArgs } from "../tender";
-import { config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, windowsOut, worktree, nodeStore, claimFor } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, windowsOut, worktree, nodeStore, claimFor, tenderFixture } from "./helpers";
 import { watches } from "../src/trackers";
 
 useTempRoot();
@@ -188,7 +188,7 @@ test("a worker session's question opens a hub ask; the owner's hub answer unbloc
   w.started("acme/web", "gh-1");
   let state: State = "working";
   h.routeTo(f.tr);
-  const run = () => pass(cfg, io, w, "/tender", async () => state).then(h.sync);
+  const run = () => pass(cfg, io, w, tenderFixture(), async () => state).then(h.sync);
   const keys = () => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c));
 
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
@@ -280,7 +280,7 @@ test("a ticket comment by a runner-only feedback author (not in the hub's feedba
   w.started("acme/web", "gh-1");
   let state: State = "working";
   h.routeTo(f.tr);
-  const run = () => pass(cfg, io, w, "/tender", async () => state).then(h.sync);
+  const run = () => pass(cfg, io, w, tenderFixture(), async () => state).then(h.sync);
   const run_ = (name: string) => join(root, "acme/web/gh-1/.tender/run", name);
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   writeFileSync(run_("question.md"), "Which DB?\n");

@@ -14,7 +14,7 @@ import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { type Poll, reviewRound } from "../src/review/round";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree, nodeStore } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -42,7 +42,7 @@ const world = (key = (tr: Tracker) => tr) => {
   const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && a[2] === "view" && live.view ? { out: live.view } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
   const wk = worker({ ...cfg, node: cfg.node! }, node.io, nodeStore(join(ws, NODE_DB)));
-  const run = () => pass(cfg, node.io, wk, "/tender", async () => "idle");
+  const run = () => pass(cfg, node.io, wk, tenderFixture(), async () => "idle");
   const gh = { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] };
   let merged = false;
   const hubIo = fakeIo((a) =>

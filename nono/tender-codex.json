@@ -127,7 +127,9 @@
       "$HOME/.claude-tender/oauth-token",
       "$HOME/.codex-tender/auth.json",
       "$HOME/.codex-tender/config.toml",
-      "$HOME/.codex-tender/hooks.json"
+      "$HOME/.codex-tender/hooks.json",
+      "$HOME/.claude-tender/api-key",
+      "$HOME/.codex-tender/api-key"
     ]
   },
   "environment": {
@@ -177,8 +179,7 @@
     ],
     "credentials": [
       "github",
-      "github_git",
-      "anthropic_oauth"
+      "github_git"
     ],
     "custom_credentials": {
       "github": {
@@ -202,12 +203,6 @@
         "credential_key": "cmd://github_git",
         "env_var": "GITHUB_GIT_TOKEN",
         "inject_mode": "basic_auth"
-      },
-      "anthropic_oauth": {
-        "upstream": "https://api.anthropic.com",
-        "credential_key": "cmd://anthropic_oauth",
-        "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
-        "credential_format": "Bearer {}"
       }
     }
   },
@@ -229,18 +224,6 @@
       ],
       "timeout_secs": 5,
       "cache_ttl_secs": 900
-    },
-    "anthropic_oauth": {
-      "command": [
-        "/bin/sh",
-        "-p",
-        "-c",
-        "cd / && exec /usr/bin/env -i HOME=\"$HOME\" \"$TENDER_BUN\" --no-env-file -e \"$1\"",
-        "sh",
-        "try{const f=require(\"node:fs\"),d=process.env.HOME+\"/.claude/\",w=Date.now()+3000;while(f.existsSync(d+\".oauth_refresh.lock\")&&Date.now()<w)Bun.sleepSync(50);const c=JSON.parse(f.readFileSync(d+\".credentials.json\",\"utf8\"));const o=c!==null&&typeof c===\"object\"&&!Array.isArray(c)&&Object.hasOwn(c,\"claudeAiOauth\")?c.claudeAiOauth:null;const t=o?.accessToken,e=o?.expiresAt;if(typeof t===\"string\"&&/^[A-Za-z0-9._-]+$/.test(t)&&Number.isSafeInteger(e)&&e>Date.now()+30000){process.stdout.write(t);process.exit(0)}}catch{}process.exit(1)"
-      ],
-      "timeout_secs": 5,
-      "cache_ttl_secs": 0
     }
   }
 }

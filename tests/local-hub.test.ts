@@ -15,7 +15,7 @@ import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { nativeEnds } from "../src/prs";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -57,7 +57,7 @@ const single = (at = T0) => {
   let wk = worker(run, node.io, nodeStore(join(ws, NODE_DB)));
   const once = async () => {
     await wk.tick();
-    await pass(run, node.io, wk, "/tender", async () => "idle");
+    await pass(run, node.io, wk, tenderFixture(), async () => "idle");
   };
   // A new process: a fresh worker over the same node.db and tender.db.
   const restart = () => (wk = worker(run, node.io, nodeStore(join(ws, NODE_DB))));

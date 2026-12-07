@@ -24,7 +24,7 @@ import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { AGENT_NAMES, AGENTS, type AgentName } from "./src/agents";
+import { AGENT_NAMES, AGENTS, authSource, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
@@ -783,8 +783,8 @@ async function main(argv: string[]) {
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
   const refreshes: (() => unknown)[] = [];
-  for (const [name, a] of Object.entries(AGENTS)) {
-    const refresh = await a.hostRefresh?.(cfg, io).catch((e) => {
+  for (const name of AGENT_NAMES) {
+    const refresh = await authSource(cfg, name).start?.(cfg, io).catch((e) => {
       console.error(`${name} login: ${e.message}`);
       process.exit(1);
     });

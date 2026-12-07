@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { readdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { AGENTS } from "../src/agents";
 import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseJudgeResult, parseResult } from "../src/intake-protocol";
-import { runIntake, runTask } from "../src/session/intake";
+import { runIntake, runJudge, runTask } from "../src/session/intake";
 import { TENDER_DIR } from "../src/util";
-import { baseSha, config, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
+import { baseSha, config, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -128,6 +129,52 @@ test("runTask: a judge body asks the agent and answers a bounded verdict, never 
   expect(await runTask(cfg, io, TENDER_DIR, judge(), "", async () => { throw new Error("claude exited 1: boom"); })).toEqual({ verdict: { error: "claude exited 1: boom" } });
   for (const body of ["{", "null", "1", "[]"]) expect(await runTask(cfg, io, TENDER_DIR, { id: "T-2", body })).toEqual({ result: { error: "T-2: its body is not a JSON object", rechecks: [] } });
   expect(await runTask(cfg, io, TENDER_DIR, { id: "T-3", body: JSON.stringify({ rule: "acme/api:errs", rechecks: [] }) })).toEqual({ result: { error: "acme/api:errs: not a repo of this runner", rechecks: [] } });
+});
+
+test("judge launches with the selected API-key route and a clean environment", async () => {
+  const key = fakeApiKey("codex");
+  const cfg = config({ runner: { auth: { codex: "api-key" } } });
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  try {
+    const { io } = fakeIo((argv, opts) => {
+      if (argv[0] === "mise") return { out: process.execPath };
+      if (argv[0] !== "nono") return;
+      const profile = readFileSync(argv[4]!, "utf8");
+      const network = JSON.parse(profile).network;
+      const home = join(dirname(argv[4]!), "..", "home");
+      expect(network.credentials).toEqual(["openai"]);
+      expect(network.custom_credentials.openai.credential_key).toBe(`file://${key}`);
+      expect(network.allow_domain).toEqual(["api.openai.com"]);
+      expect(opts?.env?.OPENAI_API_KEY).toBeUndefined();
+      expect(profile + JSON.stringify(opts?.env)).not.toContain(FAKE_API_KEY);
+      expect(existsSync(join(home, "auth.json"))).toBe(false);
+      expect(existsSync(join(home, "schema.json"))).toBe(true);
+      const [shell, flag, setup, label] = argv.slice(argv.indexOf("--") + 1);
+      const phantom = "1234567890abcdef".repeat(4);
+      const bootstrap = Bun.spawnSync([shell!, flag!, setup!, label!, "/bin/true"], { env: { ...opts?.env, OPENAI_API_KEY: phantom, NONO_PROXY_TOKEN: phantom } });
+      expect(bootstrap.exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(join(home, "auth.json"), "utf8"))).toEqual({ auth_mode: "apikey", OPENAI_API_KEY: phantom });
+      return { out: '{"worth":1}' };
+    });
+    expect(await runJudge(cfg, io, TENDER_DIR, { ask: "verdict", agent: "codex", model: "gpt-5", prompt: "p" })).toEqual({ reply: { worth: 1 } });
+    expect(readdirSync(join(root, ".intake"))).toEqual([]);
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("judge refuses a profile with an empty provider allowlist before spawning nono", async () => {
+  const resolve = spyOn(AGENTS.claude.auth.login!, "resolve").mockResolvedValue({ domains: [] });
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  try {
+    const { io, cmds } = fakeIo((argv) => ({ out: argv[0] === "mise" ? process.execPath : '{"structured_output":{"worth":1}}' }));
+    expect(await runJudge(config(), io, TENDER_DIR, { ask: "verdict", agent: "claude", model: "sonnet", prompt: "p" })).toEqual({ error: "judge profile requires a provider domain" });
+    expect(cmds.some((cmd) => cmd.startsWith("nono "))).toBe(false);
+    expect(readdirSync(join(root, ".intake"))).toEqual([]);
+  } finally {
+    which.mockRestore();
+    resolve.mockRestore();
+  }
 });
 
 test("each run of a rule gets a sandbox of its own, so a run still going when its task is claimed again keeps its files", async () => {

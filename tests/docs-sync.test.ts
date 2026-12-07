@@ -37,6 +37,12 @@ test("each config section of docs/config.md names every top-level key the parser
   expect(missing).toEqual([]);
 });
 
+test("auth docs name both nono API-key route URLs and their env vars", () => {
+  const auth = read("docs/auth.md");
+  expect(auth).toMatch(/`ANTHROPIC_BASE_URL`[^\n]*`http:\/\/127\.0\.0\.1:<port>\/anthropic`/);
+  expect(auth).toMatch(/`OPENAI_BASE_URL`[^\n]*`http:\/\/127\.0\.0\.1:<port>\/openai`/);
+});
+
 const GLOBAL_FLAGS = ["--config", "--no-plugins", "--help"];
 // Prose that reads like a command but names a ticket title or a log prefix.
 const NOT_COMMANDS = new Set(["contract", "hook:"]);

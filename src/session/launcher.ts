@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, type AgentName, recordedAgentConfig } from "../agents";
-import { tmpHome } from "../agents/agent";
+import { isAbsolute, join } from "node:path";
+import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authSource, type AgentName, recordedAgentConfig } from "../agents";
+import { authCommand, authProfile, type AuthResolution, tmpHome, writeAuthFiles } from "../agents/agent";
 import { repoDir, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
@@ -47,7 +47,10 @@ const MAX_BODY = 24_000;
 const MAX_PROMPT_KIB = 120;
 
 export const nonoRun = (profile: string, tenderDir: string, grants: [string, string][], quote = (s: string) => s) =>
-  ["nono", "run", "--no-rollback-prompt", "--profile", quote(join(tenderDir, "nono", `${profile}.json`)), ...grants.flatMap(([flag, path]) => [flag, quote(path)]), "--"];
+  ["nono", "run", "--no-rollback-prompt", "--profile", quote(isAbsolute(profile) ? profile : join(tenderDir, "nono", `${profile}.json`)), ...grants.flatMap(([flag, path]) => [flag, quote(path)]), "--"];
+
+export const nonoAuthProfile = (tenderDir: string, profile: string, auth: AuthResolution[]) =>
+  authProfile(JSON.parse(readFileSync(join(tenderDir, "nono", `${profile}.json`), "utf8")), auth);
 
 export const scopePrefix = (cfg: Config) => `tender-${createHash("sha256").update(cfg.workspaceRoot).digest("hex").slice(0, 8)}`;
 
@@ -107,13 +110,13 @@ const hubRule = (url: string) => {
 };
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[] }) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
   // Only tender's sources: its directory may hold the runner's token, config and .env.
   const hubGrants: [string, string][] = hub ? [["--read", join(tenderDir, "src")], ["--read-file", hub.file], ["--allow-domain", hubRule(hub.url)]] : [];
-  const wrap = nono ? nonoRun(`tender-${l.agent}`, tenderDir, [...sessionGrants(wt, l.path, ports), ...hubGrants], quote) : [];
+  const wrap = nono ? nonoRun(auth?.profile ?? `tender-${l.agent}`, tenderDir, [...sessionGrants(wt, l.path, ports), ...hubGrants], quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // A private XDG cache: the host's ~/.cache (the agent CLIs' caches included) stays out of the sandbox.
   const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
@@ -127,7 +130,8 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const author = `export GIT_AUTHOR_NAME=${quote(`Tender ${agentLabel(l.agent, l.model)}`)} GIT_AUTHOR_EMAIL=tender@tender.invalid\n`;
   // From `/`, so bun reads no bunfig.toml or .env the agent wrote in the clone.
   const up = services ? `(cd / && exec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/session/needs.ts"))} ${quote(services)}) || exit 1\n` : "";
-  return `#!/usr/bin/env bash\ncd ${quote(wt)} || exit 1\nunset ${secretEnv().join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${env}\n${author}${expand}exec ${[...scope, ...wrap, ...shim, ...cmd].join(" ")}\n`;
+  const command = authCommand(auth?.sources ?? [], cmd, quote);
+  return `#!/usr/bin/env bash\ncd ${quote(wt)} || exit 1\nunset ${secretEnv().join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}exec ${[...scope, ...wrap, ...shim, ...command].join(" ")}\n`;
 }
 
 /** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */
@@ -346,7 +350,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const told = prompt({ id, branch, base: r.baseBranch, verify: "the project's checks (find how they run: README, CI config, package or build files)", repo: r.key, owner: r.key.slice(0, r.key.indexOf("/")) });
   const kib = Buffer.byteLength(told) / 1024;
   if (kib > MAX_PROMPT_KIB) throw new Error(`${id}: prompt is ${Math.ceil(kib)} KiB, over ${MAX_PROMPT_KIB} KiB`);
-  AGENTS[r.agent].check?.(io, nono);
+  authSource(cfg, r.agent).beforeLaunch?.(io, nono);
   const needsFile = join(dir, `${id}.needs`);
   // A fresh start gets new ports; a resume keeps the ones its session already had.
   if (source !== undefined) remove(io, needsFile);
@@ -358,8 +362,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   let bun = nono || needs?.compose ? findBun([cfg.workspaceRoot]) : "";
   // No window means any scope left under this name is a stale session, still writing the clone it is about to share.
   await stopScope(cfg, io, r.key, id);
-  const logins: Partial<Record<AgentName, string>> = {};
-  for (const n of AGENT_NAMES) logins[n] = await AGENTS[n].login?.(io, n === r.agent);
+  const auth: Partial<Record<AgentName, AuthResolution>> = {};
+  for (const n of AGENT_NAMES) auth[n] = await authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono, purpose: n === r.agent ? "primary" : "helper" });
   const long = socketWarning(tmpHome(wt));
   if (long) io.log(long);
   io.log(`${io.dry ? "dry: " : ""}mkdir ${tmpHome(wt)}`);
@@ -406,7 +410,10 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   if (services) put(io, join(services, "job.json"), JSON.stringify({ project: composeProject(cfg, r.key, id), repo: r.path, sha: r.baseSha!, file: needs!.compose!, ports } satisfies ComposeJob));
   const root = existsSync(wt) ? realpathSync(wt) : wt;
   // Reverse registry order keeps the seed order that dry runs print and a failed seed leaves behind.
-  for (const n of [...AGENT_NAMES].reverse()) AGENTS[n].seed(io, wt, root, { primary: n === r.agent, nono, login: logins[n] });
+  for (const n of [...AGENT_NAMES].reverse()) {
+    AGENTS[n].seed(io, wt, root, { primary: n === r.agent, nono });
+    if (!io.dry) writeAuthFiles(auth[n]!, root);
+  }
   io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", ".gitignore")}`);
   if (source !== undefined && history) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "history.md")}`);
   if (feedback !== undefined) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "feedback.md")}`);
@@ -431,7 +438,10 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     }
   }
   put(io, promptFile, text);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub), 0o755);
+  const profile = nono ? `${wt}.nono.json` : undefined;
+  const sources = Object.values(auth);
+  if (profile) put(io, profile, JSON.stringify(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources)), 0o600);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources }), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives.
   if (source !== undefined) put(io, join(dir, `${id}.claim`), new Date().toISOString());
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);

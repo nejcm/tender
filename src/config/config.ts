@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Config, Io, Profile, Repo, Share, Source } from "../types";
 import { defaultProfile, loadProfile } from "./profile";
-import { AGENT_NAMES, MODEL } from "../agents";
+import { AGENT_NAMES, AGENTS, MODEL, type AgentName } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
 import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
 import { NATIVE } from "../node/tender";
@@ -35,7 +35,7 @@ export const feedbackWarnings = (cfg: Config) =>
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
-export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify"];
+export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile"];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
@@ -111,6 +111,12 @@ export function parseConfig(raw: any, base: string): Config {
   };
   const hub = shaped(raw.hub, "hub", HUB_KEYS);
   const run = shaped(raw.runner, "runner", RUNNER_KEYS);
+  const auth = run?.auth;
+  check(auth === undefined || obj(auth), "runner.auth: object keyed by agent name");
+  if (obj(auth)) for (const [name, source] of Object.entries(auth)) {
+    const agent = AGENT_NAMES.includes(name as AgentName) ? AGENTS[name as AgentName] : undefined;
+    check(agent && typeof source === "string" && Object.hasOwn(agent.auth, source), `runner.auth.${name}: ${agent ? Object.keys(agent.auth).join(" | ") : "unknown agent"}`);
+  }
   const dev = shaped(raw.dev, "dev", DEV_KEYS);
   check(hub || run || dev, `needs a "hub", "runner" or "dev" section`);
   check(str(raw.host) && /^[A-Za-z0-9._-]+$/.test(raw.host), "host: required, [A-Za-z0-9._-]");
@@ -190,6 +196,7 @@ export function parseConfig(raw: any, base: string): Config {
     ats[key] = at;
   }
   const bare = keys.filter((k) => repos[k]!.sandbox === "none");
+  check(!bare.length || !obj(auth) || !Object.values(auth).includes("api-key"), 'runner.auth: api-key requires sandbox: "nono"');
   check(!bare.length || maxConcurrent === 1, `runner.maxConcurrent: must be 1 with sandbox "none" (${bare.join(", ")}): the container bounds one session only`);
   check(new Set(keys.map((k) => k.toLowerCase())).size === keys.length, "repos: names must be unique ignoring case");
   check(new Set(Object.values(repos).map((r) => r.path)).size === keys.length, "repos: paths must be unique");
@@ -298,6 +305,7 @@ export function parseConfig(raw: any, base: string): Config {
   return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
+    ...(obj(auth) && { agentAuth: auth }),
     ...(remote && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(dev?.share && { share: dev.share }) } }),
     ...(notify && { notify }),
     ...(sshAliases && { sshAliases }),

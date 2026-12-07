@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CAPTURE_COMMAND, checkLogin, CREDENTIALS, findClaude, hostLogin, needsRefresh, readLogin, refresher } from "../src/agents/claude/auth";
+import { CAPTURE_COMMAND, checkLogin, claudeLogin, CREDENTIALS, findClaude, hostLogin, needsRefresh, readLogin, refresher } from "../src/agents/claude/auth";
+import { nonoAuthProfile } from "../src/session/launcher";
 import { cached, hostExe, TENDER_DIR } from "../src/util";
 
 let t: string;
@@ -245,9 +246,10 @@ test("capture reads anyway once a stuck refresh lock outlasts 3 s", async () => 
   expect(performance.now() - start).toBeLessThan(4500);
 });
 
-test("both profiles route api.anthropic.com through the capture, uncached", () => {
+test("both session profiles get the uncached Claude login route from the source", async () => {
+  const auth = await claudeLogin.resolve(hostIo(t, [], true), { dir: t, nono: true, purpose: "helper" });
   for (const name of ["tender-claude", "tender-codex"]) {
-    const p = JSON.parse(readFileSync(join(TENDER_DIR, "nono", `${name}.json`), "utf8"));
+    const p = nonoAuthProfile(TENDER_DIR, name, [auth]);
     expect(p.network.credentials).toContain("anthropic_oauth");
     expect(p.network.custom_credentials.anthropic_oauth).toEqual({ upstream: "https://api.anthropic.com", credential_key: "cmd://anthropic_oauth", env_var: "CLAUDE_CODE_OAUTH_TOKEN", credential_format: "Bearer {}" });
     expect(p.credential_capture.anthropic_oauth).toEqual({ command: CAPTURE_COMMAND, timeout_secs: 5, cache_ttl_secs: 0 });
@@ -329,4 +331,17 @@ test("both profiles give the session a read-only GitHub API token and pass its c
     expect(p.network.custom_credentials.github.endpoint_rules).toEqual([{ method: "GET", path: "/repos/**" }, { method: "GET", path: "/user" }]);
     expect(p.environment.allow_vars).toEqual(expect.arrayContaining(["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"]));
   }
+});
+
+test("login health is broken without an access token the capture can use; the launch check is unchanged", () => {
+  const io = hostIo(t, [], true) as any;
+  const login = { refreshToken: "r", expiresAt: Date.now() + 3_600_000, scopes: ["user:inference"] };
+  mkdirSync(join(t, ".claude"), { recursive: true });
+  for (const accessToken of [undefined, "", "a b"]) {
+    writeFileSync(join(t, CREDENTIALS), JSON.stringify({ claudeAiOauth: { ...login, accessToken } }));
+    expect(claudeLogin.health(io, true)).toEqual({ status: "broken", reason: "the Claude login has no usable access token: run `claude auth login`" });
+    expect(() => claudeLogin.beforeLaunch!(io, true)).not.toThrow();
+  }
+  writeFileSync(join(t, CREDENTIALS), JSON.stringify({ claudeAiOauth: { ...login, accessToken: "a.b-c" } }));
+  expect(claudeLogin.health(io, true).status).toBe("ok");
 });

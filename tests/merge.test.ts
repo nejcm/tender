@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { addedLines, ESCAPE_HATCHES, escapeHatch, hatchInWorker } from "../src/review/hatch";
 import type { Check, Pr } from "../src/forges/forge";
 import { isCritical, isTest, mergeDecision, parseAssessment, policyHoldMayBeOff, prMode } from "../src/review/merge";
-import { config, fakeIo, hubTracker as fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -201,7 +201,7 @@ test("in review: .pr comes from autoMerge's lookup, else its own lookup each pol
   const respond = (a: string[]) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([{ url, state: "OPEN" }]) } : a[1] === "pr" ? { out: JSON.stringify({ ...ghPr(), number: 7, url, headRefOid: "a" }) } : undefined);
   const run = async (autoMerge: string, dry = false) => {
     const x = fakeIo(respond, dry);
-    await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge }] }), x.io, () => fakeTracker({ inReview: [ticket(1)] }).tr, "/tender");
+    await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge }] }), x.io, () => fakeTracker({ inReview: [ticket(1)] }).tr, tenderFixture());
     return { lookups: x.cmds.filter((c) => c.startsWith("gh pr list")).length, writes: x.logs.filter((l) => l.endsWith(`write ${f}`)).length };
   };
   worktree("gh-1");
@@ -227,7 +227,7 @@ test("in review: gh calls per ticket per poll, the same whatever autoMerge says"
     : a[1] === "api" ? { out: "[]" } : undefined;
   const run = async (autoMerge: string, feedbackAuthors: string[], win: boolean) => {
     const x = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(win ? ["acme/web/gh-1"] : []) : respond(a)));
-    await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge, feedbackAuthors }] }), x.io, () => fakeTracker({ inReview: [ticket(1)] }).tr, "/tender", async () => "idle");
+    await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge, feedbackAuthors }] }), x.io, () => fakeTracker({ inReview: [ticket(1)] }).tr, tenderFixture(), async () => "idle");
     return x.cmds.filter((c) => c.startsWith("gh "));
   };
   const list = "gh pr list --repo acme/web --head agent/gh-1 --state all --json url,state,mergedAt,isCrossRepository";

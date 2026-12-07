@@ -12,7 +12,7 @@ import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
 export const T0 = Date.UTC(2026, 10, 1);
 export const PR = "https://github.com/acme/web/pull/7";
@@ -100,7 +100,7 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
     const run = async (tr: Tracker) => {
       cur.tr = tr;
       await readBlockers(db, () => clock, routed, () => {});
-      await pass(cfg, f.io, n.w, "/tender");
+      await pass(cfg, f.io, n.w, tenderFixture());
       notifyOwners(db, clock);
       await drain(db, () => clock, routed, () => {});
     };

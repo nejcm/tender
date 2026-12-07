@@ -2,9 +2,22 @@
 
 How Claude Code and Codex sessions authenticate.
 
+## API keys
+
+`runner.auth` selects a credential source per agent. Omit an agent to use its host `login`. To use API keys on a runner whose repos all use nono, set `"auth": {"claude": "api-key", "codex": "api-key"}` inside `runner` in `tender.json`. Set either agent independently.
+
+- Claude reads its key through nono from `~/.claude-tender/api-key`. The proxy replaces `ANTHROPIC_API_KEY`'s phantom with the real `x-api-key` for `api.anthropic.com`. Tender approves only the phantom for the interactive CLI.
+- Codex reads its key through nono from `~/.codex-tender/api-key`. The proxy replaces `OPENAI_API_KEY`'s phantom with the real bearer for `api.openai.com`. Codex's sandbox writes only that phantom to its own `auth.json`.
+
+A sandboxed process can use the key through nono on any endpoint of the provider's API, subject to the key's permissions. Use a dedicated project key with the most restrictive permissions the CLI needs.
+
+nono derives each base URL variable from its route name. The `anthropic` route sets `ANTHROPIC_BASE_URL` to `http://127.0.0.1:<port>/anthropic`, and the `openai` route sets `OPENAI_BASE_URL` to `http://127.0.0.1:<port>/openai`. Leave both base URLs unset in the agent templates so the CLIs use the proxy URLs. In the Codex template, use the default model provider and keep `cli_auth_credentials_store` at its default or set it to `"file"`.
+
+Use a regular file with mode 600 and one key per file. `tender runner doctor` checks that the configured files are usable locally and unreadable from the sandbox. `scripts/setup.sh` checks only the `login` sources, so with `api-key` ignore its login TODOs and rely on `runner doctor`. Sessions and judges get the selected source. Restart an existing session after replacing its key; when nono rereads the file has not been checked. API usage is billed to the key's account.
+
 ## Claude auth
 
-Sandboxed (`nono`) sessions use your own Claude login in `~/.claude` (`claude auth login` if you have none); there is nothing to set up for them. The session holds only nono's phantom in `CLAUDE_CODE_OAUTH_TOKEN`. For each request to `api.anthropic.com`, nono's proxy swaps in the real access token, read on the host from `~/.claude/.credentials.json` by tender's own `bun` (`TENDER_BUN`), from `/`, under `env -i`, uncached. The session never sees the token or the file. Each session keeps the `TENDER_BUN` path it was launched with, so restart running sessions if that bun is removed (e.g. a mise-managed bun on upgrade). Codex sessions get the same route and their own `<ID>.claude` dir, so a `claude` they run works too.
+With `login`, sandboxed (`nono`) sessions use your own Claude login in `~/.claude` (`claude auth login` if you have none). The session holds only nono's phantom in `CLAUDE_CODE_OAUTH_TOKEN`. For each request to `api.anthropic.com`, nono's proxy swaps in the real access token, read on the host from `~/.claude/.credentials.json` by tender's own `bun` (`TENDER_BUN`), from `/`, under `env -i`, uncached. The session never sees the token or the file. Each session keeps the `TENDER_BUN` path it was launched with, so restart running sessions if that bun is removed (e.g. a mise-managed bun on upgrade). Codex sessions get the selected Claude source and their own `<ID>.claude` dir, so a `claude` they run works too.
 
 Claude refreshes only inside the last 5 minutes of the access token's 8 hours, and never from an env token, so `tender runner run` refreshes your login itself: at start and every 60 s it checks the expiry, and inside that window runs `claude -p /cost` on the host (the real executable that `mise which claude` resolves to, not the mise wrapper, with a clean env, `--safe-mode`, no setting sources and tender's dir as cwd). That makes no model turn, and Claude's own lock keeps it from racing your interactive sessions. `status`, `watch` and `tail` never refresh. If `tender` is down for longer than the token has left, sessions get 503s from nono's proxy (Claude reports a server-side error) until your own Claude use or `tender` refreshes it. When the login itself reaches its time limit, run `claude auth login`; `tender` warns 3 days ahead, and a sandboxed Claude start fails once it has passed.
 
@@ -17,13 +30,13 @@ install -m 600 /dev/stdin ~/.claude-tender/oauth-token   # paste, then Ctrl-D
 
 The launch script reads it on the host and passes it as `CLAUDE_CODE_OAUTH_TOKEN`, so it never lands in the script, the prompt or the logs. An unsandboxed Claude start fails while the file is missing, empty or whitespace-only. Copying `.credentials.json` per ticket would not work: Claude rotates refresh tokens, so the copies would log each other out.
 
-Log Codex in; this login is separate from your own:
+## Codex auth
+
+For the `login` source, log Codex in with a template separate from your own:
 
 ```bash
 CODEX_HOME=~/.codex-tender codex login
 ```
-
-## Codex auth
 
 Codex uses that ChatGPT login, so sessions draw on your plan's Codex limits (Plus, Pro, Business or Enterprise), shared by all concurrent sessions. Each ticket gets its own `CODEX_HOME`, `<workspaceRoot>/<owner>/<name>/<ID>.codex`, recreated at every start from the `~/.codex-tender` template: a copy of `config.toml` (and `hooks.json`) with `[projects."<session clone>"] trust_level = "trusted"` appended unless already there, so Codex starts without its folder-trust prompt (a template it would make invalid TOML, e.g. an inline `projects` table, fails the start), `AGENTS.md` and `skills` linked to their resolved targets, and `auth.json` (0600). Sessions can read only the template's `AGENTS.md` and `skills` (unless `skills` is itself a link elsewhere; keep it a plain directory) and write none of it, so a session cannot plant config, MCP servers, hooks, instructions or transcripts for other tickets.
 

@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Spec } from "../intake-protocol";
 import type { Deliverer } from "../node/deliver";
@@ -7,6 +7,60 @@ import type { Config, Io } from "../types";
 import { clean } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
+
+export type AuthHealth = { status: "ok"; warning?: string } | { status: "expiry"; expiresAt: number; warning?: string } | { status: "broken"; reason: string };
+export type CredentialRoute = {
+  upstream: string;
+  credential_key: string;
+  env_var: string;
+  inject_header?: string;
+  credential_format: string;
+  endpoint_rules?: { method: string; path: string }[];
+};
+export type AuthResolution = {
+  routes?: Record<string, CredentialRoute>;
+  capture?: Record<string, { command: string[]; timeout_secs: number; cache_ttl_secs: number }>;
+  domains?: string[];
+  shellEnv?: string;
+  sandboxSetup?: string;
+  files?: (root?: string) => Record<string, string>;
+};
+export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe" };
+export interface AuthSource {
+  secretEnv: string[];
+  health(io: Io, nono: boolean, now?: number): AuthHealth;
+  resolve(io: Io, target: AuthTarget): Promise<AuthResolution>;
+  beforeLaunch?(io: Io, nono: boolean): void;
+  start?(cfg: Config, io: Io): Promise<(() => unknown) | undefined>;
+  passRefresh?(io: Io, live: () => LiveSession[], windows: () => Promise<{ listed: boolean; get(win: string): string | undefined }>): Promise<void>;
+}
+
+export function authProfile<T extends { network?: { allow_domain?: string[]; credentials?: string[]; custom_credentials?: Record<string, unknown> }; credential_capture?: Record<string, unknown> }>(profile: T, auth: AuthResolution[]): T {
+  for (const { routes, capture, domains } of auth) {
+    if (routes || domains) {
+      const net = (profile.network ??= {});
+      if (domains) net.allow_domain = [...new Set([...(net.allow_domain ?? []), ...domains])];
+      if (routes) {
+        net.credentials = [...(net.credentials ?? []), ...Object.keys(routes)];
+        net.custom_credentials = { ...net.custom_credentials, ...routes };
+      }
+    }
+    if (capture) profile.credential_capture = { ...profile.credential_capture, ...capture };
+  }
+  return profile;
+}
+
+export function writeAuthFiles(auth: AuthResolution, root?: string) {
+  for (const [path, data] of Object.entries(auth.files?.(root) ?? {})) {
+    rmSync(path, { force: true });
+    writeFileSync(path, data, { flag: "wx", mode: 0o600 });
+  }
+}
+
+export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: string) => s) {
+  const setup = auth.flatMap((a) => a.sandboxSetup ? [a.sandboxSetup] : []);
+  return setup.length ? ["/bin/bash", "-c", quote(`set +x\n${setup.join("\n")}\nexec "$@"`), "tender-auth", ...argv] : argv;
+}
 
 export interface Agent {
   /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here. */
@@ -25,8 +79,9 @@ export interface Agent {
   home(wt: string): string;
   /** Env prefixes a repo script secret may not use. */
   envPrefixes: string[];
-  /** Makes the session's config dir fresh at each start; `primary` when the session runs this agent, `login` is what `login` returned. */
-  seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean; login?: string }): void;
+  /** Makes the session's config dir fresh at each start. */
+  seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean }): void;
+  auth: Record<string, AuthSource>;
   /** One transcript line as tail events, [kind, detail]; [] for any other shape. */
   events(o: any): [kind: string, detail: string][];
   /** One transcript line's assistant text; "" for any other shape. */
@@ -35,16 +90,8 @@ export interface Agent {
   transcriptId: RegExp;
   /** What continues `session` in the person's own CLI, or starts one told `prompt`. */
   resume(session: string | undefined, prompt: string): string[];
-  /** Host env the nono box unsets. */
-  hostSecrets?: string[];
-  /** As the primary agent, before the session's old scope stops: throws, or logs a warning, on a missing login. */
-  check?(io: Io, nono: boolean): void;
-  /** After the old scope stops and before the clone: the credential `seed` writes; throws only when `primary`. */
-  login?(io: Io, primary: boolean): Promise<string | undefined>;
   /** pgrep -f pattern of an in-session waiter that takes nudges through `.tender/run/inbox`. */
   inboxWaiter?: string;
-  /** Once per pass, with the sessions whose windows are listed and a fresh window listing. */
-  passRefresh?(io: Io, live: () => LiveSession[], windows: () => Promise<{ listed: boolean; get(win: string): string | undefined }>): Promise<void>;
   /** The person's own config dir, which `open` adopts sessions from and `hook install` writes to. */
   userHome(env: Record<string, string | undefined>, home: string): string;
   /** The node hooks: the config file in `userHome`, what `--print` shows, the session's messaging address and a hook's inbox reply. */
@@ -56,18 +103,16 @@ export interface Agent {
   };
   /** How the node hands a message to a live session of this CLI. */
   deliverer(io: Pick<Io, "run">): Deliverer;
-  /** The judge call: argv, and env in `dir` with the nono `profile` edited in place; `reply` reads stdout as the verdict object. */
+  /** The judge call's argv, settings and verdict reader. */
   judge: {
     argv(exe: string, model: string, prompt: string, dir: string, spec: Spec): string[];
-    env(cfg: Config, io: Io, base: Record<string, string>, home: string, dir: string, profile: any, spec: Spec): Promise<Record<string, string>>;
+    env(home: string, dir: string, spec: Spec): Record<string, string>;
     reply(out: string): unknown;
   };
-  /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent. */
-  doctor(home: string, primary: boolean): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] } };
+  /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent, `source` its selected auth source. */
+  doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] } };
   /** Its first-run checklist lines, [check, applies only with the sandbox]. */
   manual: [string, boolean][];
-  /** At run start: the host login refresh, for a 60 s timer; throws when the host is unsafe. */
-  hostRefresh?(cfg: Config, io: Io): Promise<(() => unknown) | undefined>;
 }
 
 export type LiveSession = { win: string; wid: string; wt: string };

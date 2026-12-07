@@ -1,14 +1,15 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { AGENTS, type AgentName, MODEL } from "../agents";
+import { AGENTS, authSource, type AgentName, MODEL } from "../agents";
+import { authCommand, writeAuthFiles } from "../agents/agent";
 import { allowedRepo } from "../config/config";
 import { loadSession } from "../config/repo-config";
 import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, Session } from "../types";
-import { clean, findExe, GIT, read } from "../util";
-import { nonoRun } from "./launcher";
+import { clean, findBun, findExe, GIT, read } from "../util";
+import { nonoAuthProfile, nonoRun } from "./launcher";
 
 const JUDGE_SECS = 180;
 /** The longest one intake command (clone, fetch, script, judge) runs, `timeout`'s 5 s kill grace included: a run stopped this long before its claim's requeue never overlaps the next attempt. */
@@ -111,13 +112,16 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
   try {
     for (const d of ["home", "tmp", "cwd", "nono"]) mkdirSync(join(dir, d), { mode: 0o700 });
     const exe = await findExe(agent, io.run, [cfg.workspaceRoot]);
-    const profile = JSON.parse(readFileSync(join(tenderDir, "nono", "tender-judge.json"), "utf8"));
     const home = join(dir, "home");
     const base = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp") };
-    const env = await AGENTS[agent].judge.env(cfg, io, base, home, dir, profile, spec);
+    const auth = await authSource(cfg, agent).resolve(io, { dir: home, nono: true, purpose: "judge" });
+    const profile = nonoAuthProfile(tenderDir, "tender-judge", [auth]);
+    if (!Array.isArray(profile.network?.allow_domain) || !profile.network.allow_domain.length) throw new Error("judge profile requires a provider domain");
+    writeAuthFiles(auth);
+    const env = { ...base, ...AGENTS[agent].judge.env(home, dir, spec), ...(auth.capture && { TENDER_BUN: findBun([cfg.workspaceRoot]) }) };
     writeFileSync(join(dir, "nono", "tender-judge.json"), JSON.stringify(profile));
     const box = nonoRun("tender-judge", dir, [["--allow", home], ["--allow", join(dir, "tmp")], ["--allow", join(dir, "cwd")], ["--read", dirname(exe)]]);
-    const res = await io.run([...box, ...judgeArgv(agent, exe, model, prompt, dir, spec)], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });
+    const res = await io.run([...box, ...authCommand([auth], judgeArgv(agent, exe, model, prompt, dir, spec))], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });
     const why = `${agent} exited ${res.code}: ${clean(res.err || res.out, 300)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;

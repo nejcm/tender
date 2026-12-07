@@ -8,7 +8,7 @@ import type { Ticket } from "../src/types";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readyHead } from "../src/hub/outbox";
-import { config, fakeIo, hubTracker as fakeTracker, gh, lin, noPr, root, src, ticket, two, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, gh, lin, noPr, root, src, ticket, two, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -40,7 +40,7 @@ const readyRig = (readyToMerge: boolean) => {
     : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(s.pr) }
     : a[1] === "api" ? { out: "[]" } : undefined);
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "off" }] });
-  return { f, s, run: () => pass(cfg, io, () => f.tr, "/tender", async () => "idle") };
+  return { f, s, run: () => pass(cfg, io, () => f.tr, tenderFixture(), async () => "idle") };
 };
 
 test("ready to merge: the runner's verdict reaches the tracker through the hub once per head; a draft moves it back", async () => {
@@ -179,7 +179,7 @@ test("maxInReview: host-wide and per repo, counting this node's in-review ticket
   const run = async (over: object, repoOver: object = {}, inReview: Ticket[] = [ticket(1), ticket(2)]) => {
     const c = { ...two(repoOver), ...over };
     const { tr, calls } = fakeTracker({ ready: [ticket(3), ticket(4, "acme/api")], inReview });
-    await pass(c, fakeIo(noPr).io, () => tr, "/tender");
+    await pass(c, fakeIo(noPr).io, () => tr, tenderFixture());
     return { claims: calls.filter((x) => x.startsWith("claim")), limit: reviewLimit(c) };
   };
   expect(await run({})).toEqual({ claims: ["claim gh-3", "claim gh-4"], limit: undefined });

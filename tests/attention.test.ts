@@ -6,7 +6,7 @@ import { card, detail, palette, sortRows } from "../src/ui/dash-view";
 import { label, rows, table } from "../src/ui/status";
 import { ticketTree, treeLive } from "../src/ui/tree";
 import type { EventKind } from "../src/types";
-import { config, fakeIo, hubTracker as fakeTracker, noPr, root, statusRow, ticket, useTempRoot, windowsOut, worktree, hubPass as pass } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, noPr, root, statusRow, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -68,8 +68,8 @@ test("question: one event per posted round, carrying the round and never the que
   io.event = (kind, _r, _t, data, once) => void events.push({ kind, data, once });
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1/.tender/run/question.md"), "Secret DB password?");
-  await pass(config(), io, () => f.tr, "/tender");
-  await pass(config(), io, () => f.tr, "/tender");
+  await pass(config(), io, () => f.tr, tenderFixture());
+  await pass(config(), io, () => f.tr, tenderFixture());
   const q = events.filter((e) => e.kind === "question");
   const { postedAt } = JSON.parse(readFileSync(join(root, "acme/web/gh-1.question"), "utf8"));
   expect(q).toEqual([{ kind: "question", data: { round: postedAt }, once: String(postedAt) }]);
@@ -83,7 +83,7 @@ const parkedPass = (labels: string[]) => {
   const f = fakeTracker({ inProgress: [t] });
   // A live window: one gone would end the session and requeue its task once unlabelled.
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
-  return { t, f, run: () => pass(config(), io, () => f.tr, "/tender") };
+  return { t, f, run: () => pass(config(), io, () => f.tr, tenderFixture()) };
 };
 
 test("parked: a poll that sees needs-human writes <ID>.parked with the newest park sidecar's reason, keeps since, and removes it with the label", async () => {
@@ -115,7 +115,7 @@ test("parked: a poll that sees needs-human writes <ID>.parked with the newest pa
 test("parked: a labelled ticket with no clone on this host gets no <ID>.parked", async () => {
   const f = fakeTracker({ inProgress: [{ ...ticket(1), labels: ["needs-human"] }] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  await pass(config(), io, () => f.tr, "/tender");
+  await pass(config(), io, () => f.tr, tenderFixture());
   expect(existsSync(parkedFile())).toBe(false);
 });
 
@@ -125,7 +125,7 @@ test("parked: a canceled ticket loses <ID>.parked, even with <ID>.ended already 
   const s: { inProgress: typeof t[]; canceled: string[] } = { inProgress: [t], canceled: [] };
   const f = fakeTracker(s);
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  const run = () => pass(config(), io, () => f.tr, "/tender");
+  const run = () => pass(config(), io, () => f.tr, tenderFixture());
   await run();
   expect(existsSync(parkedFile())).toBe(true);
   writeFileSync(join(root, "acme/web/gh-1.ended"), "");

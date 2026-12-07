@@ -192,8 +192,7 @@ test("judge argv: no tools, no MCP, no settings, schema output, the configured m
   for (const f of [["-m", "gpt-5"], ["--sandbox", "read-only"], ["--output-schema", "/d/home/schema.json"], ["-c", 'web_search="disabled"'], ["--disable", "shell_tool"], ["--disable", "unified_exec_tty"], ["--disable", "shell_snapshot"], ["--disable", "browser_use_external"], ["--disable", "browser_use_full_cdp_access"]]) expect(x.join("\0")).toContain(f.join("\0"));
   for (const f of ["--ephemeral", "--ignore-user-config", "--ignore-rules"]) expect(x).toContain(f);
   const p = JSON.parse(readFileSync(join(TENDER_DIR, "nono/tender-judge.json"), "utf8"));
-  expect(p.network.allow_domain).toEqual(["api.anthropic.com"]);
-  expect(p.network.credentials).toEqual(["anthropic_oauth"]);
+  expect(p.network).toBeUndefined();
   expect(p.filesystem.read.some((r: string) => r.includes("$HOME"))).toBe(false);
 });
 

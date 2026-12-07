@@ -1,12 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { feedbackWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
-import { AGENTS, type AgentName, DEFAULT_AGENT } from "./agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, authSource, type AgentName, DEFAULT_AGENT } from "./agents";
 import { tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { cloned, nonoRun, sessionGrants } from "./session/launcher";
+import { cloned, nonoAuthProfile, nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo } from "./types";
 import { secretEnv } from "./trackers/registry";
 import { findBun, GIT, quote, read } from "./util";
@@ -50,9 +50,9 @@ const names = (dir: string) => {
 };
 
 /** The probes run in one sandbox; `setVars` are the profile's own env vars, which are not secrets. */
-export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[]): Check[] {
+export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[], sources: Partial<Record<AgentName, string>> = {}): Check[] {
   const h = (p: string) => join(home, p);
-  const slots = Object.entries(AGENTS).map(([name, a]) => a.doctor(home, name === agent));
+  const slots = Object.entries(AGENTS).map(([name, a]) => a.doctor(home, name === agent, sources[name as AgentName] ?? "login"));
   const keys = names(h(".ssh")).filter((f) => f.startsWith("id_") && !f.endsWith(".pub")).map((f) => join(h(".ssh"), f));
   return [
     ...[h(".ssh"), h(".config"), ...repos].map((p) => ({ probe: PROBE.read, what: `ls ${p}`, cmd: `ls ${quote(p)} >/dev/null`, pass: denied, skip: !existsSync(p) })),
@@ -117,7 +117,18 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
     const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
     if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
   }
-  for (const [name, a] of Object.entries(AGENTS)) await a.hostRefresh?.(cfg, { ...ro, log: (m) => m.startsWith("dry: ") || say(m) }).catch((e: Error) => fail(`${name} login failed: ${e.message}`));
+  for (const name of AGENT_NAMES) {
+    const auth = authSource(cfg, name);
+    const selected = cfg.agentAuth?.[name];
+    const modes = new Set(Object.values(cfg.repos).map((r) => r.sandbox === "nono"));
+    const broken = new Set(!selected ? [] : [...(modes.size ? modes : [true])].flatMap((nono) => {
+      const state = auth.health(ro, nono);
+      return state.status === "broken" ? [state.reason] : [];
+    }));
+    for (const reason of broken) fail(`${name} ${selected} failed: ${reason}`);
+    // The start check logs the same login reason; it was reported above.
+    await auth.start?.(cfg, { ...ro, log: (m) => m.startsWith("dry: ") || broken.has(m) || say(m) }).catch((e: Error) => fail(`${name} login failed: ${e.message}`));
+  }
   return ok;
 }
 
@@ -138,12 +149,16 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       for (const d of [wt, tmp, ...Object.values(AGENTS).map((a) => a.home(wt))]) mkdirSync(d, { recursive: true });
       await read(io, [...GIT, "init", "-q", base]);
       // Stand-in secrets, so the probe shows nono drops them whether or not the host has them.
-      const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp, TENDER_BUN: findBun([cfg.workspaceRoot]), ...Object.fromEntries(secretEnv().map((k) => [k, "tender-doctor"])) } as Record<string, string>;
+      const env = { ...process.env, HOME: io.home, TMPDIR: tmp, TMP: tmp, TEMP: tmp, TENDER_BUN: findBun([cfg.workspaceRoot]), ...Object.fromEntries([...secretEnv(), ...agentSecrets()].map((k) => [k, "tender-doctor"])) } as Record<string, string>;
+      const auth = await Promise.all(AGENT_NAMES.map((n) => authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono: true, purpose: "probe" })));
       for (const agent of agents) {
         const profile = `tender-${agent}`;
-        const setVars = Object.keys(JSON.parse(readFileSync(join(tenderDir, "nono", `${profile}.json`), "utf8")).environment.set_vars);
-        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars);
-        const res = await io.run([...nonoRun(profile, tenderDir, sessionGrants(wt, base)), "bash", "-c", script(cs)], wt, 120, { env });
+        const path = join(dir, `${profile}.json`);
+        const resolved = nonoAuthProfile(tenderDir, profile, auth);
+        const setVars = Object.keys(resolved.environment.set_vars);
+        writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
+        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth);
+        const res = await io.run([...nonoRun(path, tenderDir, sessionGrants(wt, base)), "bash", "-c", script(cs)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile}:`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));

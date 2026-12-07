@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENTS, recordedAgent, recordedAgentConfig } from "../src/agents";
-import { CLAUDE_TOKEN, claudeDir, claudeSessions, INBOX_HOOK, INBOX_WAITER, parseAgents } from "../src/agents/claude";
+import { claudeDir, claudeSessions, INBOX_HOOK, INBOX_WAITER, parseAgents } from "../src/agents/claude";
+import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { codexHome, codexState } from "../src/agents/codex";
-import { root, session, useTempRoot } from "./helpers";
+import { fakeIo, root, session, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -146,9 +147,9 @@ test("launch passes model and effort as quoted words: claude --model/--effort, c
 });
 
 test("an unsandboxed claude env exports the setup token from the host file, and exits before claude when it is unreadable", async () => {
-  const [env] = AGENTS.claude.launch("'/w'", "P", false);
+  const { shellEnv } = await AGENTS.claude.auth.login!.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
   const sh = async () => {
-    const p = Bun.spawn(["/bin/bash", "-c", `${env}\nprintf '%s|' "$CLAUDE_CODE_OAUTH_TOKEN"; printenv CLAUDE_CODE_OAUTH_TOKEN`], { env: { HOME: root, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
+    const p = Bun.spawn(["/bin/bash", "-c", `${shellEnv}\nprintf '%s|' "$CLAUDE_CODE_OAUTH_TOKEN"; printenv CLAUDE_CODE_OAUTH_TOKEN`], { env: { HOME: root, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
     return [await new Response(p.stdout).text(), await p.exited];
   };
   writeFileSync(join(root, CLAUDE_TOKEN), "fake-setup-token\n");

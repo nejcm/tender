@@ -15,7 +15,7 @@ tender runs no tests itself: CI gates every merge, and a medium or large change 
 
 ## 2. Ask the user
 
-- **Agent:** `claude` (the default) or `codex`, optionally with a model and effort: `agent: { name: claude, model: sonnet, effort: high }`. Quote a model with brackets: `model: "opus[1m]"`. Effort is `low`, `medium`, `high`, `xhigh` or `max` for Claude, `minimal`, `low`, `medium`, `high` or `xhigh` for Codex.
+- **Agent:** `claude` (the default) or `codex`, optionally with a model and effort: `agent: { name: claude, model: sonnet, effort: high }`. Quote a model with brackets: `model: "opus[1m]"`. Effort is `low`, `medium`, `high`, `xhigh` or `max` for Claude, `minimal`, `low`, `medium`, `high` or `xhigh` for Codex. Runner credentials are configured in `runner.auth` in `<tender.json>`. See tender's `docs/auth.md`.
 - **Tracker:** offer **no tracker: hub tasks only** as the default, where work is added with `tender task new <owner/repo> <title>` and `tender runner run` works it on a local hub; or GitHub issues, which go to their own repo; or a Linear project: its name and optionally its team key (for example `ENG`); or a Plane project on a self-hosted Plane, whose work items name their repo with a `repo: owner/name` line or a `repo:owner/name` label (its source goes in `tender.json`, see tender's `docs/trackers/plane.md`); or a ClickUp Space, whose tasks name their repo the same way (see `docs/trackers/clickup.md`).
 - **Auto-merge:** suggest `shadow`, which posts what it would merge and never merges, or `off`. Use `intelligent` or `all` only if the user asks for it. The host's `autoMerge` for this repo in `tender.json` (default `off`) is a ceiling, and the lower of the two applies (`off < shadow < intelligent < all`).
 

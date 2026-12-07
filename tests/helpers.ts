@@ -1,12 +1,13 @@
 import type { Row } from "../src/ui/status";
 import { afterEach, beforeEach } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_TOKEN, claudeDir } from "../src/agents/claude";
-import { CREDENTIALS } from "../src/agents/claude/auth";
+import { claudeDir } from "../src/agents/claude";
+import { CLAUDE_TOKEN, CREDENTIALS } from "../src/agents/claude/auth";
+import type { AgentName } from "../src/agents";
 import { parseConfig } from "../src/config/config";
 import { canonCache, labelCache, lookupFailed } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
@@ -37,6 +38,20 @@ import { pass, worktreeIds } from "../src/pass";
 import type { liveStates } from "../src/session/question";
 
 export let root: string;
+export const FAKE_API_KEY = "sk-test-host-credential-only";
+export function fakeApiKey(agent: AgentName) {
+  const dir = join(root, `.${agent}-tender`);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "api-key");
+  writeFileSync(path, FAKE_API_KEY, { mode: 0o600 });
+  return path;
+}
+
+export function tenderFixture() {
+  const dir = join(root, ".fixture-tender");
+  if (!existsSync(dir)) cpSync(join(TENDER_DIR, "nono"), join(dir, "nono"), { recursive: true });
+  return dir;
+}
 /** What the fake git serves as `.tender/<name>` at `origin/<base>`; reset per test. */
 export let repoFiles: Record<string, string> = {};
 export let baseSha = "a".repeat(40);
@@ -579,7 +594,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
     for (const [ext, t] of known) await close(t, ext);
   };
 
-  const run = async (cfg: Config, io: Io, tenderDir = "/tender", state?: ReturnType<typeof liveStates>) => {
+  const run = async (cfg: Config, io: Io, tenderDir = tenderFixture(), state?: ReturnType<typeof liveStates>) => {
     const { w, event } = node(cfg, io);
     await sync(cfg, w);
     await pass(cfg, { ...io, event: io.event ?? event }, w, tenderDir, state);
@@ -605,7 +620,7 @@ export const hubTracker = (s: Parameters<typeof fakeTracker>[0]) => {
   return h;
 };
 /** One pass as the node of the hub `mk`'s tracker came from. */
-export const hubPass = (cfg: Config, io: Io, mk: () => Tracker, dir = "/tender", state?: ReturnType<typeof liveStates>) => hubs.get(mk())!.run(cfg, io, dir, state);
+export const hubPass = (cfg: Config, io: Io, mk: () => Tracker, dir?: string, state?: ReturnType<typeof liveStates>) => hubs.get(mk())!.run(cfg, io, dir, state);
 
 let appKey: string | undefined;
 /** A GitHub App installed on every repo of a fake GitHub, minting `ghs_test` for an hour. */

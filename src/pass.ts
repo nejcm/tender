@@ -328,7 +328,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
   if (!wins.listed) return io.log("tmux windows unknown, so this pass is skipped");
   await step(io, "sweep scopes", () => sweepScopes(cfg, io));
   const live = () => Object.values(cfg.repos).flatMap((r) => worktreeIds(repoDir(cfg, r.key)).flatMap((t) => (wins.has(winName(r.key, t)) ? [{ win: winName(r.key, t), wid: wins.get(winName(r.key, t))!, wt: join(repoDir(cfg, r.key), t) }] : [])));
-  for (const a of Object.values(AGENTS)) await a.passRefresh?.(io, live, () => windows(cfg, io));
+  for (const a of Object.values(AGENTS)) for (const source of Object.values(a.auth)) await source.passRefresh?.(io, live, () => windows(cfg, io));
 
   const parks = parkPoll();
   for (const r of Object.values(cfg.repos)) {

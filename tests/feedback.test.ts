@@ -6,7 +6,7 @@ import { FEEDBACK_POINTER } from "../src/session/feedback";
 import type { State } from "../src/session/state";
 import { configCache } from "../src/config/repo-config";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, hubTracker as fakeTracker, repoFiles, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, repoFiles, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -43,7 +43,7 @@ function setup(o: { agent?: string; waiter?: boolean; authors?: string[]; open?:
     ...f, t, pr, cmds, logs, ready,
     lines: (l: any[]) => void (lines = l),
     setState: (s: State) => void (state = s),
-    run: () => pass(cfg, io, () => f.tr, "/tender", async () => state).then(unseed),
+    run: () => pass(cfg, io, () => f.tr, tenderFixture(), async () => state).then(unseed),
     cursor: () => JSON.parse(readFileSync(join(root, "acme/web/gh-1.feedback"), "utf8")),
     file: () => readFileSync(join(root, "acme/web/gh-1/.tender/run/feedback.md"), "utf8"),
     launches: () => cmds.filter((c) => c.startsWith("tmux new-window")),

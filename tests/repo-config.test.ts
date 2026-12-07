@@ -14,7 +14,7 @@ import { gate } from "../src/hub/gate";
 import { claim, propose, report } from "../src/hub/tasks";
 import type { Io, Tracker } from "../src/types";
 import { check, parseArgs } from "../tender";
-import { config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -300,25 +300,25 @@ test("an invalid repo config starts nothing: logged once and commented once per 
   const { tr, calls } = fakeTracker({ ready: [ticket(1), ticket(2)] });
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
   const c = config();
-  await pass(c, io, () => tr, "/tender");
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
+  await pass(c, io, () => tr, tenderFixture());
   const invalid = (sha: string) => `[tender] acme/web: .tender/ on main at ${sha.slice(0, 12)} is invalid, so no tickets start:\n  agent: "claude" | "codex" or { name, model, effort }`;
   expect(logs.filter((l) => l.includes("is invalid"))).toEqual([invalid("a".repeat(40))]);
   expect(calls).toEqual([`comment gh-1 not started: acme/web's .tender/ at ${"a".repeat(12)} is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`]);
   expect(cmds.some((x) => / clone -q | new-window /.test(x))).toBe(false);
   setBaseSha("c".repeat(40));
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
   expect(logs.filter((l) => l.includes("is invalid"))).toHaveLength(2);
   expect(calls).toHaveLength(2);
   configCache.clear();
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
   expect(calls).toHaveLength(2);
   setBaseSha("f".repeat(40));
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
   expect(calls.at(-1)).toBe(`comment gh-1 not started: acme/web's .tender/ at ${"f".repeat(12)} is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
   repoFiles["config.yaml"] = "agent: claude\n";
   setBaseSha("d".repeat(40));
-  await pass(c, fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a))).io, () => tr, "/tender");
+  await pass(c, fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a))).io, () => tr, tenderFixture());
   expect(calls.at(-1)).toBe("claim gh-2");
 });
 
@@ -332,7 +332,7 @@ test("a start uses the type the base branch's types pick from the host's profile
   const start = async (t: ReturnType<typeof ticket>) => {
     const { tr } = fakeTracker({ ready: [t] });
     const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
-    await pass(config({ defaults: { sandbox: "nono", profile: dir } }), io, () => tr, "/tender");
+    await pass(config({ defaults: { sandbox: "nono", profile: dir } }), io, () => tr, tenderFixture());
     return readFileSync(join(root, `acme/web/${t.id}.prompt.md`), "utf8");
   };
   const prompt = await start({ ...ticket(1), labels: ["Bug"] });
@@ -346,7 +346,7 @@ test("a start uses the type the base branch's types pick from the host's profile
 test("the type is recorded before the tmux window opens, so a failed window still leaves it", async () => {
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[1] === "new-window" ? { code: 1, err: "no server" } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
-  await pass(config(), io, () => tr, "/tender");
+  await pass(config(), io, () => tr, tenderFixture());
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.type"), "utf8")).name).toBe("default");
 });
 

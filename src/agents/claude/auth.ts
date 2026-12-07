@@ -1,16 +1,18 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Io, Run } from "../../types";
 import { cached, findBun, findExe, nonEmpty, real, TENDER_DIR, writableBy } from "../../util";
+import { pick, type AuthSource } from "../agent";
 
 /** The host login tender keeps fresh, relative to home. */
 export const CREDENTIALS = ".claude/.credentials.json";
+export const CLAUDE_TOKEN = ".claude-tender/oauth-token";
 const WINDOW_MS = 300_000;
 const DAY_MS = 86_400_000;
 
 const CAPTURE_JS =
   'try{const f=require("node:fs"),d=process.env.HOME+"/.claude/",w=Date.now()+3000;while(f.existsSync(d+".oauth_refresh.lock")&&Date.now()<w)Bun.sleepSync(50);const c=JSON.parse(f.readFileSync(d+".credentials.json","utf8"));const o=c!==null&&typeof c==="object"&&!Array.isArray(c)&&Object.hasOwn(c,"claudeAiOauth")?c.claudeAiOauth:null;const t=o?.accessToken,e=o?.expiresAt;if(typeof t==="string"&&/^[A-Za-z0-9._-]+$/.test(t)&&Number.isSafeInteger(e)&&e>Date.now()+30000){process.stdout.write(t);process.exit(0)}}catch{}process.exit(1)';
-/** nono's capture for the anthropic_oauth route, exactly as in the profiles; -p skips bash env imports, the lock wait a rotation in flight. */
+/** -p skips bash env imports, the lock wait a rotation in flight. */
 export const CAPTURE_COMMAND = ["/bin/sh", "-p", "-c", 'cd / && exec /usr/bin/env -i HOME="$HOME" "$TENDER_BUN" --no-env-file -e "$1"', "sh", CAPTURE_JS];
 
 export const findClaude = (run: Run, writable: string[], which?: (cmd: string) => string | null) => findExe("claude", run, writable, which);
@@ -100,3 +102,68 @@ export async function hostLogin(io: Io, writable: string[], now = Date.now, find
   await check();
   return check;
 }
+
+const ACCOUNT = ["hasCompletedOnboarding", "lastOnboardingVersion", "oauthAccount", "userID"];
+const PROJECT = { hasTrustDialogAccepted: true, hasClaudeMdExternalIncludesApproved: false, hasClaudeMdExternalIncludesWarningShown: true };
+export const claudeConfig = (root: string, account = {}) => JSON.stringify({ ...account, projects: { [root]: PROJECT } }, null, 2);
+
+function claudeAccount(home: string) {
+  try {
+    return pick(JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")), ACCOUNT);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    return {};
+  }
+}
+
+const launchHealth: AuthSource["health"] = (io, nono, now = Date.now()) => {
+  try {
+    if (!nono) {
+      const token = join(io.home, CLAUDE_TOKEN);
+      if (!(existsSync(token) && readFileSync(token, "utf8").trim())) throw new Error(`${token} is missing or empty: run \`claude setup-token\` and save the token it prints there (chmod 600)`);
+      return { status: "ok" };
+    }
+    const login = readLogin(io.home);
+    const warning = checkLogin(login, now);
+    return login?.refreshTokenExpiresAt === undefined ? { status: "ok", warning } : { status: "expiry", expiresAt: login.refreshTokenExpiresAt, warning };
+  } catch (e) {
+    return { status: "broken", reason: (e as Error).message };
+  }
+};
+
+// The capture's own token test; the launch check leaves a missing token to Claude's refresh.
+const usableAccess = (home: string) => {
+  try {
+    const t = JSON.parse(readFileSync(join(home, CREDENTIALS), "utf8"))?.claudeAiOauth?.accessToken;
+    return typeof t === "string" && /^[A-Za-z0-9._-]+$/.test(t);
+  } catch {
+    return false;
+  }
+};
+
+const health: AuthSource["health"] = (io, nono, now) => {
+  const state = launchHealth(io, nono, now);
+  return state.status === "broken" || !nono || usableAccess(io.home) ? state : { status: "broken", reason: "the Claude login has no usable access token: run `claude auth login`" };
+};
+
+export const claudeLogin: AuthSource = {
+  secretEnv: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"],
+  health,
+  beforeLaunch: (io, nono) => {
+    const state = launchHealth(io, nono);
+    if (state.status === "broken") throw new Error(state.reason);
+    if (state.warning) io.log(state.warning);
+  },
+  resolve: async (io, { dir, nono, purpose }) => ({
+    ...(nono && {
+      routes: { anthropic_oauth: { upstream: "https://api.anthropic.com", credential_key: "cmd://anthropic_oauth", env_var: "CLAUDE_CODE_OAUTH_TOKEN", credential_format: "Bearer {}" } },
+      capture: { anthropic_oauth: { command: CAPTURE_COMMAND, timeout_secs: 5, cache_ttl_secs: 0 } },
+      ...(purpose === "judge" && { domains: ["api.anthropic.com"] }),
+    }),
+    ...(!nono && purpose === "primary" && { shellEnv: `CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/${CLAUDE_TOKEN}")" || exit 1\nexport CLAUDE_CODE_OAUTH_TOKEN\n` }),
+    ...((purpose === "primary" || (purpose === "helper" && nono)) && {
+      files: (root = dir) => ({ [join(dir, ".claude.json")]: claudeConfig(root, claudeAccount(io.home)) }),
+    }),
+  }),
+  start: (cfg, io) => (Object.values(cfg.repos).some((r) => r.sandbox === "nono") ? hostLogin(io, [cfg.workspaceRoot]) : Promise.resolve(undefined)),
+};

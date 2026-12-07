@@ -12,7 +12,7 @@ import { ticketInbox } from "../src/node/registry";
 import { agentPane, answerFrame, historyFrame, HUB_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
-import { config, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -30,7 +30,7 @@ const setup = (open = ["acme/web/gh-1"], o: { dry?: boolean; pr?: boolean } = {}
   const f = fakeTracker({ inProgress: [ticket(1)] });
   const pr = (a: string[]) => (a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : undefined);
   const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(open) : o.pr ? pr(a) : noPr(a)), o.dry);
-  return { ...f, logs, run: () => pass(config(), io, () => f.tr, "/tender") };
+  return { ...f, logs, run: () => pass(config(), io, () => f.tr, tenderFixture()) };
 };
 
 test("question: posted once per content, again when it changes", async () => {
@@ -139,7 +139,7 @@ test("question: an unposted question's park event goes once", async () => {
   const events: string[] = [];
   ask("x".repeat(8001));
   const io = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a))).io;
-  const go = () => pass(config(), { ...io, event: (k, _r, _t, d, once) => void events.push(`${k} ${JSON.stringify(d)} ${once}`) }, () => tr, "/tender");
+  const go = () => pass(config(), { ...io, event: (k, _r, _t, d, once) => void events.push(`${k} ${JSON.stringify(d)} ${once}`) }, () => tr, tenderFixture());
   await go();
   await go();
   await go();
@@ -232,7 +232,7 @@ function deliver(opts: { agent?: string; authors?: string[]; open?: string[]; dr
   const w = f.worker(cfg, io);
   const comments = w.comments;
   w.comments = (repo, id, after = 0) => (reads.push(after), comments(repo, id, after));
-  const run = () => pass(cfg, io, () => f.tr, "/tender", async (_d, id) => (states.push(id), state));
+  const run = () => pass(cfg, io, () => f.tr, tenderFixture(), async (_d, id) => (states.push(id), state));
   return {
     ...f, cmds, logs, reads, states, order, run, w,
     // The owner answers the open question on the hub.
@@ -449,7 +449,7 @@ test("answer: a fresh start drops the last run's open question and pastes nothin
   ask("Which DB?");
   writeFileSync(sidecar(), JSON.stringify({ hash: new Bun.CryptoHasher("sha256").update("Which DB?").digest("hex"), postedAt: 1 }));
   f.tr.comments = async () => [answerAt(1)];
-  await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] }), io, () => f.tr, "/tender", async () => "idle");
+  await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] }), io, () => f.tr, tenderFixture(), async () => "idle");
   expect(cmds.some((c) => c.startsWith("tmux new-window"))).toBe(true);
   expect(cmds.some((c) => c.startsWith("tmux send-keys"))).toBe(false);
   expect(existsSync(sidecar())).toBe(false);
@@ -756,7 +756,7 @@ test("message: a fresh start writes the cursor, drops a stale message.md and pas
   steer(1);
   writeFileSync(message(), "stale");
   f.tr.comments = async () => [c("m1", iso(at), "op")];
-  await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] }), io, () => f.tr, "/tender", async () => "idle");
+  await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] }), io, () => f.tr, tenderFixture(), async () => "idle");
   expect(seen()).toBe(seqOf(f, "m1"));
   expect(existsSync(message())).toBe(false);
   expect(cmds.some((c) => c.startsWith("tmux send-keys"))).toBe(false);
@@ -811,7 +811,7 @@ function restart(list: TicketComment[]) {
   let open: string[] = [];
   const panes = (a: string[]) => (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined);
   const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(open) : panes(a) ?? noPr(a)));
-  const run = () => pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] }), io, () => f.tr, "/tender", async () => "idle");
+  const run = () => pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }] }), io, () => f.tr, tenderFixture(), async () => "idle");
   const later = async () => ((ready.length = 0), (inProgress[0] = ticket(1)), (open = ["acme/web/gh-1"]), run());
   return { db: f.db, run, later, keys: () => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c)) };
 }

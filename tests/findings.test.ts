@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileFindings, parseFindings } from "../src/review/findings";
 import { github } from "../src/trackers/github";
 import { linear } from "../src/trackers/linear";
-import { config, fakeIo, hubTracker as fakeTracker, gh, lin, root, src, ticket, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, gh, lin, root, src, ticket, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -134,7 +134,7 @@ test("findings: the hub files them at the review move and while in review, and l
   const parked = { ...ticket(3), labels: ["needs-human"] };
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1), parked], inReview: [ticket(2), parked] });
   const { io } = fakeIo(pr);
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
   const link = (id: string, n: number) => `comment ${id} out-of-scope finding from this session, filed as a new ticket (not picked up automatically):\n- https://x/acme/web/issues/${n} Bug 1`;
   expect(calls.map((x) => x.split(" | ")[0])).toEqual(["file gh-1 Bug 1", "review gh-1 PR: https://pr/1", "file gh-2 Bug 1", link("gh-1", 1), link("gh-2", 3)]);
 });

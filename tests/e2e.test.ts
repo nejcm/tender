@@ -16,7 +16,7 @@ import { runs } from "../src/hub/runs";
 import { park, propose, unpark } from "../src/hub/tasks";
 import { pass } from "../src/pass";
 import type { Ticket } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, nodeStore } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -55,7 +55,7 @@ const world = () => {
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
   const ndb = nodeStore(join(ws, NODE_DB));
   const wk = worker({ ...cfg, node: cfg.node! }, node.io, ndb);
-  const run = runner(db, route, () => pass(cfg, node.io, wk, "/tender", async () => "idle"));
+  const run = runner(db, route, () => pass(cfg, node.io, wk, tenderFixture(), async () => "idle"));
 
   const gh = { pr: { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] } as Record<string, unknown>, merged: false };
   const hubIo = fakeIo((a) =>
@@ -136,7 +136,7 @@ const nativeWorld = (o: { sources: boolean }) => {
   });
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
   const wk = worker({ ...cfg, node: cfg.node! }, node.io, nodeStore(join(ws, NODE_DB)));
-  const run = runner(db, route, () => pass(cfg, node.io, wk, "/tender", async () => "idle"));
+  const run = runner(db, route, () => pass(cfg, node.io, wk, tenderFixture(), async () => "idle"));
   const hubIo = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? void (gh.merged = true)

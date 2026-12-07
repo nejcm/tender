@@ -8,7 +8,7 @@ import { cancel, exited, LEASE, propose } from "../src/hub/tasks";
 import { LAUNCH_MARGIN } from "../src/protocol";
 import { handoff, nodePark } from "../src/session/handoff";
 import { resume, winName } from "../src/session/launcher";
-import { config, fakeTracker, root, src, useTempRoot } from "./helpers";
+import { config, fakeTracker, root, src, useTempRoot, tenderFixture } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -58,7 +58,7 @@ async function handedOff(name = "a") {
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"), "claude\n");
   a.live.wins = [];
-  const resuming = () => resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, "/tender", (open) => a.w.resumed("acme/web", "gh-1", open), () => a.w.seated("acme/web", "gh-1"));
+  const resuming = () => resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), (open) => a.w.resumed("acme/web", "gh-1", open), () => a.w.seated("acme/web", "gh-1"));
   return { h, a, resuming, marked: () => existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff")) };
 }
 
@@ -83,7 +83,7 @@ test("a resume builds its session's tender from the session token it mints first
     writeFileSync(join(dir, "gh-1.handoff"), "claude\n");
     a.live.wins = [];
     a.live.drop = then;
-    await resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, "/tender", (open) => a.w.resumed("acme/web", "gh-1", open), () => a.w.seated("acme/web", "gh-1"));
+    await resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), (open) => a.w.resumed("acme/web", "gh-1", open), () => a.w.seated("acme/web", "gh-1"));
     const on = existsSync(join(dir, "gh-1.hubtoken"));
     expect(on).toBe(!then);
     expect(readFileSync(join(dir, "gh-1.sh"), "utf8").includes("TENDER_SESSION")).toBe(on);
@@ -118,7 +118,7 @@ test("a resume racing a forced join ends with a live session token, once the new
       return (await h.api.fetch(new Request("http://hub/v1/tasks/T-1", { headers: { authorization: `Bearer ${token}` } }))).status;
     };
     if (when === "before") rejoin();
-    await resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, "/tender", async (open) => (when === "during" && rejoin(), a.w.resumed("acme/web", "gh-1", open)), () => a.w.seated("acme/web", "gh-1"));
+    await resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), async (open) => (when === "during" && rejoin(), a.w.resumed("acme/web", "gh-1", open)), () => a.w.seated("acme/web", "gh-1"));
     expect(a.starts()).toBe(2);
     if (when === "during") {
       expect(await asSession()).toBe(401);

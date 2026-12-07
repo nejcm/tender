@@ -5,7 +5,7 @@ import { combine, parseRepoConfig } from "../src/config/repo-config";
 import type { Worker } from "../src/node/worker";
 import { type Poll, reviewRound } from "../src/review/round";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -37,7 +37,7 @@ function rig(o: { autoMerge?: string; live?: boolean; win?: string; noPr?: boole
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: o.autoMerge ?? "off", feedbackAuthors: ["op"] }] });
   const sessions = new Map([["acme/web", Promise.resolve(combine(web(cfg), "main", parseRepoConfig(o.yaml ? [{ name: "config.yaml", regular: true, size: o.yaml.length, text: o.yaml }] : [])))]]);
   const wins = new Map(o.live || o.win ? [["acme/web/gh-1", o.win ?? "@0"]] : []);
-  const poll: Poll = { cfg, io, tr: f.tr, wins, state: async () => "idle", sessions, room: () => true, tenderDir: "/tender", worker: { inbox: () => ({ list: () => s.inbox, drop: (n: number) => void (s.inbox = s.inbox.filter((m) => m.seq > n)) }) } as unknown as Worker };
+  const poll: Poll = { cfg, io, tr: f.tr, wins, state: async () => "idle", sessions, room: () => true, tenderDir: tenderFixture(), worker: { inbox: () => ({ list: () => s.inbox, drop: (n: number) => void (s.inbox = s.inbox.filter((m) => m.seq > n)) }) } as unknown as Worker };
   return { s, t, calls: f.calls, cmds, run: (parked = false) => reviewRound(poll, t, parked) };
 }
 

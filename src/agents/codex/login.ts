@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants as C, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pick } from "../agent";
+import { pick, type AuthSource } from "../agent";
 import type { Io } from "../../types";
 import { inDir, once, write } from "../../util";
 
@@ -35,25 +35,27 @@ const expiresAt = (o: any) => {
   }
 };
 
+const FIX = "run `CODEX_HOME=~/.codex-tender codex login`";
+
+function loadCodex(file: string) {
+  let o: any;
+  try {
+    o = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new Error(`${file} is missing or unreadable: ${FIX}`);
+  }
+  if (typeof o?.tokens?.access_token !== "string" || typeof o.tokens.refresh_token !== "string") throw new Error(`${file} is not a ChatGPT login: ${FIX}`);
+  return o;
+}
+
 /** The template's ChatGPT login, allowlisted, with an empty refresh token (Codex rejects a missing one); refreshed on the host first when it expires within a day. */
 export async function codexLogin(io: Io, now = Date.now()) {
   const file = join(io.home, CODEX_AUTH);
-  const fix = `run \`CODEX_HOME=~/.codex-tender codex login\``;
-  const load = () => {
-    let o: any;
-    try {
-      o = JSON.parse(readFileSync(file, "utf8"));
-    } catch (e) {
-      throw new Error(`${file} is missing or unreadable (${(e as Error).message}): ${fix}`);
-    }
-    if (typeof o?.tokens?.access_token !== "string" || typeof o.tokens.refresh_token !== "string") throw new Error(`${file} is not a ChatGPT login: ${fix}`);
-    return o;
-  };
   const seen = authStamp(file);
-  let o = load();
+  let o = loadCodex(file);
   if (expiresAt(o) - now < REFRESH_MARGIN) {
     await write(io, codexRefresh(io.home, seen)).catch(() => undefined);
-    if (!io.dry && expiresAt((o = load())) - now < REFRESH_MARGIN) throw new Error(`could not refresh the Codex login in ${file}: ${fix}`);
+    if (!io.dry && expiresAt((o = loadCodex(file))) - now < REFRESH_MARGIN) throw new Error(`could not refresh the Codex login in ${file}: ${FIX}`);
   }
   return JSON.stringify({ ...pick(o, LOGIN), tokens: { ...pick(o.tokens, TOKENS), ...(o.tokens.oauth_provenance && { oauth_provenance: pick(o.tokens.oauth_provenance, ["issuer", "client_id"]) }), refresh_token: "" } });
 }
@@ -83,8 +85,10 @@ function codexRecorded(dir: string, id: { account: string; user: string }) {
   }
 }
 
+const accountRecord = (id: { account: string; user: string }, token: string, prev?: string) => JSON.stringify({ ...id, token: sha(token), ...(prev && { prev }) });
+
 function record(dir: string, id: { account: string; user: string }, token: string, prev?: string) {
-  writeFileSync(`${codexAccount(dir)}.tmp`, JSON.stringify({ ...id, token: sha(token), ...(prev && { prev }) }), { mode: 0o600 });
+  writeFileSync(`${codexAccount(dir)}.tmp`, accountRecord(id, token, prev), { mode: 0o600 });
   renameSync(`${codexAccount(dir)}.tmp`, codexAccount(dir));
 }
 
@@ -153,8 +157,7 @@ export function codexHooksWarning(home: string) {
   if (marks !== "be") return `${file} lacks tender's state hooks or their markers are damaged, so the session never reads idle and gets no answers or PR feedback: remove any damaged markers, then run \`scripts/codex-hooks.sh ~/.codex-tender/config.toml\``;
 }
 
-// Same as seedClaude; `login` is codexLogin's copy, the session's own credential.
-export function seedCodex(io: Io, dir: string, login: string | undefined, root: string) {
+export function seedCodex(io: Io, dir: string, root: string) {
   const tpl = join(io.home, ".codex-tender");
   io.log(`${io.dry ? "dry: " : ""}seed ${dir} from ${tpl}`);
   if (io.dry) return;
@@ -164,9 +167,6 @@ export function seedCodex(io: Io, dir: string, login: string | undefined, root: 
   for (const f of ["AGENTS.md", "skills"]) if (existsSync(join(tpl, f))) symlinkSync(realpathSync(join(tpl, f)), join(dir, f));
   // Copies, not links: Codex rewrites config.toml in place, and the template stays out of the sandbox.
   for (const f of ["config.toml", "hooks.json"]) if (existsSync(join(tpl, f))) copyFileSync(join(tpl, f), join(dir, f));
-  if (login) writeFileSync(join(dir, "auth.json"), login, { mode: 0o600, flag: "wx" });
-  const id = login ? codexIdentity(JSON.parse(login)) : undefined;
-  if (id) record(dir, id, JSON.parse(login!).tokens.access_token);
   const cfg = join(dir, "config.toml");
   const old = existsSync(cfg) ? readFileSync(cfg, "utf8") : "";
   if (trusted(old, root)) return;
@@ -221,4 +221,35 @@ export async function refreshCodexCopies(io: Io, sessions: () => { win: string; 
   } catch (e) {
     once(io, `Codex login copies not refreshed (${errTag(e)}): ${join(io.home, CODEX_AUTH)} is unreadable`);
   }
+}
+
+export function codexSource(home: (wt: string) => string): AuthSource {
+  return {
+    secretEnv: ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
+    health: (io) => {
+      try {
+        const file = join(io.home, CODEX_AUTH);
+        const login = loadCodex(file);
+        const expiry = expiresAt(login);
+        if (!expiry || !login.tokens.refresh_token) return { status: "broken", reason: `${file} has no usable access-token expiry or refresh token: ${FIX}` };
+        return { status: "expiry", expiresAt: expiry };
+      } catch (e) {
+        return { status: "broken", reason: (e as Error).message };
+      }
+    },
+    resolve: async (io, { dir, purpose }) => {
+      if (purpose === "probe") return {};
+      const login = await codexLogin(io).catch((e) => {
+        if (purpose !== "helper") throw e;
+      });
+      if (!login) return {};
+      const copy = JSON.parse(login);
+      const id = purpose === "judge" ? undefined : codexIdentity(copy);
+      return {
+        ...(purpose === "judge" && { domains: ["chatgpt.com"] }),
+        files: () => ({ [join(dir, "auth.json")]: login, ...(id && { [codexAccount(dir)]: accountRecord(id, copy.tokens.access_token) }) }),
+      };
+    },
+    passRefresh: (io, live, windows) => refreshCodexCopies(io, () => live().map((s) => ({ ...s, dir: home(s.wt) })), windows),
+  };
 }

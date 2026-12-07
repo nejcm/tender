@@ -5,7 +5,7 @@ import { repoDir } from "../src/config/config";
 import { claim, LEASE, propose, report } from "../src/hub/tasks";
 import { idle } from "../src/pass";
 import { INTAKE_KIND } from "../src/protocol";
-import { fakeTracker, useTempRoot } from "./helpers";
+import { fakeTracker, useTempRoot, tenderFixture } from "./helpers";
 import { nodeSetup, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -126,7 +126,7 @@ test("between passes the runner waits on claim-next and starts a task within a s
   const h = nodeSetup();
   h.db.run("UPDATE tasks SET state = 'canceled'");
   const a = h.node("a");
-  const waiting = idle(a.cfg, a.io, a.w, 5, "/tender");
+  const waiting = idle(a.cfg, a.io, a.w, 5, tenderFixture());
   await Bun.sleep(20);
   const opened = Date.now();
   expect((await h.send(h.owner, "/v1/tasks/propose", { repo: "acme/web", title: "new" })).status).toBe(200);
@@ -180,16 +180,16 @@ test("between passes a grant the host cannot start is given back once, then pass
   a.cfg.maxConcurrent = 2;
   const sent = pulls(a);
   const t0 = Date.now();
-  await idle(a.cfg, a.io, a.w, 0.3, "/tender");
+  await idle(a.cfg, a.io, a.w, 0.3, tenderFixture());
   expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
-  await idle(a.cfg, a.io, a.w, 0.1, "/tender");
+  await idle(a.cfg, a.io, a.w, 0.1, tenderFixture());
   expect([h.count("task.claimed"), h.count("task.released"), sent.map((b) => (b as { skip: string[] }).skip)]).toEqual([1, 1, [[], ["T-1"]]]);
 });
 
 test("between passes a throw inside the pass lock gives every grant back, then rethrows", async () => {
   const h = nodeSetup();
   const a = h.node("a");
-  const flock = idle(a.cfg, a.io, a.w, 0, "/tender", async () => {
+  const flock = idle(a.cfg, a.io, a.w, 0, tenderFixture(), async () => {
     throw new Error("flock failed");
   });
   expect(flock).rejects.toThrow("flock failed");
@@ -201,7 +201,7 @@ test("between passes a throw still waits out the rest of the wait, so the run lo
   const h = nodeSetup();
   const a = h.node("a");
   const t0 = Date.now();
-  await idle(a.cfg, a.io, a.w, 0.3, "/tender", async () => {
+  await idle(a.cfg, a.io, a.w, 0.3, tenderFixture(), async () => {
     throw new Error("flock failed");
   }).catch(() => {});
   expect([Date.now() - t0 >= 250, h.count("task.released")]).toEqual([true, 1]);
@@ -213,7 +213,7 @@ test("a pull whose token the hub refused waits out no pull window, so the run's 
   await a.w.tick();
   h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [T0]);
   const t0 = Date.now();
-  await idle(a.cfg, a.io, a.w, 2, "/tender");
+  await idle(a.cfg, a.io, a.w, 2, tenderFixture());
   expect(Date.now() - t0).toBeLessThan(1000);
   expect(a.w.refusedToken()).toBe("token_revoked");
 });
@@ -228,14 +228,14 @@ test("an intake run holds a host slot: a window opened before the lock gives bac
   const first = judge();
   const work = propose(h.db, T0, 1, { repo: "acme/web", title: "new" }).task.id;
   a.cfg.maxConcurrent = 2;
-  await idle(a.cfg, a.io, a.w, 0, "/tender", opened);
+  await idle(a.cfg, a.io, a.w, 0, tenderFixture(), opened);
   for (let i = 0; i < 100 && a.w.intakeRuns(); i++) await Bun.sleep(1);
   expect([state(first), state(work), a.starts()]).toEqual(["done", "open", 0]);
   h.db.run("UPDATE tasks SET state = 'canceled' WHERE id = ?", [work]);
   a.live.wins = [];
   a.cfg.maxConcurrent = 1;
   const second = judge();
-  await idle(a.cfg, a.io, a.w, 0, "/tender", opened);
+  await idle(a.cfg, a.io, a.w, 0, tenderFixture(), opened);
   expect(state(second)).toBe("open");
   expect(a.logs.filter((l) => l.includes("gave back"))).toEqual([`[tender] gave back T-${work}: acme/web is at its cap`, `[tender] gave back T-${second}: this host is at its cap`]);
 });

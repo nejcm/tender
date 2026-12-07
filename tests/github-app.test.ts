@@ -15,7 +15,7 @@ import { NODE_DB } from "../src/node/client";
 import { APP_REFRESH_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, nodeStore } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -113,7 +113,7 @@ const node = (app?: Omit<GithubApp, "id" | "key">, name = "a") => {
   f.io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
   const w = worker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
   const dir = join(ws, "acme", "web");
-  return { ...h, ...f, w, live, dir, file: appTokenFile(dir, "gh-1"), run: async () => (await readBlockers(h.db, Date.now, h.route, () => {}), pass(cfg, f.io, w, "/tender")) };
+  return { ...h, ...f, w, live, dir, file: appTokenFile(dir, "gh-1"), run: async () => (await readBlockers(h.db, Date.now, h.route, () => {}), pass(cfg, f.io, w, tenderFixture())) };
 };
 
 test("on a fresh workspace a worker's first start writes its claim's App token beside the clone (mode 600) and a co-author hook into it", async () => {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Agent } from "./agent";
 import { claude } from "./claude";
 import { codex } from "./codex";
-import type { AgentConfig } from "../types";
+import type { AgentConfig, Config } from "../types";
 
 export const AGENT_NAMES = ["claude", "codex"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
@@ -11,7 +11,8 @@ export const AGENTS: Record<AgentName, Agent> = { claude, codex };
 export const DEFAULT_AGENT: AgentName = "claude";
 
 /** Host env every nono box unsets. */
-export const agentSecrets = () => Object.values(AGENTS).flatMap((a) => a.hostSecrets ?? []);
+export const agentSecrets = () => Object.values(AGENTS).flatMap((a) => Object.values(a.auth).flatMap((s) => s.secretEnv));
+export const authSource = (cfg: Config, agent: AgentName) => AGENTS[agent].auth[cfg.agentAuth?.[agent] ?? "login"]!;
 /** Env prefixes reserved for the agents, which a repo script secret may not use. */
 export const agentPrefixes = () => Object.values(AGENTS).flatMap((a) => a.envPrefixes);
 
