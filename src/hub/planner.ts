@@ -3,7 +3,8 @@ import { append, tx } from "../db";
 import { freeAreas } from "./areas";
 import { HubError } from "./auth";
 import { attach, MAX_ARTIFACT } from "./messages";
-import { endAttempt, held, type Hold, inSet, PLANNER, propose, REVIEWING } from "./tasks";
+import { endAttempt, held, type Hold, inSet, propose, REVIEWING } from "./tasks";
+import { PLANNER } from "../protocol";
 
 export const MAX_CHILDREN = 50;
 

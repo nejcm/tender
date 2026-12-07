@@ -14,7 +14,8 @@ import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
 import { hubMarker, parkQueued, safeRouted, type Route } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, CLOSED, inSet, paused, pinned, PLANNER, REVIEWING, type State, unmergeable } from "./tasks";
+import { alert, inSet, paused, pinned, REVIEWING, unmergeable } from "./tasks";
+import { CLOSED, PLANNER, type State } from "../protocol";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
 export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFile[]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void } };

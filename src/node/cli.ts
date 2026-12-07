@@ -65,12 +65,12 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, c
   mkdirSync(dirname(node.tokenFile), { recursive: true, mode: 0o700 });
   // One real path per token, so every alias of it takes the same lock.
   const file = join(realpathSync(dirname(node.tokenFile)), basename(node.tokenFile));
-  if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${node.tokenFile} is a symlink; point node.token at the file itself`);
+  if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${node.tokenFile} is a symlink; point runner.token or dev.token at the file itself`);
   if (config && join(realpathSync(dirname(config.path)), basename(config.path)) === file) throw new Error(`${config.path} is the token file; pass another --config`);
   try {
     accessSync(dirname(file), constants.W_OK);
   } catch (e) {
-    throw new Error(`${dirname(file)} is not writable (${(e as Error).message}); join needs a writable node.token, and a token mounted read-only, such as a Kubernetes Secret, is the runner's input, not join's`);
+    throw new Error(`${dirname(file)} is not writable (${(e as Error).message}); join needs a writable token file, and a token mounted read-only, such as a Kubernetes Secret, is the runner's input, not join's`);
   }
   const held = tokenLock(file);
   const lock = openSync(held, "a");

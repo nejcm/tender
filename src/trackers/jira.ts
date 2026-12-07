@@ -19,7 +19,7 @@ export type JiraSource = SourceBase & {
 };
 
 export function parseJira(r: Record<string, any>, at: string, check: Check) {
-  const s = { site: r.site, project: r.project, todo: r.todo ?? "To Do", inProgress: r.inProgress ?? "In Progress", inReview: r.inReview ?? "In Review", readyToMerge: r.readyToMerge, done: r.done ?? ["Done"], issueType: r.issueType ?? "Task" };
+  const s = { site: r.site, project: r.project, todo: r.todo === undefined ? "To Do" : r.todo, inProgress: r.inProgress === undefined ? "In Progress" : r.inProgress, inReview: r.inReview === undefined ? "In Review" : r.inReview, readyToMerge: r.readyToMerge, done: r.done === undefined ? ["Done"] : r.done, issueType: r.issueType === undefined ? "Task" : r.issueType };
   for (const k of ["todo", "inProgress", "inReview", "issueType"] as const) check(nonEmpty(s[k]), `${at}.${k}: non-empty string`);
   check(s.readyToMerge === undefined || nonEmpty(s.readyToMerge), `${at}.readyToMerge: non-empty string`);
   check(Array.isArray(s.done) && s.done.length > 0 && s.done.every(nonEmpty), `${at}.done: non-empty string array`);

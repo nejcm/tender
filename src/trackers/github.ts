@@ -12,7 +12,7 @@ export type GitHubSource = SourceBase & {
 };
 
 export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
-  const s = { inProgressLabel: r.inProgressLabel ?? "in-progress", inReviewLabel: r.inReviewLabel ?? "in-review", readyToMergeLabel: r.readyToMergeLabel ?? "ready-to-merge" };
+  const s = { inProgressLabel: r.inProgressLabel === undefined ? "in-progress" : r.inProgressLabel, inReviewLabel: r.inReviewLabel === undefined ? "in-review" : r.inReviewLabel, readyToMergeLabel: r.readyToMergeLabel === undefined ? "ready-to-merge" : r.readyToMergeLabel };
   for (const [k, v] of Object.entries(s)) check(nonEmpty(v), `${at}.${k}: non-empty string`);
   return s;
 }

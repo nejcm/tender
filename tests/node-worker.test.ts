@@ -8,8 +8,9 @@ import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
-import { claim, LEASE, propose, START_LEASE, sweep, unpark } from "../src/hub/tasks";
-import { NODE_DB } from "../src/node/client";
+import { claim, LEASE, propose, sweep, unpark } from "../src/hub/tasks";
+import { START_LEASE } from "../src/protocol";
+import { LOCAL_HUB, NODE_DB } from "../src/node/client";
 import { RENEW_MS, STOP_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
@@ -41,12 +42,13 @@ const setup = () => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
     return { status: res.status, body: await res.json() };
   };
-  const node = (name: string, interactive = false, over: object = {}) => {
+  const node = (name: string, interactive = false, over: object = {}, local = false) => {
     const ws = join(root, name);
     mkdirSync(ws, { recursive: true });
     const token = redeem(db, T0, newAgent(db, T0, name, undefined, { interactive })).token;
     writeFileSync(join(ws, "token"), token);
-    const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` }, ...over });
+    const parsed = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` }, ...over });
+    const cfg = local ? { ...parsed, node: { ...parsed.node!, hub: LOCAL_HUB, local: true as const } } : parsed;
     const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false, view: undefined as object | undefined, files: "", noForge: false };
     const f = fakeIo((a) => {
       if (a[1] === "repo" && a[2] === "view" && live.noForge) return { code: 1, err: "gh: HTTP 502" };
@@ -1832,6 +1834,15 @@ test("a session token that cannot be minted or saved leaves the session to start
   }
 });
 
+test("an explicit http://tender.local runner.hub is a remote hub: its claim gets a session token and the session tender", async () => {
+  const h = setup();
+  const a = h.node("a", false, { runner: { hub: "http://tender.local", token: `file:${join(root, "a", "token")}` } });
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const dir = join(root, "a", "acme/web");
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.hubtoken"), "utf8"))).toMatchObject({ hub: "http://tender.local", task: "T-1" });
+  expect(readFileSync(join(dir, "gh-1.sh"), "utf8")).toContain("TENDER_SESSION");
+});
+
 test("a prompt with room for the task but not the session tender's note starts on the run files", async () => {
   const h = setup();
   const a = h.node("a");
@@ -1851,7 +1862,7 @@ test("a prompt with room for the task but not the session tender's note starts o
 
 test("a local hub's claim gets no session token file: its session goes through the runner's files", async () => {
   const h = setup();
-  const a = h.node("a", false, { runner: { hub: "http://tender.local", token: `file:${join(root, "a", "token")}` } });
+  const a = h.node("a", false, {}, true);
   const dir = join(root, "a", "acme/web");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "gh-1.hubtoken"), JSON.stringify({ hub: "http://hub", task: "T-1", token: "tdr_stale" }));

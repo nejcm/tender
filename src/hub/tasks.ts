@@ -5,8 +5,6 @@ import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from 
 import { HubError } from "./auth";
 import { CLOSED, COMMENTS_PAGE, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
 
-export { CLOSED, COMMENTS_PAGE, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State };
-
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.
 export const ORPHAN_GRACE = 2 * LEASE;
@@ -292,7 +290,7 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, an unreserved task is also reserved for the caller's owner (as `reserve` checks), only if the claim is granted. */
+/** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, or for a `reservedOnly` session claim, an unreserved task is also reserved for the caller's owner, only if the claim is granted. */
 export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false, ticketHold?: (t: Task) => HubError | undefined, tokenId: number | null = null) {
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
@@ -300,9 +298,8 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   if (!claimable(seen)) throw new HubError("not_claimable", 409, `T-${taskId} is ${seen.state}`);
   if (seen.paused) throw new HubError("paused", 409, `T-${taskId} is paused for a human`);
   const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
-  const reserving = reserve && seen.reserved_for === null;
+  const reserving = (reserve || (session && reservedOnly)) && seen.reserved_for === null;
   if (reserving && (!who || (who.kind !== "human" && !reservedOnly))) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
-  if (reserving && seen.state !== "open") throw new HubError("not_reservable", 409, `T-${taskId} is ${seen.state}; only an open, unclaimed task can be reserved`);
   const reservedFor = reserving ? who!.owner : seen.reserved_for;
   if (reservedFor === null && reservedOnly) throw new HubError("not_reserved", 409, `T-${taskId} is not reserved; this token claims only tasks reserved for its owner`);
   if (reservedFor !== null && (who?.owner !== reservedFor || (who.kind !== "human" && !reservedOnly))) throw new HubError("reserved", 409, `T-${taskId} is reserved for ${who?.owner === reservedFor ? "its owner's interactive sessions" : "another owner"}`);

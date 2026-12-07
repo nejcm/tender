@@ -3,7 +3,8 @@ import { append } from "../db";
 import { globRe } from "../review/merge";
 import { OBSERVED_MS, overlaps } from "./areas";
 import { STALE_MS } from "./presence";
-import { CLOSED, inSet } from "./tasks";
+import { inSet } from "./tasks";
+import { CLOSED } from "../protocol";
 
 // A developer's session (`s:<node>/<ref>`, whatever task it is on), a worker's current attempt (`w:<attempt>`), or an interactive claim with no reported session (`T-<n>`).
 type Unit = { key: string; task: number | null; holder: number; ref?: string; attempt?: number };

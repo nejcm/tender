@@ -8,7 +8,6 @@ import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type Ticket, type Tracker } from "../types";
-import { LOCAL_HUB } from "../node/client";
 import { globRe } from "../review/merge";
 import { agentBranch, findBun, GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers/registry";
@@ -41,7 +40,7 @@ export function prePush(base: string, { area, taken: others }: Bounds) {
 }
 
 /** A session clone's prepare-commit-msg hook adding the `Co-authored-by` trailer once; advice only, like the pre-push hook. */
-export const coAuthorHook = (trailer: string) => `#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer ${quote(trailer)} "$1"\n`;
+const coAuthorHook = (trailer: string) => `#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer ${quote(trailer)} "$1"\n`;
 
 const MAX_BODY = 24_000;
 // The prompt is one argv string, which Linux caps at 128 KiB.
@@ -350,7 +349,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   }
   let hub: { file: string; url: string } | undefined;
   const hubFile = hubTokenFile(dir, id);
-  if (cfg.node && cfg.node.hub !== LOCAL_HUB)
+  if (cfg.node && !cfg.node.local)
     try {
       const st = statSync(hubFile, { throwIfNoEntry: false });
       if (st?.isFile() && st.size) {

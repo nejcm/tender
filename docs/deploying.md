@@ -37,9 +37,10 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 On the hub host:
 
 1. Install as in [Setup](setup.md): `scripts/setup.sh owner/repo …`, then set `hub` in `tender.json` (`hub.listen`, and `hub.db` before the first run; see [config](config.md#hub)).
-2. `bun scripts/service.ts hub` installs `tender-hub.service`. If this host also runs agents, add `node` and `run` too (`bun scripts/service.ts node`, `scripts/run.sh service`).
+2. `bun scripts/service.ts hub` installs `tender-hub.service`.
 3. `tender hub owner-token <you>` prints your owner token; keep it in a password manager.
 4. `tender hub link <you> github <login> owner` so your ticket comments carry owner trust.
+5. If this host also runs agents, point its runner at the served hub: set `runner.hub` to the URL `hub.listen` serves (`http://127.0.0.1:7420` by default) and `runner.token` to `file:node.token`, run `tender agent new <host>` and `tender join <code>`, then install `node` and `run` (`bun scripts/service.ts node`, `scripts/run.sh service`). Without `runner.hub`, `node` has no hub URL to follow and `tender runner run` refuses the store lock `hub serve` holds. The runner must keep `sandbox: "nono"`.
 
 The hub's service `gh` login posts the owner alerts of tasks with no ticket as PR comments, also with `githubApp` set, whose tokens cover only worker pushes and PR creation: give that login PR comment permission on the hub's repos.
 
@@ -103,7 +104,7 @@ Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) a
 
 - `bun scripts/service.ts backup` installs an hourly `tender hub backup`, which writes `<store>.bak` with `VACUUM INTO` while the hub serves.
 - Copy `<store>.bak` off the host on a schedule with any tool (rsync, restic, object storage). A backup on the same disk is not a backup.
-- Restore: stop `tender-hub` and, on the hub host, `tender runner run` (with its sessions), intake and `prs`; `tender hub restore <file>` refuses while the hub, a run, an intake, a `prs`, an `open` or `resume`, or a `hub owner-token`, `agent new`, `pool` or `hub link` holds its lock, and those four refuse while a restore runs. Then start them again. Work after the backup is lost. A node that saw newer events gets `cursor_unknown`, logs it, clears its cursor and resumes from its token's read position in the backup, passing over the events it already delivered. Ticket comments the hub took in after the backup are taken in again under new ids, so a live session may get them twice. The restore marker lands past the newest id of the backup, of the store it replaces and of the clock (in milliseconds), so restoring the same backup twice never reuses an id.
+- Restore: stop `tender-hub` and, on the hub host, `tender runner run` (with its sessions), intake, `prs` and any `watch` or `status` reading a local hub; `tender hub restore <file>` refuses while any command on [the lock list](config.md#cli) holds its lock, and the admin commands there refuse while a restore runs. Then start them again. Work after the backup is lost. A node that saw newer events gets `cursor_unknown`, logs it, clears its cursor and resumes from its token's read position in the backup, passing over the events it already delivered. Ticket comments the hub took in after the backup are taken in again under new ids, so a live session may get them twice. The restore marker lands past the newest id of the backup, of the store it replaces and of the clock (in milliseconds), so restoring the same backup twice never reuses an id.
 - Run one restore drill on the real host before you rely on it.
 
 ## Availability

@@ -8,7 +8,8 @@ import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
 import { fromHub, type Route, safeRouted, ticketRef } from "./outbox";
 import { STALE_MS } from "./presence";
-import { CLAIMABLE, CLOSED, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, unmergeable, unread } from "./tasks";
+import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, unmergeable, unread } from "./tasks";
+import { CLOSED } from "../protocol";
 
 export const POLL_MS = 20_000;
 

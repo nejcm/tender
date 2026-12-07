@@ -27,7 +27,7 @@ export type ClickUpSource = SourceBase & {
 const digits = (v: unknown) => typeof v === "string" && /^\d+$/.test(v);
 
 export function parseClickUp(r: Record<string, any>, at: string, check: Check) {
-  const s = { team: r.team, space: r.space, lists: r.lists, prefix: r.prefix, todo: r.todo ?? "to do", inProgress: r.inProgress ?? "in progress", inReview: r.inReview ?? "in review", readyToMerge: r.readyToMerge, done: r.done ?? ["complete"], canceled: r.canceled, prField: r.prField };
+  const s = { team: r.team, space: r.space, lists: r.lists, prefix: r.prefix, todo: r.todo === undefined ? "to do" : r.todo, inProgress: r.inProgress === undefined ? "in progress" : r.inProgress, inReview: r.inReview === undefined ? "in review" : r.inReview, readyToMerge: r.readyToMerge, done: r.done === undefined ? ["complete"] : r.done, canceled: r.canceled, prField: r.prField };
   for (const k of ["todo", "inProgress", "inReview"] as const) check(nonEmpty(s[k]), `${at}.${k}: non-empty string`);
   check(s.readyToMerge === undefined || nonEmpty(s.readyToMerge), `${at}.readyToMerge: non-empty string`);
   check(Array.isArray(s.done) && s.done.length > 0 && s.done.every(nonEmpty), `${at}.done: non-empty string array`);

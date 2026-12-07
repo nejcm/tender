@@ -328,6 +328,26 @@ test("a hub-only host: check names the store for hub serve, status shows no runn
   expect(out).toContain("hub http://tender.local  0 nodes  0 areas");
 }, 20_000);
 
+test("store admin commands and the hub and backup services refuse a config with no hub section before touching a store", async () => {
+  const t = localCli();
+  for (const shape of [{ hub: undefined, runner: undefined, dev: { hub: "https://hub.example", token: "file:node.token" } }, { hub: undefined, runner: { hub: "https://hub.example", token: "file:node.token" } }]) {
+    writeFileSync(join(root, "tender.json"), JSON.stringify(raw(shape)));
+    for (const [argv, said] of [[["hub", "owner-token", "nejc"], "hub owner-token"], [["hub", "backup"], "hub backup"], [["hub", "restore", "x.bak"], "hub restore"], [["agent", "new", "vps"], "agent new"], [["pool", "ls"], "pool ls"], [["service", "hub", "--print"], "service hub"], [["service", "backup", "--print"], "service backup"]] as const)
+      expect(await t.done(t.tender(...argv))).toEqual({ code: 1, err: `${join(root, "tender.json")}: ${said} needs a "hub" section\n` });
+  }
+  expect(t.written()).toEqual([]);
+  expect(existsSync(join(root, "tender.db.admin.lock"))).toBe(false);
+}, 30_000);
+
+test("status on a hub-only host reads the store with the GitHub App's key missing", async () => {
+  const t = localCli();
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [], githubApp: { id: 1, key: "file:missing.pem" } } })));
+  const p = t.tender("status");
+  const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  expect([code, err]).toEqual([0, ""]);
+  expect(out).toContain("hub http://tender.local  0 nodes  0 areas");
+}, 20_000);
+
 test("with no sources, doctor writes no store, token or lock, and fails on the gh login", async () => {
   const t = localCli();
   expect(await t.done(t.tender("runner", "doctor"))).toMatchObject({ code: 1 });

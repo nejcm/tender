@@ -11,7 +11,6 @@ import { clearParked } from "../session/parked";
 import type { Grant } from "./tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, renewed, save, TOKEN_EXIT, token, type Wire } from "./cli";
-import { LOCAL_HUB } from "./client";
 import { ticketInbox } from "./registry";
 
 // `lease_until`: when the hub may requeue the claim, by this clock, from its last lease answer; kept across restarts.
@@ -167,7 +166,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return got.co_author;
     } catch (e) {
       expiry.delete(k);
-      if ((e as { code?: string }).code === "not_configured" && cfg.node.hub === LOCAL_HUB) return void rmSync(appFile(r), { force: true });
+      if ((e as { code?: string }).code === "not_configured" && cfg.node.local) return void rmSync(appFile(r), { force: true });
       if (!refused(e)) throw e;
       if (!revived && (await revive(r))) return mint(r, true);
       save(appFile(r), "");
@@ -184,7 +183,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   };
   // A remote hub's session calls it with a token of its own attempt; a local hub's session goes through this runner's files. Gone once no claim backs it.
   const seat = async (r: Row, revived = false): Promise<void> => {
-    if (cfg.node.hub === LOCAL_HUB || r.state !== "held") return unseat(r);
+    if (cfg.node.local || r.state !== "held") return unseat(r);
     try {
       const got = await post(at(r, "session-token"), hold(r));
       save(hubFile(r), JSON.stringify({ hub: cfg.node.hub, task: got.task, token: got.token }));

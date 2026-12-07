@@ -70,7 +70,7 @@ export function projectMap(cfg: Config, io: Io) {
 type Policy = { areasOf?: Parameters<typeof hub>[4]; pace?: Parameters<typeof hub>[6]; app?: Parameters<typeof hub>[8] };
 
 /** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. */
-export const webhookOnly = (system: string, runner = true) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and ${runner ? "set runner.hub" : "reach it through a tender.json whose dev.hub and dev.token name it"}`;
+const webhookOnly = (system: string, runner = true) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and ${runner ? "set runner.hub" : "reach it through a tender.json whose dev.hub and dev.token name it"}`;
 
 export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node = false, now = Date.now, areasOf, pace, app }: Policy & { node?: boolean; now?: () => number } = {}) {
   let event: NonNullable<Io["event"]> = () => {};
@@ -83,7 +83,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   const db = openHubDb(hubFile(cfg));
   event = hubEvents(db, cfg.host, log);
   const owner = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "owner.token") };
-  const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") };
+  const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token"), local: true as const };
   const live = (token: string | undefined) => {
     try {
       return !!token && !!authenticate(db, now, token);

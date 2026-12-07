@@ -76,6 +76,7 @@ export function parseConfig(raw: any, base: string): Config {
   const str = (v: unknown) => typeof v === "string" && v.length > 0;
   const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
   const posInt = (v: unknown) => Number.isInteger(v) && (v as number) > 0;
+  const or = (v: any, d: unknown) => (v === undefined ? d : v);
   const rounds = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 10;
   check(obj(raw), "config must be a JSON object");
   raw = obj(raw) ? raw : {};
@@ -94,11 +95,11 @@ export function parseConfig(raw: any, base: string): Config {
   const dev = shaped(raw.dev, "dev", DEV_KEYS);
   check(hub || run || dev, `needs a "hub", "runner" or "dev" section`);
   check(str(raw.host) && /^[A-Za-z0-9._-]+$/.test(raw.host), "host: required, [A-Za-z0-9._-]");
-  const pollIntervalMs = run?.pollIntervalMs ?? 60000;
+  const pollIntervalMs = or(run?.pollIntervalMs, 60000);
   check(Number.isInteger(pollIntervalMs) && pollIntervalMs >= 5000, "runner.pollIntervalMs: integer >= 5000");
-  const tmuxSession = run?.tmuxSession ?? "tender";
+  const tmuxSession = or(run?.tmuxSession, "tender");
   check(typeof tmuxSession === "string" && NAME.test(tmuxSession), "runner.tmuxSession: [a-z0-9-]");
-  const maxConcurrent = run?.maxConcurrent ?? 2;
+  const maxConcurrent = or(run?.maxConcurrent, 2);
   check(posInt(maxConcurrent), "runner.maxConcurrent: positive integer");
   check(run?.maxInReview === undefined || posInt(run.maxInReview), "runner.maxInReview: positive integer");
   for (const k of ["workspaceRoot", "reposRoot"]) check(raw[k] === undefined || str(raw[k]), `${k}: non-empty string`);
@@ -116,11 +117,40 @@ export function parseConfig(raw: any, base: string): Config {
     }
   };
   const devOnly = !hub && !run && (raw.repos === undefined || (Array.isArray(raw.repos) && !raw.repos.length));
-  const defaults = raw.defaults ?? {};
+  const defaults = or(raw.defaults, {});
   check(obj(defaults) && defaults.path === undefined, "defaults: object without path");
   if (obj(defaults)) for (const k of Object.keys(defaults)) check(k === "path" || REPO_KEYS.includes(k), `defaults.${k}: unknown key${belongs(k, "defaults")}`);
   // A developer's machine may have only the binary, without the checkout's profile/.
-  const top = devOnly && defaults.profile === undefined ? { dir: "", types: [] } : profile(defaults.profile, "defaults.profile");
+  const top = devOnly && defaults?.profile === undefined ? { dir: "", types: [] } : profile(defaults?.profile, "defaults.profile");
+
+  const fields = (v: Record<string, any>, at: string, key = "") => {
+    for (const k of ["path", "baseBranch"]) check(v[k] === undefined || str(v[k]), `${at}.${k}: non-empty string`);
+    const r = {
+      key,
+      path: str(v.path) ? expand(v.path, base) : join(reposRoot, key),
+      baseBranch: str(v.baseBranch) ? v.baseBranch : undefined,
+      sandbox: v.sandbox,
+      maxConcurrent: v.maxConcurrent,
+      maxInReview: v.maxInReview,
+      autoMerge: v.autoMerge === undefined ? "off" : v.autoMerge,
+      criticalPaths: v.criticalPaths === undefined ? [] : v.criticalPaths,
+      feedbackAuthors: v.feedbackAuthors === undefined ? [] : v.feedbackAuthors,
+      stallMinutes: or(v.stallMinutes, 30),
+      feedbackRounds: v.feedback === undefined ? 3 : v.feedback?.maxRounds,
+    };
+    check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
+    check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
+    check(r.sandbox !== "none" || (run?.hub !== undefined && !hub), `${at}.sandbox: "none" needs runner.hub and no "hub" section: with none, a session could read a hub's store and tokens on this host`);
+    check(r.maxConcurrent === undefined || posInt(r.maxConcurrent), `${at}.maxConcurrent: positive integer`);
+    check(r.maxInReview === undefined || posInt(r.maxInReview), `${at}.maxInReview: positive integer`);
+    check(AUTO_MERGE.includes(r.autoMerge), `${at}.autoMerge: ${AUTO_MERGE.map((m) => `"${m}"`).join(" | ")}`);
+    check(Array.isArray(r.criticalPaths) && r.criticalPaths.every(validGlob), `${at}.criticalPaths: array of non-empty glob strings (${GLOB_RULES})`);
+    check(Array.isArray(r.feedbackAuthors) && r.feedbackAuthors.every(str), `${at}.feedbackAuthors: array of non-empty strings (comment author names, e.g. GitHub logins or emails)`);
+    check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
+    check(v.feedback === undefined || (obj(v.feedback) && Object.keys(v.feedback).every((k) => k === "maxRounds") && rounds(r.feedbackRounds)), `${at}.feedback: { maxRounds: integer 1-10 }`);
+    return r;
+  };
+  if (obj(defaults)) fields({ sandbox: "nono", ...defaults }, "defaults");
 
   const shape = `array of "owner/name" or { "name": "owner/name", …overrides }`;
   check(devOnly || (Array.isArray(raw.repos) && raw.repos.length > 0), `repos: non-empty ${shape}, or empty with only a "dev" section`);
@@ -135,33 +165,8 @@ export function parseConfig(raw: any, base: string): Config {
     const at = `repos[${i}] (${key})`;
     const v = { ...(obj(defaults) ? defaults : {}), ...o };
     for (const k of Object.keys(o)) check(REPO_KEYS.includes(k), `${at}.${k}: unknown key${belongs(k, "defaults")}`);
-    for (const k of ["path", "baseBranch"]) check(v[k] === undefined || str(v[k]), `${at}.${k}: non-empty string`);
     const own = o.profile === undefined ? top : profile(o.profile, `${at}.profile`);
-    const r: Repo = {
-      key,
-      path: str(v.path) ? expand(v.path, base) : join(reposRoot, key),
-      baseBranch: str(v.baseBranch) ? v.baseBranch : undefined,
-      sandbox: v.sandbox,
-      maxConcurrent: v.maxConcurrent,
-      maxInReview: v.maxInReview,
-      autoMerge: v.autoMerge === undefined ? "off" : v.autoMerge,
-      criticalPaths: v.criticalPaths === undefined ? [] : v.criticalPaths,
-      feedbackAuthors: v.feedbackAuthors === undefined ? [] : v.feedbackAuthors,
-      stallMinutes: v.stallMinutes ?? 30,
-      feedbackRounds: v.feedback === undefined ? 3 : v.feedback?.maxRounds,
-      profile: own!,
-    };
-    check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
-    check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
-    check(r.sandbox !== "none" || (run?.hub !== undefined && !hub), `${at}.sandbox: "none" needs runner.hub and no "hub" section: with none, a session could read a hub's store and tokens on this host`);
-    check(r.maxConcurrent === undefined || posInt(r.maxConcurrent), `${at}.maxConcurrent: positive integer`);
-    check(r.maxInReview === undefined || posInt(r.maxInReview), `${at}.maxInReview: positive integer`);
-    check(AUTO_MERGE.includes(r.autoMerge), `${at}.autoMerge: ${AUTO_MERGE.map((m) => `"${m}"`).join(" | ")}`);
-    check(Array.isArray(r.criticalPaths) && r.criticalPaths.every(validGlob), `${at}.criticalPaths: array of non-empty glob strings (${GLOB_RULES})`);
-    check(Array.isArray(r.feedbackAuthors) && r.feedbackAuthors.every(str), `${at}.feedbackAuthors: array of non-empty strings (comment author names, e.g. GitHub logins or emails)`);
-    check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
-    check(v.feedback === undefined || (obj(v.feedback) && Object.keys(v.feedback).every((k) => k === "maxRounds") && rounds(r.feedbackRounds)), `${at}.feedback: { maxRounds: integer 1-10 }`);
-    repos[key] = r;
+    repos[key] = { ...fields(v, at, key), profile: own! };
     keys.push(key);
     ats[key] = at;
   }
@@ -195,7 +200,7 @@ export function parseConfig(raw: any, base: string): Config {
   const sources: Source[] = (Array.isArray(hub?.sources) ? hub.sources : []).map((r: any, i: number) => {
     const at = `hub.sources[${i}]${str(r?.name) ? ` (${r.name})` : ""}`;
     r = obj(r) ? r : {};
-    const common = { name: r.name, tracker: r.tracker, readyLabel: r.readyLabel ?? "agent", needsHumanLabel: r.needsHumanLabel ?? "needs-human" };
+    const common = { name: r.name, tracker: r.tracker, readyLabel: or(r.readyLabel, "agent"), needsHumanLabel: or(r.needsHumanLabel, "needs-human") };
     check(typeof common.name === "string" && NAME.test(common.name), `${at}.name: required, [a-z0-9-]`);
     check(common.name !== NATIVE.name, `${at}.name: "${NATIVE.name}" names the hub's own tasks`);
     for (const k of ["readyLabel", "needsHumanLabel"] as const) check(str(common[k]), `${at}.${k}: non-empty string`);
@@ -230,7 +235,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(Array.isArray(intake.enabled) && intake.enabled.every((e: unknown) => typeof e === "string" && keys.includes(e.slice(0, e.lastIndexOf(":"))) && INTAKE_NAME.test(e.slice(e.lastIndexOf(":") + 1))), `hub.intake.enabled: array of "owner/name:rule" for repos in repos`);
   }
   const rawJudge = shaped(hub?.judge, "hub.judge", ["agent", "model", "maxPerRun", "guardrails"]);
-  const judge = rawJudge === undefined ? undefined : { agent: rawJudge.agent, model: rawJudge.model, maxPerRun: rawJudge.maxPerRun ?? 10, ...(rawJudge.guardrails === true && { guardrails: true as const }) };
+  const judge = rawJudge === undefined ? undefined : { agent: rawJudge.agent, model: rawJudge.model, maxPerRun: or(rawJudge.maxPerRun, 10), ...(rawJudge.guardrails === true && { guardrails: true as const }) };
   if (judge) {
     check(obj(intake), "hub.judge: needs hub.intake, as it runs during `tender intake` on the intake host");
     check(AGENT_NAMES.includes(judge.agent), `hub.judge.agent: ${AGENT_NAMES.map((n) => `"${n}"`).join(" | ")}`);
@@ -239,7 +244,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(rawJudge!.guardrails === undefined || typeof rawJudge!.guardrails === "boolean", "hub.judge.guardrails: true or false");
   }
   const rawPrs = shaped(hub?.prs, "hub.prs", ["staleDays", "digestIssue"]);
-  const prs = { staleDays: rawPrs?.staleDays ?? 14, digestIssue: rawPrs?.digestIssue };
+  const prs = { staleDays: or(rawPrs?.staleDays, 14), digestIssue: rawPrs?.digestIssue };
   check(Number.isInteger(prs.staleDays) && prs.staleDays > 0 && prs.staleDays <= 365, "hub.prs.staleDays: integer 1-365");
   const digest = /^([^#]+)#([1-9]\d{0,9})$/.exec(typeof prs.digestIssue === "string" ? prs.digestIssue : "");
   check(prs.digestIssue === undefined || (digest && keys.includes(digest[1]!)), `hub.prs.digestIssue: "owner/name#<issue number>" for a repo in repos`);

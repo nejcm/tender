@@ -38,7 +38,7 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 |---|---|---|
 | `apiVersion` | yes | `1` |
 | `system` | yes | the tracker name sources give as `tracker`, and the hub ref system |
-| `parse(raw, at, check)` | yes | the source's own keys from its `tender.json` entry; report errors through `check(ok, message)` |
+| `parse(raw, at, check)` | yes | the source's own keys from its `tender.json` entry, as written (`null` included: the plugin decides what an explicit `null` means); report errors through `check(ok, message)` |
 | `make(s, ctx)` | yes | builds the source's `Tracker`; `ctx` has `io` (`run`, `fetch`, `dry`, `log`), `repos`, `bases` and `repoTargets()`. It runs once at config load, with an inert `io` that refuses commands and network, so it must not call them, nor throw for a missing secret |
 | `ticket(s, externalId)` | yes | the ticket a hub ref names, when it is one of `s`'s |
 | `ownsId(id, s?)` | yes | whether a local id or bare key has this tracker's shape; with `s`, whether it is one of `s`'s. Used for `--ticket`, branch names and recovery of older worktrees |

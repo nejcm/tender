@@ -503,7 +503,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
     let n = workers.get(cfg.workspaceRoot);
     if (n) return n;
     mkdirSync(cfg.workspaceRoot, { recursive: true });
-    const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") };
+    const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token"), local: true as const };
     writeFileSync(self.tokenFile, redeem(db, Date.now(), newAgent(db, Date.now(), cfg.host, "nejc", { force: true })).token);
     const dir = mkdtempSync(join(tmpdir(), "node-"));
     const ndb = nodeStore(join(dir, "node.db"));

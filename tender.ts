@@ -46,10 +46,10 @@ import type { Watch } from "./src/hub/intake";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
-/** `tender status`'s sources: the hub's tasks first, as the pass lists them. */
-export const sourceLines = (cfg: Config, io: Io) => [
+/** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
+export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
   ...(runsNative(cfg) ? [`source ${NATIVE.name}  ${NATIVE_DESCRIBE}`] : []),
-  ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, io, Object.keys(cfg.repos)).describe()}`),
+  ...cfg.sources.map((s) => `source ${s.name}  ${unbuilt ? s.tracker : makeTracker(s, io, Object.keys(cfg.repos)).describe()}`),
 ];
 
 // A local hub that cannot start (a source without a feed, a bad App key) stops the command as `hub serve` would.
@@ -64,9 +64,9 @@ const opened = <T>(path: string, f: () => T): T => {
 
 const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
 
-// `hub serve`'s and a local hub's named areas, claim pacing and GitHub App; the App's key is parsed now, so a bad one stops the start instead of failing every mint.
-const hubPolicy = (cfg: Config, io: Io) => {
-  const gh = cfg.hub?.githubApp;
+// `hub serve`'s and a local hub's named areas, claim pacing and GitHub App (only for one that `mints`); the App's key is parsed now, so a bad one stops the start instead of failing every mint.
+const hubPolicy = (cfg: Config, io: Io, mints = true) => {
+  const gh = mints ? cfg.hub?.githubApp : undefined;
   const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
   if (app) createPrivateKey(app.key);
   return {
@@ -81,13 +81,13 @@ const hubPolicy = (cfg: Config, io: Io) => {
   };
 };
 
-async function status(cfg: Config, io: Io, node = cfg.node, inProc = false) {
+async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbuilt = false) {
   const full = reviewLimit(cfg);
   const [hub, crew, rows] = await Promise.all([node && hubStatus(io, node, inProc), node && team(io, node), snapshot(cfg, io)]);
   return [
     ...(cfg.runner ? [`max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`] : []),
     ...(full ? [full] : []),
-    ...sourceLines(cfg, io),
+    ...sourceLines(cfg, io, unbuilt),
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
     ...(hub ? hubLines(node!.hub, hub, Date.now(), crew || undefined) : []),
     ...(runsLocal(cfg) ? [localLine(cfg)] : []),
@@ -433,6 +433,10 @@ async function main(argv: string[]) {
     console.error(`${path}: runner ${job} needs a "runner" section`);
     process.exit(1);
   }
+  if (!cfg.hub && ["hub", "agent", "pool", "backup"].includes(job)) {
+    console.error(`${path}: ${cmd === "service" ? `service ${job}` : [cmd, id].join(" ")} needs a "hub" section`);
+    process.exit(1);
+  }
   if (cmd === "check") {
     for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
@@ -472,10 +476,6 @@ async function main(argv: string[]) {
   }
   const hubDb = hubFile(cfg);
   if (cmd === "hub" && id === "serve") {
-    if (!cfg.hub) {
-      console.error(`${path}: hub serve needs a "hub" section`);
-      process.exit(1);
-    }
     mkdirSync(dirname(hubDb), { recursive: true });
     if (!holdLock(`${hubDb}.lock`)) {
       console.error(`another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
@@ -492,7 +492,7 @@ async function main(argv: string[]) {
     }
     const route = refRouter(cfg, io);
     const { areasOf, pace, app } = hubPolicy(cfg, io);
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.hub.gateMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, pace, app, io).url}, store ${hubDb}`);
+    return console.error(`hub on ${serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io).url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {
@@ -541,11 +541,11 @@ async function main(argv: string[]) {
     }
     const hio: Io = { run: spawnRun, fetch: globalThis.fetch, dry: false, log: console.error, home: homedir() };
     // No node: the local hub with its owner token only, so this never revokes a running run's node token.
-    const hub = local ? opened(path, () => localHub(cfg, console.error, hio, hubPolicy(cfg, hio))) : undefined;
+    const hub = local ? opened(path, () => localHub(cfg, console.error, hio, hubPolicy(cfg, hio, false))) : undefined;
     const fetch = hub ? hub.route(globalThis.fetch) : globalThis.fetch;
     const node = cfg.node ?? hub?.owner;
     if (!node) {
-      console.error(`${path}: ${cmd} needs a hub URL: dev.hub and dev.token, or runner.hub and runner.token; only task, asks and msg reach a local hub`);
+      console.error(`${path}: ${cmd} needs a hub URL: runner.hub and runner.token, or dev.hub and dev.token`);
       process.exit(1);
     }
     try {
@@ -644,7 +644,7 @@ async function main(argv: string[]) {
   const shown = solo && (cmd === "status" || cmd === "watch");
   const local = solo && (cmd === "run" || cmd === "open" || cmd === "resume" || shown);
   if (local && cmd === "run" && !holdLock(`${hubDb}.lock`)) {
-    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or set runner.hub to work that hub's tasks`);
+    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or set runner.hub to its URL and runner.token, then tender join, to work its tasks`);
     process.exit(1);
   }
   const restoring = () => {
@@ -653,7 +653,7 @@ async function main(argv: string[]) {
   };
   if (local && cmd !== "run" && !shown && !holdLock(`${hubDb}.admin.lock`, true)) restoring();
   const hio: Io = { run: spawnRun, fetch, dry, log, home: homedir() };
-  const start = () => localHub(cfg, log, hio, { node: !shown, ...hubPolicy(cfg, hio) });
+  const start = () => localHub(cfg, log, hio, { node: !shown, ...hubPolicy(cfg, hio, !shown) });
   // status and watch still show the worktrees when the local hub cannot open.
   const hub = !local ? undefined : !shown ? opened(path, start) : (() => {
     let admin: number | undefined;
@@ -669,6 +669,7 @@ async function main(argv: string[]) {
   if (hub && !shown) cfg = { ...cfg, node: hub.node };
   const viewer = cfg.node ?? hub?.owner;
   const inProc = shown && !!hub;
+  const unbuilt = local && shown && !hub;
   const routed = hub ? hub.route(fetch) : fetch;
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
@@ -690,7 +691,7 @@ async function main(argv: string[]) {
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
   if (cmd === "status") {
-    if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc));
+    if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc, unbuilt));
     const [worktrees, hub, crew] = await Promise.all([snapshot(cfg, io), viewer && hubStatus(io, viewer, inProc), viewer && team(io, viewer)]);
     return console.log(JSON.stringify(hub ? { worktrees, hub, team: crew } : worktrees, null, 2));
   }
@@ -701,7 +702,7 @@ async function main(argv: string[]) {
       dash: () => dashboard(cfg, io, interval, viewer, inProc),
       fallback: async () => {
         for (;;) {
-          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc)}\n`);
+          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt)}\n`);
           await Bun.sleep(interval * 1000);
         }
       },

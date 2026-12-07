@@ -391,6 +391,22 @@ test("a local hub, and doctor for one, refuse a webhook-only source, which it ha
   }
 }, 20_000);
 
+test("status and watch --plain still print the worktrees, naming each source by its tracker, once the local hub's tracker setup failed", async () => {
+  const live = `, make: (s, { io }) => { if (!io.dry) throw new Error("no live key"); return ${TRACKER.replace("%FEED%", ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })')}; }`;
+  const path = setup({ "keyed.ts": plugin("keyed", live) }, [{ name: "k", tracker: "keyed" }], undefined, { workspaceRoot: join(root, "keyed-ws") });
+  const r = cli(["status", "--config", path], root);
+  expect([r.code, r.err]).toEqual([0, `${path}: local hub not shown: no live key\n`]);
+  expect(r.out).toContain("source k  keyed\n");
+  const watch = Bun.spawn(["bun", TENDER, "watch", "--plain", "--config", path], { cwd: root, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "ignore" });
+  try {
+    const out = await watch.stdout.getReader().read();
+    expect(new TextDecoder().decode(out.value)).toContain("source k  keyed\n");
+  } finally {
+    watch.kill();
+    await watch.exited;
+  }
+}, 20_000);
+
 test("doctor passes a webhook-only source on a hub-only host, which hub serve listens for", async () => {
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
   const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: join(root, "hub-ws"), runner: undefined });

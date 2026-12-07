@@ -8,7 +8,8 @@ import { authenticate, createIdentity, HubError, issue, join as redeem, newAgent
 import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
-import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, propose, RETRIES, release, renew, reopen, report, START_LEASE, startup, sweep, unpark } from "../src/hub/tasks";
+import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, propose, RETRIES, release, renew, reopen, report, startup, sweep, unpark } from "../src/hub/tasks";
+import { START_LEASE } from "../src/protocol";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();

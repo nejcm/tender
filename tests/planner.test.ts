@@ -7,7 +7,8 @@ import { hub } from "../src/hub/api";
 import { createIdentity, HubError, join, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { plan } from "../src/hub/planner";
-import { claim, claimNext, findTask, follow, PLANNER, propose } from "../src/hub/tasks";
+import { claim, claimNext, findTask, follow, propose } from "../src/hub/tasks";
+import { PLANNER } from "../src/protocol";
 import type { Ticket } from "../src/types";
 import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
 

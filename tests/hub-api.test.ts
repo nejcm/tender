@@ -8,7 +8,8 @@ import { MAX_CHILDREN } from "../src/hub/planner";
 import { apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
-import { COMMENTS_PAGE, LEASE, propose, START_LEASE, sweep, UNREAD } from "../src/hub/tasks";
+import { LEASE, propose, sweep, UNREAD } from "../src/hub/tasks";
+import { COMMENTS_PAGE, START_LEASE } from "../src/protocol";
 import { fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);

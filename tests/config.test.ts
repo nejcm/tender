@@ -5,7 +5,8 @@ import { feedbackWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { BARE, config, NODE, raw, root, src, useTempRoot, web, withOdd } from "./helpers";
+import { register } from "../src/trackers/registry";
+import { BARE, config, NODE, oddAdapter, raw, root, src, useTempRoot, web, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -266,4 +267,33 @@ test("config: sshAliases lists host names, kept as given", () => {
   expect(config({ dev: { sshAliases: ["github-work", "gh.home"] } }).sshAliases).toEqual(["github-work", "gh.home"]);
   expect(config({}).sshAliases).toBeUndefined();
   for (const v of ["github-work", [""], ["git@github-work"], ["a b"], [1]]) expect(() => config({ dev: { sshAliases: v } })).toThrow("sshAliases: array of SSH host aliases");
+});
+
+test("an explicit null for a defaulted key is an error; only an omitted key takes its default", () => {
+  const intake = { enabled: ["acme/web:scan"], host: "box" };
+  const cases: [object, string][] = [
+    [{ runner: { maxConcurrent: null } }, "runner.maxConcurrent: positive integer"],
+    [{ runner: { pollIntervalMs: null } }, "runner.pollIntervalMs: integer >= 5000"],
+    [{ runner: { tmuxSession: null } }, "runner.tmuxSession: [a-z0-9-]"],
+    [{ defaults: null }, "defaults: object without path"],
+    [{ repos: [{ name: "acme/web", stallMinutes: null }] }, "repos[0] (acme/web).stallMinutes: positive integer"],
+    [{ hub: { intake, judge: { agent: "claude", model: "sonnet", maxPerRun: null } } }, "hub.judge.maxPerRun: integer 1-100"],
+    [{ hub: { prs: { staleDays: null } } }, "hub.prs.staleDays: integer 1-365"],
+    [{ hub: { prs: { staleDays: "7" } } }, "hub.prs.staleDays: integer 1-365"],
+    [{ hub: { sources: [src({ readyLabel: null })] } }, "hub.sources[0] (web).readyLabel: non-empty string"],
+    [{ hub: { sources: [src({ inProgressLabel: null })] } }, "hub.sources[0] (web).inProgressLabel: non-empty string"],
+    [{ defaults: { sandbox: "nono", stallMinutes: null }, repos: [{ name: "acme/web", stallMinutes: 5 }] }, "defaults.stallMinutes: positive integer"],
+    [{ defaults: { sandbox: "nono", autoMerge: "sometimes" }, repos: [{ name: "acme/web", autoMerge: "off" }] }, "defaults.autoMerge:"],
+  ];
+  for (const [over, said] of cases) expect(() => config(over)).toThrow(said);
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "sonnet" } } })).toMatchObject({ maxConcurrent: 2, pollIntervalMs: 60000, tmuxSession: "tender", judge: { maxPerRun: 10 }, prs: { staleDays: 14 } });
+});
+
+test("a tracker adapter's own source keys reach its parse untouched, null included", () => {
+  const off = register({ ...oddAdapter(), system: "nullable", parse: (r, at, check) => (check(r.prefix === undefined || r.prefix === null || typeof r.prefix === "string", `${at}.prefix: string or null`), { space: "s", prefix: r.prefix === undefined ? "N" : r.prefix }) });
+  try {
+    expect(config({ hub: { sources: [{ name: "n", tracker: "nullable", prefix: null }] } }).sources[0]).toMatchObject({ prefix: null });
+  } finally {
+    off();
+  }
 });

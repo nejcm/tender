@@ -6,7 +6,8 @@ import type { TicketComment } from "../types";
 import { HubError } from "./auth";
 import { MAX_MESSAGE } from "./messages";
 import { enqueue, ticketRef } from "./outbox";
-import { held, type Hold, type State } from "./tasks";
+import { held, type Hold } from "./tasks";
+import { type State } from "../protocol";
 
 export const MAX_ASK = 16_000;
 export const MAX_ANSWER = 8000;

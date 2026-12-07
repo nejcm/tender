@@ -81,6 +81,7 @@ test("no node, no sources: tender task new, a run pass picks it up, reports it i
   await h.once();
   expect(h.row().state).toBe("working");
   expect(h.starts()).toEqual(["acme/web/T-1"]);
+  expect(existsSync(join(h.ws, "acme/web/T-1.hubtoken"))).toBe(false);
   h.live.wins = ["acme/web/T-1"];
   h.writePr();
   await h.once();
