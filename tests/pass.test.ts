@@ -3,7 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, rea
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
 import { canonCache } from "../src/forges/github";
-import { launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
+import { hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
 import { seedClaude } from "../src/agents/claude";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
@@ -1838,4 +1838,13 @@ test("a none lane's session script gives git the claim's App token file as its o
   expect(p.stdout.toString()).toBe("protocol=https\nhost=github.com\nusername=x-access-token\npassword=ghs_x\n");
   writeFileSync(`${wt}.ghtoken`, "");
   expect(script).toThrow("the hub refused this claim a GitHub token");
+});
+
+test("hasRoom counts the workspace's intake attempt dirs against maxConcurrent, so a feedback relaunch or resume never takes a slot one holds", () => {
+  const cfg = config({ runner: { maxConcurrent: 2 } });
+  const wins = new Map([["acme/web/gh-9", "@1"]]);
+  const before = hasRoom(cfg, wins, "acme/web");
+  mkdirSync(join(intakeRoot(cfg), "T-1.1"), { recursive: true });
+  mkdirSync(join(intakeRoot(cfg), "errs-x1"));
+  expect([before, intakeRuns(cfg), hasRoom(cfg, wins, "acme/web")]).toEqual([true, 1, false]);
 });

@@ -52,7 +52,7 @@ A `repos` entry is `"owner/name"` or `{ "name": "owner/name", …settings }`. Ea
 
 | key | type | default | |
 |---|---|---|---|
-| `path` | path (entry only) | `<reposRoot>/<owner>/<name>` | an existing `tender`-only clone; never your working clone, nor inside any repo's `<workspaceRoot>/<owner>/<name>` (symlinks resolved), where cleanup deletes `<ID>.*` |
+| `path` | path (entry only) | `<reposRoot>/<owner>/<name>` | an existing `tender`-only clone; never your working clone, nor inside any repo's `<workspaceRoot>/<owner>/<name>` (symlinks resolved), where cleanup deletes `<ID>.*`, nor inside `<workspaceRoot>/.intake`, where a runner's sweep removes crashed intake attempts |
 | `baseBranch` | branch name | the remote's default branch | where `.tender/` is read and PRs target |
 | `sandbox` | `nono` \| `none` | required in the entry or `defaults` | see [Sandbox](sandbox.md); `none` needs `runner.hub` (a remote hub), no `hub` section, since a [local hub](#local-hub)'s or a served hub's store and tokens would sit on this host, where an unsandboxed session could read them, and `runner.maxConcurrent: 1`, since the container is the boundary for one session only |
 | `maxConcurrent` | positive integer | unlimited | sessions for this repo, within `runner.maxConcurrent`; relaunched sessions count |
@@ -71,7 +71,7 @@ Makes this machine a hub: `tender hub serve` serves it, or with a [`runner`](#ru
 | key | type | default | |
 |---|---|---|---|
 | `hub.listen` | `"host:port"`, `[ipv6]:port` | `"127.0.0.1:7420"` | where `tender hub serve` listens; plain HTTP, so keep it on loopback or a private network such as a tailnet |
-| `hub.db` | path | `<workspaceRoot>/tender.db` | the hub's store; `hub serve`, `hub owner-token`, `hub backup`, `hub restore`, `agent new`, `pool` and `stats` use it, and it holds what `tender.db` would: this host's events and intake's state (`tender.db` is then not read, so set it before the first run) |
+| `hub.db` | path | `<workspaceRoot>/tender.db` | the hub's store; `hub serve`, `hub owner-token`, `hub backup`, `hub restore`, `agent new`, `pool` and `stats` use it, and it holds what `tender.db` would: this host's events and intake's state (`tender.db` is then not read, so set it before the first run); never inside `<workspaceRoot>/.intake`, symlinks resolved, and neither is the default `<workspaceRoot>/tender.db`, with or without a `hub` section; a store path through a symlink whose target is missing is refused (create the target or use a real path) |
 | `hub.gateSeconds` | integer 5-3600 | `60` | how often the merge gate runs, in `hub serve` and in a runner's [local hub](#local-hub) alike |
 | `hub.limits.hopLimit` | integer 1-100 | `4` | the most replies a chain of [task messages](hub-api.md#task-messages) may hold |
 | `hub.limits.staggerSeconds` | integer 1-3600 | none | the least time between the starts of a planner's unreserved children |
@@ -79,7 +79,7 @@ Makes this machine a hub: `tender hub serve` serves it, or with a [`runner`](#ru
 | `hub.githubApp` | `{id, key: "file:<path>"}` | none | a GitHub App, installed on the repos, that worker sessions push and open PRs as: `id` is its app id, `key` the file holding its PEM private key, which `hub serve` and a local `runner run`, `open` or `resume` read at start and never log or return (`status`, `watch`, `task`, `asks` and `msg` on a local hub mint nothing, so they never read it). Per claim the hub mints a one-hour token for that repo alone (`contents` and `pull_requests` write, nothing else), see [Clones, sandbox and cleanup](sandbox.md). Unset, `hub serve` refuses a worker's claim of a task in a GitHub repo with `409 not_configured`, writing nothing, so the worker logs `not claimed: hub: not_configured …` each pass and starts no session; only a [local hub](#local-hub) run keeps the host's `gh` login |
 | `hub.sources` | array | `[]` | the trackers the hub polls, see [`sources`](#sources); a runner reads none of them and works only its hub's tasks |
 | `hub.intake` | object | none | which [intake](intake.md) rules the hub schedules, see [`intake`](#intake) |
-| `hub.judge` | object | none | turns on the [judge](intake.md#judge) for intake tickets and, opt-in, [guardrails](intake.md#guardrails); needs `hub.intake`, see [`judge`](#judge). Paused until a runner runs it: accepted, but nothing is judged yet |
+| `hub.judge` | object | none | turns on the [judge](intake.md#judge) for intake tickets and, opt-in, [guardrails](intake.md#guardrails); needs `hub.intake`, see [`judge`](#judge). The hub asks; a runner runs the agent with its own login |
 | `hub.prs` | object | `{ "staleDays": 14 }` | the [PR sweep](prs.md), see [`prs`](#prs) |
 
 #### Local hub
@@ -178,8 +178,10 @@ A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejec
 |---|---|---|---|
 | `hub.judge.agent` | `"claude"` \| `"codex"` | required with `hub.judge` | the CLI that scores shadow intake tickets, see [Judge](intake.md#judge) |
 | `hub.judge.model` | string | required with `hub.judge` | the model name passed to `--model` / `-m`; no default |
-| `hub.judge.maxPerRun` | integer 1–100 | `10` | agent calls per `tender intake` run, across all rules and guardrails |
+| `hub.judge.maxPerRun` | integer 1–100 | `10` | agent calls per `tender intake` run, across all rules and guardrails, asks a runner has not answered yet included |
 | `hub.judge.guardrails` | boolean | `false` | also proposes one [guardrail](intake.md#guardrails) ticket per merged agent PR that had feedback |
+
+The hub runs no agent: a runner whose repos all use a sandbox claims each call as a task and runs `agent` with the runner's own login (Claude's or `~/.codex-tender`'s, as for its sessions), as it runs intake scripts with the rule `secrets` from its own `.env`.
 
 ### `prs`
 
@@ -198,9 +200,9 @@ Lets this machine run sessions: `run`, `open` and `resume` refuse a config witho
 | `runner.token` | `"file:<path>"` | required with `runner.hub` | the file holding this machine's hub token: `tender join` writes it (mode 600), or save an owner token there; with it, every command but `intake` sends its events (start, feedback rounds, stalls, parks, handoffs) to the hub's [run log](hub-api.md#run-log) instead of `tender.db` (the token needs `events:write`) |
 | `runner.pollIntervalMs` | integer ≥ 5000 | `60000` | time between passes; between them the runner long-polls the hub's `claim-next` while it has a free slot. On a [local hub](#local-hub) the hub polls the trackers every 20 s; the merge gate keeps `hub.gateSeconds` |
 | `runner.tmuxSession` | string `[a-z0-9-]`, ≤ 32 | `tender` | tmux session that holds the agent windows |
-| `runner.maxConcurrent` | positive integer | `2` | running sessions in total; sessions relaunched for PR feedback count. Must be `1` when a repo uses `sandbox: "none"` |
+| `runner.maxConcurrent` | positive integer | `2` | running sessions in total; sessions relaunched for PR feedback count, and so does an intake script or judge call the runner runs for the hub, counted by `runner run` and `runner resume` alike until the hub records its answer. Must be `1` when a repo uses `sandbox: "none"`, and such a runner takes no intake work |
 | `runner.maxInReview` | positive integer | unlimited | no new starts while this host has this many In Review plus Ready to merge tickets |
-| `runner.notify` | non-empty array of strings | none | a command's argv (never run through a shell) that tender starts for each `park`, `question` and `ready-to-merge` event on this host, with `{kind, host, repo, ticket, at, data}` as JSON on stdin (`data`: the event's own, e.g. `{why}` for a park, `{round}` for a question, its post time in ms, never its text). Detached, not awaited, its process group killed after 10 s (so a hung command can delay tender's exit by up to 10 s); a failure is logged once and not retried. ntfy: `["curl", "-s", "-d", "@-", "https://ntfy.sh/<topic>"]`; desktop: `["sh", "-c", "notify-send tender \"$(jq -r '[.kind, .repo, .ticket] \| join(\" \")')\""]`. Events the hub writes itself (the gate's `merged` and `gate`, its alerts, and Ready to merge or asks the hub handles) do not notify yet |
+| `runner.notify` | non-empty array of strings | none | a command's argv (never run through a shell) that tender starts for each `park`, `question` and `ready-to-merge` event on this host, with `{kind, host, repo, ticket, at, data}` as JSON on stdin (`data`: the event's own, e.g. `{why}` for a park, `{round}` for a question, its post time in ms, never its text). Detached, not awaited, its process group killed after 10 s (so a hung command can delay tender's exit by up to 10 s); a failure is logged once and not retried. It runs in the runner's cgroup, so a restart of the Linux service kills one still running, and that event is never sent. ntfy: `["curl", "-s", "-d", "@-", "https://ntfy.sh/<topic>"]`; desktop: `["sh", "-c", "notify-send tender \"$(jq -r '[.kind, .repo, .ticket] \| join(\" \")')\""]`. Events the hub writes itself (the gate's `merged` and `gate`, its alerts, and Ready to merge or asks the hub handles) do not notify yet |
 
 A worker of a remote hub, which reads no tracker:
 

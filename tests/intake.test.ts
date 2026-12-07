@@ -8,7 +8,7 @@ import { parseCollect, parseRecheck } from "../src/intake-protocol";
 import { intake } from "../src/hub/intake-rules";
 import { runIntake } from "../src/session/intake";
 import { TENDER_DIR } from "../src/util";
-import { openDb, openHubDb } from "../src/db";
+import { openDb, openHubDb, recorder } from "../src/db";
 import { createIdentity } from "../src/hub/auth";
 import { claimNext, findTask, propose, report } from "../src/hub/tasks";
 import { adapter, register } from "../src/trackers";
@@ -85,10 +85,47 @@ test("protocol: output over the byte cap kills the command and fails it", async 
   expect((await spawnRun(["sh", "-c", "echo $X"], undefined, 10, { env: { X: "only" } })).out).toBe("only\n");
 });
 
-test("protocol: a failing or timed-out script fails its run and files nothing", async () => {
+test("protocol: an aborted command's whole group is killed at once, a child ignoring TERM included; one aborted before it starts never runs", async () => {
+  const stop = new AbortController();
+  const pid = join(root, "pid");
+  const run = spawnRun(["sh", "-c", `sh -c 'trap "" TERM; echo $$ > ${pid}; exec sleep 30' & wait`], undefined, 60, { signal: stop.signal });
+  while (!readFileSync(pid, { encoding: "utf8", flag: "a+" }).trim()) await Bun.sleep(10);
+  stop.abort();
+  await run;
+  const child = Number(readFileSync(pid, "utf8"));
+  const alive = () => {
+    try {
+      return process.kill(child, 0);
+    } catch {
+      return false;
+    }
+  };
+  for (let i = 0; alive() && i < 200; i++) await Bun.sleep(10);
+  expect(alive()).toBe(false);
+  await expect(spawnRun(["touch", join(root, "ran")], undefined, 10, { signal: stop.signal })).rejects.toThrow();
+  expect(existsSync(join(root, "ran"))).toBe(false);
+});
+
+test("protocol: a command that ends leaves no TERM-ignoring background child in its group behind", async () => {
+  const pid = join(root, "bg");
+  const r = await spawnRun(["sh", "-c", `sh -c 'trap "" TERM; echo $$ > ${pid}; exec sleep 30' >/dev/null 2>&1 & while [ ! -s ${pid} ]; do sleep 0.01; done`], undefined, 60, { signal: new AbortController().signal });
+  expect(r.code).toBe(0);
+  const child = Number(readFileSync(pid, "utf8"));
+  const alive = () => {
+    try {
+      return process.kill(child, 0);
+    } catch {
+      return false;
+    }
+  };
+  for (let i = 0; alive() && i < 200; i++) await Bun.sleep(10);
+  expect(alive()).toBe(false);
+});
+
+test("protocol: a timed-out script is an agent fault, retried once before its run fails; a failing script fails it; neither files anything", async () => {
   const s = setup(() => ({ code: 124, err: "errs.sh timed out after 300s" }));
   await s.go();
-  expect(s.logs.some((l) => l.includes("intake acme/web:errs: failed") && l.includes("timed out"))).toBe(true);
+  expect(s.logs).toContain("intake acme/web:errs: failed: T-1 failed (timed_out)");
   expect(s.calls).toEqual([]);
   const bad = setup(() => ({ out: "not json" }));
   await bad.go(T0 + 2 * HOUR);
@@ -238,6 +275,69 @@ test("recheck: a Done ticket still seen after recheckAfter is commented and reop
   expect(s.events.filter((e) => e[0] === "recheck")).toEqual([["recheck", "acme/web", "gh-101", { rule: "acme/web:errs", key: "a", state: "still" }, "acme/web:errs:a"]]);
   expect(seen()[0]!.state).toBe("closed");
   expect(s.calls.filter((c) => c.startsWith("intake "))).toHaveLength(1);
+});
+
+test("judge: runs after filing on every intake run, not only when the rule is due; a runner calls the agent and the hub files", async () => {
+  const s = setup(() => ({ out: line("a") }), {}, { hub: { judge: { agent: "claude", model: "sonnet" } } });
+  await s.go();
+  await s.go(T0 + 15 * 60_000);
+  await s.go(T0 + 30 * 60_000);
+  expect(s.logs.filter((l) => l.startsWith("judge acme/web:errs gh-101: failed, retried next run"))).toHaveLength(2);
+  expect(s.calls.filter((c) => c.startsWith("intake "))).toHaveLength(1);
+});
+
+test("judge: an ask in flight counts against maxPerRun until a runner answers it, and is canceled once the judge is off", async () => {
+  const s = setup(() => ({ out: `${line("a")}\n${line("b")}` }), {}, { hub: { judge: { agent: "claude", model: "sonnet", maxPerRun: 1 } } });
+  await s.go();
+  const asks = () => {
+    const db = openHubDb(join(root, "tender.db"));
+    try {
+      return db.query<{ id: number; state: string }, []>("SELECT id, state FROM tasks WHERE dedupe_key LIKE 'intake:judge:%' ORDER BY id").all();
+    } finally {
+      db.close();
+    }
+  };
+  const id = asks()[0]!.id;
+  expect(asks()).toEqual([{ id, state: "open" }]);
+  await intake(s.cfg, s.io, { now: T0 + 15 * 60_000, tracker: () => s.tr });
+  expect(asks()).toEqual([{ id, state: "open" }]);
+  await intake({ ...s.cfg, judge: undefined }, s.io, { now: T0 + 30 * 60_000, tracker: () => s.tr });
+  expect(asks()).toEqual([{ id, state: "canceled" }]);
+  expect(s.logs).toContain(`intake: T-${id} canceled: the judge is off in tender.json`);
+});
+
+test("judge: an ask whose rule is no longer enabled, or gone from .tender/config.yaml, or whose repo is not served, is canceled and spends none of the pass's budget", async () => {
+  const s = setup(() => ({ out: line("a") }), {}, { hub: { judge: { agent: "claude", model: "sonnet", maxPerRun: 1, guardrails: true } } });
+  await s.go();
+  const asks = () => {
+    const db = openHubDb(join(root, "tender.db"));
+    try {
+      return db.query<{ id: number; state: string }, []>("SELECT id, state FROM tasks WHERE dedupe_key LIKE 'intake:%:%' AND kind = 'intake' AND body LIKE '%\"ask\"%' ESCAPE '\\' ORDER BY id").all();
+    } finally {
+      db.close();
+    }
+  };
+  const [first] = asks();
+  expect(first!.state).toBe("open");
+  const db = openHubDb(join(root, "tender.db"));
+  const gone = propose(db, T0, 1, { repo: "acme/gone", title: "guardrail", body: JSON.stringify({ ask: "guardrail" }), kind: "intake", dedupeKey: "intake:guardrail:acme/gone#1@x" }).task.id;
+  db.close();
+  await intake({ ...s.cfg, intake: { ...s.cfg.intake!, enabled: [] } }, s.io, { now: T0 + 15 * 60_000, tracker: () => s.tr });
+  expect(asks().map((a) => a.state)).toEqual(["canceled", "canceled"]);
+  expect(s.logs).toContain(`intake: T-${first!.id} canceled: its rule is not enabled in tender.json`);
+  expect(s.logs).toContain(`intake: T-${gone} canceled: its repo is not in tender.json`);
+  await intake(s.cfg, s.io, { now: T0 + 30 * 60_000, tracker: () => s.tr });
+  const [, , next] = asks();
+  expect(next!.state).toBe("open");
+  repoFiles["config.yaml"] = "intake: []\n";
+  setBaseSha("c".repeat(40));
+  const ev = recorder(join(root, "tender.db"), "box", () => {});
+  ev("feedback-round", "acme/web", "gh-7", { round: 1 });
+  ev("merged", "acme/web", "gh-7", { pr: "https://github.com/acme/web/pull/7", auto: false }, "https://github.com/acme/web/pull/7");
+  await intake(s.cfg, s.io, { now: T0 + 45 * 60_000, tracker: () => s.tr });
+  expect(asks()[2]!.state).toBe("canceled");
+  expect(s.logs.some((l) => l.endsWith(`judge ask T-${next!.id} canceled`))).toBe(true);
+  expect(s.logs.filter((l) => l.startsWith("guardrail: maxPerRun"))).toEqual([]);
 });
 
 test("recheck: a Done ticket deleted before recheckAfter is closed, never rechecked or reopened", async () => {
@@ -429,10 +529,11 @@ test("sandbox: nono with the rule's network allowlist, only declared secrets, no
     await s.go(T0, "errs");
     const [r] = s.runs;
     expect(r!.argv.slice(0, 2)).toEqual(["nono", "run"]);
-    expect(r!.argv).toContain(join(root, ".intake/acme/web/errs/state"));
+    const state = r!.argv[r!.argv.indexOf("--allow-file") + 1]!;
+    expect(state).toMatch(new RegExp(`^${join(root, ".intake/errs-")}[^/]+/state$`));
     expect(r!.profile.network).toEqual({ allow_domain: ["sentry.io"] });
     expect(r!.profile.environment.allow_vars).toContain("SENTRY_TOKEN");
-    expect(r!.env).toMatchObject({ SENTRY_TOKEN: "s3cret", TENDER_STATE: join(root, ".intake/acme/web/errs/state"), TENDER_RULE: "acme/web:errs" });
+    expect(r!.env).toMatchObject({ SENTRY_TOKEN: "s3cret", TENDER_STATE: state, TENDER_RULE: "acme/web:errs" });
     expect(Object.keys(r!.env!).filter((k) => /LINEAR|GH_|GITHUB/.test(k))).toEqual([]);
   } finally {
     for (const [k, v] of [["SENTRY_TOKEN", prev.s], ["LINEAR_API_KEY", prev.l]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);

@@ -25,7 +25,7 @@ import { inbox, status } from "./status";
 import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 import { COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, PLANNER, STATES } from "../protocol";
-import { parseResult } from "../intake-protocol";
+import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { intakeState, reportResult } from "./intake-rules";
 
 export const WRITES_PER_MINUTE = 120;
@@ -208,7 +208,7 @@ const message = (b: Body): Post => {
 const artifact = (b: Body) => {
   const body = obj(b.body, "body");
   const kind = oneOf(b, "kind", ARTIFACT_KINDS);
-  if (kind === "result") throw bad("a result is reported with the task's report, not attached");
+  if (kind === "result" || kind === "verdict") throw bad(`a ${kind} is reported with the task's report, not attached`);
   const max = kind === "phases" ? MAX_PHASES_ARTIFACT : MAX_ARTIFACT;
   if (JSON.stringify(body).length > max) throw bad(`body must be at most ${max} characters of JSON`);
   const only = (...keys: string[]) => {
@@ -244,6 +244,10 @@ const planned = (b: Body): Plan => {
   if (b.outcome !== "in_review" || b.pr !== undefined || b.merge !== undefined) throw bad("a plan is reported with outcome in_review and no pr or merge");
   const p = obj(b.plan, "plan");
   return { summary: optStr(p, "summary"), children: list(p, "children").map(child) };
+};
+// Intake runs only report a result: no repo credentials, tracker writes, artifacts or links.
+const notIntake = (c: Ctx) => {
+  if (c.task.kind === INTAKE_KIND) throw new HubError("forbidden", 403, `T-${c.task.id} is an intake run; it only reports its result`);
 };
 const hold = (c: Ctx, taskId = c.task.id): Hold => c.caller.bound ?? { taskId, attemptId: int(c.body, "attempt_id"), fence: int(c.body, "fence") };
 // Alike for a task that is missing and one that is another's, so a session token cannot probe which tickets the hub has.
@@ -287,7 +291,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
   const ticketHold = (t: Task) => {
-    if (needsApp && !app && forgeOf(slug(t.repo_id)).repoToken) return new HubError("not_configured", 409, `this hub has no GitHub App, so a runner cannot push to ${slug(t.repo_id)}: set hub.githubApp`);
+    if (t.kind !== INTAKE_KIND && needsApp && !app && forgeOf(slug(t.repo_id)).repoToken) return new HubError("not_configured", 409, `this hub has no GitHub App, so a runner cannot push to ${slug(t.repo_id)}: set hub.githubApp`);
     const r = safeRouted(db, route, t.id);
     if (r && "error" in r) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: its tracker failed to route it (${printable(r.error)})`);
     const hit = r?.hit;
@@ -517,6 +521,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id/refs",
       action: "tasks:link",
       run: (c) => {
+        notIntake(c);
         const had = ticketOf(db, c.task.id);
         linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body));
         if (!had) unread(db, c.task.id, true);
@@ -551,29 +556,32 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         for (const r of (only ?? []) as string[]) inScope(c.caller, r);
         const reservedOnly = c.caller.scopes.claim === "reserved";
         const runner = c.caller.kind !== "human" && !reservedOnly;
-        const pushable = (only as string[] | undefined)?.filter((r) => !(runner && needsApp && !app && forgeOf(r).repoToken));
-        if (only?.length && !pushable!.length) throw new HubError("not_configured", 409, `this hub has no GitHub App, so a runner cannot push to ${(only as string[]).join(", ")}: set hub.githubApp`);
+        // Only a session pushes: `ticketHold` passes over the session tasks of an App-less repo, and its intake runs are still granted.
+        const pushless = only?.length && (only as string[]).every((r) => runner && needsApp && !app && forgeOf(r).repoToken);
         const skip = list(c.body, "skip").map(taskId);
         const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
+        if (c.body.intake !== undefined && typeof c.body.intake !== "boolean") throw bad("intake must be true or false");
         const { kinds: scoped, labels } = c.caller.scopes;
         const asked = kinds as string[] | undefined;
         const limits = new Map<string, number>();
         for (const [k, n] of Object.entries(c.body.limits === undefined ? {} : obj(c.body.limits, "limits"))) {
-          if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) throw bad("limits must map repos to integers of at least 1");
+          if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw bad("limits must map repos to integers of at least 0");
           if (limits.has(k.toLowerCase())) throw bad(`limits names ${k} twice`);
           limits.set(k.toLowerCase(), n);
         }
-        const full: string[] = [];
-        const o = { repos: c.caller.scopes.repos, only: pushable, full, skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && !!asked?.includes(INTAKE_KIND), pace, ticketHold, tokenId: c.caller.tokenId };
+        const full = [...limits].filter(([, n]) => n === 0).map(([k]) => k);
+        const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, pace, ticketHold, tokenId: c.caller.tokenId };
         const grants = [];
         for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
           grants.push(granted(c.at, r));
-          const s = slug(r.task.repo_id);
-          const n = limits.get(s.toLowerCase()) ?? Infinity;
-          limits.set(s.toLowerCase(), n - 1);
+          if (r.task.kind === INTAKE_KIND) continue;
+          const s = slug(r.task.repo_id).toLowerCase();
+          const n = limits.get(s) ?? Infinity;
+          limits.set(s, n - 1);
           if (n <= 1) full.push(s);
         }
+        if (!grants.length && pushless && (!o.kinds || o.kinds.some((k) => k !== INTAKE_KIND))) throw new HubError("not_configured", 409, `this hub has no GitHub App, so a runner cannot push to ${(only as string[]).join(", ")}: set hub.githubApp`);
         return grants.length ? { grants } : NOTHING;
       },
     },
@@ -613,15 +621,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id/report",
       action: "tasks:claim",
       run: (c) => {
-        if (c.body.result !== undefined) {
-          if (["outcome", "pr", "merge", "plan"].some((k) => c.body[k] !== undefined)) throw bad("a result is reported alone, with no outcome, pr, merge or plan");
-          let result;
+        for (const k of ["result", "verdict"] as const) {
+          if (c.body[k] === undefined) continue;
+          if (["outcome", "pr", "merge", "plan", "result", "verdict"].some((x) => x !== k && c.body[x] !== undefined)) throw bad(`a ${k} is reported alone, with no outcome, pr, merge, plan or ${k === "result" ? "verdict" : "result"}`);
+          let got;
           try {
-            result = parseResult(c.body.result);
+            got = k === "result" ? { result: parseResult(c.body.result) } : { verdict: parseJudgeResult(c.body.verdict) };
           } catch (e) {
             throw bad((e as Error).message);
           }
-          return reportResult(db, c.at, c.caller.identityId, { ...hold(c), result });
+          return reportResult(db, c.at, c.caller.identityId, { ...hold(c), ...got });
         }
         if (c.body.plan !== undefined) return plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) });
         const [outcome, pr] = [str(c.body, "outcome"), prUrl(c.body)];
@@ -642,6 +651,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       secret: true,
       run: (c) => {
+        notIntake(c);
         const repo = slug(c.task.repo_id);
         const forge = forgeOf(repo);
         // First, so a node never empties its token file over a refusal when there is no App to fall back from.
@@ -664,6 +674,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       secret: true,
       run: (c) =>
         tx(db, () => {
+          notIntake(c);
           c.at = now();
           authenticate(db, c.at, c.bearer, false);
           const h = hold(c);
@@ -791,13 +802,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       },
     },
     // Its standing is judged at write time, not when the request began: the lease may run out while the body arrives.
-    { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => ({ outbox_id: trackerWrite(db, now(), c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
+    { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => (notIntake(c), { outbox_id: trackerWrite(db, now(), c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
     {
       method: "POST",
       path: "/v1/tasks/:id/artifacts",
       action: "tasks:claim",
       run: (c) => {
+        notIntake(c);
         const a = artifact(c.body);
         // Only the runner knows the PR exists, so only it may let a tracker close the parent.
         if (c.caller.bound && a.kind === "phases" && a.body.final) throw new HubError("scope_denied", 403, "only the runner sends final phases");

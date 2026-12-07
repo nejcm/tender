@@ -253,8 +253,8 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
     top = width([mark, ...timer]) < n ? spread([mark], timer, n, bg) : [mark, ...timer.map((x) => ({ ...x, t: ` ${x.t.split(" · ")[0]!.trim()} ` }))];
     const j = info.judge;
     const pre: Line[] = [
-      [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · paused: no runner runs it yet · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
-      [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `paused: no runner runs them yet · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
+      [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
+      [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
       ...(info.problem ? [[sp(P, "bad", ` ${info.problem}`)]] : []),
       [],
     ];

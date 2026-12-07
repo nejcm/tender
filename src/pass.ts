@@ -8,7 +8,7 @@ import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, handedOff, hasRoom, nonoRun, running, scopeUnit, start, stopSession, sweepScopes, windows, winName } from "./session/launcher";
+import { claim, handedOff, hasRoom, nonoRun, running, scopeUnit, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { reviewRound } from "./review/round";
 import { readPhases, syncPhases } from "./review/phases";
@@ -17,6 +17,8 @@ import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nu
 import { lastSay, transcript } from "./ui/tail";
 import { withoutTrackerSecrets } from "./trackers/registry";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
+import { runTask } from "./session/intake";
+import { INTAKE_KIND } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, Repo, Session, Source, Ticket } from "./types";
 import { agentBranch, TENDER_DIR, clean, excerpt, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
@@ -318,6 +320,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker secret.
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutTrackerSecrets() }).catch((e) => io.log(`tmux: ${e.message}`));
+  worker.newPass();
   const sessions = new Map<string, Promise<Session | undefined>>();
   const x = native(cfg, io, worker);
   const wins = await windows(cfg, io);
@@ -409,7 +412,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     }
   }
 
-  const room = (key: string) => hasRoom(cfg, wins, key);
+  const room = (key: string) => hasRoom(cfg, wins, key, worker.intakeRuns());
   // Before new starts, so a session relaunched for PR feedback gets a slot ahead of new work.
   await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, parks, worker).catch((e) => x.io.log(`source failed: ${(e as Error).message}`));
   await parks.reread();
@@ -417,26 +420,36 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
   if (reviewing) await pull(cfg, x, worker, wins, reviewing, tenderDir);
 }
 
-// What a claim-next may grant this host: up to its free slots, and in each capped repo up to that repo's free slots, in the repos below their own caps that resolve on their forge (cached), so an outage grants nothing to give back.
-async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>) {
-  const free = cfg.maxConcurrent - running(wins);
-  if (free <= 0 || [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity)) return;
-  const open = Object.values(cfg.repos).filter((r) => running(wins, r.key) < (r.maxConcurrent ?? Infinity) && (reviewing.get(r.key) ?? 0) < (r.maxInReview ?? Infinity)).map((r) => r.key);
-  const repos: string[] = [];
-  for (const key of open) if (forgeOf(key).sameRepo((await forgeOf(key).canonical(io, key)) ?? "", key)) repos.push(key);
-  const limits = Object.fromEntries(repos.flatMap((k) => (cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, cfg.repos[k]!.maxConcurrent! - running(wins, k)]])));
-  const slots = repos.reduce((n, k) => n + (limits[k] ?? Infinity), 0);
-  return repos.length ? { max: Math.min(free, slots), repos, ...(Object.keys(limits).length && { limits }) } : undefined;
+// What a claim-next may grant this host: up to its free slots (an intake run in flight holds one), in the repos that resolve on their forge (cached), so an outage grants nothing to give back; sessions only in repos below their own caps, up to each capped repo's free slots. Intake work comes in every repo, unless a repo runs with no sandbox; with no room for a session, only intake work.
+async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>, worker: Worker) {
+  const free = cfg.maxConcurrent - running(wins) - worker.intakeRuns();
+  if (free <= 0) return;
+  const intake = takesIntake(cfg);
+  const keys: string[] = [];
+  for (const key of Object.keys(cfg.repos)) if (forgeOf(key).sameRepo((await forgeOf(key).canonical(io, key)) ?? "", key)) keys.push(key);
+  const hostFull = [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity);
+  const open = hostFull ? [] : keys.filter((k) => running(wins, k) < (cfg.repos[k]!.maxConcurrent ?? Infinity) && (reviewing.get(k) ?? 0) < (cfg.repos[k]!.maxInReview ?? Infinity));
+  if (!open.length) return intake && keys.length ? { max: free, repos: keys, kinds: [INTAKE_KIND], intake } : undefined;
+  const repos = intake ? keys : open;
+  const limits = Object.fromEntries(repos.flatMap((k) => (!open.includes(k) ? [[k, 0]] : cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, cfg.repos[k]!.maxConcurrent! - running(wins, k)]])));
+  return { max: free, repos, ...(Object.keys(limits).length && { limits }), intake };
 }
 
 // Starts each grant, giving back (and logging why) those never tried; the host's pulls pass over every one not started. Answers how many started.
 async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[], wins: Map<string, string>, reviewing: Map<string, number>, tenderDir: string) {
   let started = 0;
+  const busy = () => running(wins) + worker.intakeRuns();
+  const run = (signal: AbortSignal, cap: (secs: number) => number): Io => ({ ...x.io, run: async (a, c, s = 60, o) => x.io.run(a, c, cap(s), { ...o, signal }) });
   for (const g of grants) {
     const open = wins.size;
+    const intake = g.task.kind === INTAKE_KIND;
     // A throw escapes startGrant only before its claim is held, so the grant is still this host's to give back.
-    const why = await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => running(wins, key), reviewing, tenderDir, worker).catch((e: Error) => `start failed: ${e.message}`);
-    if (wins.size > open) {
+    const why = intake
+      ? await Promise.resolve()
+          .then(() => (busy() < cfg.maxConcurrent ? worker.intake(g, (root, signal, cap) => runTask(cfg, run(signal, cap), tenderDir, g.task, g.state, undefined, root)) : "this host is at its cap"))
+          .catch((e: Error) => `start failed: ${e.message}`)
+      : await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => (key === undefined ? busy() : running(wins, key)), reviewing, tenderDir, worker).catch((e: Error) => `start failed: ${e.message}`);
+    if (intake ? !why : wins.size > open) {
       started++;
       continue;
     }
@@ -449,9 +462,8 @@ async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[],
 // A grant not started is passed over until the next pass, so a task this host cannot start never holds a slot from the next.
 const PULLS = 3;
 async function pull(cfg: Config, x: Native, worker: Worker, wins: Map<string, string>, reviewing: Map<string, number>, tenderDir: string) {
-  worker.newPass();
   for (let i = 0; i < PULLS; i++) {
-    const o = await ask(cfg, x.io, wins, reviewing);
+    const o = await ask(cfg, x.io, wins, reviewing, worker);
     if (!o) return;
     const grants = await worker.next(o);
     if (!grants.length || (await startAll(cfg, x, worker, grants, wins, reviewing, tenderDir)) === grants.length) return;
@@ -478,7 +490,7 @@ export async function idle(cfg: Config, io: Io, worker: Worker, wait: number, te
   const giveBack = (grants: Grant[], why: string) => Promise.all(grants.map((g) => (io.log(`gave back ${g.task.id}: ${why}`), worker.giveBack(g, why))));
   try {
     const now = await slots();
-    const o = now && (await ask(cfg, io, now.wins, now.reviewing));
+    const o = now && (await ask(cfg, io, now.wins, now.reviewing, worker));
     const grants = o ? await worker.next({ ...o, wait }) : [];
     if (grants.length)
       await locked(async () => {

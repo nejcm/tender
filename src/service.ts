@@ -55,7 +55,8 @@ export function serviceJob(name: string, tender: [string, ...string[]], config: 
     cwd,
     env: { PATH: capturePath(tools) },
     schedule: spec.schedule,
-    ...(name === "run" && { leaveChildrenOnStop: true }),
+    // On Linux tmux and each agent run in their own scopes, so a restart may kill everything left in the unit's cgroup, intake commands included.
+    ...(name === "run" && mac && { leaveChildrenOnStop: true }),
   };
 }
 

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { claim, LEASE, propose, report } from "../src/hub/tasks";
 import { idle } from "../src/pass";
+import { INTAKE_KIND } from "../src/protocol";
 import { fakeTracker, useTempRoot } from "./helpers";
 import { nodeSetup, T0, t1 } from "./lifecycle";
 
@@ -69,7 +70,7 @@ test("a pass pulls its free slots in one claim-next and starts a session per gra
   a.cfg.maxConcurrent = 3;
   const sent = pulls(a);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent).toEqual([{ max: 3, repos: ["acme/web"], skip: [] }]);
+  expect(sent).toEqual([{ max: 3, repos: ["acme/web"], intake: true, skip: [] }]);
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual(["acme/web/gh-1", `acme/web/T-${ready}`]);
 });
 
@@ -81,14 +82,16 @@ test("a grant the host cannot start is given back at once with no orphaning, ski
   a.live.wins = ["acme/web/gh-1"];
   const sent = pulls(a);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent).toEqual([{ max: 1, repos: ["acme/web"], skip: [] }, { max: 1, repos: ["acme/web"], skip: ["T-1"] }]);
+  expect(sent).toEqual([{ max: 1, repos: ["acme/web"], intake: true, skip: [] }, { max: 1, repos: ["acme/web"], intake: true, skip: ["T-1"] }]);
   expect([h.state(), h.count("task.released"), h.count("task.requeued"), a.rows()]).toEqual(["open", 1, 0, [{ attempt_id: 2, fence: 1, state: "held" }]]);
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual([`acme/web/T-${next}`]);
 });
 
-test("a repo at its own maxConcurrent is left out of the pull, so another repo's task starts", async () => {
+test("a repo at its own maxConcurrent gets no session from the pull, only its intake work, so another repo's task starts", async () => {
   const h = nodeSetup();
   const api = propose(h.db, T0, 1, { repo: "acme/api", title: "api" }).task.id;
+  const web = propose(h.db, T0, 1, { repo: "acme/web", title: "web" }).task.id;
+  const judge = propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: "verdict", agent: "nobody", model: "m", prompt: "p" }), kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1" }).task.id;
   const a = h.node("a");
   a.cfg.repos["acme/api"] = { ...a.cfg.repos["acme/web"]!, key: "acme/api" };
   a.cfg.repos["acme/web"]!.maxConcurrent = 1;
@@ -96,8 +99,27 @@ test("a repo at its own maxConcurrent is left out of the pull, so another repo's
   a.live.wins = ["acme/web/gh-9"];
   const sent = pulls(a);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent).toEqual([{ max: 3, repos: ["acme/api"], skip: [] }]);
+  expect(sent[0]).toEqual({ max: 3, repos: ["acme/web", "acme/api"], limits: { "acme/web": 0 }, intake: true, skip: [] });
   expect([a.cmds.some((c) => c.includes(`acme/api/T-${api}`)), h.state()]).toEqual([true, "open"]);
+  const state = (id: number) => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
+  for (let i = 0; i < 100 && state(judge) !== "done"; i++) await Bun.sleep(1);
+  expect([state(judge), state(web)]).toEqual(["done", "open"]);
+});
+
+test("with no room for a session under the review cap a pass pulls only intake work, and a runner with an unsandboxed repo pulls none", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  a.cfg.maxInReview = 0;
+  const sent = pulls(a);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(sent).toEqual([{ max: 2, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true, skip: [] }]);
+  expect([a.starts(), h.state()]).toEqual([0, "open"]);
+  a.cfg.repos["acme/web"]!.sandbox = "none";
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(sent).toHaveLength(1);
+  a.cfg.maxInReview = undefined;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect(sent.at(-1)).toEqual({ max: 2, repos: ["acme/web"], skip: [] });
 });
 
 test("between passes the runner waits on claim-next and starts a task within a second of it opening", async () => {
@@ -194,4 +216,26 @@ test("a pull whose token the hub refused waits out no pull window, so the run's 
   await idle(a.cfg, a.io, a.w, 2, "/tender");
   expect(Date.now() - t0).toBeLessThan(1000);
   expect(a.w.refusedToken()).toBe("token_revoked");
+});
+
+test("an intake run holds a host slot: a window opened before the lock gives back the grants that no longer fit, intake or session", async () => {
+  const h = nodeSetup();
+  h.db.run("UPDATE tasks SET state = 'canceled'");
+  const state = (id: number) => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
+  const judge = () => propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: "verdict", agent: "nobody", model: "m", prompt: "p" }), kind: INTAKE_KIND, dedupeKey: `intake:judge:x@${Math.random()}`, priority: 1 }).task.id;
+  const a = h.node("a");
+  const opened = (f: () => Promise<void>) => ((a.live.wins = ["acme/web/gh-9"]), f());
+  const first = judge();
+  const work = propose(h.db, T0, 1, { repo: "acme/web", title: "new" }).task.id;
+  a.cfg.maxConcurrent = 2;
+  await idle(a.cfg, a.io, a.w, 0, "/tender", opened);
+  for (let i = 0; i < 100 && a.w.intakeRuns(); i++) await Bun.sleep(1);
+  expect([state(first), state(work), a.starts()]).toEqual(["done", "open", 0]);
+  h.db.run("UPDATE tasks SET state = 'canceled' WHERE id = ?", [work]);
+  a.live.wins = [];
+  a.cfg.maxConcurrent = 1;
+  const second = judge();
+  await idle(a.cfg, a.io, a.w, 0, "/tender", opened);
+  expect(state(second)).toBe("open");
+  expect(a.logs.filter((l) => l.includes("gave back"))).toEqual([`[tender] gave back T-${work}: acme/web is at its cap`, `[tender] gave back T-${second}: this host is at its cap`]);
 });

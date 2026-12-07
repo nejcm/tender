@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { releaseOnce } from "../db";
+import { INTAKE_KIND } from "../protocol";
 import type { EventKind, Io } from "../types";
 
 export type RunEvent = { kind: EventKind; repo: string; ticket: string; data?: object; once?: string; taskId?: number; attemptId?: number };
@@ -63,17 +64,17 @@ export const hubEvents =
     }
   };
 
-/** One line per attempt finished at or after `since` in `repos`: ended, and for one that reached review, its task `done` or `canceled` since. */
+/** One line per attempt finished at or after `since` in `repos`, intake runs aside: ended, and for one that reached review, its task `done` or `canceled` since. */
 export function runs(db: Database, since: number, repos: string[]) {
   const rows = db
-    .query<Attempt, [number, number, string]>(
+    .query<Attempt, [number, number, string, string]>(
       `SELECT a.*, t.kind, r.slug AS repo, (SELECT count(*) FROM attempts p WHERE p.task_id = a.task_id AND p.id <= a.id AND p.end_reason IS NOT 'given_back') AS n,
         (SELECT system || ':' || external_id FROM external_refs WHERE task_id = a.task_id AND kind <> 'pr' ORDER BY role <> 'origin', rowid LIMIT 1) AS ref
       FROM attempts a JOIN tasks t ON t.id = a.task_id JOIN repos r ON r.id = t.repo_id
-      WHERE a.ended_at IS NOT NULL AND a.end_reason <> 'given_back' AND (a.ended_at >= ?1 OR (a.end_reason = 'completed' AND t.updated_at >= ?1)) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3)))
+      WHERE a.ended_at IS NOT NULL AND a.end_reason <> 'given_back' AND (a.ended_at >= ?1 OR (a.end_reason = 'completed' AND t.updated_at >= ?1)) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND t.kind <> ?4
       ORDER BY a.id`,
     )
-    .all(since, repos.includes("*") ? 1 : 0, JSON.stringify(repos));
+    .all(since, repos.includes("*") ? 1 : 0, JSON.stringify(repos), INTAKE_KIND);
   const byTask = new Map<number, Ev[]>();
   const events = (task: number) =>
     byTask.get(task) ??

@@ -2,10 +2,9 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { openDb, recorder } from "../src/db";
 import { hubMarker } from "../src/hub/outbox";
-import { judgeRule } from "../src/judge";
 import type { IntakeRule, Session } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, root, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, root, useTempRoot, judgeCycle } from "./helpers";
 
 useTempRoot();
 
@@ -25,7 +24,7 @@ test("a judge-like comment the hub relayed for an agent on tender's own account 
   const rule = { name: "errs", run: "x", args: [], every: "1h", maxPerRun: 3, secrets: [], network: [], autoLabel: [], labels: [], recheck: true, recheckAfter: "24h", private: false, loopback: false, judge: { minWorth: 0.5, minFixable: 0.5 } } as IntakeRule;
   const prompts: string[] = [];
   const verdict = { worth: 0.8, fixable: 0.7, size: "s", duplicateOf: null, reason: "small lint fix" };
-  await judgeRule(cfg, io, db, join(root, ".intake"), TENDER_DIR, ID, { key: "acme/web" } as Session, rule, gh(cfg), tr, { left: 10 }, async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: verdict })));
+  await judgeCycle(cfg, io, db, [ID, { key: "acme/web" } as Session, rule, gh(cfg), tr, { left: 10 }], async (_c, _io, _w, _t, p: string) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: verdict })));
   expect(prompts).toHaveLength(1);
   expect(db.query("SELECT json_extract(data, '$.fromComment') AS c FROM events WHERE kind = 'judge'").all()).toEqual([{ c: null }]);
 });

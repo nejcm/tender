@@ -6,16 +6,18 @@ import { append, hubFile, memoryDb, openHubDb, tx } from "../db";
 import { loadSession } from "../config/repo-config";
 import { autoLabels, canFile, changed, defang, fixesMarker, intakeSource, intakeTarget, marker, ownLabels, recheckMarker, ticketAt, type Facts } from "../intake";
 import { DAY, HEARTBEAT, MAX_RECHECKS, ms, slotOf } from "../intake-protocol";
+import { ASKS, judgeRule } from "../judge";
+import { guardrails } from "../guardrail";
 import { sanitized, unmention } from "../review/findings";
 import { makeTracker } from "../trackers";
-import { CLOSED, type Finding, INTAKE_KIND, type IntakeResult, type IntakeRun } from "../protocol";
+import { CLOSED, type Finding, INTAKE_KIND, type IntakeResult, type IntakeRun, type JudgeResult } from "../protocol";
 import type { Config, IntakeRule, Io, Session, Source, Target, Ticket, Tracker, With } from "../types";
 import { agentBranch, clean, hasLabel, hasMarker, SLOW_SECS } from "../util";
 import { HubError } from "./auth";
 import { adapterIdentity } from "./intake";
 import { freeAreas } from "./areas";
 import { attach } from "./messages";
-import { cancel, endAttempt, findTask, held, type Hold, propose, type Task, unread } from "./tasks";
+import { cancel, endAttempt, findTask, held, type Hold, propose, requeue, type Task, unread } from "./tasks";
 
 const MAX_BODY = 4000;
 
@@ -37,7 +39,7 @@ function heartbeat(cfg: Config, now: number) {
   utimesSync(f, now / 1000, now / 1000);
 }
 
-/** `tender intake`: for each enabled rule (`only`: that rule now, by `owner/name:rule` or rule name), files the result of its last run, then schedules one task of kind `intake` when its `every` slot is new and no run of it is pending. A full pass also cancels the runs of rules no longer enabled. Runs no script and no agent. */
+/** `tender intake`: for each enabled rule (`only`: that rule now, by `owner/name:rule` or rule name), files the result of its last run, then schedules one task of kind `intake` when its `every` slot is new and no run of it is pending; with `judge`, files the verdicts runners returned and asks for new ones, then (on a full pass) does the same for guardrails. A full pass also cancels the runs of rules no longer enabled, and asks the judge no longer takes. Runs no script and no agent. */
 export async function intake(cfg: Config, io: Io, { only, now = Date.now(), tracker = (s: Source) => makeTracker(s, io, Object.keys(cfg.repos)) }: { only?: string; now?: number; tracker?: (s: Source) => Tracker } = {}) {
   const enabled = cfg.intake?.enabled ?? [];
   const file = hubFile(cfg);
@@ -54,35 +56,76 @@ export async function intake(cfg: Config, io: Io, { only, now = Date.now(), trac
   try {
     if (only === undefined && !io.dry)
       for (const { rule } of db.query<{ rule: string }, []>("SELECT rule FROM intake_runs WHERE task_id IS NOT NULL").all()) if (!enabled.includes(rule)) retire(io, db, now, rule, "not enabled in tender.json");
+    // Asks still in flight spend this pass's budget, so slow runners never stack up more than maxPerRun agent calls.
+    const budget = { left: (cfg.judge?.maxPerRun ?? 0) - asking(io, db, now, cfg, only === undefined && !io.dry) };
     const vis = new Map<string, string>();
-    for (const id of ids) await rule(cfg, io, db, id, only !== undefined, now, tracker, vis).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
+    for (const id of ids) await rule(cfg, io, db, id, only !== undefined, now, tracker, vis, budget).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
+    if (cfg.judge?.guardrails && only === undefined) await guardrails(cfg, io, db, budget, tracker, now).catch((e) => io.log(`guardrail: failed: ${e.message}`));
   } finally {
     db.close();
   }
 }
 
-// Cancels the rule's pending run, or drops its unfiled result, and says why on the run.
+const openAsks = (db: Database, prefixes: readonly string[]) =>
+  db.query<{ id: number; dedupe_key: string }, [string, string]>("SELECT id, dedupe_key FROM tasks WHERE kind = ? AND state NOT IN ('done', 'failed', 'canceled') AND EXISTS (SELECT 1 FROM json_each(?) WHERE substr(dedupe_key, 1, length(value)) = value)").all(INTAKE_KIND, JSON.stringify(prefixes));
+
+// The open judge and guardrail asks; with `retire`, those the judge no longer takes (judge or guardrails off, a rule not enabled, a repo not served) are canceled instead.
+function asking(io: Io, db: Database, at: number, cfg: Config, retire: boolean) {
+  const enabled = cfg.intake?.enabled ?? [];
+  const why = (key: string) => {
+    if (!cfg.judge) return "the judge is off in tender.json";
+    if (key.startsWith(ASKS[1])) return !cfg.judge.guardrails ? "guardrails are off in tender.json" : Object.hasOwn(cfg.repos, key.slice(ASKS[1].length, key.lastIndexOf("#"))) ? undefined : "its repo is not in tender.json";
+    return enabled.some((id) => key.startsWith(`${ASKS[0]}${id}:`)) ? undefined : "its rule is not enabled in tender.json";
+  };
+  if (!retire) return openAsks(db, ASKS).length;
+  return tx(db, () => {
+    const open = openAsks(db, ASKS);
+    for (const t of open) {
+      const off = why(t.dedupe_key);
+      if (!off) continue;
+      cancel(db, at, adapterIdentity(db, at, "intake"), t.id, true);
+      io.log(`intake: T-${t.id} canceled: ${off}`);
+    }
+    return open.filter((t) => !why(t.dedupe_key)).length;
+  });
+}
+
+// Cancels the rule's pending run and judge asks, or drops its unfiled result, and says why on the run; answers how many asks it canceled.
 function retire(io: Io, db: Database, at: number, id: string, why: string) {
-  tx(db, () => {
+  return tx(db, () => {
+    const asks = openAsks(db, [`${ASKS[0]}${id}:`]);
+    for (const a of asks) {
+      cancel(db, at, adapterIdentity(db, at, "intake"), a.id, true);
+      io.log(`intake ${id}: ${why}: judge ask T-${a.id} canceled`);
+    }
     const t = findTask(db, `T-${db.query<{ task_id: number }, [string]>("SELECT task_id FROM intake_runs WHERE rule = ? AND task_id IS NOT NULL").get(id)?.task_id}`);
-    if (!t) return;
+    if (!t) return asks.length;
     const open = !CLOSED.includes(t.state);
     if (open) cancel(db, at, adapterIdentity(db, at, "intake"), t.id, true);
     db.run("UPDATE intake_runs SET task_id = NULL, filed = 0, pending_state = NULL, error = ? WHERE rule = ?", [`${why}: T-${t.id} ${open ? "canceled" : "not filed"}`, id]);
     io.log(`intake ${id}: ${why}: T-${t.id} ${open ? "canceled" : "not filed"}`);
+    return asks.length;
   });
 }
 
-async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
-  const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
+async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, budget: { left: number }) {
   const r = await loadSession(io, cfg.repos[id.slice(0, id.lastIndexOf(":"))]!, SLOW_SECS);
   if (!r) return;
   const name = id.slice(id.lastIndexOf(":") + 1);
   const rule = r.intake.find((x) => x.name === name);
   if (!rule) {
-    if (!io.dry) retire(io, db, now, id, `no rule ${name} in .tender/config.yaml`);
+    if (!io.dry) budget.left += retire(io, db, now, id, `no rule ${name} in .tender/config.yaml`);
     return io.log(`intake ${id}: no rule ${name} in .tender/config.yaml on ${r.baseBranch}`);
   }
+  await runs(cfg, io, db, id, r, rule, force, now, tracker, vis);
+  // Every pass, not only when the rule is due, so tickets the cap or a failed call left over wait 15 minutes, not `every`.
+  if (!cfg.judge) return;
+  const s = intakeSource(cfg, r);
+  await judgeRule(cfg, io, db, id, r, rule, s, tracker(s), budget, now);
+}
+
+async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, rule: IntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
+  const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
   const run = db.query<{ ran_at: string; task_id: number | null }, [string]>("SELECT ran_at, task_id FROM intake_runs WHERE rule = ?").get(id);
   const last = run?.task_id ? findTask(db, `T-${run.task_id}`) : undefined;
   if (last && !CLOSED.includes(last.state)) return io.log(`intake ${id}: T-${last.id} is ${last.state}; the rule waits for a runner to finish it`);
@@ -96,7 +139,7 @@ async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolea
     if (filed === undefined) return;
     if (last.state !== "done") {
       const why = db.query<{ end_reason: string | null }, [number | null]>("SELECT end_reason FROM attempts WHERE id = ?").get(last.attempt_id)?.end_reason;
-      save("UPDATE intake_runs SET error = ? WHERE rule = ?", `T-${last.id} ${last.state}${why && why !== last.state ? ` (${why})` : ""}`, id);
+      fail(new Error(`T-${last.id} ${last.state}${why && why !== last.state ? ` (${why})` : ""}`));
     }
     // The run's state becomes the rule's only with a result that filed.
     save("UPDATE intake_runs SET task_id = NULL, filed = 0, state = CASE WHEN ? THEN COALESCE(pending_state, state) ELSE state END, pending_state = NULL WHERE rule = ? AND task_id = ?", filed ? 1 : 0, id, last.id);
@@ -146,11 +189,16 @@ async function schedule(cfg: Config, io: Io, db: Database, save: Save, id: strin
   });
 }
 
-/** An intake task's report: its `result` artifact, checked against the rechecks the task asked (all of them unless the run failed), and the rule's next state; after it the task is done for the hub's next `tender intake` to file. */
-export function reportResult(db: Database, at: number, actor: number, h: Hold & { result: IntakeResult }) {
+/** An intake task's report: an intake run's `result` artifact, checked against the rechecks the task asked (all of them unless the run failed), and the rule's next state, or a judge task's `verdict`; after it the task is done for the hub's next `tender intake` to file. A typed timeout is an agent fault instead, which requeues the task once. */
+export function reportResult(db: Database, at: number, actor: number, h: Hold & ({ result: IntakeResult } | { verdict: JudgeResult })) {
   return tx(db, () => {
     const t = held(db, at, actor, h);
     if (t.kind !== INTAKE_KIND) throw new HubError("not_intake", 409, `T-${t.id} is a ${t.kind} task, not an intake run`);
+    const judge = "ask" in JSON.parse(t.body);
+    if (judge !== "verdict" in h) throw new HubError("bad_result", 400, `T-${t.id} is ${judge ? "a judge task: it reports a verdict" : "an intake run: it reports a result"}`);
+    const out = "verdict" in h ? h.verdict : h.result;
+    if ("timeout" in out && out.timeout) return void requeue(db, at, actor, t, "timed_out");
+    if ("verdict" in h) return finish(db, at, actor, h, t, { kind: "verdict", body: h.verdict });
     const asked = new Set((JSON.parse(t.body) as IntakeRun).rechecks.map((x) => x.key));
     const answered = h.result.rechecks.map((x) => x.key);
     const stray = answered.filter((k) => !asked.has(k));
@@ -158,14 +206,18 @@ export function reportResult(db: Database, at: number, actor: number, h: Hold & 
     if ("findings" in h.result && answered.length < asked.size) throw new HubError("bad_result", 400, `T-${t.id} asked ${asked.size} rechecks; the result answers ${answered.length}`);
     // The state goes only to the rule's next claim, never into the artifact any reader of the task sees.
     const { state, ...body } = h.result as IntakeResult & { state?: string };
-    const { artifact_id } = attach(db, at, actor, { ...h, kind: "result", body });
-    db.run("UPDATE tasks SET state = 'done', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
-    endAttempt(db, at, h.attemptId, "completed");
-    freeAreas(db, at, t.id);
     if (state !== undefined) db.run("UPDATE intake_runs SET pending_state = ? WHERE task_id = ?", [state, t.id]);
-    append(db, { at, actorId: actor, kind: "task.result", subjectType: "task", subjectId: t.id, payload: { attempt_id: h.attemptId, fence: h.fence, result: artifact_id } });
-    return { artifact_id };
+    return finish(db, at, actor, h, t, { kind: "result", body });
   });
+}
+
+function finish(db: Database, at: number, actor: number, h: Hold, t: Task, a: { kind: "result" | "verdict"; body: Record<string, unknown> }) {
+  const { artifact_id } = attach(db, at, actor, { ...h, ...a });
+  db.run("UPDATE tasks SET state = 'done', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
+  endAttempt(db, at, h.attemptId, "completed");
+  freeAreas(db, at, t.id);
+  append(db, { at, actorId: actor, kind: "task.result", subjectType: "task", subjectId: t.id, payload: { attempt_id: h.attemptId, fence: h.fence, [a.kind]: artifact_id } });
+  return { artifact_id };
 }
 
 /** The rule state the hub hands the runner that claimed intake task `taskId`, as base64. */

@@ -1,4 +1,4 @@
-import { type Finding, type IntakeResult, MAX_REQUEST } from "./protocol";
+import { type Finding, type IntakeResult, type JudgeResult, MAX_REQUEST } from "./protocol";
 import { clean } from "./util";
 
 /** A rule script's bounds: seconds per call, stdout bytes, collect lines. */
@@ -9,6 +9,8 @@ export const MAX_RECHECKS = 50;
 export const MAX_STATE = 256 * 1024;
 /** The most UTF-8 bytes of JSON a `result` artifact may hold: the hub's request cap less room for the report's other fields. */
 export const MAX_RESULT = MAX_REQUEST - 1024;
+/** The most UTF-8 bytes of JSON a `verdict` artifact may hold. */
+export const MAX_VERDICT = 16_000;
 export const DURATION = /^([1-9]\d{0,3})([mhd])$/;
 export const DAY = 86_400_000;
 /** The intake timer's heartbeat in the workspace, touched by each full `tender intake`; the dashboard reads its mtime. */
@@ -105,3 +107,51 @@ export function parseResult(v: unknown): IntakeResult {
   const found = new Set<string>();
   return { findings: v.findings.map((f: unknown, i: number) => parseFinding(f, `result.findings[${i}]`, found)), ...(v.state !== undefined && { state: v.state }), rechecks };
 }
+
+/** A judge task's `verdict` as a runner reported it: `{ reply }` or `{ error, timeout? }`, at most `MAX_VERDICT` bytes; anything else throws. The reply itself is checked by the hub when it files it. */
+export function parseJudgeResult(v: unknown): JudgeResult {
+  if (!obj(v) || !(("reply" in v && v.reply !== undefined && Object.keys(v).length === 1) || (typeof v.error === "string" && v.error.trim() && Object.keys(v).every((k) => k === "error" || k === "timeout") && (v.timeout === undefined || v.timeout === true))))
+    throw new Error("verdict: must be { reply } or { error, timeout? }");
+  if (jsonBytes(v) > MAX_VERDICT) throw new Error(`verdict: at most ${MAX_VERDICT} bytes of JSON`);
+  return "reply" in v ? { reply: v.reply } : { error: clean(v.error, 500), ...(v.timeout && { timeout: true as const }) };
+}
+
+export type Spec = { schema: object; system: string };
+/** The guardrail kinds a proposal may name. */
+export const GUARDRAIL_KINDS = ["lint", "type", "test", "api"] as const;
+export const MAX_TITLE = 120;
+export const MAX_PROPOSAL_BODY = 2000;
+
+/** What a judge task asks the agent for: the verdict on a filed ticket, or a guardrail proposal from a PR's feedback. Both CLIs' strict structured output wants every key required, so an absent value is null. */
+export const SPECS: Record<"verdict" | "proposal", Spec> = {
+  verdict: {
+    system: "You score tickets. Reply only with the JSON object asked for.",
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["worth", "fixable", "size", "duplicateOf", "reason"],
+      properties: {
+        worth: { type: "number", minimum: 0, maximum: 1 },
+        fixable: { type: "number", minimum: 0, maximum: 1 },
+        size: { type: "string", enum: ["s", "m", "l"] },
+        duplicateOf: { type: ["string", "null"] },
+        reason: { type: "string" },
+      },
+    },
+  },
+  proposal: {
+    system: "You turn review feedback into one deterministic check. Reply only with the JSON object asked for.",
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["propose", "kind", "title", "body", "reason"],
+      properties: {
+        propose: { type: "boolean" },
+        kind: { type: ["string", "null"], enum: [...GUARDRAIL_KINDS, null] },
+        title: { type: ["string", "null"] },
+        body: { type: ["string", "null"] },
+        reason: { type: "string" },
+      },
+    },
+  },
+};

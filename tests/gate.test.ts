@@ -501,8 +501,8 @@ test("Tracker.done has one call site outside the adapters: the gate's", () => {
   const top = join(import.meta.dir, "..");
   const files = ["tender.ts", ...readdirSync(join(top, "src"), { recursive: true, encoding: "utf8" }).map((f) => join("src", f))].filter((f) => f.endsWith(".ts") && !f.startsWith("src/trackers/"));
   const sites = files.flatMap((f) => [...readFileSync(join(top, f), "utf8").matchAll(/[\w.]+\.done\(/g)].map((m) => `${relative(".", f)}: ${m[0]}`));
-  // The others are a feed waiter and the intake sandbox's cleanup, not trackers.
-  expect(sites.sort()).toEqual(["src/hub/api.ts: w.done(", "src/hub/api.ts: w.done(", "src/hub/gate.ts: tr.done(", "src/session/intake.ts: box.done("]);
+  // The others are a feed waiter, not a tracker.
+  expect(sites.sort()).toEqual(["src/hub/api.ts: w.done(", "src/hub/api.ts: w.done(", "src/hub/gate.ts: tr.done("]);
 });
 
 test("a gate comment carries the hub marker, so intake never reads it back as a tracker comment", async () => {

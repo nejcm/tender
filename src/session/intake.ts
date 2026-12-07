@@ -1,27 +1,33 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { AGENTS, type AgentName, MODEL } from "../agents";
+import { allowedRepo } from "../config/config";
 import { loadSession } from "../config/repo-config";
-import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, parseCollect, parseRecheck } from "../intake-protocol";
-import type { IntakeResult, IntakeRun } from "../protocol";
+import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
+import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, Session } from "../types";
-import { clean, GIT, read, SLOW_SECS } from "../util";
+import { clean, findExe, GIT, read } from "../util";
 import { nonoRun } from "./launcher";
+
+const JUDGE_SECS = 180;
+/** The longest one intake command (clone, fetch, script, judge) runs, `timeout`'s 5 s kill grace included: a run stopped this long before its claim's requeue never overlaps the next attempt. */
+export const INTAKE_CMD_MS = (Math.max(LIMITS.secs, JUDGE_SECS) + 5) * 1000;
 
 type Script = (args: string[], extra?: Record<string, string>) => Promise<string>;
 
 class Timeout extends Error {}
+// nono's own wall-clock kill, not a script or agent that exits 124 by itself.
+const ranOut = (res: { code: number; err: string }) => (res.code === 124 || res.code === 137) && / timed out after \d+s/.test(res.err);
 
-// A fresh --shared clone of origin/<base> per run, always under nono: the script can write only it, its temp dir and a scratch copy of the hub's state.
-async function sandbox(io: Io, work: string, r: Session, id: string, rule: IntakeRule, tenderDir: string, secrets: Record<string, string>, prior: string) {
-  const dir = join(work, r.key, rule.name);
+// A fresh --shared clone of the commit its rule was read at (`baseSha`) in `dir`, the run's own, always under nono: the script can write only it, its temp dir and a scratch copy of the hub's state.
+async function sandbox(io: Io, dir: string, r: Session, id: string, rule: IntakeRule, tenderDir: string, secrets: Record<string, string>, prior: string) {
   const clone = join(dir, "clone");
   const tmp = join(dir, "tmp");
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(tmp, { recursive: true });
+  mkdirSync(tmp);
   const state = join(dir, "state");
   writeFileSync(state, Buffer.from(prior, "base64"));
-  await read(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", `refs/remotes/origin/${r.baseBranch}`, "--", r.path, clone], undefined, SLOW_SECS);
+  await read(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", r.baseSha!, "--", r.path, clone], undefined, LIMITS.secs);
   const profile = JSON.parse(readFileSync(join(tenderDir, "nono", "tender-intake.json"), "utf8"));
   profile.environment.allow_vars.push(...Object.keys(secrets));
   profile.network = rule.network.length ? { allow_domain: rule.network } : { block: true };
@@ -33,36 +39,39 @@ async function sandbox(io: Io, work: string, r: Session, id: string, rule: Intak
   const script: Script = async (args, extra) => {
     const res = await io.run([...box, join(clone, rule.run), ...rule.args, ...args], clone, LIMITS.secs, { env: { ...env, ...extra }, max: LIMITS.bytes });
     const why = `${[rule.run, ...args].join(" ")} exited ${res.code}: ${clean(res.err, 300)}`;
-    if (res.code !== 0) throw (res.code === 124 || res.code === 137) && / timed out after \d+s/.test(res.err) ? new Timeout(why) : new Error(why);
+    if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;
   };
   return { script, state: () => {
       const n = statSync(state).size;
       if (n > MAX_STATE) throw new Error(`state: ${n} bytes, at most ${MAX_STATE}`);
       return readFileSync(state);
-    }, done: () => rmSync(dir, { recursive: true, force: true }) };
+    } };
 }
 
 /** Runs an intake task's rule in its sandbox on the rule's `state` (base64) from its claim: each asked recheck, then collect. Never throws; a failure, or a result over `MAX_RESULT`, is the result's `error`. */
-export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: IntakeRun, state = ""): Promise<IntakeResult> {
+export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: IntakeRun, state = "", root = join(cfg.workspaceRoot, ".intake")): Promise<IntakeResult> {
   const rechecks: IntakeResult["rechecks"] = [];
   // A dry run gets its own clones, so it cannot disturb a live run.
-  const work = io.dry ? mkdtempSync(join(tmpdir(), "tender-intake-dry-")) : join(cfg.workspaceRoot, ".intake");
+  const work = io.dry ? mkdtempSync(join(tmpdir(), "tender-intake-dry-")) : root;
   try {
-    const repo = cfg.repos[run.rule.slice(0, run.rule.lastIndexOf(":"))];
+    const repo = cfg.repos[allowedRepo(cfg, run.rule.slice(0, run.rule.lastIndexOf(":"))) ?? ""];
     if (!repo) throw new Error(`${run.rule}: not a repo of this runner`);
     const name = run.rule.slice(run.rule.lastIndexOf(":") + 1);
-    const r = await loadSession(io, repo, SLOW_SECS);
+    const r = await loadSession(io, repo, LIMITS.secs);
     const rule = r?.intake.find((x) => x.name === name);
     if (!r || !rule) throw new Error(`no rule ${name} in .tender/config.yaml`);
     const missing = rule.secrets.filter((k) => !process.env[k]);
     if (missing.length) throw new Error(`secrets not set in the runner's environment (.env): ${missing.join(", ")}`);
-    const box = await sandbox(io, work, r, run.rule, rule, tenderDir, Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!])), state);
+    mkdirSync(work, { recursive: true });
+    const dir = mkdtempSync(join(work, `${rule.name}-`));
     try {
+      const box = await sandbox(io, dir, r, run.rule, rule, tenderDir, Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!])), state);
       for (const { key, done_at } of run.rechecks)
         try {
           rechecks.push({ key, ...parseRecheck(await box.script(["--recheck", key], { TENDER_DONE_AT: done_at })) });
         } catch (e) {
+          if (e instanceof Timeout) throw e;
           rechecks.push({ key, error: clean((e as Error).message, 500) });
         }
       const findings = parseCollect(await box.script([]));
@@ -71,11 +80,73 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
       if (jsonBytes(result) > MAX_RESULT) throw new Error(`result: ${jsonBytes(result)} bytes of JSON, at most ${MAX_RESULT}`);
       return result;
     } finally {
-      box.done();
+      scrap(io, dir);
     }
   } catch (e) {
     return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
   } finally {
-    if (io.dry) rmSync(work, { recursive: true, force: true });
+    if (io.dry) scrap(io, work);
   }
+}
+
+// A scratch dir left is the attempt dir's to remove, so it never replaces the run's own answer.
+const scrap = (io: Io, dir: string) => {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (e) {
+    io.log(`intake: ${dir} not removed: ${(e as Error).message}`);
+  }
+};
+
+/** The judge agent's stdout as the reply object. */
+export const agentReply = (agent: AgentName, out: string): unknown => AGENTS[agent].judge.reply(out);
+
+// No MCP, settings, hooks, skills or session files, and tools off; the reply is schema-checked by the CLI and again by the hub.
+export const judgeArgv = (agent: AgentName, exe: string, model: string, prompt: string, dir: string, spec = SPECS.verdict) => AGENTS[agent].judge.argv(exe, model, prompt, dir, spec);
+
+/** Runs the judge agent under nono in a fresh dir of its own under `root`, with no repo and only its provider's network, and returns its raw stdout. */
+export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec) {
+  mkdirSync(root, { recursive: true });
+  const dir = mkdtempSync(join(root, "run-"));
+  try {
+    for (const d of ["home", "tmp", "cwd", "nono"]) mkdirSync(join(dir, d), { mode: 0o700 });
+    const exe = await findExe(agent, io.run, [cfg.workspaceRoot]);
+    const profile = JSON.parse(readFileSync(join(tenderDir, "nono", "tender-judge.json"), "utf8"));
+    const home = join(dir, "home");
+    const base = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp") };
+    const env = await AGENTS[agent].judge.env(cfg, io, base, home, dir, profile, spec);
+    writeFileSync(join(dir, "nono", "tender-judge.json"), JSON.stringify(profile));
+    const box = nonoRun("tender-judge", dir, [["--allow", home], ["--allow", join(dir, "tmp")], ["--allow", join(dir, "cwd")], ["--read", dirname(exe)]]);
+    const res = await io.run([...box, ...judgeArgv(agent, exe, model, prompt, dir, spec)], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });
+    const why = `${agent} exited ${res.code}: ${clean(res.err || res.out, 300)}`;
+    if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
+    return res.out;
+  } finally {
+    scrap(io, dir);
+  }
+}
+
+/** Asks a judge task's agent for its reply on this runner's own login of that agent. Never throws; a failure, or a reply over `MAX_VERDICT`, is the result's `error`. */
+export async function runJudge(cfg: Config, io: Io, tenderDir: string, run: JudgeRun, call = callJudge, root = join(cfg.workspaceRoot, ".intake")): Promise<JudgeResult> {
+  try {
+    if (!Object.hasOwn(AGENTS, run.agent) || !MODEL.test(run.model) || !Object.hasOwn(SPECS, run.ask) || typeof run.prompt !== "string") throw new Error("not a judge task this runner can run");
+    const agent = run.agent as AgentName;
+    const reply = agentReply(agent, await call(cfg, io, root, tenderDir, run.prompt, { agent, model: run.model }, SPECS[run.ask]));
+    if (reply === undefined) throw new Error(`${agent} answered no structured reply`);
+    if (jsonBytes({ reply }) > MAX_VERDICT) throw new Error(`reply: ${jsonBytes({ reply })} bytes of JSON, at most ${MAX_VERDICT}`);
+    return { reply };
+  } catch (e) {
+    return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }) };
+  }
+}
+
+/** What a runner reports for an intake-kind task: an intake run's `result`, or a judge task's `verdict`. */
+export async function runTask(cfg: Config, io: Io, tenderDir: string, task: { id: string; body: string }, state = "", call = callJudge, root?: string): Promise<{ result: IntakeResult } | { verdict: JudgeResult }> {
+  let body: unknown;
+  try {
+    body = JSON.parse(task.body);
+  } catch {}
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { result: { error: `${task.id}: its body is not a JSON object`, rechecks: [] } };
+  if ("ask" in body) return { verdict: await runJudge(cfg, io, tenderDir, body as JudgeRun, call, root) };
+  return { result: await runIntake(cfg, io, tenderDir, body as IntakeRun, state, root) };
 }

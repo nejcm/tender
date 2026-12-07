@@ -1,5 +1,6 @@
-import { expect, setSystemTime, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/config";
 import { canonCache } from "../src/forges/github";
@@ -8,11 +9,13 @@ import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
-import { claim, LEASE, propose, sweep, unpark } from "../src/hub/tasks";
-import { START_LEASE } from "../src/protocol";
+import { cancel, claim, LEASE, ORPHAN_GRACE, propose, sweep, unpark } from "../src/hub/tasks";
+import { INTAKE_KIND, START_LEASE } from "../src/protocol";
 import { LOCAL_HUB, NODE_DB } from "../src/node/client";
 import { RENEW_MS, STOP_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
+import { INTAKE_CMD_MS } from "../src/session/intake";
+import { INTAKE_OWNER } from "../src/session/launcher";
 import type { Ticket, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { config, fakeApp, fakeIo, fakeTracker, noPr, raw, root, ticket, useTempRoot, windowsOut, nodeStore } from "./helpers";
@@ -47,9 +50,9 @@ const setup = () => {
     mkdirSync(ws, { recursive: true });
     const token = redeem(db, T0, newAgent(db, T0, name, undefined, { interactive })).token;
     writeFileSync(join(ws, "token"), token);
-    const parsed = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` }, ...over });
+    const parsed = config({ workspaceRoot: ws, ...over, runner: { hub: "http://hub", token: `file:${join(ws, "token")}`, ...(over as { runner?: object }).runner } });
     const cfg = local ? { ...parsed, node: { ...parsed.node!, hub: LOCAL_HUB, local: true as const } } : parsed;
-    const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", down: false, view: undefined as object | undefined, files: "", noForge: false };
+    const live = { wins: [] as string[], pr: "", clone: 0, kill: 0, listFail: false, drop: "", lose: "", cut: "", hold: undefined as Promise<void> | undefined, down: false, view: undefined as object | undefined, files: "", noForge: false };
     const f = fakeIo((a) => {
       if (a[1] === "repo" && a[2] === "view" && live.noForge) return { code: 1, err: "gh: HTTP 502" };
       if (a[1] === "list-windows") return live.listFail ? { code: 1, err: "server busy" } : windowsOut(live.wins);
@@ -60,9 +63,12 @@ const setup = () => {
       if (a[1] === "pr" && live.pr) return { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) };
       return a[5] === "--quiet" ? { code: 1 } : noPr(a);
     });
-    // `drop`: the hub handles the call and its answer is lost; `down`: the hub is unreachable.
+    // `drop`: the hub handles the call and its answer is lost; `lose`: the next such call never reaches it, `cut`: none does; `hold`: a renew waits for it; `down`: the hub is unreachable.
     f.io.fetch = (async (r: Request) => {
       if (live.down) throw new Error("connection refused");
+      if (live.lose && new URL(r.url).pathname.endsWith(live.lose)) throw ((live.lose = ""), new Error("connection reset"));
+      if (live.cut && new URL(r.url).pathname.endsWith(live.cut)) throw new Error("connection reset");
+      if (live.hold && new URL(r.url).pathname.endsWith("/renew")) await live.hold;
       const renew = new URL(r.url).pathname.endsWith("/renew") && ((await r.clone().json()) as { holds: unknown[] }).holds.length;
       const res = await api.fetch(r);
       // An empty renew is an idle runner's heartbeat, not a renew.
@@ -1870,4 +1876,582 @@ test("a local hub's claim gets no session token file: its session goes through t
   expect(existsSync(join(dir, "gh-1.hubtoken"))).toBe(false);
   expect(readFileSync(join(dir, "gh-1.sh"), "utf8")).not.toContain("TENDER_SESSION");
   expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).not.toContain("hub for gh-1 only");
+});
+
+const judgeTask = (h: ReturnType<typeof setup>, o: object = {}) =>
+  propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: "verdict", agent: "claude", model: "sonnet", prompt: "p", candidates: [], ...o }), kind: INTAKE_KIND, dedupeKey: `intake:judge:x@${T0}`, priority: 1 }).task.id;
+const settled = async (h: ReturnType<typeof setup>, id: number) => {
+  for (let i = 0; i < 100 && h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state !== "done"; i++) await new Promise((r) => setTimeout(r, 1));
+  return h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
+};
+
+test("an intake grant runs in the background holding one host slot, renewed by the tick until its report lands", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  expect(g!.task.id).toBe(`T-${id}`);
+  let answer!: (v: { verdict: object }) => void;
+  a.w.intake(g!, () => new Promise((r) => (answer = r)));
+  expect(a.w.intakeRuns()).toBe(1);
+  await a.w.tick();
+  expect(h.renews()).toBe(1);
+  answer({ verdict: { reply: { worth: 1 } } });
+  expect(await settled(h, id)).toBe("done");
+  expect(a.w.intakeRuns()).toBe(0);
+  await a.w.tick();
+  expect(h.renews()).toBe(1);
+});
+
+test("a pass dispatches an intake grant to the runner side and counts a run in flight against maxConcurrent", async () => {
+  const h = setup();
+  const a = h.node("a", false, { runner: { maxConcurrent: 1 } });
+  const { tr } = fakeTracker({ ready: [t1()] });
+  const id = judgeTask(h, { agent: "nobody" });
+  await a.run(tr);
+  expect(await settled(h, id)).toBe("done");
+  expect(h.db.query<{ body: string }, [number]>("SELECT body FROM artifacts WHERE task_id = ? AND kind = 'verdict'").get(id)!.body).toBe(JSON.stringify({ error: "not a judge task this runner can run" }));
+  const b = h.node("b", false, { runner: { maxConcurrent: 1 } });
+  const second = propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:y@1", priority: 1 }).task.id;
+  const [g] = await b.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  expect(g!.task.id).toBe(`T-${second}`);
+  b.w.intake(g!, () => new Promise(() => {}));
+  await b.run(tr);
+  expect(b.starts()).toBe(0);
+  expect(h.state()).toBe("open");
+});
+
+test("an intake run whose dir cannot be made is given back alone: the session started before it in the batch keeps its claim", async () => {
+  const h = setup();
+  const a = h.node("a", false, { runner: { maxConcurrent: 3 } });
+  const { tr } = fakeTracker({ ready: [t1()] });
+  const id = propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:z@1", priority: 9 }).task.id;
+  const intake = join(root, "a", ".intake");
+  mkdirSync(intake, { recursive: true });
+  chmodSync(intake, 0o500);
+  await a.run(tr).finally(() => chmodSync(intake, 0o700));
+  const state = (t: number) => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(t)!.state;
+  expect([a.starts(), state(1), state(id)]).toEqual([1, "working", "open"]);
+  expect(a.logs.some((l) => l.startsWith(`[tender] gave back T-${id}: its run dir: EACCES`))).toBe(true);
+});
+
+const verdictOf = (h: ReturnType<typeof setup>, id: number) => h.db.query<{ body: string }, [number]>("SELECT body FROM artifacts WHERE task_id = ? AND kind = 'verdict'").get(id)?.body;
+const until = async (f: () => boolean) => {
+  for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 1));
+};
+
+test("an answer the hub refuses as invalid is reported as an error verdict over HTTP, so the claim never strands", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  a.w.intake(g!, async () => ({ verdict: { reply: undefined } }));
+  expect(await settled(h, id)).toBe("done");
+  expect(JSON.parse(verdictOf(h, id)!).error).toStartWith("the hub refused the answer: hub: bad_request: verdict: must be { reply }");
+});
+
+test("an intake claim the hub refuses before it runs never runs its work", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  cancel(h.db, T0, 1, id);
+  let ran = false;
+  a.w.intake(g!, async () => ((ran = true), { verdict: { error: "x" } }));
+  await until(() => a.w.intakeRuns() === 0);
+  expect(a.w.intakeRuns()).toBe(0);
+  expect(ran).toBe(false);
+  expect(a.logs.some((l) => l.startsWith(`intake T-${id}: not run:`))).toBe(true);
+});
+
+test("an intake run is kept per attempt: a regrant of its task is passed over here, and each attempt holds its own slot", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const ask = { max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true };
+  const [g] = await a.w.next(ask);
+  const answers: ((v: { verdict: object }) => void)[] = [];
+  const work = () => new Promise<{ verdict: object }>((r) => answers.push(r));
+  a.w.intake(g!, work);
+  await until(() => answers.length === 1);
+  h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = ?", [id]);
+  expect(await a.w.next(ask)).toEqual([]);
+  const again = (await h.send(a.token, "/v1/claim-next", ask)).body.grants[0];
+  a.w.intake({ ...again, at: Date.now() }, work);
+  await until(() => answers.length === 2);
+  expect(a.w.intakeRuns()).toBe(2);
+  answers[0]!({ verdict: { error: "late" } });
+  await until(() => a.w.intakeRuns() === 1);
+  expect(a.w.intakeRuns()).toBe(1);
+  answers[1]!({ verdict: { error: "x" } });
+  expect(await settled(h, id)).toBe("done");
+  expect(a.w.intakeRuns()).toBe(0);
+});
+
+test("an intake whose working report got no answer never runs: the grant is given back, so its claim never sits short of the hub's grace", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  const state = () => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
+  a.live.lose = "/report";
+  let ran = false;
+  a.w.intake(g!, async () => ((ran = true), { verdict: { reply: 1 } }));
+  await until(() => state() === "open");
+  expect([ran, a.w.intakeRuns(), state()]).toEqual([false, 0, "open"]);
+  expect(a.logs.some((l) => l.startsWith(`intake T-${id}: not run: the hub answered {"task":"T-${id}"`) && l.includes('"state":"claimed"'))).toBe(true);
+});
+
+test("an intake whose working report the hub committed but whose reply was lost runs once a renew shows it working, charging no retry", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  a.live.drop = "/report";
+  let ran = false;
+  a.w.intake(g!, async () => ((ran = true), (a.live.drop = ""), { verdict: { reply: { worth: 1 } } }));
+  expect(await settled(h, id)).toBe("done");
+  expect([ran, h.db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.requeued' AND subject_id = ?").get(id)]).toEqual([true, { n: 0 }]);
+});
+
+test("an intake whose working report gets a malformed 2xx settles it with one renew, and a malformed renew keeps the last cutoff", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const fetch = a.io.fetch;
+  let renewBody: string | undefined;
+  a.io.fetch = (async (r: Request) => {
+    const res = await fetch(r);
+    const path = new URL(r.url).pathname;
+    if (path.endsWith("/report") && body.length) return new Response(body.shift(), { status: 200 });
+    return path === "/v1/renew" && renewBody ? new Response(renewBody, { status: 200 }) : res;
+  }) as typeof fetch;
+  const body: string[] = [];
+  for (const n of [1, 2]) {
+    body.push(n === 1 ? "" : "null");
+    const id = propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: "verdict", agent: "claude", model: "sonnet", prompt: "p", candidates: [] }), kind: INTAKE_KIND, dedupeKey: `intake:judge:m${n}@1`, priority: 1 }).task.id;
+    const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+    let cap!: (secs: number) => number;
+    let end!: () => void;
+    a.w.intake(g!, (_dir, _signal, secs) => ((cap = secs), new Promise((r) => (end = () => r({ verdict: { reply: 1 } })))));
+    await until(() => !!cap);
+    renewBody = JSON.stringify({ leases: [{ state: "working", requeue_ms: "1" }] });
+    await a.w.tick();
+    renewBody = undefined;
+    expect(cap(300)).toBe(300);
+    end();
+    expect(await settled(h, id)).toBe("done");
+    expect(h.db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.requeued' AND subject_id = ?").get(id)).toEqual({ n: 0 });
+  }
+  expect(a.logs.filter((l) => l.includes("not run"))).toEqual([]);
+});
+test("an answer that lands after its lease lapsed is sent again after a renew, under a new key, since the hub keeps the refusal under the old", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  let answer!: (v: { verdict: object }) => void;
+  a.w.intake(g!, () => new Promise((r) => (answer = r)));
+  await until(() => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state === "working");
+  h.step(2 * LEASE);
+  h.sweep();
+  answer({ verdict: { reply: { worth: 1 } } });
+  expect(await settled(h, id)).toBe("done");
+  await until(() => a.w.intakeRuns() === 0);
+  expect(a.w.intakeRuns()).toBe(0);
+  expect(a.logs.filter((l) => l.startsWith(`intake T-${id}`))).toEqual([]);
+});
+
+test("an answer the hub recorded but whose reply was lost is answered by the hub's stored reply at the next tick, with no false failure", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  let answer!: (v: { verdict: object }) => void;
+  a.w.intake(g!, () => new Promise((r) => (answer = r)));
+  await until(() => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state === "working");
+  a.live.drop = "/report";
+  answer({ verdict: { reply: { worth: 1 } } });
+  expect(await settled(h, id)).toBe("done");
+  await until(() => a.logs.some((l) => l.startsWith(`intake T-${id}: answer not recorded yet`)));
+  a.live.drop = "";
+  await a.w.tick();
+  expect(a.w.intakeRuns()).toBe(0);
+  expect(a.logs.filter((l) => l.startsWith(`intake T-${id}`) && !l.includes("answer not recorded yet"))).toEqual([]);
+});
+
+test("a runner sweeps, once any command a crashed run left has run out, only real attempt dirs it marked, never through a symlink", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const intake = join(root, "a", ".intake");
+  const owned = (d: string) => (mkdirSync(d, { recursive: true }), writeFileSync(join(d, INTAKE_OWNER), ""));
+  const [left, done, foreign, elsewhere] = [join(intake, "T-9.4"), join(intake, "T-7.2.done"), join(intake, "T-8.1"), join(root, "elsewhere", "T-6.1")];
+  for (const d of [left, done, join(intake, "keep"), elsewhere]) owned(d);
+  mkdirSync(foreign);
+  writeFileSync(join(intake, "hub.db"), "data");
+  symlinkSync(elsewhere, join(intake, "T-6.1"));
+  await a.w.tick();
+  expect([existsSync(left), existsSync(done), a.w.intakeRuns()]).toEqual([true, true, 3]);
+  const now = spyOn(performance, "now").mockReturnValue(performance.now() + INTAKE_CMD_MS);
+  try {
+    await a.w.tick();
+  } finally {
+    now.mockRestore();
+  }
+  expect([existsSync(left), existsSync(done), existsSync(foreign), existsSync(join(intake, "keep")), readFileSync(join(intake, "hub.db"), "utf8"), existsSync(join(elsewhere, INTAKE_OWNER)), a.w.intakeRuns()]).toEqual([false, false, true, true, "data", true, 2]);
+  const b = h.node("b");
+  owned(join(root, "elsewhere", "T-1.1"));
+  symlinkSync(join(root, "elsewhere"), join(root, "b", ".intake"));
+  const later = spyOn(performance, "now").mockReturnValue(performance.now() + INTAKE_CMD_MS);
+  try {
+    await b.w.tick();
+  } finally {
+    later.mockRestore();
+  }
+  expect(existsSync(join(root, "elsewhere", "T-1.1"))).toBe(true);
+  expect(b.logs).toContain(`intake: ${join(root, "b", ".intake")} is not a dir, so its attempts were left alone`);
+  judgeTask(h);
+  const [g] = await b.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  expect([b.w.intakeRuns(), b.w.intake(g!, async () => ({ verdict: { reply: 1 } }))]).toEqual([0, `its run dir: ${join(root, "b", ".intake")} is not a dir`]);
+  expect(readdirSync(join(root, "elsewhere")).sort()).toEqual(["T-1.1", "T-6.1"]);
+});
+
+test("an attempt dir counts against the host's slots only once it holds its owner record, so a crash between the two leaves no slot the sweep would skip", async () => {
+  const h = setup();
+  const a = h.node("a");
+  judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  const write = spyOn(fs, "writeFileSync").mockImplementation(() => {
+    throw new Error("crashed");
+  });
+  const rm = spyOn(fs, "rmSync").mockImplementation(() => {});
+  try {
+    expect(a.w.intake(g!, async () => ({ verdict: { reply: 1 } }))).toBe("its run dir: crashed");
+  } finally {
+    write.mockRestore();
+    rm.mockRestore();
+  }
+  expect(a.w.intakeRuns()).toBe(0);
+});
+
+test("a launch that fails is its own grant's failure, its cleanup failing included: a run the batch started before it keeps running", async () => {
+  const h = setup();
+  const a = h.node("a", false, { runner: { maxConcurrent: 3 } });
+  const [first, second] = [1, 2].map((n) => propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: `intake:judge:b${n}@1`, priority: 9 }).task.id);
+  const rename = spyOn(fs, "renameSync").mockImplementation(() => {
+    throw new Error("read-only");
+  });
+  const rm = spyOn(fs, "rmSync").mockImplementation(() => {
+    throw new Error("read-only");
+  });
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  try {
+    expect(a.w.intake(g!, async () => ({ verdict: { reply: 1 } }))).toBe("its run dir: read-only");
+  } finally {
+    rename.mockRestore();
+    rm.mockRestore();
+  }
+  await a.w.giveBack(g!, "its run dir: read-only");
+  const intake = a.w.intake;
+  let n = 0;
+  const launch = spyOn(a.w, "intake").mockImplementation((g, work) => (n++ ? (() => { throw new Error("boom"); })() : intake(g, () => new Promise(() => {}))));
+  try {
+    await a.run(fakeTracker({ ready: [] }).tr);
+  } finally {
+    launch.mockRestore();
+  }
+  const state = (t: number) => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(t)!.state;
+  await until(() => state(first) === "working" || state(second) === "working");
+  expect([state(first), state(second)].sort()).toEqual(["open", "working"]);
+  expect(a.logs.some((l) => l.includes(": start failed: boom"))).toBe(true);
+});
+
+test.skipIf(process.getuid?.() === 0)("the sweep frees a leftover attempt's slot before removing it, and keeps its owner record through a removal that fails, so a later sweep finishes it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const left = join(root, "a", ".intake", "T-9.4");
+  mkdirSync(join(left, "a", "x"), { recursive: true });
+  writeFileSync(join(left, INTAKE_OWNER), "");
+  writeFileSync(join(left, "z"), "");
+  chmodSync(join(left, "a"), 0o500);
+  expect(a.w.intakeRuns()).toBe(1);
+  const tick = async (ms: number) => {
+    const now = spyOn(performance, "now").mockReturnValue(performance.now() + ms);
+    try {
+      await a.w.tick();
+    } finally {
+      now.mockRestore();
+    }
+  };
+  try {
+    await tick(INTAKE_CMD_MS);
+    expect([a.w.intakeRuns(), existsSync(join(`${left}.done`, INTAKE_OWNER))]).toEqual([0, true]);
+  } finally {
+    for (const d of [left, `${left}.done`]) if (existsSync(join(d, "a"))) chmodSync(join(d, "a"), 0o700);
+  }
+  await tick(2 * INTAKE_CMD_MS);
+  expect(readdirSync(join(root, "a", ".intake"))).toEqual([]);
+});
+
+test.skipIf(process.getuid?.() === 0)("the sweep runs every INTAKE_CMD_MS, a failed pass again at the next tick: it takes a dir whose rename out of the counted names failed, and one a crash left before its owner record counted it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const intake = join(root, "a", ".intake");
+  const at = (ms: number) => spyOn(performance, "now").mockReturnValue(performance.now() + ms);
+  const tick = async (ms: number) => {
+    const now = at(ms);
+    try {
+      await a.w.tick();
+    } finally {
+      now.mockRestore();
+    }
+  };
+  await tick(INTAKE_CMD_MS);
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  a.w.intake(g!, async () => (chmodSync(intake, 0o500), { verdict: { reply: 1 } }));
+  try {
+    expect(await settled(h, id)).toBe("done");
+    await until(() => a.logs.some((l) => l.startsWith(`intake T-${id}: its run dir not removed: EACCES`)));
+    expect(a.w.intakeRuns()).toBe(1);
+    await tick(2 * INTAKE_CMD_MS);
+    expect(a.logs.some((l) => l.startsWith("intake: sweep failed, tried again next tick: EACCES") || l.startsWith(`intake: ${intake}/T-${id}`))).toBe(true);
+  } finally {
+    chmodSync(intake, 0o700);
+  }
+  mkdirSync(join(intake, "T-5.1.tmp"));
+  writeFileSync(join(intake, "T-5.1.tmp", INTAKE_OWNER), "");
+  chmodSync(intake, 0o300);
+  try {
+    await tick(3 * INTAKE_CMD_MS);
+  } finally {
+    chmodSync(intake, 0o700);
+  }
+  expect(a.logs).toContain(`intake: sweep failed, tried again next tick: EACCES: permission denied, scandir '${intake}'`);
+  expect(a.w.intakeRuns()).toBe(1);
+  await tick(3 * INTAKE_CMD_MS);
+  expect([readdirSync(intake), a.w.intakeRuns()]).toEqual([[], 0]);
+});
+
+test.skipIf(process.getuid?.() === 0)("an attempt dir whose removal fails frees its slot at once, and the sweep removes it later", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  const done = join(root, "a", ".intake", `T-${id}.${g!.attempt_id}.done`);
+  a.w.intake(g!, async (dir) => (mkdirSync(join(dir, "x", "y"), { recursive: true }), chmodSync(join(dir, "x"), 0), { verdict: { reply: 1 } }));
+  try {
+    expect(await settled(h, id)).toBe("done");
+    await until(() => a.w.intakeRuns() === 0);
+    expect([a.w.intakeRuns(), existsSync(done)]).toEqual([0, true]);
+    expect(a.logs.some((l) => l.startsWith(`intake T-${id}: its run dir not removed: EACCES`))).toBe(true);
+  } finally {
+    if (existsSync(done)) chmodSync(join(done, "x"), 0o700);
+  }
+  const now = spyOn(performance, "now").mockReturnValue(performance.now() + INTAKE_CMD_MS);
+  try {
+    await a.w.tick();
+  } finally {
+    now.mockRestore();
+  }
+  expect(existsSync(done)).toBe(false);
+});
+
+test("a running intake is stopped through its signal once the hub refuses its renew, and reports nothing", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  a.w.intake(g!, (_dir, signal) => new Promise((r) => signal.addEventListener("abort", () => r({ verdict: { reply: 1 } }))));
+  await until(() => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state === "working");
+  cancel(h.db, T0, 1, id);
+  await a.w.tick();
+  await until(() => a.w.intakeRuns() === 0);
+  expect([a.w.intakeRuns(), verdictOf(h, id)]).toEqual([0, undefined]);
+  expect(a.logs.some((l) => l.startsWith(`intake T-${id}: stopped: lease lost: hub: fence_stale`))).toBe(true);
+});
+
+test("a running intake is stopped INTAKE_CMD_MS before the hub may requeue its claim when no renew lands, and on a refused token's halt, which waits for its work to end", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  const stopped: string[] = [];
+  const work = (_dir: string, signal: AbortSignal) => new Promise<{ verdict: object }>((r) => signal.addEventListener("abort", () => (stopped.push((signal.reason as Error).message), r({ verdict: { reply: 1 } }))));
+  a.w.intake(g!, work);
+  await until(() => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state === "working");
+  a.live.down = true;
+  const now = Date.now();
+  try {
+    setSystemTime(now + LEASE + ORPHAN_GRACE - INTAKE_CMD_MS - 5_000);
+    await a.w.tick();
+    expect(stopped).toEqual([]);
+    setSystemTime(now + LEASE + ORPHAN_GRACE - INTAKE_CMD_MS + 1_000);
+    await a.w.tick();
+  } finally {
+    setSystemTime();
+  }
+  await until(() => a.w.intakeRuns() === 0);
+  expect([stopped, a.w.intakeRuns()]).toEqual([["lease ran out unrenewed"], 0]);
+  a.live.down = false;
+  const second = propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:q@1", priority: 1 }).task.id;
+  const [g2] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  expect(g2!.task.id).toBe(`T-${second}`);
+  let ended = false;
+  a.w.intake(g2!, (dir, signal) => work(dir, signal).then((v) => new Promise((r) => setTimeout(() => ((ended = true), r(v)), 50))));
+  await until(() => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(second)!.state === "working");
+  revokeNow(h);
+  await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true }).catch(() => []);
+  expect([a.w.refusedToken(), stopped.length]).toEqual(["token_revoked", 1]);
+  await a.w.halt();
+  expect([stopped[1]?.startsWith("token refused: "), ended]).toEqual([true, true]);
+});
+
+test("an intake command launched past its run's cutoff is refused even before the stop timer fires, and one launched before it is capped to the time left", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  let cap!: (secs: number) => number;
+  a.w.intake(g!, (_dir, signal, secs) => ((cap = secs), new Promise((r) => signal.addEventListener("abort", () => r({ verdict: { reply: 1 } })))));
+  await until(() => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state === "working" && !!cap);
+  const now = Date.now();
+  try {
+    expect(cap(300)).toBe(300);
+    setSystemTime(now + LEASE + ORPHAN_GRACE - 308_500);
+    expect([cap(300), cap(60)]).toEqual([298, 60]);
+    setSystemTime(now + LEASE + ORPHAN_GRACE - INTAKE_CMD_MS + 1_000);
+    expect(() => cap(60)).toThrow("lease ran out unrenewed");
+  } finally {
+    setSystemTime();
+  }
+  await until(() => a.w.intakeRuns() === 0);
+  expect(a.logs).toContain(`intake T-${id}: stopped: lease ran out unrenewed`);
+});
+
+test("an intake run stopped at its deadline is renewed no more, and once its work ends its claim goes back to the hub at once", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  let end!: () => void;
+  a.w.intake(g!, (_dir, signal) => new Promise((r) => signal.addEventListener("abort", () => (end = () => r({ verdict: { reply: 1 } })))));
+  const state = () => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
+  await until(() => state() === "working");
+  const renewed = h.renews();
+  const now = Date.now();
+  try {
+    setSystemTime(now + LEASE + ORPHAN_GRACE - INTAKE_CMD_MS + 1_000);
+    await a.w.tick();
+  } finally {
+    setSystemTime();
+  }
+  expect([h.renews(), state(), typeof end]).toEqual([renewed, "working", "function"]);
+  end();
+  await until(() => state() !== "working");
+  expect([h.db.query("SELECT state, requeue_ok FROM tasks WHERE id = ?").get(id), a.w.intakeRuns(), verdictOf(h, id)]).toEqual([{ state: "orphaned", requeue_ok: 1 }, 0, undefined]);
+});
+
+test("a pass runs an intake task's commands under its run's stop signal, each with a timeout its run capped", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = propose(h.db, T0, 1, { repo: "acme/web", title: "intake", body: JSON.stringify({ rule: "acme/web:errs", rechecks: [] }), kind: INTAKE_KIND, dedupeKey: "intake:acme/web:errs@1", priority: 1 }).task.id;
+  const seen: [string, unknown, number | undefined][] = [];
+  const run = a.io.run;
+  a.io.run = (argv, cwd, secs, o) => (seen.push([argv.join(" "), o?.signal, secs]), run(argv, cwd, secs, o));
+  await a.run(fakeTracker({ ready: [] }).tr);
+  expect(await settled(h, id)).toBe("done");
+  expect(seen.some(([c, s]) => c.includes(" fetch origin") && s instanceof AbortSignal)).toBe(true);
+  expect(seen.filter(([, s, secs]) => s && typeof secs !== "number")).toEqual([]);
+});
+
+test("an answer the tick delivers while the run's own send waits behind it is settled once, with no crash", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  let answer!: (v: { verdict: object }) => void;
+  a.w.intake(g!, () => new Promise((r) => (answer = r)));
+  await until(() => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state === "working");
+  let release!: () => void;
+  a.live.hold = new Promise((r) => (release = r));
+  const failures: unknown[] = [];
+  const caught = (e: unknown) => failures.push(e);
+  process.on("unhandledRejection", caught);
+  try {
+    const tick = a.w.tick();
+    await new Promise((r) => setTimeout(r, 5));
+    answer({ verdict: { reply: { worth: 1 } } });
+    await new Promise((r) => setTimeout(r, 5));
+    release();
+    await tick;
+    expect(await settled(h, id)).toBe("done");
+    await new Promise((r) => setTimeout(r, 5));
+  } finally {
+    process.off("unhandledRejection", caught);
+  }
+  expect([failures, a.w.intakeRuns(), a.logs.filter((l) => l.startsWith(`intake T-${id}`))]).toEqual([[], 0, []]);
+});
+
+test("a run canceled once its answer is done, whose first send of it was lost, frees its slot at the next tick", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  let answer!: (v: { verdict: object }) => void;
+  a.w.intake(g!, () => new Promise((r) => (answer = r)));
+  await until(() => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state === "working");
+  a.live.lose = "/report";
+  answer({ verdict: { reply: { worth: 1 } } });
+  await until(() => a.logs.some((l) => l.startsWith(`intake T-${id}: answer not recorded yet`)));
+  cancel(h.db, T0, 1, id);
+  expect(a.w.intakeRuns()).toBe(1);
+  await a.w.tick();
+  expect(a.w.intakeRuns()).toBe(0);
+  expect(a.logs).toContain(`intake T-${id}: answer lost, the hub took the task back: hub: fence_stale: attempt ${g!.attempt_id} with fence ${g!.fence} no longer holds T-${id}`);
+});
+
+test("an answer that keeps failing holds its slot and lease while the runner ticks, and lands once the hub takes it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const state = () => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
+  let answer!: (v: { verdict: object }) => void;
+  a.w.intake(g!, () => new Promise((r) => (answer = r)));
+  await until(() => state() === "working");
+  a.live.cut = "/report";
+  answer({ verdict: { reply: { worth: 1 } } });
+  await until(() => a.logs.some((l) => l.startsWith(`intake T-${id}: answer not recorded yet`)));
+  for (let i = 0; i < 3; i++) {
+    h.step(LEASE / 2);
+    await a.w.tick();
+    h.sweep();
+    expect([state(), a.w.intakeRuns()]).toEqual(["working", 1]);
+  }
+  a.live.cut = "";
+  await a.w.tick();
+  expect([state(), a.w.intakeRuns()]).toEqual(["done", 0]);
+});
+
+test.skipIf(process.getuid?.() === 0)("an intake root it cannot read starts nothing and is logged once a pass while held leases renew; a runner taking no intake never reads it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const b = h.node("b", false, { hub: undefined, defaults: { sandbox: "none" }, runner: { maxConcurrent: 1 } });
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  const roots = [join(root, "a", ".intake"), join(root, "b", ".intake")];
+  for (const r of roots) mkdirSync(r), chmodSync(r, 0o311);
+  try {
+    for (let i = 0; i < 2; i++) {
+      await a.run(fakeTracker({ ready: [t1()] }).tr);
+      const before = h.renews();
+      await a.w.tick();
+      expect(h.renews()).toBe(before + 1);
+    }
+    expect([a.w.intakeRuns(), b.w.intakeRuns()]).toEqual([Infinity, 0]);
+    await b.run(fakeTracker({ ready: [t1()] }).tr);
+  } finally {
+    for (const r of roots) chmodSync(r, 0o700);
+  }
+  expect([a.starts(), a.logs.filter((l) => l.startsWith("intake: runs in flight unknown, so nothing starts this pass: EACCES")).length, b.logs.filter((l) => l.includes("EACCES"))]).toEqual([1, 2, []]);
 });

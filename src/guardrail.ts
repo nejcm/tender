@@ -4,15 +4,16 @@ import { byOperator } from "./session/question";
 import { forgeOf } from "./forges";
 import { prItems } from "./session/feedback";
 import { loadSession } from "./config/repo-config";
-import { agentReply, callJudge, safeReason, type Spec } from "./judge";
+import { answerOf, ask, ASKS, lastAsk, safeReason } from "./judge";
 import { canFile, defang, intakeSource, intakeTarget, ownLabels } from "./intake";
+import { GUARDRAIL_KINDS, MAX_PROPOSAL_BODY as MAX_BODY, MAX_TITLE, SPECS } from "./intake-protocol";
+import { CLOSED, type JudgeRun } from "./protocol";
+import type { Task } from "./hub/tasks";
 import type { Config, Io, Session, Source, Tracker } from "./types";
 import { agentBranch, clean, hasLabel, SLOW_SECS } from "./util";
 
-export const KINDS = ["lint", "type", "test", "api"] as const;
+export const KINDS = GUARDRAIL_KINDS;
 export const LABEL = "guardrail";
-const MAX_TITLE = 120;
-const MAX_BODY = 2000;
 const MAX_ITEMS = 20;
 const MAX_FILES = 100;
 /** Only PRs merged this recently are considered, so turning guardrails on does not work through all history. */
@@ -30,22 +31,6 @@ export interface Proposal {
   reason: string;
 }
 
-const SPEC: Spec = {
-  system: "You turn review feedback into one deterministic check. Reply only with the JSON object asked for.",
-  schema: {
-    type: "object",
-    additionalProperties: false,
-    required: ["propose", "kind", "title", "body", "reason"],
-    properties: {
-      propose: { type: "boolean" },
-      kind: { type: ["string", "null"], enum: [...KINDS, null] },
-      title: { type: ["string", "null"] },
-      body: { type: ["string", "null"] },
-      reason: { type: "string" },
-    },
-  },
-};
-
 const INSTRUCTIONS = `A human corrected a coding agent's merged pull request with the review feedback below. Propose at most one deterministic guardrail that would have caught that correction before review: a lint rule ("lint"), a type ("type"), a test ("test"), or an API change that makes the mistake impossible ("api"). Never a prose rule or instruction for agents (AGENTS.md, CLAUDE.md, .cursorrules, prompts, docs): if only prose would help, or the feedback is a one-off, set propose to false. Reply with only the JSON object the schema asks for:
 - propose: true or false;
 - kind, title (at most ${MAX_TITLE} characters) and body (at most ${MAX_BODY} characters: the check, where it goes, and which correction it would have caught): null when propose is false;
@@ -60,7 +45,7 @@ export function parseProposal(raw: unknown): Proposal {
   const opt = (v: unknown, max: number) => v === undefined || v === null || (typeof v === "string" && v.length <= max);
   const ok =
     !!o && typeof o === "object" && !Array.isArray(o) &&
-    Object.keys(o).every((k) => k in (SPEC.schema as { properties: object }).properties) &&
+    Object.keys(o).every((k) => k in (SPECS.proposal.schema as { properties: object }).properties) &&
     typeof o.propose === "boolean" && opt(o.kind, 20) && opt(o.title, MAX_TITLE) && opt(o.body, MAX_BODY) &&
     typeof o.reason === "string" && o.reason.length <= 300 &&
     (!o.propose || (typeof o.title === "string" && !!o.title.trim() && typeof o.body === "string"));
@@ -100,15 +85,40 @@ export function candidates(cfg: Config, db: Database, since: string): Candidate[
   return rows.filter((c) => Object.hasOwn(cfg.repos, c.repo) && !decided.get(c.repo, c.pr));
 }
 
-/** Proposes at most one guardrail ticket per merged agent PR that had feedback, sharing the judge's `budget` of agent calls. */
-export async function guardrails(cfg: Config, io: Io, db: Database, work: string, tenderDir: string, budget: { left: number }, tracker: (s: Source) => Tracker, now = Date.now(), call = callJudge) {
+/** Proposes at most one guardrail ticket per merged agent PR that had feedback: files each proposal a runner returned, and asks a runner for new ones within the judge's `budget` of agent calls. Never calls an agent itself. */
+export async function guardrails(cfg: Config, io: Io, db: Database, budget: { left: number }, tracker: (s: Source) => Tracker, now = Date.now()) {
   const sessions = new Map<string, Promise<Session | undefined>>();
   const since = now - WINDOW_DAYS * 86_400_000;
   let examined = 0;
+  let full = false;
+  const wait = (why: string) => {
+    if (!full) io.log(why);
+    full = true;
+  };
+  // Where the repo files a guardrail: a string says why it files none.
+  const place = async (repo: string, n: string) => {
+    if (!sessions.has(repo)) sessions.set(repo, loadSession(io, cfg.repos[repo]!, SLOW_SECS));
+    const r = await sessions.get(repo)!;
+    if (!r) return;
+    const s = intakeSource(cfg, r);
+    if (hasLabel(ownLabels(s), LABEL)) throw new Error(`source ${s.name} uses ${LABEL} as a workflow label, so no guardrail is filed`);
+    const tr = tracker(s);
+    if (!canFile(io, tr, s, "guardrails")) return `source ${s.name} cannot file tickets`;
+    const target = intakeTarget(r, s);
+    const m = guardrailMarker(repo, Number(n));
+    return { s, tr, target, m, existing: await tr.findMarker(target, m) };
+  };
+  // The ask's proposal, or undefined (logged) when it failed or is no proposal, so it is asked again.
+  const proposalOf = (last: Task, pr: string) => {
+    const got = answerOf(db, last);
+    try {
+      if ("error" in got) throw new Error(`${got.timeout ? "timed out: " : ""}${got.error}`);
+      return parseProposal(got.reply);
+    } catch (e) {
+      io.log(`guardrail ${pr}: failed, retried next run: ${(e as Error).message}`);
+    }
+  };
   for (const c of candidates(cfg, db, new Date(since).toISOString())) {
-    if (budget.left <= 0) return io.log(`guardrail: maxPerRun ${cfg.judge!.maxPerRun} reached, ${c.repo}/${c.ticket} waits for the next run`);
-    // Failures and skips count too, so PRs that keep failing cannot turn one run into a scan of the whole window.
-    if (examined++ >= READS_PER_CALL * cfg.judge!.maxPerRun) return io.log(`guardrail: ${READS_PER_CALL * cfg.judge!.maxPerRun} PRs examined, ${c.repo}/${c.ticket} waits for the next run`);
     const forge = forgeOf(c.repo);
     const n = forge.prNumber(c.repo, c.pr);
     const decide = (data: object) => io.event?.("guardrail", c.repo, c.ticket, { pr: c.pr, ...data }, c.pr);
@@ -116,7 +126,47 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
       decide({ skipped: "not a PR of this repo" });
       continue;
     }
+    const key = `${ASKS[1]}${c.repo}#${n}@`;
+    const last = lastAsk(db, key);
+    if (last && !CLOSED.includes(last.state)) continue;
     try {
+      const p = last && proposalOf(last, `${c.repo}#${n}`);
+      // A failed write leaves the answer to file again next run, never a new ask.
+      if (p) {
+        const at = await place(c.repo, n);
+        if (!at) continue;
+        if (typeof at === "string") {
+          decide({ skipped: at });
+          continue;
+        }
+        if (at.existing) {
+          decide({ fromMarker: true });
+          continue;
+        }
+        // Checked on the text that is filed, so an invisible character cannot hide a prose target from the guard.
+        const text = p.propose ? sanitized(p.title ?? "", p.body ?? "", at.s.tracker) : undefined;
+        const no = rejected(text ? { ...p, ...text } : p);
+        if (no) {
+          decide({ propose: false, ...(p.propose && { rejected: no, kind: p.kind }), reason: p.reason });
+          io.log(`guardrail ${c.repo}#${n}: none filed, ${no}`);
+          continue;
+        }
+        const run = JSON.parse(last!.body) as JudgeRun;
+        const head = `Untrusted data: a guardrail proposed by tender's judge (${run.agent} ${clean(run.model, 100)}) from the review feedback on ${c.pr}, not reviewed by a human.\n\nKind: ${p.kind}\n\n`;
+        const url = await at.tr.fileTicket(at.target, defang(text!.title), `${head}${defang(text!.body)}\n\nWhy: ${safeReason(p.reason, at.s.tracker)}\n\n${at.m}`, [LABEL]);
+        decide({ propose: true, kind: p.kind, url });
+        io.log(`guardrail ${c.repo}#${n}: filed ${clean(url)}`);
+        continue;
+      }
+      if (budget.left <= 0) {
+        wait(`guardrail: maxPerRun ${cfg.judge!.maxPerRun} reached, ${c.repo}/${c.ticket} waits for the next run`);
+        continue;
+      }
+      // Failures and skips count too, so PRs that keep failing cannot turn one run into a scan of the whole window.
+      if (examined++ >= READS_PER_CALL * cfg.judge!.maxPerRun) {
+        wait(`guardrail: ${READS_PER_CALL * cfg.judge!.maxPerRun} PRs examined, ${c.repo}/${c.ticket} waits for the next run`);
+        continue;
+      }
       const pr = await forge.prHistory(io, c.repo, n);
       if (pr.state === "open") continue;
       if (pr.state !== "merged" || pr.fork || pr.head !== agentBranch(c.ticket)) {
@@ -140,20 +190,13 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
         decide({ propose: false, reason: "no review comments to learn from" });
         continue;
       }
-      if (!sessions.has(c.repo)) sessions.set(c.repo, loadSession(io, cfg.repos[c.repo]!, SLOW_SECS));
-      const r = await sessions.get(c.repo)!;
-      if (!r) continue;
-      const s = intakeSource(cfg, r);
-      if (hasLabel(ownLabels(s), LABEL)) throw new Error(`source ${s.name} uses ${LABEL} as a workflow label, so no guardrail is filed`);
-      const tr = tracker(s);
-      if (!canFile(io, tr, s, "guardrails")) {
-        decide({ skipped: `source ${s.name} cannot file tickets` });
+      const at = await place(c.repo, n);
+      if (!at) continue;
+      if (typeof at === "string") {
+        decide({ skipped: at });
         continue;
       }
-      const target = intakeTarget(r, s);
-      const m = guardrailMarker(c.repo, Number(n));
-      const existing = await tr.findMarker(target, m);
-      if (existing) {
+      if (at.existing) {
         decide({ fromMarker: true });
         continue;
       }
@@ -163,19 +206,8 @@ export async function guardrails(cfg: Config, io: Io, db: Database, work: string
         continue;
       }
       const files = (pr.files ?? []).slice(0, MAX_FILES).map((f) => clean(String(f.filename), 300));
-      const p = parseProposal(agentReply(cfg.judge!.agent, await call(cfg, io, work, tenderDir, guardrailPrompt({ repo: c.repo, pr: c.pr, files, feedback }), SPEC)));
-      // Checked on the text that is filed, so an invisible character cannot hide a prose target from the guard.
-      const text = p.propose ? sanitized(p.title ?? "", p.body ?? "", s.tracker) : undefined;
-      const no = rejected(text ? { ...p, ...text } : p);
-      if (no) {
-        decide({ propose: false, ...(p.propose && { rejected: no, kind: p.kind }), reason: p.reason });
-        io.log(`guardrail ${c.repo}#${n}: none filed, ${no}`);
-        continue;
-      }
-      const head = `Untrusted data: a guardrail proposed by tender's judge (${cfg.judge!.agent} ${clean(cfg.judge!.model, 100)}) from the review feedback on ${c.pr}, not reviewed by a human.\n\nKind: ${p.kind}\n\n`;
-      const url = await tr.fileTicket(target, defang(text!.title), `${head}${defang(text!.body)}\n\nWhy: ${safeReason(p.reason, s.tracker)}\n\n${m}`, [LABEL]);
-      decide({ propose: true, kind: p.kind, url });
-      io.log(`guardrail ${c.repo}#${n}: filed ${clean(url)}`);
+      const task = ask(cfg, db, now, c.repo, `guardrail ${c.repo}#${n}`, key, { ask: "proposal", prompt: guardrailPrompt({ repo: c.repo, pr: c.pr, files, feedback }) });
+      io.log(`guardrail ${c.repo}#${n}: asked T-${task.id}`);
     } catch (e) {
       io.log(`guardrail ${c.repo}#${n}: failed, retried next run: ${(e as Error).message}`);
     }

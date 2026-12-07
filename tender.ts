@@ -100,12 +100,21 @@ async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbu
 const LOCAL_GIT = new Set(["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR"]);
 
 // timeout signals its whole group and still fires if tender is killed. The drain bound covers what outlives it holding the pipes;
-// shortcut: a grandchild ignoring TERM keeps running (signalling after the reap could hit a reused group id).
-export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity } = {}) => {
+// shortcut: outside intake, a grandchild ignoring TERM keeps running; with a signal its group is SIGKILLed once the command ends.
+export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity, signal } = {}) => {
   const start = performance.now();
   const cmd = argv.slice(0, 3).join(" ");
   const clean = Object.fromEntries(Object.entries(env ?? process.env).filter(([k]) => !LOCAL_GIT.has(k)));
+  signal?.throwIfAborted();
   const p = Bun.spawn([process.platform === "darwin" ? "gtimeout" : "timeout", "-k", "5", String(secs), ...argv], { cwd, env: clean, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  // `timeout` leads its own process group; killing it too covers the moment before its setpgid.
+  const stop = () => {
+    try {
+      process.kill(-p.pid, "SIGKILL");
+    } catch {}
+    p.kill("SIGKILL");
+  };
+  signal?.addEventListener("abort", stop);
   const readers = [p.stdout.getReader(), p.stderr.getReader()];
   let over = false;
   const text = async (r: ReadableStreamDefaultReader<Uint8Array>) => {
@@ -125,7 +134,8 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity 
     return s + d.decode();
   };
   const output = Promise.all(readers.map(text));
-  const code = await p.exited;
+  const code = await p.exited.finally(() => signal?.removeEventListener("abort", stop));
+  if (signal) stop();
   const timedOut = (code === 124 || code === 137) && performance.now() - start >= secs * 1000;
   let timer: number | undefined;
   const drained = await Promise.race([output, new Promise<undefined>((r) => (timer = setTimeout(r, 5000)))]).finally(() => clearTimeout(timer));

@@ -119,6 +119,27 @@ test("a base clone inside a repo's workspace dir is rejected, also through a sym
   expect(web(config()).path).toBe(join(root, "src-web"));
 });
 
+test("a base clone or hub store inside <workspaceRoot>/.intake, where runners keep intake attempts, is rejected", () => {
+  expect(() => config({ repos: [{ name: "acme/web", path: join(root, ".intake/web") }] })).toThrow("repos[0] (acme/web).path: must be outside <workspaceRoot>/.intake");
+  expect(() => config({ hub: { db: join(root, ".intake/hub.db") } })).toThrow("hub.db: must be outside <workspaceRoot>/.intake");
+  expect(config({ hub: { db: join(root, "intake/hub.db") } }).hub!.db).toBe(join(root, "intake/hub.db"));
+  mkdirSync(join(root, ".intake/T-1.1"), { recursive: true });
+  symlinkSync(join(root, ".intake/T-1.1"), join(root, "store"));
+  expect(() => config({ hub: { db: join(root, "store/hub.db") } })).toThrow("hub.db: must be outside <workspaceRoot>/.intake");
+  symlinkSync(".intake/T-1.1/hub.db", join(root, "tender.db"));
+  symlinkSync(join(root, "gone/hub.db"), join(root, "explicit.db"));
+  symlinkSync(join(root, ".intake/T-1.1"), join(root, "gone"));
+  const missing = ": a symlink on its path has a missing target; create the target or use a real path";
+  for (const c of [{}, { hub: {} }]) expect(() => config(c)).toThrow(`<workspaceRoot>/tender.db${missing}`);
+  expect(() => config({ hub: { db: join(root, "explicit.db") } })).toThrow(`hub.db${missing}`);
+  // Followed from the physical dir, `..` leads elsewhere than the path's spelling.
+  mkdirSync(join(root, "data/worker/.intake/T-1.1"), { recursive: true });
+  mkdirSync(join(root, "srv"));
+  symlinkSync(join(root, "data/worker"), join(root, "srv/ws"));
+  symlinkSync("../worker/.intake/T-1.1/hub.db", join(root, "data/worker/tender.db"));
+  expect(() => config({ workspaceRoot: join(root, "srv/ws") })).toThrow(`<workspaceRoot>/tender.db${missing}`);
+});
+
 test.skipIf(process.getuid?.() === 0)("a repo path that cannot be resolved for a reason other than missing segments is rejected", () => {
   mkdirSync(join(root, "locked/x"), { recursive: true });
   chmodSync(join(root, "locked"), 0);

@@ -3,10 +3,14 @@ export type State = (typeof STATES)[number];
 export const CLOSED: State[] = ["done", "failed", "canceled"];
 /** The kind of a planner task: it ends by proposing child tasks (see `plan`), never a PR. */
 export const PLANNER = "plan";
-/** The kind of a scheduled intake rule run: its body is an `IntakeRun`, and its runner ends it by reporting an `IntakeResult`, never a PR. Only a runner that asks for this kind claims it. */
+/** The kind of the hub's runner-only work: a scheduled intake rule run (an `IntakeRun` body, reporting an `IntakeResult`) or a judge or guardrail call (a `JudgeRun` body, reporting a `JudgeResult`), never a PR. Only a runner that opts in to intake claims it. */
 export const INTAKE_KIND = "intake";
 /** An intake task's body: the rule `owner/name:rule`, the keys whose Done tickets the script rechecks, each with its `TENDER_DONE_AT`, and whether it was scheduled as `private`. */
 export type IntakeRun = { rule: string; rechecks: { key: string; done_at: string }[]; private?: true };
+/** A judge or guardrail task's body, also of kind `intake`: the prompt the hub built, the reply it `ask`s for and the agent and model to ask; `candidates` are the hub's own, read back when it files the verdict. */
+export type JudgeRun = { ask: "verdict" | "proposal"; agent: string; model: string; prompt: string; candidates?: { ref: string; url: string }[] };
+/** A judge task's `verdict` artifact: the agent's raw `reply`, which the hub parses, or `error` (`timeout` when the agent ran out of time). */
+export type JudgeResult = { reply: unknown } | { error: string; timeout?: true };
 /** A finding as the rule's script printed it. */
 export type Finding = { key: string; title: string; body: string; facts: Record<string, string | number>; fixes?: string };
 /** An intake run's `result` artifact: `findings` from collect with the rule's next `state` (base64), or `error` when the run failed (`timeout` when a script ran out of time); with findings, one answer per asked recheck. */

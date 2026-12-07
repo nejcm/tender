@@ -20,7 +20,7 @@ const LISTED = ["open", "claimed", "working", "blocked", "orphaned", "in_review"
 const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned"];
 const parkedTask = (t: Task) => !!t.paused || t.park_queued || (!!t.ticket?.label && hasLabel(t.labels ?? [], t.ticket.label));
 /** A claim-next grant, with when it was asked for by this host's clock. */
-export type Grant = { task: Task; attempt_id: number; fence: number; area?: { paths: string[] }; taken: { task: string; paths: string[] }[]; at: number; mono?: number };
+export type Grant = { task: Task; attempt_id: number; fence: number; area?: { paths: string[] }; taken: { task: string; paths: string[] }[]; state?: string; at: number; mono?: number };
 
 /** The ticket a hub task runs as: a task with a ticket is named by its ticket's id, so its worktree and branch keep that name. */
 export const hubTicket = (t: Task): Ticket => {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, type AgentName, recordedAgentConfig } from "../agents";
 import { tmpHome } from "../agents/agent";
@@ -147,7 +147,27 @@ export const NO_SESSION = /^(can't find session|no server running on |error conn
 
 // Live session windows in one repo, or in any repo, configured or not (one dropped from repos still runs): read from `wins` each time, so a start, relaunch or stop counts at once.
 export const running = (wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => (key === undefined ? validRepo(k) : k === key)).length;
-export const hasRoom = (cfg: Config, wins: Map<string, string>, key: string) => running(wins) < cfg.maxConcurrent && running(wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
+/** Where a runner keeps one dir per intake attempt in flight, `T-<n>.<attempt>`, with its sandboxes; a `resume` beside it counts them too. */
+export const intakeRoot = (cfg: Config) => join(cfg.workspaceRoot, ".intake");
+export const INTAKE_ATTEMPT = /^T-\d+\.\d+$/;
+/** The record a runner writes into each attempt dir it makes; its sweep removes only dirs that hold one. */
+export const INTAKE_OWNER = ".tender-attempt";
+/** Whether the intake root is a real dir or absent: no attempt is made, counted or swept through a symlink. */
+export const intakeRootOk = (cfg: Config) => lstatSync(intakeRoot(cfg), { throwIfNoEntry: false })?.isDirectory() ?? true;
+/** Whether this runner takes intake work: not while any of its repos runs with no sandbox. */
+export const takesIntake = (cfg: Config) => !Object.values(cfg.repos).some((r) => r.sandbox === "none");
+/** Intake runs in flight on this host, each holding one of its `maxConcurrent` slots. */
+export const intakeRuns = (cfg: Config) => {
+  if (!takesIntake(cfg)) return 0;
+  if (!intakeRootOk(cfg)) return 0;
+  try {
+    return readdirSync(intakeRoot(cfg)).filter((f) => INTAKE_ATTEMPT.test(f)).length;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw e;
+  }
+};
+export const hasRoom = (cfg: Config, wins: Map<string, string>, key: string, inFlight = intakeRuns(cfg)) => running(wins) + inFlight < cfg.maxConcurrent && running(wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
 
 /** Window ids by name; `activity` is each window's last pane output in epoch seconds, as the tmux server saw it; `listed` only if every row parsed; `absent` when tmux confirmed there is no session. */
 export async function windows(cfg: Config, io: Io, secs?: number) {

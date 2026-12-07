@@ -1,12 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
 import { COMMENTS_PAGE, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
 import type { Bounds } from "../session/launcher";
-import { handedOff, hubTokenFile, stopSession, windows, winName } from "../session/launcher";
+import { INTAKE_CMD_MS } from "../session/intake";
+import { handedOff, hubTokenFile, INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk, intakeRuns, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
 import type { Grant } from "./tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
@@ -32,6 +33,9 @@ const LOST = ["fence_stale", "forbidden", "not_found"];
 // A claim-next the hub may have run with no answer back: a timeout, a dropped connection or a 5xx.
 const unknown = (e: { status?: number }) => e.status === undefined || e.status >= 500;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+// An attempt dir, running or finished (`.done`), whose removal failed.
+const LEFT = /^T-\d+\.\d+(\.done|\.tmp)?$/;
+type IntakeRun = { stop: AbortController; wall: number; mono: number; timer?: ReturnType<typeof setTimeout>; ended?: Promise<unknown> };
 
 /** A worker node's hub claims in `node.db`: a session starts only under a lease, which `tick` renews; one that loses its lease is stopped. */
 export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database) {
@@ -83,11 +87,47 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   let unanswered: { key: string; body: object } | undefined;
   // Tasks this host gave back or failed to start since the last pass began.
   const passed = new Set<string>();
+  let countLogged = false;
   // Grants whose give-back never reached the hub, sent again before the next pull.
   const unreturned = new Map<string, { g: Grant; reason: string }>();
   const merges = new Map<string, string | undefined>();
-  // Grants `next` answered that are not held or given back yet, renewed by the tick while earlier grants of their batch start.
+  // Grants `next` answered that are not held or given back yet, renewed by the tick while earlier grants of their batch start, or while an intake grant runs.
   const granted = new Map<string, Grant>();
+  // Intake grants running here, by attempt, each with its stop and the hub's requeue deadline: an answer outlives its lost lease, so its task may be granted again meanwhile.
+  const intakes = new Map<Grant, IntakeRun>();
+  let swept = performance.now();
+  const intakeLeft = (run: IntakeRun) => Math.min(run.wall - Date.now(), run.mono - performance.now()) - INTAKE_CMD_MS;
+  // Stopped INTAKE_CMD_MS before the hub may requeue the claim, so no command of the run outlives it, even when this runner dies first.
+  const intakeArm = (run: IntakeRun) => {
+    clearTimeout(run.timer);
+    run.timer = setTimeout(() => (intakeLeft(run) > 0 ? intakeArm(run) : run.stop.abort(new Error("lease ran out unrenewed"))), Math.max(0, intakeLeft(run))).unref();
+  };
+  // Checked at each launch as well, since a suspend can hold the stop timer past the cutoff; 10 s cover the kill grace and the drain.
+  const intakeSecs = (run: IntakeRun) => (secs: number) => {
+    if (intakeLeft(run) <= 0) run.stop.abort(new Error("lease ran out unrenewed"));
+    run.stop.signal.throwIfAborted();
+    return Math.min(secs, Math.floor((intakeLeft(run) + INTAKE_CMD_MS) / 1000) - 10);
+  };
+  // A malformed renew answer leaves the last cutoff in place.
+  const intakeLease = (g: Grant, sent: Sent, got: Wire) => {
+    const run = intakes.get(g);
+    // A `claimed` lease has no grace, and the run starts only once the hub has it `working`.
+    if (!run || unsent.has(g) || !lease(got) || got.state !== "working") return;
+    run.wall = sent.wall + (got.requeue_ms as number);
+    run.mono = sent.mono + (got.requeue_ms as number);
+    intakeArm(run);
+  };
+  const lease = (w: unknown): w is { state: string; requeue_ms: number } => typeof (w as Wire | null)?.state === "string" && Number.isFinite((w as Wire).requeue_ms);
+  // Out of the counted names first, so a removal that fails frees the slot all the same; the owner record goes last, so the sweep can try again.
+  const removeAttempt = (dir: string) => {
+    const done = INTAKE_ATTEMPT.test(basename(dir)) ? `${dir}.done` : dir;
+    if (done !== dir) renameSync(dir, done);
+    for (const e of readdirSync(done)) if (e !== INTAKE_OWNER) rmSync(join(done, e), { recursive: true, force: true });
+    rmSync(done, { recursive: true, force: true });
+  };
+  const attemptDir = (g: Grant) => join(intakeRoot(cfg), `${g.task.id}.${g.attempt_id}`);
+  // Answers not yet recorded by the hub, sent again by the tick until it records them or no longer lets this host hold the task.
+  const unsent = new Map<Grant, { answer: object; key: string; fallback?: true }>();
   // Whether the hub has this run's startup call, which requeues the claims this node no longer holds, and the call in flight.
   let announced = false;
   let announcing: Promise<boolean> | undefined;
@@ -283,10 +323,48 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       await lose(r, refused(e) ? `lease lost: ${why}` : `lease ran out unrenewed: ${why}`, RETRY_MS).catch((x) => io.log(`stop ${r.repo}/${r.ticket} failed: ${x.message}`));
     }
   };
+  const intakeReport = (g: Grant, body: object, key?: string) => post(`/v1/tasks/${g.task.id}/report`, { attempt_id: g.attempt_id, fence: g.fence, ...body }, key);
+  const finish = (g: Grant) => {
+    unsent.delete(g);
+    clearTimeout(intakes.get(g)?.timer);
+    intakes.delete(g);
+    if (granted.get(g.task.id) === g) granted.delete(g.task.id);
+    try {
+      removeAttempt(attemptDir(g));
+    } catch (e) {
+      io.log(`intake ${g.task.id}: its run dir not removed: ${(e as Error).message}`);
+    }
+  };
+  // An unsure send goes again under its key, so a report the hub recorded is answered, not redone; a refused one goes once more after a renew, under a new key, since the hub keeps the refusal under the old.
+  const deliver = async (g: Grant, again = true): Promise<void> => {
+    const p = unsent.get(g);
+    if (!p) return;
+    const e = await intakeReport(g, p.answer, p.key).then(() => undefined, (x: Wire) => x);
+    if (!e) return finish(g);
+    if (e.status === 400 && !p.fallback) {
+      const error = `the hub refused the answer: ${e.message}`.slice(0, 500);
+      unsent.set(g, { answer: "verdict" in p.answer ? { verdict: { error } } : { result: { error, rechecks: [] } }, key: `${p.key}:refused`, fallback: true });
+      return deliver(g, again);
+    }
+    if (!refused(e) || !again) return io.log(`intake ${g.task.id}: answer not recorded yet, sent again: ${e.message}`);
+    const back = await renew([grantOf(g)])[0]!.then(() => true, (x: Error) => (refused(x) ? false : (io.log(`intake ${g.task.id}: answer not recorded yet, renew failed: ${x.message}`), undefined)));
+    if (back === false) return io.log(`intake ${g.task.id}: answer lost, the hub took the task back: ${e.message}`), finish(g);
+    if (back) return (p.key = crypto.randomUUID()), deliver(g, false);
+  };
   const renewGrant = (g: Grant, sent: Sent, got: Promise<Wire>) =>
     got.then(
-      () => void ((g.at = sent.wall), (g.mono = sent.mono)),
-      (e) => void (refused(e) && granted.get(g.task.id) === g && granted.delete(g.task.id)),
+      async (w) => {
+        g.at = sent.wall;
+        g.mono = sent.mono;
+        intakeLease(g, sent, w);
+        if (unsent.has(g)) await deliver(g);
+        else if (w.state === "claimed" && intakes.has(g)) await intakeReport(g, { outcome: "working" }).catch((e: Error) => io.log(`working ${g.task.id}: not reported: ${e.message}`));
+      },
+      async (e) => {
+        if (unsent.has(g)) await deliver(g);
+        else if (refused(e) && intakes.has(g)) intakes.get(g)!.stop.abort(new Error(`lease lost: ${(e as Error).message}`));
+        else if (refused(e) && granted.get(g.task.id) === g) granted.delete(g.task.id);
+      },
     );
   // At most two requests in one turn of the queue, so a hanging hub holds the tick for one call's timeout, whatever the claim count.
   const renewAll = (wins: Awaited<ReturnType<typeof windows>>) =>
@@ -295,7 +373,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         .query<Row, []>("SELECT * FROM attempts WHERE state = 'held'")
         .all()
         .filter((r) => alive(r, wins));
-      const grants = [...granted.values()];
+      // A suspend stalls the stop timers, so a deadline already past stops its run here; a stopped run is never renewed.
+      for (const [g, run] of intakes) if (!unsent.has(g) && intakeLeft(run) <= 0) run.stop.abort(new Error("lease ran out unrenewed"));
+      const grants = [...granted.values()].filter((g) => !intakes.get(g)?.stop.signal.aborted);
       // An idle runner still heartbeats, so the hub keeps its pool slot and the runner learns of a refused token.
       if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [] }).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
       const sent = stamp();
@@ -405,6 +485,23 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       }
     });
 
+  // The attempt dirs a crashed run or a failed removal left, once any command a crashed run started has run out; only real dirs this runner marked, never through a symlink.
+  const sweepIntake = () => {
+    const root = intakeRoot(cfg);
+    if (!intakeRootOk(cfg)) return io.log(`intake: ${root} is not a dir, so its attempts were left alone`);
+    if (!existsSync(root)) return;
+    const live = new Set([...intakes.keys()].map((g) => `${g.task.id}.${g.attempt_id}`));
+    for (const a of readdirSync(root)) {
+      const dir = join(root, a);
+      if (!LEFT.test(a) || live.has(a) || !lstatSync(dir).isDirectory() || !lstatSync(join(dir, INTAKE_OWNER), { throwIfNoEntry: false })?.isFile()) continue;
+      try {
+        removeAttempt(dir);
+      } catch (e) {
+        io.log(`intake: ${dir} not removed: ${(e as Error).message}`);
+      }
+    }
+  };
+
   const startup = () =>
     serial(async (): Promise<string[]> => {
       const holds = db.query<Row, []>("SELECT * FROM attempts WHERE state = 'held'").all().map((r) => ({ task: r.task, ...hold(r) }));
@@ -428,10 +525,10 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
 
   return {
     /** Claims up to `max` hub tasks in `repos`, passing over those `passOver` named, waiting up to `wait` s for one; none when the hub refuses or is unreachable. */
-    next: async (o: { max: number; repos: string[]; limits?: Record<string, number>; wait?: number }): Promise<Grant[]> => {
+    next: async (o: { max: number; repos: string[]; limits?: Record<string, number>; kinds?: string[]; intake?: boolean; wait?: number }): Promise<Grant[]> => {
       if (!(await announce())) return [];
       await giveBackAgain();
-      const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), skip: [...passed] } };
+      const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), skip: [...passed, ...[...intakes.keys()].map((g) => g.task.id)] } };
       const wait = o.wait ?? 0;
       const sent = Date.now();
       const mono = performance.now();
@@ -463,7 +560,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     /** Has this host's pulls pass over task `id` until `newPass`. */
     passOver: (id: string) => void passed.add(id),
     /** Lets the next pull try again the tasks passed over. */
-    newPass: () => passed.clear(),
+    newPass: () => void (passed.clear(), (countLogged = false)),
     /** Records grant `g` as the ticket's claim before its session starts, answering the areas its PR must keep to. */
     hold: (repo: string, ticket: string, g: Grant) =>
       serial(async () => {
@@ -476,6 +573,61 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       }),
     /** Gives back a grant this host will not start, before it is recorded. */
     giveBack,
+    /** Runs intake grant `g` in the background in `root`, its attempt dir, once the hub has it `working`, then reports what `work` answers; the tick renews it meanwhile, and its slot is held until the hub records the answer or takes the task back. A run whose claim the hub refuses, or whose lease nears its requeue, is stopped through `work`'s signal and reports nothing, and `secs` caps each command's timeout to the time left, throwing past the cutoff; an answer the hub rejects is reported as an error instead. Answers why `g` did not start (its attempt dir could not be made), else undefined. */
+    intake: (g: Grant, work: (root: string, signal: AbortSignal, secs: (secs: number) => number) => Promise<{ result: object } | { verdict: object }>) => {
+      const root = attemptDir(g);
+      // Counted only once it holds the owner record, so the sweep can always take a dir a crash left.
+      const tmp = `${root}.tmp`;
+      let made = false;
+      try {
+        mkdirSync(intakeRoot(cfg), { recursive: true });
+        if (!intakeRootOk(cfg)) throw new Error(`${intakeRoot(cfg)} is not a dir`);
+        mkdirSync(tmp);
+        made = true;
+        writeFileSync(join(tmp, INTAKE_OWNER), "");
+        renameSync(tmp, root);
+      } catch (e) {
+        try {
+          if (made) rmSync(tmp, { recursive: true, force: true });
+        } catch {} // A `.tmp` left holds no slot, and the sweep takes it once marked.
+        return `its run dir: ${(e as Error).message}`;
+      }
+      const run: IntakeRun = { stop: new AbortController(), wall: Infinity, mono: Infinity };
+      intakes.set(g, run);
+      void (async () => {
+        // A run starts only once the hub has it `working`, whose requeue waits out the grace its commands need.
+        const usable = (w: unknown) => lease(w) && w.state === "working" && w.requeue_ms > INTAKE_CMD_MS;
+        let sent = stamp();
+        let got: unknown = await serial(() => intakeReport(g, { outcome: "working" })).catch((e: Error) => e);
+        // A report the hub may have committed (a lost or malformed reply) is settled by one renew, so it charges no retry.
+        if (!usable(got) && !(got instanceof Error && refused(got))) (sent = stamp()), (got = await serial(() => renew([grantOf(g)])[0]!).catch((e: Error) => e));
+        const why = got instanceof Error ? got.message : !usable(got) ? `the hub answered ${String(JSON.stringify(got)).slice(0, 200)}, not a working lease` : undefined;
+        if (why) {
+          io.log(`intake ${g.task.id}: not run: ${why}`);
+          finish(g);
+          return void ((got instanceof Error && refused(got)) || (await giveBack(g, `its working report failed: ${why}`.slice(0, 500))));
+        }
+        intakeLease(g, sent, got as Wire);
+        const answer = await (run.ended = work(root, run.stop.signal, intakeSecs(run)).catch((e: Error) => e));
+        clearTimeout(run.timer);
+        if (run.stop.signal.aborted) {
+          const why = `stopped: ${(run.stop.signal.reason as Error).message}`;
+          return io.log(`intake ${g.task.id}: ${why}`), finish(g), void (await giveBack(g, why.slice(0, 500)));
+        }
+        if (answer instanceof Error) return io.log(`intake ${g.task.id}: failed: ${answer.message}`), finish(g), void (await giveBack(g, `intake run failed: ${answer.message}`.slice(0, 500)));
+        unsent.set(g, { answer, key: `intake:${g.task.id}:${g.attempt_id}` });
+        await serial(() => deliver(g));
+      })().catch((e: Error) => io.log(`intake ${g.task.id}: ${e.message}`));
+    },
+    /** Intake runs in flight on this host, its own and any other process's in the workspace; past a failed count, no slot is free. */
+    intakeRuns: () => {
+      try {
+        return intakeRuns(cfg);
+      } catch (e) {
+        if (!countLogged) io.log(`intake: runs in flight unknown, so nothing starts this pass: ${(e as Error).message}`), (countLogged = true);
+        return Infinity;
+      }
+    },
     held,
     /** Queues `op` on the hub for the ticket's claim here. */
     track,
@@ -642,8 +794,12 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       }
     },
     /** Stops every session once the hub refused this node's token: a held claim's, which no renew can keep, and a review session's, whose App token is cleared; then sends the held claims' exit proofs, best-effort. False while a stop failed, so the caller tries again before it exits. */
-    halt: () =>
-      serial(async () => {
+    halt: async () => {
+      const runs = [...intakes.values()];
+      for (const run of runs) run.stop.abort(new Error(`token refused: ${dead?.message}`));
+      // A command's group is killed again once it ends, which a foreground exit right after would skip.
+      await Promise.all(runs.map((r) => r.ended));
+      return serial(async () => {
         const why = `token refused: ${dead?.message}`;
         const [held, ended] = (["held", "ended"] as const).map((s) => db.query<Row, [string]>("SELECT * FROM attempts WHERE state = ?").all(s));
         if (!held.length && !ended.length) return true;
@@ -680,7 +836,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (!stopped) return false;
         for (const r of unproven) await prove(r, why, RETRY_MS, true).catch((x) => io.log(`exit proof for ${r.repo}/${r.ticket} failed: ${x.message}`));
         return stopped;
-      }),
+      });
+    },
     /** Renews every held claim whose session lives (or whose windows are unknown); a refused renew stops its session. */
     async tick() {
       if (ticking) return;
@@ -690,6 +847,15 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const wins = await windows(cfg, io);
         await renewAll(wins);
         await announce();
+        // Once, after any command a crashed run left has run out.
+        if (!io.dry && performance.now() - swept >= INTAKE_CMD_MS) {
+          try {
+            sweepIntake();
+            swept = performance.now();
+          } catch (e) {
+            io.log(`intake: sweep failed, tried again next tick: ${(e as Error).message}`);
+          }
+        }
         await giveBackAgain();
         for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state IN ('held', 'ended')").all()) if (wins.has(winName(r.repo, r.ticket))) await fresh(r.repo, r.ticket).catch((e: Error) => io.log(`github token ${r.task}: not refreshed: ${e.message}`));
       } finally {

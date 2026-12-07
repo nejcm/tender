@@ -6,11 +6,10 @@ import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { runs } from "../src/hub/runs";
 import { propose } from "../src/hub/tasks";
-import { judgeRule } from "../src/judge";
 import { forward, NODE_DB } from "../src/node/client";
 import type { IntakeRule, Session, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, root, useTempRoot, nodeStore } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, root, useTempRoot, nodeStore, judgeCycle } from "./helpers";
 
 useTempRoot();
 
@@ -56,7 +55,7 @@ test("an agent token's judge, guardrail, merged and done events decide nothing i
   const rule = { name: "errs", run: "x", args: [], every: "1h", maxPerRun: 3, secrets: [], network: [], autoLabel: [], labels: [], recheck: true, recheckAfter: "24h", private: false, loopback: false } as IntakeRule;
   const prompts: string[] = [];
   const judge = () =>
-    judgeRule(h.cfg, io, h.db, path(root, ".intake"), TENDER_DIR, ID, { key: "acme/web" } as Session, rule, gh(h.cfg), tr, { left: 10 }, async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: { worth: 0.8, fixable: 0.7, size: "s", duplicateOf: null, reason: "small fix" } })));
+    judgeCycle(h.cfg, io, h.db, [ID, { key: "acme/web" } as Session, rule, gh(h.cfg), tr, { left: 10 }], async (_c, _io, _w, _t, p: string) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: { worth: 0.8, fixable: 0.7, size: "s", duplicateOf: null, reason: "small fix" } })));
   await judge();
   await judge();
   expect(prompts).toHaveLength(1);

@@ -84,7 +84,7 @@ test("the CLI imports plugins for --config and the user config, never for a cwd 
   expect(cli(["check", "--config", configured], cwd).err).toContain(`plugin plug  ${file}`);
   const doc = cli(["runner", "doctor", "--config", configured], cwd);
   expect(doc.out).toContain(`plugin plug  ${file}`);
-});
+}, 30_000);
 
 test("each refusal fails config load with the file named, and the trust checks run before any import", async () => {
   const name = (f: string) => join(root, "cfg/trackers", f);

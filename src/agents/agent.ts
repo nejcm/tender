@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Spec } from "../judge";
+import type { Spec } from "../intake-protocol";
 import type { Deliverer } from "../node/deliver";
 import type { Live } from "../session/state";
 import type { Config, Io } from "../types";

@@ -90,8 +90,8 @@ test("the forge never imports a tracker", () => {
 });
 
 // src/local.ts and tender.ts wire both sides into one process; runner and developer code may read only id shapes and secret names from the registry.
-// src/intake.ts is the hub's tracker-facing half of intake; the runner reads its wire format from src/intake-protocol.ts.
-const HUB_SIDE = /^src\/(hub|trackers|intake)(\/|\.ts$|$)/;
+// src/intake.ts, src/judge.ts and src/guardrail.ts are the hub's halves of intake, the judge and guardrails; the runner reads their wire format from src/intake-protocol.ts.
+const HUB_SIDE = /^src\/(hub|trackers|intake|judge|guardrail)(\/|\.ts$|$)/;
 const ROLES = {
   runner: /^src\/(node\/|session\/|agents\/|(review\/round|pass|doctor|notify)\.[^/]+$)/,
   dev: /^src\/ui\//,
@@ -169,18 +169,18 @@ test("the role check refuses every spelling of a hub or tracker path but one sta
   expect(notTs([...odd, "src/node/ok.ts", "src/review/merge.mts", "src/hub/z.js"])).toEqual(odd.map((f) => `${f}: a role module must be .ts`));
 });
 
-// The hub schedules intake and files its results; runners spawn the scripts and the agents.
-const SPAWNS = /^src\/(judge|guardrail|session\/intake)\.ts$|^src\/agents\//;
+// The hub schedules intake, the judge and guardrails and files their answers; runners spawn the scripts and the agents.
+const SPAWNS = /^src\/session\/intake\.ts$|^src\/agents\//;
 
 test("hub and shared intake modules never spawn a script or an agent", () => {
-  const files = ["src/intake.ts", "src/intake-protocol.ts", ...new Bun.Glob("src/hub/**/*.ts").scanSync(ROOT)];
+  const files = ["src/intake.ts", "src/intake-protocol.ts", "src/judge.ts", "src/guardrail.ts", ...new Bun.Glob("src/hub/**/*.ts").scanSync(ROOT)];
   expect(files.length).toBeGreaterThan(10);
   const hits = files.flatMap((f) => {
     const src = readFileSync(join(ROOT, f), "utf8");
     return [...crossings(f, src, SPAWNS), ...(/\bnonoRun\b/.test(src) ? [`${f}: nonoRun`] : [])];
   });
   expect(hits).toEqual([]);
-  expect(crossings("src/hub/x.ts", 'import { judgeRule } from "../judge";', SPAWNS)).not.toEqual([]);
+  expect(crossings("src/hub/x.ts", 'import { callJudge } from "../session/intake";', SPAWNS)).not.toEqual([]);
 });
 
 const AGENT_NAMED = /claude|codex|anthropic|openai|chatgpt/i;

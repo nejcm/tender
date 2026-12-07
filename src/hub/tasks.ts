@@ -15,7 +15,7 @@ export const MAX_GIVEN_BACK = 10;
 /** Such a run blocks only once it falls in as many clock-aligned 10-minute spans as this holds (6, so just over 40 minutes from first to last at the least), so a runner's passing fault (a forge outage, a failed clone) blocks nothing healthy. */
 export const GIVEN_BACK_SPAN = 60 * 60_000;
 /** The end reasons that requeue a task, by who is at fault; the hub counts an unknown cause as infrastructure. */
-export const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", failed: "agent", stalled: "agent" } as const;
+export const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", failed: "agent", stalled: "agent", timed_out: "agent" } as const;
 type Fault = keyof typeof FAULTS;
 export type Task = {
   id: number;
@@ -219,8 +219,8 @@ function exhausted(db: Database, at: number, actor: number | null, t: Task, reas
   alert(db, at, t.claimed_by, t.id, "retries_exhausted", blocked, `T-${t.id}@${t.attempt_id}`);
 }
 
-// False when `reason`'s fault class has no retry left: the task is blocked and the holder's owner alerted.
-function requeue(db: Database, at: number, actor: number | null, t: Task, reason: Fault) {
+/** Ends the held attempt for `reason` and requeues the task; false when `reason`'s fault class has no retry left: the task is blocked (an intake task fails) and the holder's owner alerted. */
+export function requeue(db: Database, at: number, actor: number | null, t: Task, reason: Fault) {
   endAttempt(db, at, t.attempt_id, reason);
   const fault = FAULTS[reason];
   if (since(db, t.id, "task.requeued", "fault", fault).n >= RETRIES[fault]) return exhausted(db, at, actor, t, reason), false;
@@ -377,10 +377,10 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
       `SELECT t.id, r.slug, t.kind FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
     .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND);
-  const full = new Set(o.full);
+  const full = new Set(o.full?.map((s) => s.toLowerCase()));
   const pressed = new Set<string>();
   for (const r of rows) {
-    if (full.has(r.slug) || (pressed.has(r.slug) && r.kind !== INTAKE_KIND)) continue;
+    if ((full.has(r.slug.toLowerCase()) || pressed.has(r.slug)) && r.kind !== INTAKE_KIND) continue;
     try {
       return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold, o.tokenId, o.intake);
     } catch (e) {
@@ -619,12 +619,12 @@ export const heartbeat = (db: Database, at: number, actor: number) => void db.ru
 const stalled = (db: Database, t: Task) =>
   db.query("SELECT 1 FROM events e JOIN attempts a ON a.id = ?1 WHERE e.kind = 'stall' AND e.subject_type = 'run' AND e.subject_id = a.task_id AND e.actor_id = a.agent_id AND e.id > (SELECT max(c.id) FROM events c WHERE c.kind = 'task.claimed' AND c.subject_type = 'task' AND c.subject_id = a.task_id AND json_extract(c.data, '$.attempt_id') = a.id)").get(t.attempt_id) !== null;
 
-/** A runner's startup: each claim of `actor` last taken or renewed under its token `tokenId` that it does not list in `holds` is requeued at once, one never reported `working` as a give-back, else as `session_dead`; one under another token (a replaced pod's) keeps its deadline. Answers the tasks moved. */
+/** A runner's startup: each claim of `actor` last taken or renewed under its token `tokenId` that it does not list in `holds` is requeued at once, one never reported `working` as a give-back, else as `session_dead`; one under another token (a replaced pod's), and an intake run, whose command may outlive its runner, keep their deadline. Answers the tasks moved. */
 export function startup(db: Database, at: number, actor: number, holds: Hold[], tokenId: number | null = null) {
   return tx(db, () => {
     const listed = new Set(holds.map((h) => `${h.taskId}:${h.attemptId}:${h.fence}`));
     const mine = db.query<Task, [number]>(`SELECT * FROM tasks WHERE claimed_by = ? AND (state IN ${inSet(HOLDING)} OR ${AWAITING} OR (state = 'orphaned' AND requeue_ok = 0)) AND NOT ${FREE("tasks.attempt_id")} ORDER BY id`).all(actor);
-    const moved = mine.filter((t) => !listed.has(`${t.id}:${t.attempt_id}:${t.fence}`) && db.query("SELECT 1 FROM attempts WHERE id = ? AND token_id IS ?").get(t.attempt_id, tokenId));
+    const moved = mine.filter((t) => t.kind !== INTAKE_KIND && !listed.has(`${t.id}:${t.attempt_id}:${t.fence}`) && db.query("SELECT 1 FROM attempts WHERE id = ? AND token_id IS ?").get(t.attempt_id, tokenId));
     for (const t of moved) t.state === "claimed" ? givenBack(db, at, actor, t, "not held at runner startup") : requeue(db, at, actor, t, "session_dead");
     return moved.map((t) => t.id);
   });
@@ -636,13 +636,14 @@ const orphan = (db: Database, at: number, t: Task) => {
   return t.id;
 };
 
-// The claim's heartbeat is its own token's last use, so another token of the identity (a replacement pod's) never holds it.
+// The claim's heartbeat is its own token's last use, so another token of the identity (a replacement pod's) never holds it;
+// an intake run's grace counts from its lease alone, since its restarted runner keeps the token busy and its commands end within the grace.
 const due = (db: Database, at: number) =>
   db
-    .query<Task, [number, number]>(
-      "SELECT t.* FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.state = 'orphaned' AND t.requeue_ok = 0 AND ?1 >= max(t.lease_expires_at, ifnull((SELECT last_used_at FROM tokens WHERE id = a.token_id), 0)) + ?2",
+    .query<Task, [number, number, string]>(
+      "SELECT t.* FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.state = 'orphaned' AND t.requeue_ok = 0 AND ?1 >= max(t.lease_expires_at, CASE WHEN t.kind = ?3 THEN 0 ELSE ifnull((SELECT last_used_at FROM tokens WHERE id = a.token_id), 0) END) + ?2",
     )
-    .all(at, ORPHAN_GRACE);
+    .all(at, ORPHAN_GRACE, INTAKE_KIND);
 
 /** Orphans now, as `sweep` would at their expiry, the claims of `holder` that have a `grace`, for a holder whose credentials were revoked; their requeue deadline stays. */
 export function fence(db: Database, at: number, holder: number) {

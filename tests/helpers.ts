@@ -1,5 +1,6 @@
 import type { Row } from "../src/ui/status";
 import { afterEach, beforeEach } from "bun:test";
+import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { canonCache, labelCache, lookupFailed } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
-import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
+import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type IntakeRule, type Session, type Source, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
 import { repoDir } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
@@ -21,9 +22,11 @@ import { apply, readBlockers } from "../src/hub/intake";
 import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
 import { claim, claimNext, exited, findTask, propose, report } from "../src/hub/tasks";
 import { intake, intakeState, reportResult } from "../src/hub/intake-rules";
-import { parseResult } from "../src/intake-protocol";
-import { INTAKE_KIND, type IntakeRun } from "../src/protocol";
-import { runIntake } from "../src/session/intake";
+import { parseJudgeResult, parseResult } from "../src/intake-protocol";
+import { INTAKE_KIND } from "../src/protocol";
+import { runTask } from "../src/session/intake";
+import { judgeRule } from "../src/judge";
+import { guardrails } from "../src/guardrail";
 import { LOCAL_HUB } from "../src/node/client";
 import type { GithubApp } from "../src/forges/github/app";
 import { forward, openNodeDb } from "../src/node/client";
@@ -192,7 +195,7 @@ export async function withOdd<T>(f: () => T | Promise<T>, tr?: Tracker): Promise
   }
 }
 
-export function fakeIo(respond: (argv: string[]) => { code?: number; out?: string; err?: string } | undefined = () => undefined, dry = false) {
+export function fakeIo(respond: (argv: string[], opts?: Parameters<Io["run"]>[3]) => { code?: number; out?: string; err?: string } | undefined = () => undefined, dry = false) {
   const cmds: string[] = [];
   const logs: string[] = [];
   const io: Io = {
@@ -200,12 +203,12 @@ export function fakeIo(respond: (argv: string[]) => { code?: number; out?: strin
     home: root,
     fetch: (() => Promise.reject(new Error("no network"))) as any,
     log: (m) => logs.push(m),
-    run: async (full) => {
+    run: async (full, _cwd, _secs, opts) => {
       if (full[0] === "git" && full.slice(0, GIT.length).join("\0") !== GIT.join("\0")) throw new Error(`git without the GIT prefix: ${full.join(" ")}`);
       const argv = full[0] === "git" ? ["git", ...full.slice(GIT.length)] : full;
       cmds.push(argv.join(" "));
       const r =
-        respond(argv) ??
+        respond(argv, opts) ??
         (argv[1] === "repo" && argv[2] === "view" ? { out: JSON.stringify({ nameWithOwner: argv[3], defaultBranchRef: { name: "main" } }) } : gitTree(argv) ?? (argv[5] === "--git-common-dir" ? { out: join(realpathSync(argv[2]!), ".git") + "\n" } : argv[4] === "get-url" ? { out: "https://github.com/acme/web.git\n" } : {}));
       if (argv[1] === "repo" && argv[2] === "clone" && !r.code) mkdirSync(argv[4]!, { recursive: true });
       if (argv[0] === "git" && argv[5] === "clone" && !r.code) mkdirSync(join(argv.at(-1)!, ".git"), { recursive: true });
@@ -636,13 +639,19 @@ export async function runIntakeTasks(cfg: Config, io: Io, at: number) {
   if (io.dry || !existsSync(hubFile(cfg))) return;
   const db = openHubDb(hubFile(cfg));
   try {
-    const node = db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'node' AND name = 'intake-runner'").get()?.id ?? createIdentity(db, at, "node", "intake-runner");
-    for (let c; (c = claimNext(db, at, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) {
-      const result = parseResult(await runIntake(cfg, io, TENDER_DIR, JSON.parse(c.task.body) as IntakeRun, intakeState(db, c.task.id)));
-      reportResult(db, at, node, { taskId: c.task.id, attemptId: c.attemptId, fence: c.fence, result });
-    }
+    await runAsks(cfg, io, db, at);
   } finally {
     db.close();
+  }
+}
+
+/** Runs every claimable intake-kind task in `db` as a runner would and reports it; `call` stands in for the judge agent. */
+export async function runAsks(cfg: Config, io: Io, db: Database, at: number, call?: Parameters<typeof runTask>[5]) {
+  const node = db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'node' AND name = 'intake-runner'").get()?.id ?? createIdentity(db, at, "node", "intake-runner");
+  for (let c; (c = claimNext(db, at, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) {
+    const out = await runTask(cfg, io, TENDER_DIR, { id: `T-${c.task.id}`, body: c.task.body }, intakeState(db, c.task.id), call);
+    const h = { taskId: c.task.id, attemptId: c.attemptId, fence: c.fence };
+    reportResult(db, at, node, "verdict" in out ? { ...h, verdict: parseJudgeResult(out.verdict) } : { ...h, result: parseResult(out.result) });
   }
 }
 
@@ -651,4 +660,20 @@ export async function intakeCycle(cfg: Config, io: Io, o: Parameters<typeof inta
   await intake(cfg, io, o);
   await runIntakeTasks(cfg, io, o.now);
   await intake(cfg, io, { ...o, only: undefined });
+}
+
+/** One judge round at `now`: the hub asks, a runner answers through `call`, and the hub's next pass files the verdicts. */
+export async function judgeCycle(cfg: Config, io: Io, db: Database, a: [string, Session, IntakeRule, Source, Tracker, { left: number }], call: Parameters<typeof runTask>[5], now = Date.now()) {
+  const [id, r, rule, s, tr, budget] = a;
+  await judgeRule(cfg, io, db, id, r, rule, s, tr, budget, now);
+  await runAsks(cfg, io, db, now, call);
+  await judgeRule(cfg, io, db, id, r, rule, s, tr, { left: 0 }, now + 1);
+}
+
+let clock = Date.now();
+/** One guardrail round: the hub asks, a runner answers through `call`, and the hub's next pass files the proposals. */
+export async function guardrailCycle(cfg: Config, io: Io, db: Database, budget: { left: number }, tracker: (s: Source) => Tracker, call: Parameters<typeof runTask>[5]) {
+  await guardrails(cfg, io, db, budget, tracker, (clock += 60_000));
+  await runAsks(cfg, io, db, clock, call);
+  await guardrails(cfg, io, db, { left: 0 }, tracker, (clock += 1));
 }

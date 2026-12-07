@@ -3,11 +3,15 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { createIdentity, HubError, issue, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { intake, reportResult } from "../src/hub/intake-rules";
+import { runs } from "../src/hub/runs";
 import { serve } from "../src/hub/serve";
-import { claim, claimNext, linkRef, propose, reserve } from "../src/hub/tasks";
-import { jsonBytes, MAX_RESULT, MAX_STATE, parseResult } from "../src/intake-protocol";
+import { claim, claimNext, findTask, LEASE, linkRef, ORPHAN_GRACE, propose, report, reserve, startup, sweep } from "../src/hub/tasks";
+import { RENEW_MS } from "../src/node/worker";
+import { INTAKE_CMD_MS } from "../src/session/intake";
+import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseResult } from "../src/intake-protocol";
+import { answerOf } from "../src/judge";
 import { INTAKE_KIND } from "../src/protocol";
 import { config, fakeIo, fakeTracker, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
 
@@ -51,7 +55,7 @@ test("a due rule yields exactly one open intake task, which waits for a runner h
   expect(spawned.filter((a) => !["git", "gh"].includes(a[0]!))).toEqual([]);
 });
 
-test("an intake task is never session work: listings, claim-next, claims, reservations and PR reports skip or refuse it", async () => {
+test("an intake task is never session work: listings, claim-next, claims, reservations, PR reports and session routes skip or refuse it", async () => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = redeem(db, T0, newAgent(db, T0, "claude")).token;
@@ -69,16 +73,36 @@ test("an intake task is never session work: listings, claim-next, claims, reserv
   expect((await call(owner, "POST", `/v1/tasks/T-${run}/claim`, {})).status).toBe(409);
   expect((await call(agent, "POST", "/v1/claim-next")).body.grants[0].task.id).toBe("T-2");
   expect((await call(agent, "POST", "/v1/claim-next")).status).toBe(204);
-  const g = (await call(agent, "POST", "/v1/claim-next", { kinds: [INTAKE_KIND] })).body.grants[0];
+  expect((await call(agent, "POST", "/v1/claim-next", { kinds: [INTAKE_KIND] })).status).toBe(204);
+  expect((await call(agent, "POST", "/v1/claim-next", { intake: "yes" })).status).toBe(400);
+  const g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
   expect(g.task.id).toBe(`T-${run}`);
   const hold = { attempt_id: g.attempt_id, fence: g.fence };
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" })).body.error).toBe("result_expected");
-  expect((await call(agent, "POST", `/v1/tasks/T-${run}/artifacts`, { ...hold, kind: "result", body: { findings: [], rechecks: [] } })).status).toBe(400);
+  for (const [route, body] of [["artifacts", { kind: "finding", body: { title: "t" } }], ["github-token", {}], ["session-token", {}], ["tracker", { op: "park" }], ["refs", { system: "github", external_id: "acme/web#1" }]] as const)
+    expect([route, (await call(agent, "POST", `/v1/tasks/T-${run}/${route}`, { ...hold, ...body })).body.error]).toEqual([route, "forbidden"]);
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, outcome: "working", result: { findings: [], rechecks: [] } })).status).toBe(400);
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, result: { findings: [{ key: "a b", title: "t", body: "" }], rechecks: [] } })).status).toBe(400);
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, result: { error: "boom", rechecks: [] } })).status).toBe(200);
   expect(db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(run)!.state).toBe("done");
   expect(db.query<{ kind: string }, [number]>("SELECT kind FROM events WHERE subject_id = ? AND kind LIKE 'task.%' ORDER BY id DESC LIMIT 1").get(run)!.kind).toBe("task.result");
+});
+
+test("a runner's startup leaves its intake claims to the sweep, which takes them back only after any command of theirs ran out", () => {
+  const db = memoryDb();
+  const node = createIdentity(db, T0, "node", "box");
+  const run = propose(db, T0, node, { repo: "acme/web", title: "intake", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:x" }).task.id;
+  const token = issue(db, T0, node, { idle: 240 * HOUR, ttl: 240 * HOUR }).id;
+  const c = claimNext(db, T0, node, { repos: ["*"], intake: true, tokenId: token })!;
+  report(db, T0, node, { taskId: run, attemptId: c.attemptId, fence: c.fence, outcome: "working" });
+  expect(startup(db, T0 + 1, node, [], token)).toEqual([]);
+  const state = () => db.query<{ state: string; requeue_ok: number }, [number]>("SELECT state, requeue_ok FROM tasks WHERE id = ?").get(run)!;
+  expect(state().state).toBe("working");
+  // The restarted runner keeps calling under the same token, which must not hold the old run's claim.
+  for (let at = T0; at <= T0 + LEASE + ORPHAN_GRACE; at += RENEW_MS) db.run("UPDATE tokens SET last_used_at = ? WHERE id = ?", [at, token]), sweep(db, at);
+  expect(state()).toEqual({ state: "orphaned", requeue_ok: 1 });
+  // A runner renewing on time is never closer than this to its claim's requeue, so a run stopped INTAKE_CMD_MS before it always outlasts a healthy lease.
+  expect(INTAKE_CMD_MS).toBeLessThan(LEASE + ORPHAN_GRACE - 2 * RENEW_MS);
 });
 
 test("claimNext takes an intake task only when asked, and a result reports only on an intake task", () => {
@@ -91,6 +115,39 @@ test("claimNext takes an intake task only when asked, and a result reports only 
   expect(w.task.id).toBe(work);
   expect(refusal(() => reportResult(db, T0, node, { taskId: work, attemptId: w.attemptId, fence: w.fence, result: { findings: [], rechecks: [] } }))).toBe("409 not_intake");
   expect(claimNext(db, T0, node, { repos: ["*"], intake: true })!.task.id).toBe(run);
+});
+
+test("a judge task reports only a bounded verdict, alone; a typed timeout requeues it once as an agent fault, then it fails", async () => {
+  const db = memoryDb();
+  const agent = agentToken(db, T0);
+  const call = api(db);
+  const ask = (n: number) => propose(db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: "verdict", agent: "claude", model: "sonnet", prompt: "p", candidates: [] }), kind: INTAKE_KIND, dedupeKey: `intake:judge:x@${n}` }).task.id;
+  const state = (id: number) => db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
+  let g: { task: { id: string }; attempt_id: number; fence: number };
+  const take = async () => (g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0]);
+  const report = async (body: object) => (await call(agent, "POST", `/v1/tasks/${g.task.id}/report`, { attempt_id: g.attempt_id, fence: g.fence, ...body })).status;
+  const slow = ask(1);
+  await take();
+  expect(await report({ result: { findings: [], rechecks: [] } })).toBe(400);
+  expect(await report({ verdict: { reply: "x".repeat(MAX_VERDICT) } })).toBe(400);
+  expect(await report({ outcome: "working", verdict: { reply: 1 } })).toBe(400);
+  expect(await report({ verdict: { error: "" } })).toBe(400);
+  expect(await report({ verdict: { error: "slow", timeout: true } })).toBe(200);
+  expect(state(slow)).toBe("orphaned");
+  await take();
+  expect(await report({ verdict: { error: "slow", timeout: true } })).toBe(200);
+  expect(state(slow)).toBe("failed");
+  expect(db.query<{ end_reason: string }, [number]>("SELECT end_reason FROM attempts WHERE task_id = ? ORDER BY id DESC LIMIT 1").get(slow)!.end_reason).toBe("timed_out");
+  const ok = ask(2);
+  await take();
+  expect((await call(agent, "POST", `/v1/tasks/T-${ok}/artifacts`, { attempt_id: g!.attempt_id, fence: g!.fence, kind: "verdict", body: { reply: 1 } })).status).toBe(403);
+  expect(await report({ verdict: { reply: { worth: 1 } } })).toBe(200);
+  expect(state(ok)).toBe("done");
+  expect(answerOf(db, findTask(db, `T-${ok}`)!)).toEqual({ reply: { worth: 1 } });
+  const run = propose(db, T0, 1, { repo: "acme/web", title: "intake", body: JSON.stringify({ rule: "acme/web:errs", rechecks: [] }), kind: INTAKE_KIND, dedupeKey: "intake:acme/web:errs@x" }).task.id;
+  await take();
+  expect(await report({ verdict: { reply: 1 } })).toBe(400);
+  expect(state(run)).toBe("claimed");
 });
 
 const agentToken = (db: Database, at: number) => (ownerToken(db, at, "nejc"), redeem(db, at, newAgent(db, at, "claude")).token);
@@ -122,10 +179,10 @@ test("an intake run takes no direct claim, no area and no PR, and its result ans
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/claim`, { paths: ["src/"], mode: "exclusive" })).body.error).toBe("intake_runner");
   const node = createIdentity(db, T0, "node", "box");
   expect(refusal(() => claim(db, T0, node, run, false, { paths: ["src/"], mode: "exclusive" }, {}, false, false, undefined, null, true))).toBe("409 intake_runner");
-  const g = (await call(agent, "POST", "/v1/claim-next", { kinds: [INTAKE_KIND] })).body.grants[0];
+  const g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
   const hold = { attempt_id: g.attempt_id, fence: g.fence };
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, outcome: "working", pr: "https://github.com/acme/web/pull/1" })).body.error).toBe("result_expected");
-  expect((await call(agent, "POST", `/v1/tasks/T-${run}/refs`, { system: "pr", external_id: "https://github.com/acme/web/pull/2", kind: "pr" })).body.error).toBe("result_expected");
+  expect((await call(agent, "POST", `/v1/tasks/T-${run}/refs`, { system: "pr", external_id: "https://github.com/acme/web/pull/2", kind: "pr" })).body.error).toBe("forbidden");
   const report = (result: object) => call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, result });
   expect((await report({ findings: [], rechecks: [] })).body.error).toBe("bad_result");
   expect((await report({ findings: [], rechecks: [{ key: "a", state: "gone" }, { key: "b", state: "gone" }] })).body.error).toBe("bad_result");
@@ -147,7 +204,7 @@ test("a rule's state follows it from one runner's accepted result to the next ru
   await intake(cfg, io, { now: T0 + HOUR, tracker: () => tr });
   const store = new Database(join(root, "tender.db"));
   const agent = agentToken(store, T0 + HOUR);
-  const g = (await api(store, T0 + HOUR)(agent, "POST", "/v1/claim-next", { kinds: [INTAKE_KIND] })).body.grants[0];
+  const g = (await api(store, T0 + HOUR)(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
   expect([g.task.id, g.state]).toEqual(["T-2", "c3RhdGU="]);
   expect(b).toBeGreaterThan(a);
   store.close();
@@ -237,7 +294,7 @@ test("a result of MAX_RESULT bytes reports through the real listener; one byte m
       return { status: res.status, body: JSON.parse((await res.text()) || "{}") };
     };
     // Claimed in process: a served hub with no GitHub App grants a runner no GitHub repo's task.
-    const g = (await api(db, now)(agent, "POST", "/v1/claim-next", { kinds: [INTAKE_KIND] })).body.grants[0];
+    const g = (await api(db, now)(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
     const sized = (bytes: number) => {
       const r = { findings: [{ key: "a", title: "t", body: "", facts: {} }], rechecks: [] };
       r.findings[0]!.body = "é".repeat(Math.floor((bytes - jsonBytes(r)) / 2)) + "x".repeat((bytes - jsonBytes(r)) % 2);
@@ -250,4 +307,37 @@ test("a result of MAX_RESULT bytes reports through the real listener; one byte m
   } finally {
     await s.stop();
   }
+});
+
+test("claim-next counts no intake grant against a repo's limits, and a limit of 0 still lets that repo's intake work through", async () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const agent = redeem(db, T0, newAgent(db, T0, "claude")).token;
+  const api = hub(db, () => T0, []);
+  const next = async (body: object) => {
+    const res = await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+    return res.status === 200 ? ((await res.json()) as { grants: { task: { id: string } }[] }).grants.map((g) => g.task.id) : res.status;
+  };
+  const run = (key: string) => propose(db, T0, 1, { repo: "acme/web", title: "intake", body: JSON.stringify({ rule: "acme/web:errs", rechecks: [] }), kind: INTAKE_KIND, dedupeKey: key, priority: 1 }).task.id;
+  const first = run("intake:a");
+  const work = propose(db, T0, 1, { repo: "acme/web", title: "Fix it", priority: 2 }).task.id;
+  expect(await next({ max: 3, repos: ["acme/web"], limits: { "acme/web": 1 }, intake: true })).toEqual([`T-${first}`, `T-${work}`]);
+  const second = run("intake:b");
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix more" });
+  expect(await next({ max: 3, repos: ["acme/web"], limits: { "acme/web": 0 }, intake: true })).toEqual([`T-${second}`]);
+  expect(await next({ max: 3, repos: ["acme/web"], limits: { "acme/web": -1 } })).toBe(400);
+});
+
+test("an intake attempt that times out, or fails for it, is no run in /v1/runs", () => {
+  const db = memoryDb();
+  const node = createIdentity(db, T0, "node", "box");
+  const run = propose(db, T0, node, { repo: "acme/web", title: "intake", body: JSON.stringify({ rule: "acme/web:errs", rechecks: [] }), kind: INTAKE_KIND, dedupeKey: "intake:x" }).task.id;
+  const timeout = () => {
+    const c = claimNext(db, T0, node, { repos: ["*"], intake: true })!;
+    reportResult(db, T0, node, { taskId: run, attemptId: c.attemptId, fence: c.fence, result: { error: "slow", timeout: true, rechecks: [] } });
+  };
+  timeout();
+  timeout();
+  expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all().map((a) => a.end_reason)).toEqual(["timed_out", "timed_out"]);
+  expect(runs(db, 0, ["*"])).toEqual([]);
 });

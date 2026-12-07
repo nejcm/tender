@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Config, Io, Profile, Repo, Share, Source } from "../types";
@@ -46,7 +46,26 @@ export const GLOB_RULES = 'no surrounding spaces, "!", "{}", "\\", "." or ".." s
 const expand = (p: string, base: string) => resolve(base, p.replace(/^~(?=$|\/)/, homedir()));
 // Missing segments resolve as written; any other error (EACCES, ENOTDIR) throws.
 const real = (p: string): string => (lstatSync(p, { throwIfNoEntry: false }) || dirname(p) === p ? realpathSync(p) : join(real(dirname(p)), basename(p)));
+// A symlink on the path whose target cannot be resolved, which opening the path would follow wherever it leads.
+const dangling = (p: string) => {
+  try {
+    return p.split("/").some((_, i, parts) => {
+      const q = parts.slice(0, i + 1).join("/") || "/";
+      return !!lstatSync(q, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(q);
+    });
+  } catch {
+    return false;
+  }
+};
 const within = (p: string, dir: string) => [p, real(p)].some((a) => [dir, real(dir)].some((d) => !/^\.\.(\/|$)/.test(relative(d, a))));
+// `within`, but a path that cannot be resolved (a file as a parent) is judged by its spelling, so the store's open reports it.
+const inside = (p: string, dir: string) => {
+  try {
+    return within(p, dir);
+  } catch {
+    return !/^\.\.(\/|$)/.test(relative(dir, p));
+  }
+};
 
 // Inert, so a plugin's make runs at load without commands or network.
 const PROBE_IO: Io = { run: () => Promise.reject(new Error("no commands at config load")), fetch: (() => Promise.reject(new Error("no network at config load"))) as unknown as typeof fetch, dry: true, log: () => {}, home: homedir() };
@@ -174,10 +193,11 @@ export function parseConfig(raw: any, base: string): Config {
   check(!bare.length || maxConcurrent === 1, `runner.maxConcurrent: must be 1 with sandbox "none" (${bare.join(", ")}): the container bounds one session only`);
   check(new Set(keys.map((k) => k.toLowerCase())).size === keys.length, "repos: names must be unique ignoring case");
   check(new Set(Object.values(repos).map((r) => r.path)).size === keys.length, "repos: paths must be unique");
-  // Cleanup deletes `<ID>.*` in a repo's workspace dir, so no base clone may sit there.
+  // Cleanup deletes `<ID>.*` in a repo's workspace dir, and intake attempt dirs under `.intake`, so no base clone may sit there.
   for (const r of Object.values(repos)) {
     try {
       check(!keys.some((k) => within(r.path, join(workspaceRoot, k))), `${ats[r.key]}.path: must be outside every repo's <workspaceRoot>/<owner>/<name>`);
+      check(!within(r.path, join(workspaceRoot, ".intake")), `${ats[r.key]}.path: must be outside <workspaceRoot>/.intake`);
     } catch (e) {
       check(false, `${ats[r.key]}.path: cannot resolve: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
     }
@@ -252,6 +272,12 @@ export function parseConfig(raw: any, base: string): Config {
   if (hub) {
     check(listen && Number(listen[3]) <= 65535, `hub.listen: "host:port"`);
     check(hub.db === undefined || str(hub.db), "hub.db: non-empty string, a path");
+  }
+  const store = str(hub?.db) ? expand(hub!.db, base) : join(workspaceRoot, DB_FILE);
+  const storeKey = str(hub?.db) ? "hub.db" : `<workspaceRoot>/${DB_FILE}`;
+  check(!dangling(store), `${storeKey}: a symlink on its path has a missing target; create the target or use a real path`);
+  check(!inside(store, join(workspaceRoot, ".intake")), `${storeKey}: must be outside <workspaceRoot>/.intake`);
+  if (hub) {
     const between = (v: unknown, max: number) => v === undefined || (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= max);
     const limits = shaped(hub.limits, "hub.limits", ["hopLimit", "staggerSeconds"]);
     check(between(limits?.hopLimit, 100), "hub.limits.hopLimit: integer 1-100");

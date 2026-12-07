@@ -9,7 +9,7 @@ import { apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
 import { LEASE, propose, sweep, UNREAD } from "../src/hub/tasks";
-import { COMMENTS_PAGE, START_LEASE } from "../src/protocol";
+import { COMMENTS_PAGE, INTAKE_KIND, START_LEASE } from "../src/protocol";
 import { fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
@@ -387,11 +387,12 @@ test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its tick
   expect((await h.call(h.agent, "GET", url())).body.error).toBe("fence_stale");
 });
 
-test("claim-next grants no more of a repo than its limit (any case), and refuses a limit below 1", async () => {
+test("claim-next grants no more of a repo than its limit (any case), and refuses a limit below 0", async () => {
   const h = setup();
   for (const repo of ["acme/web", "acme/web", "acme/web", "acme/api"]) propose(h.db, T0, 1, { repo, title: repo });
-  for (const limits of [{ "acme/web": 0 }, { "Acme/Web": 0, "acme/web": 2 }, { "Acme/Web": 1, "acme/web": 1 }]) expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits })).status).toBe(400);
+  for (const limits of [{ "acme/web": -1 }, { "Acme/Web": 0, "acme/web": 2 }, { "Acme/Web": 1, "acme/web": 1 }]) expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits })).status).toBe(400);
   expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits: { "Acme/Web": 1 } })).body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual(["T-1", "T-4"]);
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits: { "Acme/Web": 0 } })).body).toEqual({});
 });
 
 test("a token scoped to labels and kinds is never granted a task outside them: claim-next skips it, the claimable listing hides it, a claim or reserve is refused scope_denied", async () => {
@@ -572,6 +573,26 @@ test("on a served hub with no App, claim-next refuses a runner only the GitHub r
   expect(await call(owner, { repos: ["acme/web"] })).toEqual([200, "granted"]);
   const h = setup();
   expect((await h.call(h.agent, "POST", "/v1/claim-next", { repos: [] })).status).toBe(204);
+});
+
+test("on a served hub with no App, a runner pulling intake claims the intake runs of its GitHub repos but never their session tasks", async () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const agent = join(db, T0, newAgent(db, T0, "claude")).token;
+  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
+  propose(db, T0, 1, { repo: "acme/web", title: "web" });
+  for (const k of ["a", "b"]) propose(db, T0, 1, { repo: "acme/web", title: k, body: "{}", kind: INTAKE_KIND, dedupeKey: `intake:judge:${k}@1`, priority: 1 });
+  const call = async (body: object) => {
+    const res = await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+    return res.status === 200 ? ((await res.json()) as { grants: { task: { id: string } }[] }).grants.map((g) => g.task.id) : res.status === 204 ? [] : ((await res.json()) as { error: string }).error;
+  };
+  expect(await call({ max: 3, repos: ["acme/web"] })).toBe("not_configured");
+  expect(await call({ max: 3, repos: ["acme/web"], intake: true })).toEqual(["T-2", "T-3"]);
+  db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = 3");
+  expect(await call({ max: 3, kinds: [INTAKE_KIND], intake: true })).toEqual(["T-3"]);
+  expect(await call({ max: 3, intake: true })).toEqual([]);
+  expect(await call({ max: 3, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true })).toEqual([]);
+  expect(await call({ max: 3, repos: ["acme/web"], intake: true })).toBe("not_configured");
 });
 
 test("a runner's startup call requeues at once each of its claims it does not list; a malformed hold is 400", async () => {

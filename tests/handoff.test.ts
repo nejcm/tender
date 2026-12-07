@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
 import { handoff, nodePark, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
-import { relaunch, resume, scopeUnit } from "../src/session/launcher";
+import { intakeRoot, relaunch, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
 import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass } from "./helpers";
@@ -145,7 +145,7 @@ test("resume refuses a ticket not handed off, ended meanwhile, still windowed or
   await expect(resume(config(), tmux([]).io, { key: "acme/api", id: "gh-1" }, "/tender")).rejects.toThrow("not in tender.json");
 });
 
-test("resume takes a free session slot: with A handed off and B running at maxConcurrent 1, in this repo or one since dropped from repos, it mints nothing and opens no window", async () => {
+test("resume takes a free session slot: with A handed off and B running at maxConcurrent 1, in this repo or one since dropped from repos, or an intake run in flight, it mints nothing and opens no window", async () => {
   clone();
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
   for (const b of ["acme/web/gh-2", "acme/gone/gh-9"]) {
@@ -157,6 +157,9 @@ test("resume takes a free session slot: with A handed off and B running at maxCo
     expect(cmds.some((c) => c.startsWith("tmux new-window"))).toBe(false);
     expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(true);
   }
+  mkdirSync(join(intakeRoot(config()), "T-7.3"), { recursive: true });
+  await expect(resume(config({ runner: { maxConcurrent: 1 } }), tmux(["bash"]).io, { key: "acme/web", id: "gh-1" }, "/tender")).rejects.toThrow("no free session slot");
+  rmSync(intakeRoot(config()), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "Original task\n");
   await resume(config({ runner: { maxConcurrent: 1 } }), tmux(["bash"]).io, { key: "acme/web", id: "gh-1" }, "/tender");
   expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
