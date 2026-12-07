@@ -3,7 +3,7 @@ import { append, tx } from "../db";
 import { forgeOf } from "../forges";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
-import { CLOSED, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
+import { type AuthState, CLOSED, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
 
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.
@@ -189,13 +189,30 @@ const thread = (db: Database, taskId: number) =>
     )
     .get(taskId);
 
-/** Appends `alert.<cause>` about the task for the owner of `who` (or `who` itself, with no owner), once per `once` key; a task with no ticket binds `thread`, its current attempt's reported PR, if any. */
-export function alert(db: Database, at: number, who: number | null, taskId: number, cause: string, payload: object, once: string) {
+/** Appends `alert.<cause>` about the task (none: about `who` itself) for the owner of `who` (or `who` itself, with no owner), once per `once` key; a task with no ticket binds `thread`, its current attempt's reported PR, if any. */
+export function alert(db: Database, at: number, who: number | null, taskId: number | null, cause: string, payload: object, once: string) {
   const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(who)?.id;
   const kind = `alert.${cause}`;
   if (owner === undefined || told(db, kind, once)) return;
-  const on = thread(db, taskId);
-  append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { task: `T-${taskId}`, ...payload, ...(on && { thread: { pr: on.pr, ...(on.branch !== null && { branch: on.branch }) } }) }, once });
+  const on = taskId === null ? null : thread(db, taskId);
+  append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { ...(taskId !== null && { task: `T-${taskId}` }), ...payload, ...(on && { thread: { pr: on.pr, ...(on.branch !== null && { branch: on.branch }) } }) }, once });
+}
+
+export const EXPIRY_ALERT_MS = 14 * 86_400_000;
+export const MAX_AUTH_AGENTS = 8;
+
+/** Updates runner `actor`'s agent credential states, keeping those a report leaves out; its owner is alerted once when an agent turns broken, and once per known expiry from `EXPIRY_ALERT_MS` before it. */
+export function reportAuth(db: Database, at: number, actor: number, auth: Record<string, AuthState>) {
+  const was = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(actor)?.auth ?? "{}") as Record<string, AuthState>;
+  // A restarted runner reports only agents of repo configs it has read again, so a partial report must not reset the others.
+  const kept = { ...was, ...auth };
+  if (Object.keys(kept).length > MAX_AUTH_AGENTS) throw new HubError("bad_request", 400, `a runner reports at most ${MAX_AUTH_AGENTS} agents`);
+  db.run("UPDATE identities SET auth = ? WHERE id = ?", [JSON.stringify(kept), actor]);
+  const runner = { runner: db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(actor)?.name };
+  for (const [agent, s] of Object.entries(auth)) {
+    if (s.status === "broken" && was[agent]?.status !== "broken") alert(db, at, actor, null, "auth_broken", { ...runner, agent, source: s.source, reason: s.reason }, `${actor}:${agent}:${at}`);
+    if (s.status === "expiry" && s.expires_at! - at <= EXPIRY_ALERT_MS) alert(db, at, actor, null, "auth_expiry", { ...runner, agent, source: s.source, expires_at: s.expires_at }, `${actor}:${agent}:${s.expires_at}`);
+  }
 }
 
 // Attempt `id` is a developer session's or a human's: no start lease, no retry budget, gives back as `released`.

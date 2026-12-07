@@ -3,7 +3,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings, unmention } from "./review/findings";
-import { AGENTS, agentLabel, recordedAgent, recordedAgentConfig } from "./agents";
+import { AGENTS, type AgentName, agentLabel, authState, BrokenAuth, recordedAgent, recordedAgentConfig } from "./agents";
+import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
@@ -157,6 +158,9 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
     try {
       const coAuthor = await worker.github(key, t.id);
       started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open));
+    } catch (e) {
+      if (e instanceof BrokenAuth) worker.waitFor(g.task.id, e.agent);
+      throw e;
     } finally {
       worker.started(key, t.id);
       if (!started) await worker.release(key, t.id, "session not started").catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
@@ -321,6 +325,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutTrackerSecrets() }).catch((e) => io.log(`tmux: ${e.message}`));
   worker.newPass();
+  worker.auth(authStates(cfg, io));
   const sessions = new Map<string, Promise<Session | undefined>>();
   const x = native(cfg, io, worker);
   const wins = await windows(cfg, io);
@@ -468,6 +473,18 @@ async function pull(cfg: Config, x: Native, worker: Worker, wins: Map<string, st
     const grants = await worker.next(o);
     if (!grants.length || (await startAll(cfg, x, worker, grants, wins, reviewing, tenderDir)) === grants.length) return;
   }
+}
+
+// Each agent this host's runner config or a repo config it has read names, as `authState` reads it.
+function authStates(cfg: Config, io: Io) {
+  const used = new Set<AgentName>(Object.keys(cfg.agentAuth ?? {}) as AgentName[]);
+  if (cfg.judge) used.add(cfg.judge.agent);
+  for (const r of Object.values(cfg.repos)) {
+    const c = configCache.get(r.key)?.config;
+    if (c) used.add(c.agent);
+    for (const t of c?.types ?? []) if (t.agent) used.add(t.agent.name);
+  }
+  return Object.fromEntries([...used].map((a) => [a, authState(cfg, io, a)]));
 }
 
 type Native = { s: Source; io: Io; tr: HubTracker };

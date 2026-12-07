@@ -98,13 +98,16 @@ export function hubLines(url: string, h: HubView, now = Date.now(), t?: Team | {
   if ("error" in h) return [`hub ${clean(url, 80)}  ${clean(h.error, 200)}`];
   return [
     `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}${following(h) === null ? "" : `, ${following(h)} following`}  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}`,
-    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}`),
+    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}${authLine(n.auth)}`),
     ...h.areas.map((a) => `area ${clean(a.repo, 80)}  ${a.task ?? "-"}  ${clean(a.holder ?? "-", 64)}  ${a.source} ${a.mode}  ${clean(a.paths.slice(0, 3).join(", "), 160)}${a.paths.length > 3 ? ` +${a.paths.length - 3}` : ""}`),
     ...h.asks.map((a) => `ask ${a.id}  ${a.task}  ${a.kind}  from ${clean(a.from, 64)}  ${clean(a.question, 120)}`),
     ...(h.overlaps ?? []).map(overlapLine),
     ...(!t ? [] : "error" in t ? [`team ${clean(t.error, 200)}`] : teamLines({ ...t, instances: [] }, now)),
   ];
 }
+
+const authLine = (auth: HubStatus["nodes"][number]["auth"]) =>
+  !auth || !Object.keys(auth).length ? "" : `  auth ${Object.entries(auth).map(([a, x]) => `${clean(a, 32)} ${x.status === "expiry" ? `expires ${new Date(x.expires_at!).toISOString().slice(0, 10)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`).join(", ")}`;
 
 type Overlap = NonNullable<HubStatus["overlaps"]>[number];
 const overlapLine = (o: Overlap) => `overlap ${clean(o.repo, 80)}  ${clean(o.session, 160)}  ${o.task ?? "-"} ~ ${o.other ?? "-"} (${clean(o.by ?? "no owner", 64)})  ${o.files ? `${o.files} files` : "dirs"}  ${clean(o.dirs.join(", "), 160)}`;

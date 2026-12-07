@@ -6,7 +6,7 @@ import { MAX_MERGE_BYTES } from "../review/merge";
 import { parsePhases } from "../review/phases";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
-import { excerpt, has, hasLabel } from "../util";
+import { clean, excerpt, has, hasLabel } from "../util";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
@@ -22,9 +22,9 @@ import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
+import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
-import { COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, PLANNER, STATES } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { intakeState, reportResult } from "./intake-rules";
 
@@ -69,6 +69,23 @@ const int = (b: Body, k: string) => {
 const obj = (v: unknown, what: string) => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad(`${what} must be a JSON object`);
   return v as Body;
+};
+const AUTH_STATUS = ["ok", "expiry", "broken"];
+const authIn = (v: unknown) => {
+  const all = Object.entries(obj(v, "auth"));
+  if (all.length > MAX_AUTH_AGENTS) throw bad(`auth names at most ${MAX_AUTH_AGENTS} agents`);
+  return Object.fromEntries(
+    all.map(([agent, x]) => {
+      const a = obj(x, `auth.${agent}`);
+      const source = str(a, "source");
+      const status = str(a, "status") as AuthState["status"];
+      if (!/^[a-z][a-z0-9-]{0,31}$/.test(agent) || !/^[a-z][a-z0-9-]{0,31}$/.test(source)) throw bad("an auth agent and its source must be lowercase names");
+      if (!AUTH_STATUS.includes(status)) throw bad(`auth.${agent}.status must be one of ${AUTH_STATUS.join(", ")}`);
+      if (status === "expiry") return [agent, { source, status, expires_at: int(a, "expires_at") }];
+      if (status === "broken") return [agent, { source, status, reason: clean(str(a, "reason"), 500) }];
+      return [agent, { source, status }];
+    }),
+  ) as Record<string, AuthState>;
 };
 const NOTHING = Symbol("204");
 const list = (b: Body, k: string) => {
@@ -600,6 +617,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       run: (c) => {
         const holds = holdsIn(c.body);
+        if (c.body.auth !== undefined) reportAuth(db, c.at, c.caller.identityId, authIn(c.body.auth));
         // One write for all of a runner's claims: each answers its lease or its own refusal.
         const leases = holds.map((h) => {
           try {

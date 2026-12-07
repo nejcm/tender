@@ -8,7 +8,7 @@ import { clean } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
 
-export type AuthHealth = { status: "ok"; warning?: string } | { status: "expiry"; expiresAt: number; warning?: string } | { status: "broken"; reason: string };
+export type AuthHealth = { status: "ok"; warning?: string } | { status: "expiry"; expiresAt: number; renews?: true; warning?: string } | { status: "broken"; reason: string };
 export type CredentialRoute = {
   upstream: string;
   credential_key: string;

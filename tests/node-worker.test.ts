@@ -18,7 +18,8 @@ import { INTAKE_CMD_MS } from "../src/session/intake";
 import { INTAKE_OWNER } from "../src/session/launcher";
 import type { Ticket, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, raw, root, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
+import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
+import { config, fakeApiKey, fakeApp, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -336,6 +337,32 @@ test("a start that fails gives its hub claim back", async () => {
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect(a.starts()).toBe(0);
   expect([h.state(), h.count("task.released")]).toEqual(["open", 1]);
+});
+
+test("a runner with broken Claude auth gives a Claude task back once, passes over it while broken, reports both agents and still claims Codex work", async () => {
+  const h = setup();
+  rmSync(join(root, CLAUDE_TOKEN));
+  fakeApiKey("codex");
+  const a = h.node("a", false, { runner: { auth: { codex: "api-key" } } });
+  const t2 = (): Ticket => ({ ...ticket(2), externalId: "acme/web#2" });
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), h.state(), h.count("task.released")]).toEqual([0, "open", 1]);
+  expect(a.logs.some((l) => l.includes("claude auth is broken"))).toBe(true);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  await a.w.tick();
+  expect([h.count("task.claimed"), h.count("alert.auth_broken")]).toEqual([1, 1]);
+  const auth = JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE name = 'a'").get()!.auth);
+  expect([auth.claude.status, auth.codex]).toEqual(["broken", { source: "api-key", status: "ok" }]);
+  repoFiles["config.yaml"] = "agent: codex\n";
+  setBaseSha("b".repeat(40));
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 2", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  await a.run(fakeTracker({ ready: [t1(), t2()] }).tr);
+  expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/gh-2 ")).length).toBe(1);
+  expect(h.db.query("SELECT id, state FROM tasks ORDER BY id").all()).toEqual([{ id: 1, state: "open" }, { id: 2, state: "working" }]);
+  expect(h.count("task.released")).toBe(1);
+  writeFileSync(join(root, CLAUDE_TOKEN), "tok", { mode: 0o600 });
+  await a.run(fakeTracker({ ready: [t1(), t2()] }).tr);
+  expect([a.starts(), h.state()]).toEqual([1, "working"]);
 });
 
 test("a claimed session's clone gets a pre-push hook naming the areas other tasks hold", async () => {

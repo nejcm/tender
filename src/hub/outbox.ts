@@ -241,7 +241,7 @@ function failed(db: Database, at: number, r: Row, error: string, outcome?: "unco
   });
 }
 
-type Alert = { task: string; thread?: { pr: string; branch?: string }; [k: string]: unknown };
+type Alert = { task?: string; thread?: { pr: string; branch?: string }; [k: string]: unknown };
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
@@ -273,6 +273,8 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
     let queued = 0;
     for (const e of alerts) {
       const p = JSON.parse(e.data) as Alert;
+      // A runner's alert (`auth_*`) names no task, so it has no ticket or PR to go to: only the feed has it.
+      if (p.task === undefined) continue;
       const taskId = Number(/^T-(\d+)$/.exec(p.task)?.[1]);
       // Bound only for a task with no ticket when raised: a ticket linked later never redirects it.
       const ticket = p.thread ? undefined : ticketRef(db, taskId);

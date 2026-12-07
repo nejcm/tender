@@ -4,9 +4,11 @@ import type { Caller } from "./auth";
 import { overlapsOf } from "./overlap";
 import { listed } from "./pools";
 import { IN_SCOPE, STALE_MS, scoped, VISIBLE } from "./presence";
-import type { HubStatus } from "../protocol";
+import type { AuthState, HubStatus } from "../protocol";
 
 type Scope = ReturnType<typeof scoped>;
+// A broken credential's reason names files on its runner, so only that runner's owner reads it.
+const shown = (auth: Record<string, AuthState>, mine: boolean) => (mine ? auth : Object.fromEntries(Object.entries(auth).map(([a, { reason: _, ...s }]) => [a, s])));
 
 function current(db: Database, at: number, scope: Scope, holders: number[]) {
   const repoIds = db
@@ -19,16 +21,16 @@ function current(db: Database, at: number, scope: Scope, holders: number[]) {
   return overlapsOf(db, at, holders, repoIds);
 }
 
-/** What `tender status` adds from the hub: the nodes of the caller, its owned agents and, with a live token meeting the caller's repos, everyone else (`following`: a feed long poll open now; a pool instance only while its token lives and it was heard from within `GONE`, with its `pool`), active areas, open asks, the unsent outbox and, when any, the caller's nodes' sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
+/** What `tender status` adds from the hub: the nodes of the caller, its owned agents and, with a live token meeting the caller's repos, everyone else (`following`: a feed long poll open now; `auth`: each agent's credential state the runner last reported; a pool instance only while its token lives and it was heard from within `GONE`, with its `pool`), active areas, open asks, the unsent outbox and, when any, the caller's nodes' sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
 export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>): HubStatus {
   const scope = scoped(c.scopes.repos);
   const nodes = db
-    .query<{ id: number; name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; mine: number }, [number, string, number, number, number]>(
-      `SELECT i.id, i.name, o.name AS owner, p.name AS pool, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id AND attempt_id IS NULL) AS last_seen_at, (SELECT count(*) FROM presence p LEFT JOIN tasks t ON t.id = p.task_id WHERE p.identity_id = i.id AND p.last_seen_at > ?4 AND ${VISIBLE}) AS sessions, ?3 IN (i.id, i.owner_id) AS mine FROM identities i LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
+    .query<{ id: number; name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; mine: number; auth: string | null }, [number, string, number, number, number]>(
+      `SELECT i.id, i.name, o.name AS owner, p.name AS pool, i.auth, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id AND attempt_id IS NULL) AS last_seen_at, (SELECT count(*) FROM presence p LEFT JOIN tasks t ON t.id = p.task_id WHERE p.identity_id = i.id AND p.last_seen_at > ?4 AND ${VISIBLE}) AS sessions, ?3 IN (i.id, i.owner_id) AS mine FROM identities i LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
        WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?5")}) AND (?3 IN (i.id, i.owner_id) OR EXISTS (SELECT 1 FROM tokens t, json_each(t.scopes, '$.repos') r WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?5 AND t.expires_at > ?5 AND (?1 OR r.value = '*' OR r.value IN (SELECT value FROM json_each(?2))))) ORDER BY i.name, o.name`,
     )
     .all(...scope, c.identityId, at - STALE_MS, at)
-    .map((n) => ({ ...n, following: following.has(n.id) }));
+    .map(({ auth, ...n }) => ({ ...n, following: following.has(n.id), ...(auth && { auth: shown(JSON.parse(auth), !!n.mine) }) }));
   const areas = db
     .query<{ repo: string; task: string | null; holder: string | null; paths: string; mode: string; source: string; expires_at: number | null }, [number, number, string]>(
       "SELECT r.slug AS repo, 'T-' || a.task_id AS task, i.name AS holder, a.paths, a.mode, a.source, a.expires_at FROM areas a JOIN repos r ON r.id = a.repo_id LEFT JOIN attempts t ON a.holder_type = 'attempt' AND t.id = a.holder_id LEFT JOIN identities i ON i.id = iif(a.holder_type = 'attempt', t.agent_id, a.holder_id) WHERE a.released_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) ORDER BY a.id LIMIT 500",

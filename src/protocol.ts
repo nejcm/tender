@@ -32,8 +32,10 @@ export const ID_GAP = 1_000_000_000;
 export type FeedEvent = { id: number; at: string; kind: string; actor_id: number | null; subject_type: string; subject_id: number; payload: unknown };
 
 /** `GET /v1/status`. */
+/** A runner's report of one agent's credential: `expires_at` (ms) only with `expiry`, `reason` only with `broken`. */
+export type AuthState = { source: string; status: "ok" | "expiry" | "broken"; expires_at?: number; reason?: string };
 export type HubStatus = {
-  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null }[];
+  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState> }[];
   areas: { repo: string; task: string | null; holder: string | null; paths: string[]; mode: string; source: string; expires_at: number | null }[];
   asks: { id: number; task: string; kind: string; from: string; question: string; created_at: number }[];
   outbox: number;

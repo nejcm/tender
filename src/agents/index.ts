@@ -3,7 +3,8 @@ import { join } from "node:path";
 import type { Agent } from "./agent";
 import { claude } from "./claude";
 import { codex } from "./codex";
-import type { AgentConfig, Config } from "../types";
+import type { AuthState } from "../protocol";
+import type { AgentConfig, Config, Io } from "../types";
 
 export const AGENT_NAMES = ["claude", "codex"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
@@ -14,6 +15,21 @@ export const DEFAULT_AGENT: AgentName = "claude";
 export const agentSecrets = () => Object.values(AGENTS).flatMap((a) => Object.values(a.auth).flatMap((s) => s.secretEnv));
 export const authName = (cfg: Pick<Config, "agentAuth">, agent: AgentName) => cfg.agentAuth?.[agent] ?? Object.keys(AGENTS[agent].auth)[0]!;
 export const authSource = (cfg: Config, agent: AgentName) => AGENTS[agent].auth[authName(cfg, agent)]!;
+/** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), and an expiry the host renews itself reads ok. */
+export function authState(cfg: Config, io: Io, agent: AgentName, nono?: boolean): AuthState {
+  const modes = nono === undefined ? [...new Set(Object.values(cfg.repos).map((r) => r.sandbox === "nono"))] : [nono];
+  const all = (modes.length ? modes : [true]).map((m) => authSource(cfg, agent).health(io, m));
+  const h = all.find((x) => x.status === "broken") ?? all[0]!;
+  const source = authName(cfg, agent);
+  if (h.status === "broken") return { source, status: "broken", reason: h.reason };
+  return h.status === "expiry" && !h.renews ? { source, status: "expiry", expires_at: h.expiresAt } : { source, status: "ok" };
+}
+/** Thrown when a task's agent cannot start here: its credential is broken. */
+export class BrokenAuth extends Error {
+  constructor(readonly agent: AgentName, reason: string) {
+    super(`${agent} auth is broken: ${reason}`);
+  }
+}
 /** Env prefixes reserved for the agents, which a repo script secret may not use. */
 export const agentPrefixes = () => Object.values(AGENTS).flatMap((a) => a.envPrefixes);
 

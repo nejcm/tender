@@ -230,7 +230,7 @@ export function codexSource(home: (wt: string) => string): AuthSource {
       const login = loadCodex(file);
       const expiry = expiresAt(login);
       if (!expiry || !login.tokens.refresh_token) return { status: "broken", reason: `${file} has no usable access-token expiry or refresh token: ${FIX}` };
-      return { status: "expiry", expiresAt: expiry };
+      return { status: "expiry", expiresAt: expiry, renews: true };
     } catch (e) {
       return { status: "broken", reason: (e as Error).message };
     }

@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, stat
 import { basename, join } from "node:path";
 import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
-import { COMMENTS_PAGE, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
 import type { Bounds } from "../session/launcher";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { handedOff, hubTokenFile, INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk, intakeRuns, stopSession, windows, winName } from "../session/launcher";
@@ -69,9 +69,13 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const claimOf = (r: Row) => ({ task: r.task, ...hold(r) });
   const grantOf = (g: Grant) => ({ task: g.task.id, attempt_id: g.attempt_id, fence: g.fence });
   // One request for every hold; each answer settles as that claim's own call would, and a failed request fails them all.
+  // This host's agent credentials, as its last pass read them: sent with every renew.
+  let auth: Record<string, AuthState> | undefined;
+  // Tasks this host gave back because their agent's credential is broken here, passed over until it is not.
+  const waiting = new Map<string, string>();
   const renew = (holds: object[], ms?: number): Promise<Wire>[] => {
     if (!holds.length) return [];
-    const got = post("/v1/renew", { holds }, undefined, ms);
+    const got = post("/v1/renew", { holds, ...(auth && { auth }) }, undefined, ms);
     return holds.map((_, i) => got.then((x) => renewed(x.leases?.[i])));
   };
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "") || (!!dead && Object.hasOwn(TOKEN_EXIT, (e as { code?: string }).code ?? ""));
@@ -377,7 +381,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       for (const [g, run] of intakes) if (!unsent.has(g) && intakeLeft(run) <= 0) run.stop.abort(new Error("lease ran out unrenewed"));
       const grants = [...granted.values()].filter((g) => !intakes.get(g)?.stop.signal.aborted);
       // An idle runner still heartbeats, so the hub keeps its pool slot and the runner learns of a refused token.
-      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [] }).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
+      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [], ...(auth && { auth }) }).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
       const sent = stamp();
       const late: Row[] = [], rest: Row[] = [];
       for (const r of rows) (due(r) ? late : rest).push(r);
@@ -528,7 +532,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     next: async (o: { max: number; repos: string[]; limits?: Record<string, number>; kinds?: string[]; intake?: boolean; wait?: number }): Promise<Grant[]> => {
       if (!(await announce())) return [];
       await giveBackAgain();
-      const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), skip: [...passed, ...[...intakes.keys()].map((g) => g.task.id)] } };
+      const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), skip: [...passed, ...waiting.keys(), ...[...intakes.keys()].map((g) => g.task.id)] } };
       const wait = o.wait ?? 0;
       const sent = Date.now();
       const mono = performance.now();
@@ -559,6 +563,13 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     },
     /** Has this host's pulls pass over task `id` until `newPass`. */
     passOver: (id: string) => void passed.add(id),
+    /** Sets the agent credential states each renew reports; a task waiting on an agent no longer broken may be claimed again. */
+    auth: (states: Record<string, AuthState>) => {
+      auth = states;
+      for (const [id, agent] of waiting) if (states[agent]?.status !== "broken") waiting.delete(id);
+    },
+    /** Has this host's pulls pass over task `id` while `agent`'s credential stays broken. */
+    waitFor: (id: string, agent: string) => void waiting.set(id, agent),
     /** Lets the next pull try again the tasks passed over. */
     newPass: () => void (passed.clear(), (countLogged = false)),
     /** Records grant `g` as the ticket's claim before its session starts, answering the areas its PR must keep to. */

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authSource, type AgentName, recordedAgentConfig } from "../agents";
+import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authSource, authState, BrokenAuth, type AgentName, recordedAgentConfig } from "../agents";
 import { authCommand, authProfile, type AuthResolution, tmpHome, writeAuthFiles } from "../agents/agent";
 import { repoDir, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
@@ -248,7 +248,7 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
 // The whole config, so a type that switches provider never inherits the repo's model or effort.
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
-/** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid. */
+/** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken here. */
 export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds, held?: Held) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
@@ -273,6 +273,8 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const typed = withAgent(r, type.agent);
   const picked = labelAgent({ name: typed.agent, model: typed.model, effort: typed.effort }, t.labels);
   const ses = withAgent(r, picked.agent);
+  const auth = authState(cfg, io, ses.agent, host.sandbox === "nono");
+  if (auth.status === "broken") throw new BrokenAuth(ses.agent, auth.reason!);
   const cs = await tr.comments(t, 0);
   const rerun = existsSync(join(dir, t.id)) || !!t.attempted;
   const history = rerun ? historyFrame(cs, t.id) : undefined;

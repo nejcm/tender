@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AGENTS, AGENT_NAMES, agentSecrets } from "../src/agents";
+import { createHash } from "node:crypto";
+import { AGENTS, AGENT_NAMES, agentSecrets, authState } from "../src/agents";
 import { authCommand, type AuthResolution } from "../src/agents/agent";
-import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
+import { CLAUDE_MINTED, CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { CODEX_AUTH } from "../src/agents/codex/login";
 import { TENDER_DIR } from "../src/util";
-import { FAKE_API_KEY, fakeApiKey, fakeIo, root, useTempRoot } from "./helpers";
+import { config, FAKE_API_KEY, fakeApiKey, fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -140,4 +141,19 @@ test.each([...AGENT_NAMES])("every %s source stores its credential through tende
     expect(`${sourceName} ${source.health(io, true).status}`).not.toEndWith(" broken");
   }
   expect(execs).toEqual(name === "codex" ? [["codex", "login", JSON.stringify({ CODEX_HOME: join(root, ".codex-tender") })]] : []);
+});
+
+test("authState reports what the hub alerts on: a known expiry, a broken source in any sandbox mode, and a Codex login the host renews as ok", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const day = 86_400_000;
+  mkdirSync(dirname(join(root, CODEX_AUTH)), { recursive: true });
+  writeFileSync(join(root, CODEX_AUTH), fixtures.codex.contents, { mode: 0o600 });
+  expect(authState(cfg, io, "codex")).toEqual({ source: "login", status: "ok" });
+  expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+  const minted = Date.now() - 10 * day;
+  writeFileSync(join(root, CLAUDE_MINTED), JSON.stringify({ minted: new Date(minted).toISOString(), sha256: createHash("sha256").update(readFileSync(join(root, CLAUDE_TOKEN), "utf8").trim()).digest("hex") }));
+  expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "expiry", expires_at: minted + 365 * day });
+  writeFileSync(join(root, CLAUDE_TOKEN), "", { mode: 0o600 });
+  expect(authState(cfg, io, "claude")).toMatchObject({ source: "token", status: "broken", reason: expect.stringContaining(CLAUDE_TOKEN) });
 });
