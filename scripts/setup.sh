@@ -94,8 +94,8 @@ esac
 done
 
 todo=0
-[ -n "$(find ~/.claude-tender/oauth-token -maxdepth 0 -type f -perm 600 -size +0 2>/dev/null)" ] || { todo=1; echo "TODO: claude setup-token, then save the token to ~/.claude-tender/oauth-token (chmod 600)"; }
-CODEX_HOME=~/.codex-tender codex login status >/dev/null 2>&1 || { todo=1; echo "TODO: CODEX_HOME=~/.codex-tender codex login"; }
+[ -n "$(find ~/.claude-tender/oauth-token -maxdepth 0 -type f -perm 600 -size +0 2>/dev/null)" ] || { todo=1; echo "TODO: bun tender.ts auth claude"; }
+CODEX_HOME=~/.codex-tender codex login status >/dev/null 2>&1 || { todo=1; echo "TODO: bun tender.ts auth codex"; }
 grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent and needs-human in the team, and set LINEAR_API_KEY in .env."
 grep -Eq '"tracker": *"plane"' tender.json && echo "Plane sources: set baseUrl, workspace and project in tender.json, PLANE_API_KEY in .env, and see docs/trackers/plane.md."
 grep -Eq '"tracker": *"clickup"' tender.json && echo "ClickUp sources: set team and space (and prefix, with Custom Task IDs) in tender.json, CLICKUP_API_KEY in .env, and see docs/trackers/clickup.md."

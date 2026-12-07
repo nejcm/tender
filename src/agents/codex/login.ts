@@ -224,19 +224,28 @@ export async function refreshCodexCopies(io: Io, sessions: () => { win: string; 
 }
 
 export function codexSource(home: (wt: string) => string): AuthSource {
+  const health: AuthSource["health"] = (io) => {
+    try {
+      const file = join(io.home, CODEX_AUTH);
+      const login = loadCodex(file);
+      const expiry = expiresAt(login);
+      if (!expiry || !login.tokens.refresh_token) return { status: "broken", reason: `${file} has no usable access-token expiry or refresh token: ${FIX}` };
+      return { status: "expiry", expiresAt: expiry };
+    } catch (e) {
+      return { status: "broken", reason: (e as Error).message };
+    }
+  };
   return {
     secretEnv: ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
-    health: (io) => {
-      try {
-        const file = join(io.home, CODEX_AUTH);
-        const login = loadCodex(file);
-        const expiry = expiresAt(login);
-        if (!expiry || !login.tokens.refresh_token) return { status: "broken", reason: `${file} has no usable access-token expiry or refresh token: ${FIX}` };
-        return { status: "expiry", expiresAt: expiry };
-      } catch (e) {
-        return { status: "broken", reason: (e as Error).message };
-      }
+    store: async (io, flow) => {
+      const dir = join(io.home, ".codex-tender");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (await flow.exec(["codex", "login"], { CODEX_HOME: dir })) throw new Error("`codex login` failed");
+      const state = health(io, true);
+      if (state.status === "broken") throw new Error(state.reason);
+      return join(io.home, CODEX_AUTH);
     },
+    health,
     resolve: async (io, { dir, purpose }) => {
       if (purpose === "probe") return {};
       const login = await codexLogin(io).catch((e) => {

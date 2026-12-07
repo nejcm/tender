@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
@@ -444,3 +444,51 @@ test("with no sources, task, asks and msg work the local hub through the CLI, an
     await run.exited;
   }
 }, 30_000);
+
+test("auth takes one agent name and nothing else", () => {
+  expect(parseArgs(["auth", "claude"])).toMatchObject({ cmd: "auth", id: "claude" });
+  expect(parseArgs(["auth", "codex"])).toMatchObject({ cmd: "auth", id: "codex" });
+  expect(parseArgs(["auth"])).toEqual({ error: "usage: auth claude | auth codex" });
+  expect(parseArgs(["auth", "gemini"])).toEqual({ error: "usage: auth claude | auth codex" });
+  expect(parseArgs(["auth", "claude", "extra"])).toEqual({ error: "unexpected argument extra" });
+});
+
+test("auth stores env secrets as private files on the host, never echoing them", async () => {
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify(raw({ runner: { auth: { codex: "api-key" } } })));
+  const token = "sk-ant-oat01-fake-env-token";
+  const key = "sk-fake-openai-env-key";
+  const run = async (agent: string, env: Record<string, string>, stdin?: string) => {
+    const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", agent, "--config", cfg], { env: { ...process.env, HOME: root, ...env }, stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" });
+    return { code: await p.exited, out: (await new Response(p.stdout).text()) + (await new Response(p.stderr).text()) };
+  };
+  const undated = await run("claude", { CLAUDE_CODE_OAUTH_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN_MINTED: "" });
+  expect([undated.code, existsSync(join(root, ".claude-tender/oauth-token.minted"))]).toEqual([0, false]);
+  expect(undated.out).toContain("expiry unknown");
+  const malformed = await run("claude", { CLAUDE_CODE_OAUTH_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN_MINTED: "next week" });
+  expect([malformed.code, malformed.out]).toEqual([1, expect.stringContaining("CLAUDE_CODE_OAUTH_TOKEN_MINTED must be the token's mint date as YYYY-MM-DD")]);
+  const claude = await run("claude", { CLAUDE_CODE_OAUTH_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN_MINTED: "2026-03-04" });
+  expect(claude.code).toBe(0);
+  expect(claude.out).toContain(`claude token: stored ${join(root, ".claude-tender/oauth-token")}, expires 2027-03-04`);
+  expect(readFileSync(join(root, ".claude-tender/oauth-token"), "utf8")).toBe(token);
+  expect(statSync(join(root, ".claude-tender/oauth-token")).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(join(root, ".claude-tender/oauth-token.minted"), "utf8")).minted).toBe("2026-03-04T00:00:00.000Z");
+  // A stand-in `claude` that fails, so a piped token never reaches setup-token.
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\ntouch ${join(root, "claude-ran")}\nexit 1\n`, { mode: 0o755 });
+  const pipedClaude = await run("claude", { CLAUDE_CODE_OAUTH_TOKEN: "", PATH: `${bin}:${process.env.PATH}` }, `${token}-piped\n`);
+  expect(pipedClaude.code).toBe(0);
+  expect(existsSync(join(root, "claude-ran"))).toBe(false);
+  expect(readFileSync(join(root, ".claude-tender/oauth-token"), "utf8")).toBe(`${token}-piped`);
+  const codex = await run("codex", { OPENAI_API_KEY: key });
+  expect(codex.code).toBe(0);
+  expect(statSync(join(root, ".codex-tender/api-key")).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(root, ".codex-tender/api-key"), "utf8")).toBe(key);
+  const piped = await run("codex", { OPENAI_API_KEY: "" }, `${key}-piped\n`);
+  expect(piped.code).toBe(0);
+  expect(readFileSync(join(root, ".codex-tender/api-key"), "utf8")).toBe(`${key}-piped`);
+  const bad = await run("codex", { OPENAI_API_KEY: "two words" });
+  expect(bad.code).toBe(1);
+  for (const r of [undated, malformed, claude, pipedClaude, codex, piped, bad]) for (const s of [token, key, "two words"]) expect(r.out).not.toContain(s);
+}, CLI_TIMEOUT);

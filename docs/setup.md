@@ -30,7 +30,7 @@ curl -fsSL https://nono.sh/install.sh | sh
 scripts/setup.sh owner/repo
 ```
 
-Idempotent, never overwrites real files. It creates `~/.claude-tender` and `~/.codex-tender` (symlinking your `CLAUDE.md`, `AGENTS.md`, skills), creates `~/agent-ws` and `~/agent-repos`, writes `.env` and `tender.json` (see [Config](#4-config)), installs nono and validates its profiles when `tender.json` needs it, and with `--github` creates the labels for each repo you pass. Then check the logins.
+Idempotent, never overwrites real files. It creates `~/.claude-tender` and `~/.codex-tender` (symlinking your `CLAUDE.md`, `AGENTS.md`, skills), creates `~/agent-ws` and `~/agent-repos`, writes `.env` and `tender.json` (see [Config](#4-config)), installs nono and validates its profiles when `tender.json` needs it, and with `--github` creates the labels for each repo you pass. Then check the logins: it prints a TODO for each missing one, which `bun tender.ts auth claude` or `bun tender.ts auth codex` fixes ([Auth](auth.md)).
 
 ## 3. Tracker
 
@@ -103,7 +103,7 @@ On Linux `tender` starts the tmux server in its own scope (`systemd-run --user -
 
 ## On a VM
 
-Same steps on the VM (Tailscale for access), except: write `tender.json` yourself as the config `scripts/setup.sh --sandbox=none owner/repo` prints (`"sandbox": "none"` in `defaults`, or per repo, `runner.hub`, `runner.token` and `runner.maxConcurrent: 1`, no `hub` section; name it with `host`, e.g. `"host": "vm"`), then run that command again. With `sandbox: "none"` the VM must be a [runner](config.md#runner) of a served hub (`tender join <code>`): config load refuses `none` on a host with no `runner.hub`, with a `hub` section, or with `runner.maxConcurrent` other than `1`, since a hub's store and tokens would sit on the VM, where the session could read them. With no `nono` repo, setup skips installing nono and `scripts/run.sh` does not require it, unless the VM runs intake scripts. Claude needs the token from `claude setup-token` in `~/.claude-tender/oauth-token`, as on every runner (setup prints the TODO). To send it only some tickets, scope its token, e.g. `tender agent new vm --labels vm`. Connect your editor with Remote-SSH to `~/agent-ws/<owner>/<name>/<ID>`.
+Same steps on the VM (Tailscale for access), except: write `tender.json` yourself as the config `scripts/setup.sh --sandbox=none owner/repo` prints (`"sandbox": "none"` in `defaults`, or per repo, `runner.hub`, `runner.token` and `runner.maxConcurrent: 1`, no `hub` section; name it with `host`, e.g. `"host": "vm"`), then run that command again. With `sandbox: "none"` the VM must be a [runner](config.md#runner) of a served hub (`tender join <code>`): config load refuses `none` on a host with no `runner.hub`, with a `hub` section, or with `runner.maxConcurrent` other than `1`, since a hub's store and tokens would sit on the VM, where the session could read them. With no `nono` repo, setup skips installing nono and `scripts/run.sh` does not require it, unless the VM runs intake scripts. Claude needs the token from `claude setup-token` in `~/.claude-tender/oauth-token`, as on every runner: `bun tender.ts auth claude` stores it (setup prints the TODO). To send it only some tickets, scope its token, e.g. `tender agent new vm --labels vm`. Connect your editor with Remote-SSH to `~/agent-ws/<owner>/<name>/<ID>`.
 
 ## First-run checklist
 

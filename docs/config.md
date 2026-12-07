@@ -202,7 +202,7 @@ Lets this machine run sessions: `run`, `open` and `resume` refuse a config witho
 | `runner.tmuxSession` | string `[a-z0-9-]`, ≤ 32 | `tender` | tmux session that holds the agent windows |
 | `runner.maxConcurrent` | positive integer | `2` | running sessions in total; sessions relaunched for PR feedback count, and so does an intake script or judge call the runner runs for the hub, counted by `runner run` and `runner resume` alike until the hub records its answer. Must be `1` when a repo uses `sandbox: "none"`, and such a runner takes no intake work |
 | `runner.maxInReview` | positive integer | unlimited | no new starts while this host has this many In Review plus Ready to merge tickets |
-| `runner.auth` | object keyed by `claude` or `codex` | `token` for Claude, `login` for Codex | selects Claude's `token` or `api-key`, or Codex's `login` or `api-key`, for sessions and judge calls on this runner. API keys require `sandbox: "nono"` for every repo. See [Agent logins](auth.md#api-keys). |
+| `runner.auth` | object keyed by `claude` or `codex` | `token` for Claude, `login` for Codex | selects Claude's `token` or `api-key`, or Codex's `login` or `api-key`, for sessions and judge calls on this runner. API keys require `sandbox: "nono"` for every repo. `tender auth <agent>` stores the selected source's credential. See [Agent logins](auth.md#api-keys). |
 | `runner.notify` | non-empty array of strings | none | a command's argv (never run through a shell) that tender starts for each `park`, `question` and `ready-to-merge` event on this host, with `{kind, host, repo, ticket, at, data}` as JSON on stdin (`data`: the event's own, e.g. `{why}` for a park, `{round}` for a question, its post time in ms, never its text). Detached, not awaited, its process group killed after 10 s (so a hung command can delay tender's exit by up to 10 s); a failure is logged once and not retried. It runs in the runner's cgroup, so a restart of the Linux service kills one still running, and that event is never sent. ntfy: `["curl", "-s", "-d", "@-", "https://ntfy.sh/<topic>"]`; desktop: `["sh", "-c", "notify-send tender \"$(jq -r '[.kind, .repo, .ticket] \| join(\" \")')\""]`. Events the hub writes itself (the gate's `merged` and `gate`, its alerts, and Ready to merge or asks the hub handles) do not notify yet |
 
 A worker of a remote hub, which reads no tracker:
@@ -375,6 +375,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   runner open <ID | owner/repo/ID> [--tool claude|codex|t3|editor] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
+  auth claude | codex
   status [--json]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | rule] [--dry-run]

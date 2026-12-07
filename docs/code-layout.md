@@ -113,9 +113,9 @@ The agent CLIs tender runs, Claude Code and Codex.
 
 - `src/agents/agent.ts`: the `Agent` interface, including its `auth` sources (the first is the default). Sources report local health and resolve nono routes, credential files and sandbox setup for phantoms. The module also has the session's TMPDIR, node hook settings and transcript helpers.
 - `src/agents/index.ts`: the agent registry, source selection from `runner.auth`, the host env vars a nono box unsets, reserved env prefixes, recorded agent config and model names.
-- `src/agents/api-key.ts`: the shared API-key source validates a private host file and registers a nono proxy route.
+- `src/agents/api-key.ts`: the shared API-key source validates a private host file, stores one for `tender auth`, and registers a nono proxy route.
 - `src/agents/claude/index.ts`: the Claude adapter, its config seeding, live state, inbox hook and waiter, judge call, node hooks, socket deliverer and doctor probes.
-- `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
+- `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file and its mint date: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
 - `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy. It also holds the state hooks check and `CODEX_HOME` seed.
 

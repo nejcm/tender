@@ -1,6 +1,20 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { AuthSource, CredentialRoute } from "./agent";
+import type { Io } from "../types";
+
+const SECRET = /^[\x21-\x7e]{1,4096}$/;
+
+/** Writes `value` to `file` under home as a private file, replacing any link there; the path. */
+export function storeSecret(io: Io, file: string, value: string) {
+  if (!SECRET.test(value)) throw new Error("the credential must be one line of printable characters, at most 4 KiB");
+  const path = join(io.home, file);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  rmSync(`${path}.tmp`, { force: true });
+  writeFileSync(`${path}.tmp`, value, { flag: "wx", mode: 0o600 });
+  renameSync(`${path}.tmp`, path);
+  return path;
+}
 
 // nono derives the CLI's base URL env var from the route name.
 export function apiKey(name: string, file: string, route: Omit<CredentialRoute, "credential_key">, setup?: { session: string; judge?: string }): AuthSource {
@@ -11,7 +25,7 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
       const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const st = fstatSync(fd);
-        if (st.isFile() && st.nlink === 1 && (st.mode & 0o077) === 0 && st.size <= 4096 && /^[\x21-\x7e]+$/.test(readFileSync(fd, "utf8").trim())) return { status: "ok" };
+        if (st.isFile() && st.nlink === 1 && (st.mode & 0o077) === 0 && st.size <= 4096 && SECRET.test(readFileSync(fd, "utf8").trim())) return { status: "ok" };
       } finally {
         closeSync(fd);
       }
@@ -20,6 +34,7 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
   };
   return {
     secretEnv: [route.env_var],
+    store: async (io, flow) => storeSecret(io, file, (flow.env[route.env_var] || (await flow.paste("API key: "))).trim()),
     health,
     resolve: async (io, { nono, purpose }) => {
       const state = health(io, nono);

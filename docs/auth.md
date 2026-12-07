@@ -13,18 +13,17 @@ A sandboxed process can use the key through nono on any endpoint of the provider
 
 nono derives each base URL variable from its route name. The `anthropic` route sets `ANTHROPIC_BASE_URL` to `http://127.0.0.1:<port>/anthropic`, and the `openai` route sets `OPENAI_BASE_URL` to `http://127.0.0.1:<port>/openai`. Leave both base URLs unset in the agent templates so the CLIs use the proxy URLs. In the Codex template, use the default model provider and keep `cli_auth_credentials_store` at its default or set it to `"file"`.
 
-Use a regular file with mode 600 and one key per file. `tender runner doctor` checks that the configured files are usable locally and unreadable from the sandbox. `scripts/setup.sh` checks only the default sources, so with `api-key` ignore its token and login TODOs and rely on `runner doctor`. Sessions and judges get the selected source. Restart an existing session after replacing its key; when nono rereads the file has not been checked. API usage is billed to the key's account.
+`tender auth claude` or `tender auth codex` stores the key for the selected source: from `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` when set, else from stdin (a prompt on a terminal). Use a regular file with mode 600 and one key per file. `tender runner doctor` checks that the configured files are usable locally and unreadable from the sandbox. `scripts/setup.sh` checks only the default sources, so with `api-key` ignore its token and login TODOs and rely on `runner doctor`. Sessions and judges get the selected source. Restart an existing session after replacing its key; when nono rereads the file has not been checked. API usage is billed to the key's account.
 
 ## Claude auth
 
-Claude's default source, `token`, is a long-lived token from `claude setup-token`:
+Claude's default source, `token`, is a long-lived token from `claude setup-token`, stored on the runner by:
 
 ```bash
-claude setup-token   # prints the token; save it with:
-install -m 600 /dev/stdin ~/.claude-tender/oauth-token   # paste, then Ctrl-D
+tender auth claude   # runs `claude setup-token`, then asks you to paste the token it printed
 ```
 
-It is valid for a year and has no refresh token, so nothing refreshes it; mint a new one before it expires and restart running sessions, since nono reads the file only when a session starts. The file must be a private (mode 600), non-empty regular file; a Claude start fails otherwise, and `tender runner doctor` reports it (a warning while `runner.auth` leaves Claude at its default, a failure when it selects `token`).
+With `CLAUDE_CODE_OAUTH_TOKEN` set (a pod secret, say) it stores that instead and runs nothing, taking the mint date from `CLAUDE_CODE_OAUTH_TOKEN_MINTED` (`YYYY-MM-DD`; anything else fails the command). Without that date the token is stored with none, so its expiry is unknown and nothing warns before it runs out. Sessions never see either variable; with stdin not a terminal (`printf %s "$TOKEN" | tender auth claude`) it reads the token from stdin, also without running `claude setup-token`. It writes `~/.claude-tender/oauth-token` (mode 600) and `~/.claude-tender/oauth-token.minted`, the mint date and the token's sha256. The token is valid for a year and cannot be inspected, so its expiry is that date plus a year, which the source's health reports. A token from `setup-token` or stdin is dated when it is first stored; storing the same token again keeps that date. A token saved by hand has no date and reads as healthy without an expiry. Nothing refreshes it: run `tender auth claude` again before it expires and restart running sessions, since nono reads the file only when a session starts. Once the date plus a year has passed, the source reads as broken. The file must be a private (mode 600), non-empty regular file; a Claude start fails otherwise, and `tender runner doctor` reports it (a warning while `runner.auth` leaves Claude at its default, a failure when it selects `token`).
 
 Sandboxed (`nono`) sessions hold only nono's phantom in `CLAUDE_CODE_OAUTH_TOKEN`. nono reads the file on the host when the session starts and swaps the real token in for each request to `api.anthropic.com`; the session never sees the token or the file. Codex sessions get the same route and their own `<ID>.claude` dir, so a `claude` they run can authenticate; tender's `--model` default applies only to sessions it starts, so pass `--model` to that `claude` yourself. Unsandboxed (`none`) sessions get the token from their launch script, which reads the file on the host and exports it as `CLAUDE_CODE_OAUTH_TOKEN`, so it never lands in the script, the prompt or the logs.
 
@@ -35,7 +34,7 @@ The token has only the `user:inference` scope, so Claude cannot read the plan to
 For the `login` source, log Codex in with a template separate from your own:
 
 ```bash
-CODEX_HOME=~/.codex-tender codex login
+tender auth codex   # runs CODEX_HOME=~/.codex-tender codex login
 ```
 
 Codex uses that ChatGPT login, so sessions draw on your plan's Codex limits (Plus, Pro, Business or Enterprise), shared by all concurrent sessions. Each ticket gets its own `CODEX_HOME`, `<workspaceRoot>/<owner>/<name>/<ID>.codex`, recreated at every start from the `~/.codex-tender` template: a copy of `config.toml` (and `hooks.json`) with `[projects."<session clone>"] trust_level = "trusted"` appended unless already there, so Codex starts without its folder-trust prompt (a template it would make invalid TOML, e.g. an inline `projects` table, fails the start), `AGENTS.md` and `skills` linked to their resolved targets, and `auth.json` (0600). Sessions can read only the template's `AGENTS.md` and `skills` (unless `skills` is itself a link elsewhere; keep it a plain directory) and write none of it, so a session cannot plant config, MCP servers, hooks, instructions or transcripts for other tickets.

@@ -24,7 +24,7 @@ import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { AGENT_NAMES, AGENTS, type AgentName } from "./src/agents";
+import { AGENT_NAMES, AGENTS, authName, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
@@ -192,6 +192,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   runner open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
+  auth ${AGENT_NAMES.join(" | ")}
   status [--json]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | rule] [--dry-run]
@@ -227,6 +228,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   runner: [],
   "runner tail": ["-n", "--no-follow"],
   "runner open": ["--tool", "--exec"],
+  auth: [],
   status: ["--json"],
   watch: ["--interval", "--plain"],
   intake: ["--dry-run"],
@@ -261,6 +263,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
 const TASK = ["<task>"];
 export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   runner: { run: [], tail: ["<ID>"], open: ["<ID>"], resume: ["<ID>"], doctor: [] },
+  auth: Object.fromEntries(AGENT_NAMES.map((n) => [n, []])),
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
   pool: { new: ["<name>"], ls: [], revoke: ["<name>"] },
@@ -450,6 +453,22 @@ async function main(argv: string[]) {
   if (cmd === "check") {
     for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
+  }
+  if (cmd === "auth") {
+    const agent = id as AgentName;
+    const source = authName(cfg, agent);
+    const flow = {
+      env: process.env,
+      tty: !!process.stdin.isTTY,
+      exec: (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
+      paste: async (ask: string) => (flow.tty ? (prompt(ask) ?? "") : await Bun.stdin.text()),
+    };
+    try {
+      return console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
+    } catch (e) {
+      console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
+      process.exit(1);
+    }
   }
   if (cmd === "hook") {
     const cli = (id === "install" ? rest[0] : id) as Cli;

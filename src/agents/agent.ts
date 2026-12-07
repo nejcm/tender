@@ -25,8 +25,12 @@ export type AuthResolution = {
   files?: (root?: string) => Record<string, string>;
 };
 export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe" };
+/** What `tender auth` hands a source: the host env, whether stdin is a terminal, a CLI run on it (its exit code), and one pasted secret. */
+export type AuthFlow = { env: Record<string, string | undefined>; tty: boolean; exec(argv: string[], env?: Record<string, string>): Promise<number>; paste(prompt: string): Promise<string> };
 export interface AuthSource {
   secretEnv: string[];
+  /** Stores the credential on this host, from `env` when it holds one, else through the source's own flow; returns what it stored. */
+  store(io: Io, flow: AuthFlow, now?: number): Promise<string>;
   health(io: Io, nono: boolean, now?: number): AuthHealth;
   resolve(io: Io, target: AuthTarget): Promise<AuthResolution>;
   passRefresh?(io: Io, live: () => LiveSession[], windows: () => Promise<{ listed: boolean; get(win: string): string | undefined }>): Promise<void>;

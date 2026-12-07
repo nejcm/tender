@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, linkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { apiKey } from "../src/agents/api-key";
 import { BARE, config, fakeIo, root, useTempRoot } from "./helpers";
@@ -46,4 +46,21 @@ test("runner auth accepts only listed sources and requires nono for api-key", ()
   expect(() => config({ runner: { auth: { codex: "hub" } } })).toThrow("runner.auth.codex: login | api-key");
   expect(() => config({ runner: { auth: { other: "login" } } })).toThrow("runner.auth.other: unknown agent");
   expect(() => config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } })).toThrow('api-key requires sandbox: "nono"');
+});
+
+test("a shared API-key source stores its env var or a pasted key as a private file, replacing a link", async () => {
+  const source = apiKey("example", "dir/provider-key", { upstream: "https://api.example.com/v1", env_var: "EXAMPLE_API_KEY", credential_format: "{}" });
+  const io = fakeIo().io;
+  const path = join(root, "dir/provider-key");
+  const flow = (env: Record<string, string>, pasted = "") => ({ env, tty: false, exec: async () => 0, paste: async () => pasted });
+  expect(await source.store(io, flow({ EXAMPLE_API_KEY: "env-key" }))).toBe(path);
+  expect(source.health(io, true)).toEqual({ status: "ok" });
+  expect(statSync(join(root, "dir")).mode & 0o777).toBe(0o700);
+  rmSync(path);
+  writeFileSync(join(root, "elsewhere"), "old");
+  symlinkSync(join(root, "elsewhere"), path);
+  await source.store(io, flow({}, " pasted-key\n"));
+  expect([readFileSync(path, "utf8"), readFileSync(join(root, "elsewhere"), "utf8")]).toEqual(["pasted-key", "old"]);
+  expect(source.health(io, true)).toEqual({ status: "ok" });
+  await expect(source.store(io, flow({}, ""))).rejects.toThrow("one line of printable characters");
 });

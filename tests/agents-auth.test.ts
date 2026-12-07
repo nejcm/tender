@@ -124,3 +124,20 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
   for (const secret of SECRETS) expect(JSON.stringify(placeholderFile)).not.toContain(secret);
   expect(cmds).toEqual([]);
 });
+
+test.each([...AGENT_NAMES])("every %s source stores its credential through tender auth, then reads healthy", async (name) => {
+  const { io } = fakeIo();
+  const env = { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN, [fixtures[name].env]: FAKE_API_KEY };
+  const execs: string[][] = [];
+  // Stands in for `codex login`, which writes the login the fixture holds.
+  const exec = async (argv: string[], e?: Record<string, string>) => {
+    execs.push([...argv, JSON.stringify(e ?? {})]);
+    writeFileSync(join(e!.CODEX_HOME!, "auth.json"), fixtures.codex.contents);
+    return 0;
+  };
+  for (const [sourceName, source] of Object.entries(AGENTS[name].auth)) {
+    await source.store(io, { env, tty: true, exec, paste: async () => "" });
+    expect(`${sourceName} ${source.health(io, true).status}`).not.toEndWith(" broken");
+  }
+  expect(execs).toEqual(name === "codex" ? [["codex", "login", JSON.stringify({ CODEX_HOME: join(root, ".codex-tender") })]] : []);
+});

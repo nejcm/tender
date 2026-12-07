@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_TOKEN, claudeToken } from "../src/agents/claude/auth";
+import { CLAUDE_MINTED, CLAUDE_TOKEN, claudeToken } from "../src/agents/claude/auth";
 import { nonoAuthProfile } from "../src/session/launcher";
 import { hostExe, TENDER_DIR } from "../src/util";
 
@@ -87,4 +87,35 @@ test("both profiles give the session a read-only GitHub API token and pass its c
     expect(p.network.custom_credentials.github.endpoint_rules).toEqual([{ method: "GET", path: "/repos/**" }, { method: "GET", path: "/user" }]);
     expect(p.environment.allow_vars).toEqual(expect.arrayContaining(["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"]));
   }
+});
+
+test("tender auth stores the token with its mint date, keeps that date for the same token, and health counts a year from it", async () => {
+  const day = 86_400_000;
+  const minted = Date.parse("2026-01-01T00:00:00Z");
+  const execs: string[][] = [];
+  const flow = (env: Record<string, string>, pasted = "", tty = true) => ({ env, tty, exec: async (argv: string[]) => (execs.push(argv), 0), paste: async () => pasted });
+  expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}\n`, CLAUDE_CODE_OAUTH_TOKEN_MINTED: "2026-01-01" }), minted + 90 * day)).toBe(`${join(t, CLAUDE_TOKEN)}, expires 2027-01-01`);
+  expect(execs).toEqual([]);
+  expect(readFileSync(join(t, CLAUDE_TOKEN), "utf8")).toBe(TOKEN);
+  expect(claudeToken.health(io(), true, minted + day)).toEqual({ status: "expiry", expiresAt: minted + 365 * day });
+  await claudeToken.store(io(), flow({}, TOKEN, false), minted + 30 * day);
+  expect(claudeToken.health(io(), true, minted + day)).toEqual({ status: "expiry", expiresAt: minted + 365 * day });
+  expect(claudeToken.health(io(), false, minted + 366 * day)).toEqual({ status: "broken", reason: `${join(t, CLAUDE_TOKEN)} expired on 2027-01-01: run \`tender auth claude\`` });
+  await claudeToken.store(io(), flow({}, `${TOKEN}-new`), minted + 400 * day);
+  expect(execs).toEqual([["claude", "setup-token"]]);
+  expect(claudeToken.health(io(), true, minted + 400 * day)).toEqual({ status: "expiry", expiresAt: minted + 765 * day });
+  await claudeToken.store(io(), flow({}, `${TOKEN}-piped\n`, false), minted);
+  expect(execs).toEqual([["claude", "setup-token"]]);
+  expect(readFileSync(join(t, CLAUDE_TOKEN), "utf8")).toBe(`${TOKEN}-piped`);
+  for (const bad of ["2026-1-01", "2026-02-30", "01/02/2026", "soon"]) {
+    await expect(claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-bad`, CLAUDE_CODE_OAUTH_TOKEN_MINTED: bad }))).rejects.toThrow("CLAUDE_CODE_OAUTH_TOKEN_MINTED must be the token's mint date as YYYY-MM-DD");
+  }
+  expect(readFileSync(join(t, CLAUDE_TOKEN), "utf8")).toBe(`${TOKEN}-piped`);
+  expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-piped` }), minted)).toBe(`${join(t, CLAUDE_TOKEN)}, expiry unknown (set CLAUDE_CODE_OAUTH_TOKEN_MINTED to its mint date)`);
+  expect(existsSync(join(t, CLAUDE_MINTED))).toBe(false);
+  expect(claudeToken.health(io(), true, minted)).toEqual({ status: "ok" });
+  writeFileSync(join(t, CLAUDE_TOKEN), `${TOKEN}-by-hand`);
+  expect(claudeToken.health(io(), true)).toEqual({ status: "ok" });
+  await expect(claudeToken.store(io(), { ...flow({}), exec: async () => 1 })).rejects.toThrow("`claude setup-token` failed");
+  await expect(claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: "two words" }))).rejects.toThrow("one line of printable characters");
 });
