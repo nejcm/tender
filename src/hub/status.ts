@@ -3,7 +3,7 @@ import { asks } from "./asks";
 import type { Caller } from "./auth";
 import { overlapsOf } from "./overlap";
 import { listed } from "./pools";
-import { IN_SCOPE, STALE_MS, scoped } from "./presence";
+import { IN_SCOPE, STALE_MS, scoped, VISIBLE } from "./presence";
 import type { HubStatus } from "../protocol";
 
 type Scope = ReturnType<typeof scoped>;
@@ -19,14 +19,15 @@ function current(db: Database, at: number, scope: Scope, holders: number[]) {
   return overlapsOf(db, at, holders, repoIds);
 }
 
-/** What `tender status` adds from the hub: the caller's and its owned agents' nodes (`following`: a feed long poll open now; a pool instance only while its token lives and it was heard from within `GONE`, with its `pool`), active areas, open asks, the unsent outbox and, when any, their sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
+/** What `tender status` adds from the hub: the nodes of the caller, its owned agents and, with a live token meeting the caller's repos, everyone else (`following`: a feed long poll open now; a pool instance only while its token lives and it was heard from within `GONE`, with its `pool`), active areas, open asks, the unsent outbox and, when any, the caller's nodes' sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
 export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>): HubStatus {
   const scope = scoped(c.scopes.repos);
   const nodes = db
-    .query<{ id: number; name: string; pool: string | null; last_seen_at: number | null; sessions: number }, [number, number, number]>(
-      `SELECT i.id, i.name, p.name AS pool, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id AND attempt_id IS NULL) AS last_seen_at, (SELECT count(*) FROM presence WHERE identity_id = i.id AND last_seen_at > ?2) AS sessions FROM identities i LEFT JOIN pools p ON p.id = i.pool_id WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND ?1 IN (i.id, i.owner_id) AND (i.pool_id IS NULL OR ${listed("?3")}) ORDER BY i.name`,
+    .query<{ id: number; name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; mine: number }, [number, string, number, number, number]>(
+      `SELECT i.id, i.name, o.name AS owner, p.name AS pool, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id AND attempt_id IS NULL) AS last_seen_at, (SELECT count(*) FROM presence p LEFT JOIN tasks t ON t.id = p.task_id WHERE p.identity_id = i.id AND p.last_seen_at > ?4 AND ${VISIBLE}) AS sessions, ?3 IN (i.id, i.owner_id) AS mine FROM identities i LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
+       WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?5")}) AND (?3 IN (i.id, i.owner_id) OR EXISTS (SELECT 1 FROM tokens t, json_each(t.scopes, '$.repos') r WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?5 AND t.expires_at > ?5 AND (?1 OR r.value = '*' OR r.value IN (SELECT value FROM json_each(?2))))) ORDER BY i.name, o.name`,
     )
-    .all(c.identityId, at - STALE_MS, at)
+    .all(...scope, c.identityId, at - STALE_MS, at)
     .map((n) => ({ ...n, following: following.has(n.id) }));
   const areas = db
     .query<{ repo: string; task: string | null; holder: string | null; paths: string; mode: string; source: string; expires_at: number | null }, [number, number, string]>(
@@ -36,8 +37,8 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
     .map((a) => ({ ...a, paths: JSON.parse(a.paths) as string[] }));
   const open = (asks(db, c.identityId, c.scopes.repos, undefined, "open") as { id: number; task: string; kind: string; from: string; question: string; created_at: number }[]).map((a) => ({ id: a.id, task: a.task, kind: a.kind, from: a.from, question: a.question.slice(0, 200), created_at: a.created_at }));
   const outbox = db.query<{ n: number }, [number, string]>("SELECT count(*) AS n FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE o.done_at IS NULL AND (?1 OR r.slug IN (SELECT value FROM json_each(?2)))").get(...scope)!.n;
-  const overlaps = current(db, at, scope, nodes.map((n) => n.id));
-  return { nodes: nodes.map(({ id, ...n }) => n), areas, asks: open, outbox, ...(overlaps.length && { overlaps }) };
+  const overlaps = current(db, at, scope, nodes.filter((n) => n.mine).map((n) => n.id));
+  return { nodes: nodes.map(({ id, mine, ...n }) => n), areas, asks: open, outbox, ...(overlaps.length && { overlaps }) };
 }
 
 

@@ -272,8 +272,8 @@ test("POST /v1/enroll needs no Idempotency-Key; live instances show in team and 
   expect(t).toMatchObject({ instances: [{ name: "pod-a", owner: "nejc", pool: "pods", last_seen_at: T0 }] });
   expect(teamLines(t, clock)).toContain("runner pod-a via nejc  pool pods  seen 1m ago");
   const s = status(db, clock, authenticate(db, clock, owner), new Set());
-  expect(s.nodes).toEqual([{ name: "pod-a", pool: "pods", last_seen_at: T0, sessions: 0, following: false }]);
-  expect(hubLines(node.hub, s, clock)[1]).toStartWith("node pod-a  pool pods  not following");
+  expect(s.nodes).toEqual([{ name: "pod-a", owner: "nejc", pool: "pods", last_seen_at: T0, sessions: 0, following: false }]);
+  expect(hubLines(node.hub, s, clock)[1]).toStartWith("node pod-a via nejc  pool pods  not following");
   revokePool(db, clock, "pods", "pod-a");
   expect(status(db, clock, authenticate(db, clock, owner), new Set()).nodes).toEqual([]);
 });

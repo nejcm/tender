@@ -5,18 +5,18 @@ import { clean } from "../util";
 import { clip, GLYPH, type Line, type Look, type Palette, s, scroll, type Span, TONE } from "./dash-view";
 import { dur } from "./status";
 
-export type HubView = HubStatus | { error: string };
+export type HubView = (HubStatus & { local?: true }) | { error: string };
 type Inbox = { items: Wire[]; next: number | null };
 export type Team = { sessions: Wire[]; claims: Wire[]; more: boolean; instances?: Wire[] };
 
 const TIMEOUT_MS = 5000;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const following = (h: HubStatus) => h.nodes.filter((n) => n.following).length;
+const following = (h: HubStatus & { local?: true }) => (h.local ? null : h.nodes.filter((n) => n.following).length);
 
-/** The hub's `GET /v1/status` for this node's token; a refusal or an unreachable hub is `{error}`, so the worktrees still show. */
-export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Promise<HubView> =>
+/** The hub's `GET /v1/status` for this node's token; a refusal or an unreachable hub is `{error}`, so the worktrees still show. A `local` hub, opened in-process by this command, never sees the feed polls of the process serving it, so its `following` is unknown (`null`). */
+export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, local = false): Promise<HubView> =>
   call(io, node, "GET", "/v1/status", undefined, undefined, AbortSignal.timeout(TIMEOUT_MS)).then(
-    (r) => r as HubStatus,
+    (r) => (local ? { ...r, local, nodes: (r as HubStatus).nodes.map((n) => ({ ...n, following: null })) } : r) as HubView,
     (e) => ({ error: (e as Error).message }),
   );
 
@@ -55,7 +55,7 @@ export function teamLines(t: Team | { error: string }, now = Date.now()) {
   if ("error" in t) return [clean(t.error, 200)];
   return [
     ...t.sessions.map((p) => `session ${who(p.identity, p.owner)}  ${field(p.state, 16)}  ${field(p.repo)}  ${field(p.task, 32)}  ${field(p.branch, 160)}  seen ${dur(Math.max(0, now - p.last_seen_at))} ago`),
-    ...(t.instances ?? []).map((i) => `runner ${who(i.name, i.owner)}  pool ${field(i.pool, 64)}  seen ${i.last_seen_at === null ? "never" : `${dur(Math.max(0, now - i.last_seen_at))} ago`}`),
+    ...(t.instances ?? []).map((i) => `${i.pool ? "runner" : "node"} ${who(i.name, i.owner)}${i.pool ? `  pool ${field(i.pool, 64)}` : ""}  seen ${i.last_seen_at === null ? "never" : `${dur(Math.max(0, now - i.last_seen_at))} ago`}`),
     ...t.claims.map((c) => `claim ${field(c.id, 32)}  ${c.state === "blocked" ? "awaiting human" : field(c.state, 16)}  ${field(c.repo)}  ${c.holder === null ? "-" : who(c.holder, c.holder_owner)}  ${field(c.title, 120)}`),
     ...(t.more ? ["more sessions not shown"] : []),
   ];
@@ -93,15 +93,16 @@ export function teamScreen(t: Team | { error: string } | undefined, sel: number,
   return lines.slice(0, h);
 }
 
-/** `status`'s hub lines: a summary, then each node, area, open ask and overlap. */
-export function hubLines(url: string, h: HubView, now = Date.now()) {
+/** `status`'s hub lines: a summary, then each node, area, open ask and overlap, then the team's sessions and claims, its runners being the nodes. */
+export function hubLines(url: string, h: HubView, now = Date.now(), t?: Team | { error: string }) {
   if ("error" in h) return [`hub ${clean(url, 80)}  ${clean(h.error, 200)}`];
   return [
-    `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}, ${following(h)} following  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}`,
-    ...h.nodes.map((n) => `node ${clean(n.name, 64)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}  ${n.following ? "following" : "not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}`),
+    `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}${following(h) === null ? "" : `, ${following(h)} following`}  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}`,
+    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}`),
     ...h.areas.map((a) => `area ${clean(a.repo, 80)}  ${a.task ?? "-"}  ${clean(a.holder ?? "-", 64)}  ${a.source} ${a.mode}  ${clean(a.paths.slice(0, 3).join(", "), 160)}${a.paths.length > 3 ? ` +${a.paths.length - 3}` : ""}`),
     ...h.asks.map((a) => `ask ${a.id}  ${a.task}  ${a.kind}  from ${clean(a.from, 64)}  ${clean(a.question, 120)}`),
     ...(h.overlaps ?? []).map(overlapLine),
+    ...(!t ? [] : "error" in t ? [`team ${clean(t.error, 200)}`] : teamLines({ ...t, instances: [] }, now)),
   ];
 }
 
@@ -122,13 +123,14 @@ export async function inbox(io: Pick<Io, "fetch">, node: NonNullable<Config["nod
   return [...page.items.map(itemLine), ...(page.next === null ? [] : [`more: tender inbox --after ${page.next}`])].join("\n");
 }
 
-/** The dashboard's hub chip: following/all nodes, areas and outbox, then open asks highlighted, since they need you. */
-export function hubChip(h: HubView | undefined, P: Palette): Line {
+/** The dashboard's hub chip: following/all nodes, areas and outbox (`short`: the node count alone), then open asks highlighted, since they need you. */
+export function hubChip(h: HubView | undefined, P: Palette, short = false): Line {
   if (!h) return [];
   const bg = { bg: P.head };
   if ("error" in h) return [s(P, "warn", " hub ✕ ", { ...bg, b: true })];
+  const f = following(h);
   return [
-    s(P, "dim", ` ⇄ ${following(h)}/${plural(h.nodes.length, "node")} · ${plural(h.areas.length, "area")} · outbox ${h.outbox} `, bg),
+    s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")} · ${plural(h.areas.length, "area")} · outbox ${h.outbox} `, bg),
     ...(h.asks.length ? [s(P, "warn", ` ${plural(h.asks.length, "ask")} `, { ...bg, b: true })] : []),
   ];
 }

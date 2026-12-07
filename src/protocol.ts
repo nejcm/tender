@@ -19,7 +19,7 @@ export type FeedEvent = { id: number; at: string; kind: string; actor_id: number
 
 /** `GET /v1/status`. */
 export type HubStatus = {
-  nodes: { name: string; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean }[];
+  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null }[];
   areas: { repo: string; task: string | null; holder: string | null; paths: string[]; mode: string; source: string; expires_at: number | null }[];
   asks: { id: number; task: string; kind: string; from: string; question: string; created_at: number }[];
   outbox: number;

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { hubFile, tx } from "../src/db";
 import { authenticate, join as redeem, newAgent, SESSION_LIFE } from "../src/hub/auth";
@@ -219,6 +219,21 @@ test("a second start reuses the store and both tokens", async () => {
   const before = tokens();
   localHub(h.cfg, () => {}, fakeIo().io, { node: true, now: () => h.clock.at });
   expect(tokens()).toEqual(before);
+});
+
+test.skipIf(!existsSync("/proc/self/fd"))("a local hub that fails after opening its store closes it", () => {
+  const ws = join(root, "fail-ws");
+  mkdirSync(join(ws, "owner.token"), { recursive: true });
+  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [] } });
+  const open = () => readdirSync("/proc/self/fd").filter((fd) => {
+    try {
+      return readlinkSync(`/proc/self/fd/${fd}`).startsWith(hubFile(cfg));
+    } catch {
+      return false;
+    }
+  }).length;
+  expect(() => localHub(cfg, () => {}, fakeIo().io)).toThrow();
+  expect(open()).toBe(0);
 });
 
 test("tender task without a run mints only the owner token, so it never revokes a running run's node token", () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { createPrivateKey } from "node:crypto";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
@@ -81,15 +81,15 @@ const hubPolicy = (cfg: Config, io: Io) => {
   };
 };
 
-async function status(cfg: Config, io: Io) {
+async function status(cfg: Config, io: Io, node = cfg.node, inProc = false) {
   const full = reviewLimit(cfg);
-  const [hub, rows] = await Promise.all([cfg.node && hubStatus(io, cfg.node), snapshot(cfg, io)]);
+  const [hub, crew, rows] = await Promise.all([node && hubStatus(io, node, inProc), node && team(io, node), snapshot(cfg, io)]);
   return [
     ...(cfg.runner ? [`max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`] : []),
     ...(full ? [full] : []),
     ...sourceLines(cfg, io),
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
-    ...(hub ? hubLines(cfg.node!.hub, hub) : []),
+    ...(hub ? hubLines(node!.hub, hub, Date.now(), crew || undefined) : []),
     ...(runsLocal(cfg) ? [localLine(cfg)] : []),
     "",
     table(rows),
@@ -142,12 +142,22 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity 
 export const execHandoff = (wt: string, argv: string[], env: Record<string, string | undefined> = process.env) =>
   Bun.spawn(argv, { cwd: wt, env: withoutTrackerSecrets(env), stdio: ["inherit", "inherit", "inherit"] }).exited;
 
-/** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
-export function holdLock(file: string, shared = false) {
+/** The open descriptor holding `file`'s lock, closed to release it; undefined, with nothing left open, when another holds it. */
+export function lockFd(file: string, shared = false) {
   mkdirSync(dirname(file), { recursive: true });
   // flock locks the open file description, which this process keeps open (close-on-exec) after the child exits.
-  return flock(openSync(file, "a"), shared);
+  const fd = openSync(file, "a");
+  let held = false;
+  try {
+    held = flock(fd, shared);
+    return held ? fd : undefined;
+  } finally {
+    if (!held) closeSync(fd);
+  }
 }
+
+/** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
+export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
 
 /** `tender pool <sub>` on the hub's store: prints what to keep on stdout and returns the note for stderr. */
 function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, instance: string | undefined, owner: string | undefined, opts: Record<string, string>) {
@@ -185,7 +195,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   pool revoke <name> [<instance>]
   join (<code> | --pool) [--hub <url>]
   task new <owner/repo> <title> [--body <text> | --body-file <path>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
-  task ls [--state <state>] [--repo <owner/repo>] [--for me]
+  task ls [--state <state>] [--repo <owner/repo>] [--for me] [--open]
   task show | cancel | reopen | park | unpark <T-12 | system:id>
   task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
   task renew <task> --attempt <n> --fence <n>
@@ -221,7 +231,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   task: [],
   "task new": ["--body", "--body-file", "--ticket", "--ref", "--for", "--areas", "--paths"],
   "task claim": ["--areas", "--paths"],
-  "task ls": ["--state", "--repo", "--for"],
+  "task ls": ["--state", "--repo", "--for", "--open"],
   "task renew": ["--attempt", "--fence"],
   "task report": ["--attempt", "--fence", "--pr"],
   "task status": [],
@@ -489,7 +499,7 @@ async function main(argv: string[]) {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender runner run holds ${hubDb}.lock; stop it first`);
-      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, status, watch, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
       for (const [what, lock] of [["runner run", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["runner open or runner resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
@@ -631,18 +641,34 @@ async function main(argv: string[]) {
   }
   // open and resume work the local hub as a node host's do; their node token is minted only when dead, which a live run never lets it be.
   const solo = runsLocal(cfg);
-  const local = solo && (cmd === "run" || cmd === "open" || cmd === "resume");
+  const shown = solo && (cmd === "status" || cmd === "watch");
+  const local = solo && (cmd === "run" || cmd === "open" || cmd === "resume" || shown);
   if (local && cmd === "run" && !holdLock(`${hubDb}.lock`)) {
     console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or set runner.hub to work that hub's tasks`);
     process.exit(1);
   }
-  if (local && cmd !== "run" && !holdLock(`${hubDb}.admin.lock`, true)) {
+  const restoring = () => {
     console.error(`hub restore is replacing ${hubDb}; run this again after it`);
     process.exit(1);
-  }
+  };
+  if (local && cmd !== "run" && !shown && !holdLock(`${hubDb}.admin.lock`, true)) restoring();
   const hio: Io = { run: spawnRun, fetch, dry, log, home: homedir() };
-  const hub = local ? opened(path, () => localHub(cfg, log, hio, { node: true, ...hubPolicy(cfg, hio) })) : undefined;
-  if (hub) cfg = { ...cfg, node: hub.node };
+  const start = () => localHub(cfg, log, hio, { node: !shown, ...hubPolicy(cfg, hio) });
+  // status and watch still show the worktrees when the local hub cannot open.
+  const hub = !local ? undefined : !shown ? opened(path, start) : (() => {
+    let admin: number | undefined;
+    try {
+      admin = lockFd(`${hubDb}.admin.lock`, true);
+      if (admin === undefined) return restoring();
+      return start();
+    } catch (e) {
+      if (admin !== undefined) closeSync(admin);
+      console.error(`${path}: local hub not shown: ${said(e)}`);
+    }
+  })();
+  if (hub && !shown) cfg = { ...cfg, node: hub.node };
+  const viewer = cfg.node ?? hub?.owner;
+  const inProc = shown && !!hub;
   const routed = hub ? hub.route(fetch) : fetch;
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
@@ -664,19 +690,18 @@ async function main(argv: string[]) {
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
   if (cmd === "status") {
-    if (!argv.includes("--json")) return console.log(await status(cfg, io));
-    const node = cfg.node;
-    const [worktrees, hub] = await Promise.all([snapshot(cfg, io), node && hubStatus(io, node)]);
-    return console.log(JSON.stringify(hub ? { worktrees, hub } : worktrees, null, 2));
+    if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc));
+    const [worktrees, hub, crew] = await Promise.all([snapshot(cfg, io), viewer && hubStatus(io, viewer, inProc), viewer && team(io, viewer)]);
+    return console.log(JSON.stringify(hub ? { worktrees, hub, team: crew } : worktrees, null, 2));
   }
   if (cmd === "watch")
     return watch({
       plain: argv.includes("--plain"),
       tty: !!process.stdout.isTTY && !!process.stdin.isTTY,
-      dash: () => dashboard(cfg, io, interval),
+      dash: () => dashboard(cfg, io, interval, viewer, inProc),
       fallback: async () => {
         for (;;) {
-          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io)}\n`);
+          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc)}\n`);
           await Bun.sleep(interval * 1000);
         }
       },

@@ -129,7 +129,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "new" && opts["--ticket"] !== undefined && !ticketRefs(id, ticketArg(opts["--ticket"])).length) throw new Error("--ticket must be an issue number of the repo (12) or a ticket key a tracker this config loads takes (ENG-12)");
   if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }));
   if (sub === "ls") {
-    const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"] }).filter((e): e is [string, string] => e[1] !== undefined));
+    const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"], open: opts["--open"] === undefined ? undefined : "1" }).filter((e): e is [string, string] => e[1] !== undefined));
     const r = await call(io, node, "GET", `/v1/tasks?${q}`);
     return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}${t.paused ? " paused" : ""}\t${t.repo}\t${t.title}`).join("\n");
   }

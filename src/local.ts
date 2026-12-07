@@ -101,9 +101,15 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
     save(file, `${token}\n`);
     return token;
   };
-  kept(owner.tokenFile, () => ownerToken(db, now(), OWNER));
   const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, { force: true })).token;
-  let nodeToken = node ? kept(self.tokenFile, mintNode) : undefined;
+  let nodeToken: string | undefined;
+  try {
+    kept(owner.tokenFile, () => ownerToken(db, now(), OWNER));
+    nodeToken = node ? kept(self.tokenFile, mintNode) : undefined;
+  } catch (e) {
+    db.close();
+    throw e;
+  }
   const old = new Set<string>();
   const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, cfg.maxConcurrent);
   // A node token is a session token, dead after SESSION_LIFE; a long run re-mints it, and callers holding an old one (the feed) get the new one.

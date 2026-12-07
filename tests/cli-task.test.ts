@@ -57,6 +57,16 @@ test("each task subcommand round-trips against an in-process hub", async () => {
   expect(await run("ls", [], { "--state": "canceled" })).toBe("T-2\tcanceled\tacme/api\tOther");
 });
 
+test("task ls --open lists only open tasks nobody holds, reserves or paused", async () => {
+  const { run } = setup();
+  for (const title of ["Free", "Taken", "Paused"]) await run("new", ["acme/web", title]);
+  await run("new", ["acme/web", "Reserved"], { "--for": "me" });
+  await run("claim", ["T-2"]);
+  await run("park", ["T-3"]);
+  expect(await run("ls", [], { "--open": "" })).toBe("T-1\topen\tacme/web\tFree");
+  expect(parseArgs(["task", "ls", "--open", "--repo", "acme/web"])).toMatchObject({ cmd: "task", id: "ls", opts: { "--open": "", "--repo": "acme/web" } });
+});
+
 test("task new --body-file reads the body from a file, never with --body, and names a file it cannot read", async () => {
   const { run } = setup();
   const file = join(root, "body.md");

@@ -227,7 +227,7 @@ export function chips(rs: Row[], P: Palette, compact: boolean): Line {
   return out;
 }
 
-export function header(rs: Row[], host: string, at: string, every: number, n: number, P: Palette, note?: string, chip: Line = []): Line {
+export function header(rs: Row[], host: string, at: string, every: number, n: number, P: Palette, note?: string, chip: Line = [], short: Line = []): Line {
   const bg = { bg: P.head };
   const warn = note ? [s(P, "warn", ` ${clean(note, 120)} `, { ...bg, b: true })] : [];
   const mark: Span = P.mono ? { t: " tender ", b: true, r: true } : { t: " tender ", fg: P.ink, bg: P.accent, b: true };
@@ -236,8 +236,8 @@ export function header(rs: Row[], host: string, at: string, every: number, n: nu
   for (const [left, right] of [
     [[mark, h, ...chips(rs, P, false), ...chip, ...warn], time],
     [[mark, h, ...chips(rs, P, true), ...chip, ...warn], time],
-    [[mark, ...chips(rs, P, true), ...warn], [s(P, "fg", `${at} `, bg)]],
-    [[mark, ...warn, ...chips(rs, P, true)], []],
+    [[mark, ...chips(rs, P, true), ...short, ...warn], [s(P, "fg", `${at} `, bg)]],
+    [[mark, ...short, ...warn, ...chips(rs, P, true)], []],
   ] as [Line, Line][])
     if (w(left) + w(right) + 1 <= n || !right.length) return spread(left, right, n, bg);
   return [];
@@ -472,6 +472,8 @@ export interface Model {
   note?: string;
   /** The intake chip, dropped first on a narrow header. */
   chip?: Line;
+  /** The hub chip's short form, kept on a header too narrow for `chip`. */
+  short?: Line;
   msg: string;
   events: string[];
   empty: string;
@@ -529,7 +531,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     body = left.map((l, i) => [...l, ...(right[i] ?? [])]);
   }
   const hints = { pane: m.pane, max: m.max, help: m.help, window: !!sel?.window, pr: !!sel?.pr };
-  let lines = [header(m.rs, m.host, m.at, m.every, n, P, m.note, m.chip), ...body.slice(0, L.body).map((l) => clip(l, n))];
+  let lines = [header(m.rs, m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
   if (h >= 2) lines.push(footer(hints, m.msg, n, P));
   lines = lines.slice(0, h);

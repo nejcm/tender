@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
-import { execHandoff, holdLock, parseArgs, sourceLines, spawnRun } from "../tender";
+import { execHandoff, holdLock, lockFd, parseArgs, sourceLines, spawnRun } from "../tender";
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
@@ -154,6 +154,35 @@ test("spawnRun gives up on output a finished command left open, and releases its
   }
 }, 20_000);
 
+test("status shows the worktrees alone when the local hub's lock cannot even be set up", async () => {
+  const t = localCli();
+  writeFileSync(join(root, "afile"), "");
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [], db: join(root, "afile", "tender.db") } })));
+  const p = t.tender("status", "--json");
+  const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  expect([code, JSON.parse(out)]).toEqual([0, []]);
+  expect(err).toContain("local hub not shown");
+}, 20_000);
+
+test.skipIf(!existsSync("/proc/self/fd"))("a refused lock leaves no descriptor open", async () => {
+  const file = join(root, "x.lock");
+  const holder = Bun.spawn(["flock", file, "cat"], { stdin: "pipe" });
+  try {
+    for (let i = 0; Bun.spawnSync(["flock", "-n", file, "true"]).exitCode === 0; i++) if (i > 500) throw new Error("no lock");
+    const open = () => readdirSync("/proc/self/fd").filter((fd) => {
+      try {
+        return readlinkSync(`/proc/self/fd/${fd}`) === file;
+      } catch {
+        return false;
+      }
+    }).length;
+    expect([lockFd(file), lockFd(file, true), open()]).toEqual([undefined, undefined, 0]);
+  } finally {
+    holder.kill("SIGKILL");
+    await holder.exited;
+  }
+});
+
 test("a second run on the same workspace is refused; the lock dies with its holder, SIGKILL included", async () => {
   const cfg = join(root, "tender.json");
   writeFileSync(cfg, JSON.stringify(raw()));
@@ -285,7 +314,7 @@ const localCli = (sources: object[] = [], tmux = "exit 1") => {
   return { tender, done, written, gh };
 };
 
-test("a hub-only host: check names the store for hub serve, status shows no runner cap", async () => {
+test("a hub-only host: check names the store for hub serve, status shows no runner cap and reads the hub in-process", async () => {
   const t = localCli();
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [] } })));
   const check = await t.done(t.tender("check"));
@@ -296,6 +325,7 @@ test("a hub-only host: check names the store for hub serve, status shows no runn
   const out = await new Response(p.stdout).text();
   expect(out).toContain("hub local  for tender hub serve");
   expect(out).not.toContain("sessions");
+  expect(out).toContain("hub http://tender.local  0 nodes  0 areas");
 }, 20_000);
 
 test("with no sources, doctor writes no store, token or lock, and fails on the gh login", async () => {

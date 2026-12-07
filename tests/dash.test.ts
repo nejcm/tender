@@ -188,8 +188,9 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
       for (let i = 0; i < 100 && !ok(); i++) await Bun.sleep(50);
       return ok();
     };
-    const ready = /\d\d:\d\d:\d\d · every/;
+    const ready = /\d\d:\d\d:\d\d( · every|\s*$)/m;
     expect(await until(() => ready.test(pane()))).toBe(true);
+    expect(pane().split("\n")[0]).toContain("⇄ 0");
     expect(pane()).toMatch(/▌. PER-1\s+acme\/web/);
     tmux("send-keys", "j");
     expect(await until(() => /▌. PER-2\s+acme\/web/.test(pane()))).toBe(true);

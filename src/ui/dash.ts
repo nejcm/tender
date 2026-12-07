@@ -238,7 +238,7 @@ export function installed(from = import.meta.dir) {
 }
 
 /** Runs the OpenTUI dashboard until quit; resolves once it is on screen, rejects if OpenTUI cannot start. */
-export async function dashboard(cfg: Config, io: Io, interval: number) {
+export async function dashboard(cfg: Config, io: Io, interval: number, node = cfg.node, inProc = false) {
   let exiting = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let anim: ReturnType<typeof setInterval> | undefined;
@@ -279,6 +279,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
   let info: IntakeInfo | undefined;
   let hub: HubView | undefined;
   let crew: TeamView | undefined;
+  const runners = () => (crew && !("error" in crew) && hub && !("error" in hub) ? { ...crew, instances: hub.nodes } : crew);
   let tail: { path: string | null; lines: string[] } = { path: null, lines: [] };
   const read = follower();
   const P = palette();
@@ -344,10 +345,10 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     if (memo.size > 4 * MAX_TAIL) memo.clear();
     const { width, height } = r;
     const sel = rs[view.sel];
-    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" }, frame: motion ? frame : undefined };
+    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], short: hubChip(hub, P, true), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" }, frame: motion ? frame : undefined };
     const overlay = (lines: Line[]) => (view.help ? helpOverlay(lines, width, P) : lines);
     const out = view.team
-      ? { lines: overlay(teamScreen(crew, view.team.sel, msg, Date.now(), width, height, P)), maxBack: 0 }
+      ? { lines: overlay(teamScreen(runners(), view.team.sel, msg, Date.now(), width, height, P)), maxBack: 0 }
       : view.intake
       ? ((o) => ({ ...o, lines: overlay(o.lines) }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
       : view.tree
@@ -379,7 +380,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
       at = new Date().toTimeString().slice(0, 8);
       note = reviewLimit(cfg);
       info = await intakeInfo(cfg, io);
-      if (cfg.node) hub = await hubStatus(io, cfg.node);
+      if (node) hub = await hubStatus(io, node, inProc);
       view = settled(view, errorOf(info, view.intake?.sel ?? 0));
     } catch (e) {
       say(`refresh failed: ${(e as Error).message}`);
@@ -389,7 +390,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
   // The team read has its own guards, so a slow or failed local refresh never holds it back.
   const refresh = () => (void crewPane.tick(), local());
   const crewPane = teamPane(
-    (cancel) => (cfg.node ? team(io, cfg.node, cancel) : Promise.resolve({ error: "no dev.hub or runner.hub in tender.json" })),
+    (cancel) => (node ? team(io, node, cancel) : Promise.resolve({ error: "no dev.hub or runner.hub in tender.json" })),
     (t) => ((crew = t), paint()),
   );
   const startTimer = () => (timer = setInterval(refresh, interval * 1000));
@@ -450,7 +451,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number) {
     const cards = view.tree && row ? treeFit(ticketTree(row), r.width).cards : [];
     const wasTree = !!view.tree;
     const wasTeam = !!view.team;
-    const rows = view.team ? (crew && !("error" in crew) ? teamLines(crew).length : 0) : info?.rules.length ?? 0;
+    const rows = view.team ? (crew && !("error" in crew) ? teamLines(runners()!).length : 0) : info?.rules.length ?? 0;
     view = reduce(view, a, rs.length, maxBack, cards, rows, errorOf(info, view.intake?.sel ?? 0));
     if (wasTree && !view.tree) ({ rs, view } = refreshed(view, rs, rs));
     if (view.team && !wasTeam) void crewPane.open();

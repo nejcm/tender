@@ -379,7 +379,17 @@ test("a local hub, and doctor for one, refuse a webhook-only source, which it ha
   expect(said).toContain(`source h failed: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and set runner.hub`);
   const t = cli(["task", "ls", "--config", path], root);
   expect([t.code, t.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and reach it through a tender.json whose dev.hub and dev.token name it`]);
-});
+  const watch = Bun.spawn(["bun", TENDER, "watch", "--plain", "--config", path], { cwd: root, env: { ...process.env, HOME: root }, stdout: "ignore", stderr: "pipe" });
+  try {
+    const err = await watch.stderr.getReader().read();
+    expect(new TextDecoder().decode(err.value)).toContain(`${path}: local hub not shown: source h: tracker hooked takes only webhooks`);
+    expect(existsSync(join(ws, "tender.db.admin.lock"))).toBe(true);
+    expect(Bun.spawnSync(["flock", "-n", join(ws, "tender.db.admin.lock"), "true"]).exitCode).toBe(0);
+  } finally {
+    watch.kill();
+    await watch.exited;
+  }
+}, 20_000);
 
 test("doctor passes a webhook-only source on a hub-only host, which hub serve listens for", async () => {
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
