@@ -181,7 +181,7 @@ A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejec
 | `hub.judge.maxPerRun` | integer 1–100 | `10` | agent calls per `tender intake` run, across all rules and guardrails, asks a runner has not answered yet included |
 | `hub.judge.guardrails` | boolean | `false` | also proposes one [guardrail](intake.md#guardrails) ticket per merged agent PR that had feedback |
 
-The hub runs no agent: a runner whose repos all use a sandbox claims each call as a task and runs `agent` with the runner's own login (Claude's or `~/.codex-tender`'s, as for its sessions), as it runs intake scripts with the rule `secrets` from its own `.env`.
+The hub runs no agent: a runner whose repos all use a sandbox claims each call as a task and runs `agent` with the runner's own [auth source](auth.md) for it, as for its sessions, as it runs intake scripts with the rule `secrets` from its own `.env`.
 
 ### `prs`
 
@@ -202,7 +202,7 @@ Lets this machine run sessions: `run`, `open` and `resume` refuse a config witho
 | `runner.tmuxSession` | string `[a-z0-9-]`, ≤ 32 | `tender` | tmux session that holds the agent windows |
 | `runner.maxConcurrent` | positive integer | `2` | running sessions in total; sessions relaunched for PR feedback count, and so does an intake script or judge call the runner runs for the hub, counted by `runner run` and `runner resume` alike until the hub records its answer. Must be `1` when a repo uses `sandbox: "none"`, and such a runner takes no intake work |
 | `runner.maxInReview` | positive integer | unlimited | no new starts while this host has this many In Review plus Ready to merge tickets |
-| `runner.auth` | object keyed by `claude` or `codex` | `login` for each agent | selects `login` or `api-key` for sessions and judge calls on this runner. API keys require `sandbox: "nono"` for every repo. See [Agent logins](auth.md#api-keys). |
+| `runner.auth` | object keyed by `claude` or `codex` | `token` for Claude, `login` for Codex | selects Claude's `token` or `api-key`, or Codex's `login` or `api-key`, for sessions and judge calls on this runner. API keys require `sandbox: "nono"` for every repo. See [Agent logins](auth.md#api-keys). |
 | `runner.notify` | non-empty array of strings | none | a command's argv (never run through a shell) that tender starts for each `park`, `question` and `ready-to-merge` event on this host, with `{kind, host, repo, ticket, at, data}` as JSON on stdin (`data`: the event's own, e.g. `{why}` for a park, `{round}` for a question, its post time in ms, never its text). Detached, not awaited, its process group killed after 10 s (so a hung command can delay tender's exit by up to 10 s); a failure is logged once and not retried. It runs in the runner's cgroup, so a restart of the Linux service kills one still running, and that event is never sent. ntfy: `["curl", "-s", "-d", "@-", "https://ntfy.sh/<topic>"]`; desktop: `["sh", "-c", "notify-send tender \"$(jq -r '[.kind, .repo, .ticket] \| join(\" \")')\""]`. Events the hub writes itself (the gate's `merged` and `gate`, its alerts, and Ready to merge or asks the hub handles) do not notify yet |
 
 A worker of a remote hub, which reads no tracker:
@@ -272,7 +272,7 @@ intake:
 
 | key | type | default | |
 |---|---|---|---|
-| `agent` | `claude` \| `codex` or `{ name, model, effort }` | `claude` | which agent CLI the session runs; `model` is a model name (`[A-Za-z0-9._:[]/-]`, ≤ 100 chars), `effort` is `low`, `medium`, `high`, `xhigh` or `max` for Claude (`--model`, `--effort`) and `minimal`, `low`, `medium`, `high` or `xhigh` for Codex (`-m`, `-c model_reasoning_effort`); unset, the CLI's own default; quote a model with brackets: `model: "opus[1m]"`; a ticket's `agent-model:` and `agent-effort:` labels override it, see `types[].agent` |
+| `agent` | `claude` \| `codex` or `{ name, model, effort }` | `claude` | which agent CLI the session runs; `model` is a model name (`[A-Za-z0-9._:[]/-]`, ≤ 100 chars), `effort` is `low`, `medium`, `high`, `xhigh` or `max` for Claude (`--model`, `--effort`) and `minimal`, `low`, `medium`, `high` or `xhigh` for Codex (`-m`, `-c model_reasoning_effort`); unset, the CLI's own default, except that Claude always gets a model (`opus` when unset; see [Claude auth](auth.md#claude-auth)); quote a model with brackets: `model: "opus[1m]"`; a ticket's `agent-model:` and `agent-effort:` labels override it, see `types[].agent` |
 | `feedback.maxRounds` | integer 1–10 | the host's `feedback.maxRounds` | PR feedback rounds before the ticket is parked |
 | `autoMerge` | `off` \| `shadow` \| `intelligent` \| `all` | the host's | the repo's request; the effective mode is the lower of it and the host's `autoMerge` (`off < shadow < intelligent < all`) |
 | `criticalPaths` | list of globs | `[]` | added to the built-in critical paths, `.tender/**` and the host's `criticalPaths`, see [Auto-merge](auto-merge.md#auto-merge) |

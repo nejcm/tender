@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AGENTS, AGENT_NAMES, agentSecrets } from "../src/agents";
 import { authCommand, type AuthResolution } from "../src/agents/agent";
-import { CREDENTIALS } from "../src/agents/claude/auth";
+import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { CODEX_AUTH } from "../src/agents/codex/login";
 import { TENDER_DIR } from "../src/util";
 import { FAKE_API_KEY, fakeApiKey, fakeIo, root, useTempRoot } from "./helpers";
@@ -15,15 +15,18 @@ const REFRESH = "host-refresh-fixture";
 const ACCESS = `x.${Buffer.from(JSON.stringify({ exp: EXPIRY / 1000 })).toString("base64url")}.x`;
 const ID_TOKEN = `x.${Buffer.from('{"sub":"fixture-user"}').toString("base64url")}.x`;
 const PHANTOM = "0123456789abcdef".repeat(4);
-const SECRETS = [ACCESS, REFRESH, FAKE_API_KEY];
+const SETUP_TOKEN = "sk-ant-oat01-fixture-setup-token";
+const SECRETS = [ACCESS, REFRESH, FAKE_API_KEY, SETUP_TOKEN];
 const BASE_ROUTES = ["claude", "codex", "judge"].flatMap((p) => Object.keys(JSON.parse(readFileSync(join(TENDER_DIR, "nono", `tender-${p}.json`), "utf8")).network?.custom_credentials ?? {}));
 const fixtures = {
   claude: {
-    file: CREDENTIALS,
-    login: { claudeAiOauth: { accessToken: ACCESS, refreshToken: REFRESH, expiresAt: EXPIRY, refreshTokenExpiresAt: EXPIRY, scopes: ["user:inference"] } },
+    file: CLAUDE_TOKEN,
+    contents: `${SETUP_TOKEN}\n`,
+    source: "token",
+    health: { status: "ok" },
     loginRoutes: ["anthropic_oauth"],
-    loginFile: ".claude.json",
-    loginIncludes: '"/work":{"hasTrustDialogAccepted":true',
+    loginFile: undefined,
+    loginIncludes: undefined,
     route: "anthropic",
     env: "ANTHROPIC_API_KEY",
     upstream: "https://api.anthropic.com",
@@ -32,7 +35,9 @@ const fixtures = {
   },
   codex: {
     file: CODEX_AUTH,
-    login: { auth_mode: "chatgpt", tokens: { access_token: ACCESS, refresh_token: REFRESH, id_token: ID_TOKEN, account_id: "fixture-account" } },
+    contents: JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: ACCESS, refresh_token: REFRESH, id_token: ID_TOKEN, account_id: "fixture-account" } }),
+    source: "login",
+    health: { status: "expiry", expiresAt: EXPIRY },
     loginRoutes: [],
     loginFile: "auth.json",
     loginIncludes: '"refresh_token":""',
@@ -68,7 +73,7 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
   mkdirSync(empty.home);
   const path = join(root, f.file);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(f.login));
+  writeFileSync(path, f.contents, { mode: 0o600 });
   const keyPath = fakeApiKey(name);
   const results = new Map<string, AuthResolution>();
   for (const [sourceName, source] of Object.entries(agent.auth)) {
@@ -91,13 +96,14 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
     }
     results.set(sourceName, await source.resolve(io, target));
   }
-  expect(agent.auth.login!.health(io, true)).toMatchObject({ status: "expiry", expiresAt: EXPIRY });
-  const login = results.get("login")!;
+  expect(Object.keys(agent.auth)[0]).toBe(f.source);
+  expect(agent.auth[f.source]!.health(io, true)).toMatchObject(f.health);
+  const login = results.get(f.source)!;
   expect(Object.keys(login.routes ?? {})).toEqual(f.loginRoutes);
   expect(login.shellEnv).toBeUndefined();
   const files = login.files?.("/work");
-  const file = JSON.stringify(JSON.parse(files?.[join(dir, f.loginFile)] ?? "null"));
-  expect(file).toContain(f.loginIncludes);
+  if (f.loginFile) expect(JSON.stringify(JSON.parse(files?.[join(dir, f.loginFile)] ?? "null"))).toContain(f.loginIncludes);
+  else expect(files).toBeUndefined();
   if (name === "codex") expect(files?.[`${dir}-account`]).toBeDefined();
   expect(agent.auth["api-key"]!.health(io, true)).toEqual({ status: "ok" });
   const api = results.get("api-key")!;
@@ -113,7 +119,7 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
   });
   expect(spawn(FAKE_API_KEY).exitCode).toBe(1);
   expect(spawn(PHANTOM).exitCode).toBe(0);
-  const placeholderFile = await Bun.file(join(dir, f.loginFile)).json();
+  const placeholderFile = await Bun.file(join(dir, name === "claude" ? ".claude.json" : "auth.json")).json();
   expect(placeholderFile).toMatchObject(f.phantomFile);
   for (const secret of SECRETS) expect(JSON.stringify(placeholderFile)).not.toContain(secret);
   expect(cmds).toEqual([]);

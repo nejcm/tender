@@ -24,7 +24,7 @@ import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { AGENT_NAMES, AGENTS, authSource, type AgentName } from "./src/agents";
+import { AGENT_NAMES, AGENTS, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
@@ -782,14 +782,6 @@ async function main(argv: string[]) {
     const node = own ? hub?.owner : cfg.node;
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
-  const refreshes: (() => unknown)[] = [];
-  for (const name of AGENT_NAMES) {
-    const refresh = await authSource(cfg, name).start?.(cfg, io).catch((e) => {
-      console.error(`${name} login: ${e.message}`);
-      process.exit(1);
-    });
-    if (refresh) refreshes.push(refresh);
-  }
   await cloneAll(cfg, io);
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
   hub?.start();
@@ -811,9 +803,7 @@ async function main(argv: string[]) {
   const tick = () => ending ?? node.tick().catch((e) => io.log(`renew failed: ${e.message}`)).then(ended);
   // Checked again under the lock: a token refused while this waited for it starts no pass.
   const poll = async () => (await tick(), await passLocked(cfg, io.log, async () => (node.refusedToken() ? undefined : pass(cfg, io, node))), ended());
-  // Its own timer: a pass can block for minutes, longer than a host login's 5-minute refresh window.
-  for (const refresh of refreshes) setInterval(refresh, 60_000);
-  // Off the pass for the same reason: a lease is 5 minutes.
+  // Its own timer: a pass can block for minutes, longer than a 5-minute lease.
   setInterval(tick, RENEW_MS);
   for (;;) {
     await poll();

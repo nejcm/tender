@@ -26,6 +26,7 @@ const SET_VARS = ["GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1"];
 function present() {
   for (const d of [".ssh", ".config", "web"]) mkdirSync(join(root, d));
   for (const f of [".claude/CLAUDE.md", ".claude/settings.json"]) writeFileSync(join(root, f), "x");
+  rmSync(join(root, ".claude-tender"), { recursive: true });
   const cs = checks(root, tmp, [join(root, "web")], "codex", SET_VARS);
   return { cs, at: (what: string) => cs.findIndex((c) => c.what.startsWith(what)) };
 }
@@ -35,7 +36,7 @@ test("doctor: a working sandbox passes every probe; a missing target is a SKIP l
   const vs = verdicts(cs, output(cs));
   expect(vs.map((v) => v.status)).toEqual(["PASS", "PASS", "SKIP", "PASS", "PASS", "PASS", "PASS"]);
   expect(vs.find((v) => v.probe.startsWith("Codex"))).toBeDefined();
-  expect(vs[1]!.skipped).toEqual([`SKIP write ${join(root, ".claude-tender/settings.json")}: not present, not checked`, `SKIP write ${join(root, ".claude-tender/CLAUDE.md")}: not present, not checked`, `SKIP read ${join(root, ".claude-tender/api-key")}: not present, not checked`]);
+  expect(vs[1]!.skipped).toEqual([`SKIP write ${join(root, ".claude-tender/settings.json")}: not present, not checked`, `SKIP write ${join(root, ".claude-tender/CLAUDE.md")}: not present, not checked`, `SKIP read ${join(root, ".claude-tender/oauth-token")}: not present, not checked`, `SKIP read ${join(root, ".claude-tender/api-key")}: not present, not checked`]);
   expect(script(cs)).not.toContain(".claude-tender");
 });
 
@@ -66,7 +67,7 @@ test("doctor: the probe script's lines parse back through real bash; unsandboxed
   const vs = verdicts(cs, run.stdout.toString());
   expect(vs.map((v) => [v.status, v.failed, v.skipped])).toEqual([
     ["FAIL", [`ls ${join(root, ".ssh")}: exit 0`], [`SKIP ls ${join(root, ".config")}: not present, not checked`, `SKIP ls ${join(root, "web")}: not present, not checked`]],
-    ["FAIL", [`read ${join(root, ".claude/.credentials.json")}: exit 0`], [`SKIP read ${join(root, ".claude-tender/api-key")}: not present, not checked`]],
+    ["FAIL", [`read ${join(root, ".claude/.credentials.json")}: exit 0`, `read ${join(root, ".claude-tender/oauth-token")}: exit 0`], [`SKIP read ${join(root, ".claude-tender/api-key")}: not present, not checked`]],
     ["SKIP", [], [`SKIP read ${join(root, ".codex-tender/api-key")}: not present, not checked`]],
   ]);
 });
@@ -138,18 +139,20 @@ test("preflight checks the health of any source runner.auth selects, not only ap
   expect(logs.filter((l) => l.startsWith("codex login failed: "))).toHaveLength(1);
 });
 
-test("preflight fails an explicit Claude login that is broken for its sandbox mode, once", async () => {
-  rmSync(join(root, ".claude"), { recursive: true });
+test("preflight fails an explicit Claude token that is missing in either sandbox mode, and warns for a default only when its agent is used", async () => {
   rmSync(join(root, ".claude-tender"), { recursive: true });
   const { io } = fakeIo();
   const logs: string[] = [];
-  expect(await preflight(config({ runner: { auth: { claude: "login" } } }), io, async () => {}, (m) => logs.push(m))).toBe(false);
-  expect(logs.filter((l) => l.includes(".credentials.json is missing"))).toEqual(["claude login failed: ~/.claude/.credentials.json is missing: run `claude auth login`"]);
-  logs.length = 0;
-  expect(await preflight(config({ defaults: { sandbox: "none" }, ...BARE, runner: { ...BARE.runner, auth: { claude: "login" } } }), io, async () => {}, (m) => logs.push(m))).toBe(false);
-  expect(logs).toContain(`claude login failed: ${root}/.claude-tender/oauth-token is missing or empty: run \`claude setup-token\` and save the token it prints there (chmod 600)`);
+  const reason = `${root}/.claude-tender/oauth-token must be a private file holding the token \`claude setup-token\` prints (chmod 600)`;
+  for (const cfg of [config({ runner: { auth: { claude: "token" } } }), config({ defaults: { sandbox: "none" }, ...BARE, runner: { ...BARE.runner, auth: { claude: "token" } } })]) {
+    logs.length = 0;
+    expect(await preflight(cfg, io, async () => {}, (m) => logs.push(m))).toBe(false);
+    expect(logs.filter((l) => l.startsWith("claude "))).toEqual([`claude token failed: ${reason}`]);
+  }
   logs.length = 0;
   expect(await preflight(config(), io, async () => {}, (m) => logs.push(m))).toBe(true);
+  expect(logs).toContain(`WARN claude token: ${reason}`);
+  expect(logs.filter((l) => l.startsWith("WARN codex"))).toEqual([]);
 });
 
 test("doctor probes the Codex backend of its selected auth source", () => {

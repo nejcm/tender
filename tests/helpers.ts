@@ -80,7 +80,7 @@ export function useTempRoot() {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "tender-test-"));
     mkdirSync(join(root, ".claude-tender"));
-    writeFileSync(join(root, CLAUDE_TOKEN), "tok");
+    writeFileSync(join(root, CLAUDE_TOKEN), "tok", { mode: 0o600 });
     mkdirSync(join(root, ".claude"));
     writeFileSync(join(root, CREDENTIALS), JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3_600_000, refreshTokenExpiresAt: Date.now() + 7 * 86_400_000, scopes: ["user:inference"] } }));
     canonCache.clear();

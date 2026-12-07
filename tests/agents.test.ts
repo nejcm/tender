@@ -137,17 +137,18 @@ test("inbox waiter pattern matches the hook's shell, not Claude's own argv that 
   expect(re.test(`/home/u/.local/bin/nono run --profile x -- claude ${argv.slice(1).join(" ")}`)).toBe(false);
 });
 
-test("launch passes model and effort as quoted words: claude --model/--effort, codex -m and -c before -C", () => {
+test("launch passes model and effort as quoted words: claude --model (opus when unset)/--effort, codex -m and -c before -C", () => {
   const [, claude] = AGENTS.claude.launch("'/w'", "P", false, { model: "opus[1m]", effort: "max" });
   expect(claude.slice(-5)).toEqual(["--model", "'opus[1m]'", "--effort", "'max'", "P"]);
   const [, codex] = AGENTS.codex.launch("'/w'", "P", false, { model: "gpt-5", effort: "high" });
   expect(codex.slice(-7)).toEqual(["-m", "'gpt-5'", "-c", `'model_reasoning_effort="high"'`, "-C", "'/w'", "P"]);
   expect(AGENTS.codex.launch("'/w'", "P", false, {})).toEqual(AGENTS.codex.launch("'/w'", "P", false));
   expect(AGENTS.claude.launch("'/w'", "P", true, { model: "sonnet" })[1].slice(-3)).toEqual(["--model", "'sonnet'", "P"]);
+  expect(AGENTS.claude.launch("'/w'", "P", true)[1].slice(-3)).toEqual(["--model", "'opus'", "P"]);
 });
 
 test("an unsandboxed claude env exports the setup token from the host file, and exits before claude when it is unreadable", async () => {
-  const { shellEnv } = await AGENTS.claude.auth.login!.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
+  const { shellEnv } = await AGENTS.claude.auth.token!.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
   const sh = async () => {
     const p = Bun.spawn(["/bin/bash", "-c", `${shellEnv}\nprintf '%s|' "$CLAUDE_CODE_OAUTH_TOKEN"; printenv CLAUDE_CODE_OAUTH_TOKEN`], { env: { HOME: root, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
     return [await new Response(p.stdout).text(), await p.exited];

@@ -164,7 +164,7 @@ test("judge launches with the selected API-key route and a clean environment", a
 });
 
 test("judge refuses a profile with an empty provider allowlist before spawning nono", async () => {
-  const resolve = spyOn(AGENTS.claude.auth.login!, "resolve").mockResolvedValue({ domains: [] });
+  const resolve = spyOn(AGENTS.claude.auth.token!, "resolve").mockResolvedValue({ domains: [] });
   const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
   try {
     const { io, cmds } = fakeIo((argv) => ({ out: argv[0] === "mise" ? process.execPath : '{"structured_output":{"worth":1}}' }));

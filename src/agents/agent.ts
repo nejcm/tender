@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Spec } from "../intake-protocol";
 import type { Deliverer } from "../node/deliver";
 import type { Live } from "../session/state";
-import type { Config, Io } from "../types";
+import type { Io } from "../types";
 import { clean } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
@@ -19,7 +19,6 @@ export type CredentialRoute = {
 };
 export type AuthResolution = {
   routes?: Record<string, CredentialRoute>;
-  capture?: Record<string, { command: string[]; timeout_secs: number; cache_ttl_secs: number }>;
   domains?: string[];
   shellEnv?: string;
   sandboxSetup?: string;
@@ -30,13 +29,11 @@ export interface AuthSource {
   secretEnv: string[];
   health(io: Io, nono: boolean, now?: number): AuthHealth;
   resolve(io: Io, target: AuthTarget): Promise<AuthResolution>;
-  beforeLaunch?(io: Io, nono: boolean): void;
-  start?(cfg: Config, io: Io): Promise<(() => unknown) | undefined>;
   passRefresh?(io: Io, live: () => LiveSession[], windows: () => Promise<{ listed: boolean; get(win: string): string | undefined }>): Promise<void>;
 }
 
-export function authProfile<T extends { network?: { allow_domain?: string[]; credentials?: string[]; custom_credentials?: Record<string, unknown> }; credential_capture?: Record<string, unknown> }>(profile: T, auth: AuthResolution[]): T {
-  for (const { routes, capture, domains } of auth) {
+export function authProfile<T extends { network?: { allow_domain?: string[]; credentials?: string[]; custom_credentials?: Record<string, unknown> } }>(profile: T, auth: AuthResolution[]): T {
+  for (const { routes, domains } of auth) {
     if (routes || domains) {
       const net = (profile.network ??= {});
       if (domains) net.allow_domain = [...new Set([...(net.allow_domain ?? []), ...domains])];
@@ -45,7 +42,6 @@ export function authProfile<T extends { network?: { allow_domain?: string[]; cre
         net.custom_credentials = { ...net.custom_credentials, ...routes };
       }
     }
-    if (capture) profile.credential_capture = { ...profile.credential_capture, ...capture };
   }
   return profile;
 }
@@ -81,6 +77,7 @@ export interface Agent {
   envPrefixes: string[];
   /** Makes the session's config dir fresh at each start. */
   seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean }): void;
+  /** Its credential sources; the first is the default. */
   auth: Record<string, AuthSource>;
   /** One transcript line as tail events, [kind, detail]; [] for any other shape. */
   events(o: any): [kind: string, detail: string][];

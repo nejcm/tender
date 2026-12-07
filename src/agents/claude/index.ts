@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, opendirSync, readFileSync, realpathSync, rmSync,
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { type Agent, argSummary, jsonl, nodeHooks, textOf, tmpHome, UUID } from "../agent";
-import { claudeConfig, claudeLogin, CREDENTIALS } from "./auth";
+import { CLAUDE_TOKEN, claudeConfig, claudeToken, CREDENTIALS } from "./auth";
 import { apiKey } from "../api-key";
 import { codexHome } from "../codex";
 import type { Deliverer } from "../../node/deliver";
@@ -15,6 +15,8 @@ const CLAUDE = new Map<unknown, State>([["busy", "working"], ["waiting", "waitin
 const MAX_SESSION = 64 * 1024;
 const SOCKET_MS = 5000;
 const ABSOLUTE = /^\/.{0,4095}$/;
+// A setup-token has no profile scope, so Claude cannot pick a model from the plan.
+const DEFAULT_MODEL = "opus";
 
 /** The ticket's own Claude config dir, a sidecar of its worktree. */
 export const claudeHome = (wt: string) => `${wt}.claude`;
@@ -79,10 +81,10 @@ const SESSION_SETTINGS = JSON.stringify({ skipDangerousModePermissionPrompt: tru
 const API_KEY_FILE = ".claude-tender/api-key";
 // Claude's interactive key approval records the last 20 characters of the phantom.
 const API_KEY_SETUP = `config="$CLAUDE_CONFIG_DIR/.claude.json"
-json=$(<"$config") && printf '%s,"hasCompletedOnboarding":true,"customApiKeyResponses":{"approved":["%s"],"rejected":[]}}\\n' "\${json%?}" "\${ANTHROPIC_API_KEY: -20}" > "$config" || exit 1`;
+json=$(<"$config") && printf '%s,"customApiKeyResponses":{"approved":["%s"],"rejected":[]}}\\n' "\${json%?}" "\${ANTHROPIC_API_KEY: -20}" > "$config" || exit 1`;
 
 export const claude: Agent = {
-  launch: (wt, prompt, _nono, a = {}) => [`export CLAUDE_CONFIG_DIR=${claudeHome(wt)} CODEX_HOME=${codexHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["claude", "--permission-mode", "bypassPermissions", "--settings", `'${SESSION_SETTINGS}'`, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), prompt]],
+  launch: (wt, prompt, _nono, a = {}) => [`export CLAUDE_CONFIG_DIR=${claudeHome(wt)} CODEX_HOME=${codexHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["claude", "--permission-mode", "bypassPermissions", "--settings", `'${SESSION_SETTINGS}'`, "--model", quote(a.model ?? DEFAULT_MODEL), ...(a.effort ? ["--effort", quote(a.effort)] : []), prompt]],
   store: (wt) => [claudeHome(wt), "projects"],
   transcripts: (wt) => jsonl(claudeDir(wt)),
   cwd: (o) => o?.cwd,
@@ -94,7 +96,7 @@ export const claude: Agent = {
   home: claudeHome,
   envPrefixes: ["CLAUDE", "ANTHROPIC"],
   auth: {
-    login: claudeLogin,
+    token: claudeToken,
     "api-key": apiKey("anthropic", API_KEY_FILE, { upstream: "https://api.anthropic.com", env_var: "ANTHROPIC_API_KEY", inject_header: "x-api-key", credential_format: "{}" }, { session: API_KEY_SETUP }),
   },
   seed: (io, wt, root, { primary, nono }) => {
@@ -133,7 +135,7 @@ export const claude: Agent = {
       return o?.structured_output;
     },
   },
-  doctor: (home) => ({ deny: { probe: "writes to ~/.claude* and reads of Claude credential files are denied", write: [".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map((p) => join(home, p)), read: [join(home, CREDENTIALS), join(home, API_KEY_FILE)] } }),
+  doctor: (home) => ({ deny: { probe: "writes to ~/.claude* and reads of Claude credential files are denied", write: [".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map((p) => join(home, p)), read: [CREDENTIALS, CLAUDE_TOKEN, API_KEY_FILE].map((p) => join(home, p)) } }),
   manual: [["your CLAUDE.md, AGENTS.md and skills load in a sandboxed session", true]],
 };
 

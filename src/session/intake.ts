@@ -8,7 +8,7 @@ import { loadSession } from "../config/repo-config";
 import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, Session } from "../types";
-import { clean, findBun, findExe, GIT, read } from "../util";
+import { clean, findExe, GIT, read } from "../util";
 import { nonoAuthProfile, nonoRun } from "./launcher";
 
 const JUDGE_SECS = 180;
@@ -118,7 +118,7 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     const profile = nonoAuthProfile(tenderDir, "tender-judge", [auth]);
     if (!Array.isArray(profile.network?.allow_domain) || !profile.network.allow_domain.length) throw new Error("judge profile requires a provider domain");
     writeAuthFiles(auth);
-    const env = { ...base, ...AGENTS[agent].judge.env(home, dir, spec), ...(auth.capture && { TENDER_BUN: findBun([cfg.workspaceRoot]) }) };
+    const env = { ...base, ...AGENTS[agent].judge.env(home, dir, spec) };
     writeFileSync(join(dir, "nono", "tender-judge.json"), JSON.stringify(profile));
     const box = nonoRun("tender-judge", dir, [["--allow", home], ["--allow", join(dir, "tmp")], ["--allow", join(dir, "cwd")], ["--read", dirname(exe)]]);
     const res = await io.run([...box, ...authCommand([auth], judgeArgv(agent, exe, model, prompt, dir, spec))], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });

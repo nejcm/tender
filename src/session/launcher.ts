@@ -120,7 +120,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // A private XDG cache: the host's ~/.cache (the agent CLIs' caches included) stays out of the sandbox.
   const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
-  const box = nono ? `unset ${agentSecrets().join(" ")}\nexport ${forgeEnv} XDG_CACHE_HOME=${quote(join(tmp, "cache"))} TENDER_BUN=${quote(bun)}\n` : forgeEnv && `export ${forgeEnv}\n`;
+  const box = nono ? `unset ${agentSecrets().join(" ")}\nexport ${forgeEnv} XDG_CACHE_HOME=${quote(join(tmp, "cache"))}\n` : forgeEnv && `export ${forgeEnv}\n`;
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
   const expand = !systemd ? "" : `expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
@@ -350,7 +350,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const told = prompt({ id, branch, base: r.baseBranch, verify: "the project's checks (find how they run: README, CI config, package or build files)", repo: r.key, owner: r.key.slice(0, r.key.indexOf("/")) });
   const kib = Buffer.byteLength(told) / 1024;
   if (kib > MAX_PROMPT_KIB) throw new Error(`${id}: prompt is ${Math.ceil(kib)} KiB, over ${MAX_PROMPT_KIB} KiB`);
-  authSource(cfg, r.agent).beforeLaunch?.(io, nono);
+  const auth: Partial<Record<AgentName, AuthResolution>> = {};
+  for (const n of AGENT_NAMES) auth[n] = await authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono, purpose: n === r.agent ? "primary" : "helper" });
   const needsFile = join(dir, `${id}.needs`);
   // A fresh start gets new ports; a resume keeps the ones its session already had.
   if (source !== undefined) remove(io, needsFile);
@@ -359,11 +360,9 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const ports = needs?.ports ?? [];
   if (ports.length && nono) requireLandlock();
   if (needs?.compose && !r.baseSha) throw new Error(`${id}: no base commit to read ${needs.compose} from`);
-  let bun = nono || needs?.compose ? findBun([cfg.workspaceRoot]) : "";
+  let bun = needs?.compose ? findBun([cfg.workspaceRoot]) : "";
   // No window means any scope left under this name is a stale session, still writing the clone it is about to share.
   await stopScope(cfg, io, r.key, id);
-  const auth: Partial<Record<AgentName, AuthResolution>> = {};
-  for (const n of AGENT_NAMES) auth[n] = await authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono, purpose: n === r.agent ? "primary" : "helper" });
   const long = socketWarning(tmpHome(wt));
   if (long) io.log(long);
   io.log(`${io.dry ? "dry: " : ""}mkdir ${tmpHome(wt)}`);

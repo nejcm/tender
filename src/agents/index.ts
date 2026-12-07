@@ -12,7 +12,8 @@ export const DEFAULT_AGENT: AgentName = "claude";
 
 /** Host env every nono box unsets. */
 export const agentSecrets = () => Object.values(AGENTS).flatMap((a) => Object.values(a.auth).flatMap((s) => s.secretEnv));
-export const authSource = (cfg: Config, agent: AgentName) => AGENTS[agent].auth[cfg.agentAuth?.[agent] ?? "login"]!;
+export const authName = (cfg: Pick<Config, "agentAuth">, agent: AgentName) => cfg.agentAuth?.[agent] ?? Object.keys(AGENTS[agent].auth)[0]!;
+export const authSource = (cfg: Config, agent: AgentName) => AGENTS[agent].auth[authName(cfg, agent)]!;
 /** Env prefixes reserved for the agents, which a repo script secret may not use. */
 export const agentPrefixes = () => Object.values(AGENTS).flatMap((a) => a.envPrefixes);
 

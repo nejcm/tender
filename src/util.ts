@@ -243,9 +243,3 @@ export async function findExe(name: string, run: Run, writable: string[], which:
 
 // A compiled tender is not bun: it rejects `--no-env-file -e`.
 export const findBun = (writable: string[]) => hostExe("bun", COMPILED ? Bun.which("bun") : process.execPath, writable);
-
-/** Caches `find`, resolving again once the path is gone (an agent CLI upgrade removes the old version dir). */
-export function cached(find: () => Promise<string>) {
-  let path: string | undefined;
-  return async () => (path && existsSync(path) ? path : (path = await find()));
-}

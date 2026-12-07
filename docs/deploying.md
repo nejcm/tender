@@ -80,7 +80,7 @@ The token sits in a file the agent could read, since an unsandboxed session runs
 
 ## Agent logins on a headless host
 
-For the default `login` source, sign in once on the host over SSH: `claude auth login` (or `claude setup-token` for `sandbox: "none"`, see [Auth](auth.md)) and `CODEX_HOME=~/.codex-tender codex login`. `tender runner run` refreshes both before they expire; it warns 3 days before a Claude login's own limit. Every host signed in to the same subscription shares its rate limits, so set `maxConcurrent` per host with the total in mind. On a nono runner you can also select [API-key auth](auth.md#api-keys) per agent.
+For the default sources, on the host over SSH: save a `claude setup-token` token to `~/.claude-tender/oauth-token` (see [Auth](auth.md#claude-auth); it lasts a year, nothing refreshes it) and sign Codex in with `CODEX_HOME=~/.codex-tender codex login`, which `tender runner run` refreshes before it expires. Every host signed in to the same subscription shares its rate limits, so set `maxConcurrent` per host with the total in mind. On a nono runner you can also select [API-key auth](auth.md#api-keys) per agent.
 
 ## GitHub App for cloud workers
 

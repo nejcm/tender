@@ -24,7 +24,7 @@ The poll, intake and the helpers every folder shares.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): the schema, created whole in a new file, and the best-effort event recorder; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
 - `src/notify.ts`: `notify`: wraps the event recorder to run the configured command, without blocking, on `park`, `question` and `ready-to-merge`, with the event JSON on stdin, killed after 10 s; a failure is logged, never retried.
 - `src/pass.ts`: one poll: cleanup, reconcile (the stall check: one resume prompt, then the park; In Review listing, hand-off and park marking, then the round), the WIP push of `agent/<ID>` once per phase moved to done (`<ID>.pushed`), and `openPr`, which reads the agent's `pr.md` and adds the ticket footer (with the tracker's `closes` line) before the forge opens the PR; then a `claim-next` for the free slots (less the intake and judge tasks in flight; intake work too unless a repo runs with no sandbox, and only that when the review caps leave no room for a session), each grant started or given back, an intake or judge grant handed to the worker to run in the background, and `idle`, the long poll between passes.
-- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, the per-step error logger, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`), finding the host executables tender runs (`hostExe`, `findExe`, `findBun`, `cached`).
+- `src/util.ts`: logged/dry-run-aware command and file helpers, the pinned `.tender/run` reader, control-char stripping, the per-step error logger, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`), finding the host executables tender runs (`hostExe`, `findExe`, `findBun`).
 
 ## `src/hub/`
 
@@ -111,11 +111,11 @@ Adding a forge:
 
 The agent CLIs tender runs, Claude Code and Codex.
 
-- `src/agents/agent.ts`: the `Agent` interface, including its `auth` sources. Sources report local health and resolve nono routes, credential files and sandbox setup for phantoms. The module also has the session's TMPDIR, node hook settings and transcript helpers.
+- `src/agents/agent.ts`: the `Agent` interface, including its `auth` sources (the first is the default). Sources report local health and resolve nono routes, credential files and sandbox setup for phantoms. The module also has the session's TMPDIR, node hook settings and transcript helpers.
 - `src/agents/index.ts`: the agent registry, source selection from `runner.auth`, the host env vars a nono box unsets, reserved env prefixes, recorded agent config and model names.
 - `src/agents/api-key.ts`: the shared API-key source validates a private host file and registers a nono proxy route.
 - `src/agents/claude/index.ts`: the Claude adapter, its config seeding, live state, inbox hook and waiter, judge call, node hooks, socket deliverer and doctor probes.
-- `src/agents/claude/auth.ts`: Claude's `login` source, including the nono capture, host refresh and unsandboxed setup-token.
+- `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
 - `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy. It also holds the state hooks check and `CODEX_HOME` seed.
 

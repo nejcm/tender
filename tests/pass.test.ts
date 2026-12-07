@@ -5,7 +5,7 @@ import { validRepo } from "../src/config/config";
 import { canonCache } from "../src/forges/github";
 import { hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
 import { seedClaude } from "../src/agents/claude";
-import { claudeLogin } from "../src/agents/claude/auth";
+import { claudeToken } from "../src/agents/claude/auth";
 import { writeAuthFiles } from "../src/agents/agent";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
@@ -32,16 +32,16 @@ test("render is single-pass so ticket text cannot expand placeholders", () => {
   expect(render("{{title}} / {{body}} / {{nope}}", { title: "{{body}}", body: "b" })).toBe("{{body}} / b / {{nope}}");
 });
 
-test("launcher: claude under nono drops any inherited token and gets only TENDER_BUN for nono's capture; the base clone is only read", () => {
+test("launcher: claude under nono drops any inherited token; the base clone is only read", () => {
   const c = config();
   const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun");
   expect(s).not.toContain("oauth-token");
-  expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY\nexport GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' TENDER_BUN='/b/bun'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
+  expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY\nexport GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(s).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
   expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"Stop":[{"hooks":[{"type":"command","command":`);
-  expect(s).toContain(`"asyncRewake":true,"timeout":2147483}]}]}}' "$(cat '/ws/web/gh-1.prompt.md')"`);
+  expect(s).toContain(`"asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/web/gh-1.prompt.md')"`);
 });
 
 test("launcher: codex without sandbox keeps the daemon", () => {
@@ -65,15 +65,15 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const claudeNonoEnv = String.raw`export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
   const nono = (a: string, own = "") => String.raw`nono run --no-rollback-prompt --profile '/tender/nono/tender-${a}.json' --allow '/ws/it'\''s' --allow-unix-socket-subtree-bind '/ws/it'\''s' --allow '/ws/it'\''s.tmpdir' --allow-unix-socket-subtree-bind '/ws/it'\''s.tmpdir' ${own}--read '/src/web/.git/objects' -- `;
-  const claude = String.raw`claude --permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; cd \"$CLAUDE_PROJECT_DIR\" && echo $$ > .tender/run/inbox.pid || exit 0; while [ \"$(cat .tender/run/inbox.pid 2>/dev/null)\" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done","asyncRewake":true,"timeout":2147483}]}]}}' "$(cat '/ws/p.md')"
+  const claude = String.raw`claude --permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; cd \"$CLAUDE_PROJECT_DIR\" && echo $$ > .tender/run/inbox.pid || exit 0; while [ \"$(cat .tender/run/inbox.pid 2>/dev/null)\" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done","asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/p.md')"
 `;
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
-  const bare = await claudeLogin.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
+  const bare = await claudeToken.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
   const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", [], undefined, SYSTEMD, undefined, agent === "claude" && sandbox === "none" ? bare : undefined);
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY
-export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' TENDER_BUN='/b/it'\''s/bun'
+export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache'
 `;
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' `;
   const probe = "expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n";
@@ -603,7 +603,6 @@ test("a codex start under nono seeds a Claude config dir for a nested claude, wi
   await pass(config({ defaults: { sandbox: "nono" } }), io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1"]);
   expect(existsSync(join(root, "acme/web/gh-1.claude/.claude.json"))).toBe(true);
-  expect(readFileSync(join(root, "acme/web/gh-1.sh"), "utf8")).toContain(`TENDER_BUN='${realpathSync(process.execPath)}'`);
 });
 
 test("codexHooksWarning: names the fix unless the template has one begin then one end marker", () => {
@@ -663,35 +662,34 @@ test("seedCodex: the trust entry round-trips any path, keeps an existing one, an
 test.each([
   ["missing", () => rmSync(join(root, ".claude-tender/oauth-token"))],
   ["empty", () => writeFileSync(join(root, ".claude-tender/oauth-token"), " \n")],
-])("an unsandboxed claude start with the token file %s fails before the session clone, with the fix in the log", async (_, breakToken) => {
+])("an unsandboxed claude start with the token file %s fails before stopping a scope or the session clone, with the fix in the log", async (_, breakToken) => {
   breakToken();
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
   await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], ...BARE }), io, () => tr, tenderFixture());
   expect(calls).toEqual([]);
   expect(cmds.filter((c) => / clone -q | worktree add | new-window /.test(c))).toEqual([]);
-  expect(logs.join("\n")).toContain(`${root}/.claude-tender/oauth-token is missing or empty: run \`claude setup-token\``);
+  expect(logs.join("\n")).toContain(`${root}/.claude-tender/oauth-token must be a private file holding the token \`claude setup-token\``);
+  expect(cmds.filter((c) => c.includes("systemctl --user kill"))).toEqual([]);
 });
 
-test("a nono claude start needs the host login, not the token file; a near time limit only warns", async () => {
+test("a nono claude start needs the token file, not the host login", async () => {
   rmSync(join(root, ".claude-tender/oauth-token"));
+  rmSync(join(root, ".claude"), { recursive: true });
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
-  const login = (o: object) => writeFileSync(join(root, ".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "r", expiresAt: 1, scopes: ["user:inference"], ...o } }));
-  login({ refreshTokenExpiresAt: Date.now() - 1 });
   const failed = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
   await pass(config(), failed.io, () => tr, tenderFixture());
   expect(calls).toEqual([]);
   expect(failed.cmds.filter((c) => / clone -q | new-window /.test(c))).toEqual([]);
-  expect(failed.logs.join("\n")).toContain("the Claude login reached its time limit: run `claude auth login`");
-  login({ refreshTokenExpiresAt: Date.now() + 86_400_000 + 600_000 });
+  expect(failed.logs.join("\n")).toContain(`${root}/.claude-tender/oauth-token must be a private file holding the token \`claude setup-token\` prints (chmod 600)`);
+  writeFileSync(join(root, ".claude-tender/oauth-token"), "tok", { mode: 0o600 });
   const ok = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config(), ok.io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1"]);
-  expect(ok.logs.join("\n")).toContain("the Claude login ends in 24h");
   expect(ok.logs.join("\n")).not.toContain("state hooks");
 });
 
-test("Claude config seeding sets trust and the login source adds only allowlisted account data", async () => {
+test("Claude config seeding sets trust and onboarding and copies no host account data", async () => {
   const tpl = join(root, ".claude-tender");
   mkdirSync(join(root, ".claude/skills"), { recursive: true });
   mkdirSync(join(tpl, "plugins"), { recursive: true });
@@ -710,9 +708,7 @@ test("Claude config seeding sets trust and the login source adds only allowliste
   expect(readdirSync(dir).sort()).toEqual([".claude.json", "plugins", "settings.json", "skills"]);
   expect(realpathSync(join(dir, "skills"))).toBe(realpathSync(join(root, ".claude/skills")));
   expect(realpathSync(join(dir, "settings.json"))).toBe(realpathSync(join(tpl, "settings.json")));
-  expect(JSON.parse(readFileSync(join(dir, ".claude.json"), "utf8")).oauthAccount).toBeUndefined();
-  writeAuthFiles(await claudeLogin.resolve(io, { dir, nono: true, purpose: "primary" }), "/r");
-  expect(JSON.parse(readFileSync(join(dir, ".claude.json"), "utf8"))).toEqual({ hasCompletedOnboarding: true, oauthAccount: { a: 1 }, userID: "u", projects: { "/r": { hasTrustDialogAccepted: true, hasClaudeMdExternalIncludesApproved: false, hasClaudeMdExternalIncludesWarningShown: true } } });
+  expect(JSON.parse(readFileSync(join(dir, ".claude.json"), "utf8"))).toEqual({ hasCompletedOnboarding: true, projects: { "/r": { hasTrustDialogAccepted: true, hasClaudeMdExternalIncludesApproved: false, hasClaudeMdExternalIncludesWarningShown: true } } });
   expect(statSync(join(dir, ".claude.json")).mode & 0o777).toBe(0o600);
   expect(statSync(dir).mode & 0o777).toBe(0o700);
   expect(logs).toEqual([`dry: seed ${dir} from ${tpl}`, `seed ${dir} from ${tpl}`]);
