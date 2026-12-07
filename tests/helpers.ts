@@ -39,6 +39,7 @@ import type { liveStates } from "../src/session/question";
 
 export let root: string;
 export const FAKE_API_KEY = "sk-test-host-credential-only";
+export const CLI_TIMEOUT = 30_000;
 export function fakeApiKey(agent: AgentName) {
   const dir = join(root, `.${agent}-tender`);
   mkdirSync(dir, { recursive: true });

@@ -11,7 +11,7 @@ import { feed, joinHub, task, tokenLock } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
 import { parseArgs } from "../tender";
-import { NODE, config, raw, root, useTempRoot, nodeStore } from "./helpers";
+import { CLI_TIMEOUT, NODE, config, raw, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -220,7 +220,7 @@ test("feed --task prints one line per event of that task, and exits 3, 4 and 6 f
   } finally {
     await s.stop();
   }
-});
+}, CLI_TIMEOUT);
 
 test("hub serve answers over a real socket and refuses an oversized body", async () => {
   const db = memoryDb();
@@ -377,7 +377,7 @@ test("a developer's laptop: join --hub with no tender.json writes a dev-only one
   } finally {
     await s.stop();
   }
-});
+}, CLI_TIMEOUT);
 
 test("a dev-only config never reads the checkout's profile, so the binary alone can parse it; an explicit profile is still read", () => {
   const node = { hub: "http://h:1", token: "file:node.token" };
@@ -416,7 +416,7 @@ test("from a project directory, join --hub writes ~/.config/tender/tender.json a
   } finally {
     await s.stop();
   }
-});
+}, CLI_TIMEOUT);
 
 test("two concurrent joins into one directory: one claims node.token, the other spends nothing and leaves no config", async () => {
   const db = memoryDb();
@@ -439,7 +439,7 @@ test("two concurrent joins into one directory: one claims node.token, the other 
   } finally {
     await s.stop();
   }
-});
+}, CLI_TIMEOUT);
 
 test("a join holds the token's lock through saving it: a second join to the same config meanwhile is refused unspent", async () => {
   const { db, io } = setup();

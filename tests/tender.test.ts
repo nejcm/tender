@@ -6,7 +6,7 @@ import { execHandoff, holdLock, lockFd, parseArgs, sourceLines, spawnRun } from 
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
-import { config, fakeIo, raw, root, SECRETS, src, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, config, fakeIo, raw, root, SECRETS, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -105,7 +105,7 @@ test("help prints usage to stdout and exits 0; bad arguments print a reason and 
   const bad = Bun.spawnSync(["bun", tender, "status", "--bogus"]);
   expect(bad.exitCode).toBe(2);
   expect(bad.stderr.toString()).toStartWith("unknown flag --bogus\nusage: bun tender.ts");
-});
+}, CLI_TIMEOUT);
 
 test("spawnRun kills the whole process group at the deadline and keeps output", async () => {
   const mark = `${10_000 + (process.pid % 10_000)}.25`;

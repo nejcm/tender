@@ -14,7 +14,7 @@ import { hook, presence, pull, register, reportPresence, sessionProcess, setShar
 import { branchTicket, refRouter } from "../src/trackers";
 import { parseArgs, spawnRun } from "../tender";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, root, src, useTempRoot, withOdd, nodeStore } from "./helpers";
+import { CLI_TIMEOUT, config, fakeIo, root, src, useTempRoot, withOdd, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -262,7 +262,7 @@ test("tender private and share take no arguments, and refuse outside a registere
   openNodeDb(join(root, NODE_DB)).close();
   const r = Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "private", "--config", cfg], { env: { ...process.env, HOME: root }, stderr: "pipe" });
   expect([r.exitCode, r.stderr.toString()]).toEqual([1, expect.stringContaining("no live registered session runs this command")]);
-});
+}, CLI_TIMEOUT);
 
 test("tender private while a link is in flight claims nothing; while git reads, the session's paths are not sent", async () => {
   const h = setup();
@@ -472,7 +472,7 @@ test("tender task claim run inside a session on its ticket's branch records the 
   git(h.project, "switch", "-q", "main");
   await h.run();
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null });
-});
+}, CLI_TIMEOUT);
 
 test("tender private after the proposal and before the reserve reserves nothing", async () => {
   const h = setup();

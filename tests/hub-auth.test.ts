@@ -7,7 +7,7 @@ import { hubFile, memoryDb, openHubDb } from "../src/db";
 import { ALL, authenticate, createIdentity, HubError, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
 import { linkUser } from "../src/trackers";
 import { parseArgs } from "../tender";
-import { fakeIo, raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, fakeIo, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -175,7 +175,7 @@ test("hub link on the CLI: an unknown tracker or a bad user is refused after the
   expect(await cli("gitlab", "nejcm")).toBe("1 tracker must be one of github, linear, jira, plane, clickup");
   expect(await cli("jira", "nejc@example.com")).toBe("1 a jira user is its accountId, e.g. 5b10ac8d82e05b22cc7d4ef5");
   expect(existsSync(hubFile(await loadConfig(path(root, "tender.json"))))).toBe(false);
-});
+}, CLI_TIMEOUT);
 
 test("agent new --repos, --kinds and --labels scope the joined token at issuance; the action set stays whole", () => {
   const db = memoryDb();

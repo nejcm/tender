@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openHubDb } from "../src/db";
 import { backup } from "../src/hub/backup";
-import { raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -34,7 +34,7 @@ test("hub restore refuses while a tender run or prs still writes the store", asy
   const lock = join(root, ".prs.lock");
   await holding(lock, false, async () => expect(await tender(cfg, "hub", "restore", `${store}.bak`)).toEqual({ code: 1, err: `a tender prs holds ${lock}; stop it first\n` }));
   expect((await tender(cfg, "hub", "restore", `${store}.bak`)).code).toBe(0);
-});
+}, CLI_TIMEOUT);
 
 test("tender intake locks the store, not its workspace: two workspaces on one hub.db never overlap, nor overlap a restore", async () => {
   const store = join(root, "shared", "hub.db");
@@ -49,4 +49,4 @@ test("tender intake locks the store, not its workspace: two workspaces on one hu
   await holding(join(root, "a", ".intake.lock"), false, async () => expect((await tender(b, "intake")).code).toBe(0));
   await holding(`${store}.intake.lock`, false, async () => expect(await tender(a, "intake")).toEqual({ code: 1, err: `another tender intake holds ${store}.intake.lock\n` }));
   await holding(`${store}.admin.lock`, false, async () => expect(await tender(b, "intake")).toEqual({ code: 1, err: `hub restore is replacing ${store}; run this again after it\n` }));
-});
+}, CLI_TIMEOUT);

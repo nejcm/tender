@@ -14,7 +14,7 @@ import { nodeHooks } from "../src/agents/agent";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { BARE, config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
+import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -123,7 +123,7 @@ test("tender hook creates a missing workspace root", () => {
   const r = tender(["hook", "codex", "--config", cfg], Buffer.from(JSON.stringify(event("SessionStart"))));
   expect(r.exitCode).toBe(0);
   expect(sessions(nodeStore(join(root, "new", NODE_DB)))).toHaveLength(1);
-});
+}, CLI_TIMEOUT);
 
 test("tender hook, run by a CLI through the printed command, registers the CLI's process and is reaped after it exits", () => {
   const cfg = join(root, "tender.json");
@@ -156,7 +156,7 @@ test("tender hook, run by a CLI through the printed command, registers the CLI's
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr.toString()).toStartWith("tender hook: ");
   expect(tender(["hook", "gemini", "--config", cfg]).exitCode).toBe(2);
-});
+}, CLI_TIMEOUT);
 
 test("codex-hooks.sh with the printed node hook adds it at session start and end and at each turn boundary", () => {
   const cfg = join(root, "tender.json");
@@ -171,7 +171,7 @@ test("codex-hooks.sh with the printed node hook adds it at session start and end
   expect(hooks.PostToolUse).toHaveLength(1);
   expect(Bun.spawnSync(["bash", join(TENDER_DIR, "scripts/codex-hooks.sh"), file]).exitCode).toBe(0);
   expect(readFileSync(file, "utf8")).not.toContain("hook codex");
-});
+}, CLI_TIMEOUT);
 
 test("a registered interactive session's uncommitted changes refuse an overlapping cloud claim until the node stops reporting them", async () => {
   let clock = T0;
@@ -305,7 +305,7 @@ test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX
   const bad = run("claude");
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr.toString()).toStartWith(`skip ${join(root, "cc", "settings.json")}: `);
-});
+}, CLI_TIMEOUT);
 
 test("the node's observed report asks the hub to drop sessions outside its token's repos", async () => {
   const bodies: unknown[] = [];

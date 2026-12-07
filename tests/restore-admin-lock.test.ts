@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { openHubDb } from "../src/db";
 import { backup } from "../src/hub/backup";
 import { tokenLock } from "../src/node/cli";
-import { raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -43,7 +43,7 @@ test("hub restore and the store's admin writes, and open or resume, never overla
   });
   expect((await tender("hub", "owner-token", "nejc")).code).toBe(0);
   expect((await tender("hub", "restore", `${store}.bak`)).code).toBe(0);
-});
+}, CLI_TIMEOUT);
 
 test("a join and a run of one token exclude each other by the token's lock; the workspace run lock alone blocks no join", async () => {
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
@@ -55,7 +55,7 @@ test("a join and a run of one token exclude each other by the token's lock; the 
   await holding(join(root, ".lock"), false, async () => {
     expect((await tender("join", "tdj_x")).err).not.toContain("holds");
   });
-});
+}, CLI_TIMEOUT);
 
 test("a run through a token symlink takes its target's lock, the one a join of the target takes", async () => {
   mkdirSync(join(root, "secret"));
@@ -66,13 +66,13 @@ test("a run through a token symlink takes its target's lock, the one a join of t
   await holding(lock, false, async () => {
     expect(await tender("runner", "run")).toEqual({ code: 1, err: `a tender join or another tender runner run holds ${lock}; stop it first\n` });
   });
-});
+}, CLI_TIMEOUT);
 
 test("a run whose token's directory does not exist yet says it has no token", async () => {
   const token = join(root, "missing", "node.token");
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: `file:${token}` } })));
   expect(await tender("runner", "run")).toMatchObject({ code: 1, err: expect.stringContaining(`no hub token at ${token}`) });
-});
+}, CLI_TIMEOUT);
 
 test("a token on a read-only mount, such as a Kubernetes Secret, is locked in the workspace: the run gets past the lock", async () => {
   mkdirSync(join(root, "secret"));
@@ -88,7 +88,7 @@ test("a token on a read-only mount, such as a Kubernetes Secret, is locked in th
   } finally {
     chmodSync(join(root, "secret"), 0o700);
   }
-});
+}, CLI_TIMEOUT);
 
 test("a join through a config with another workspace still meets the run's lock of the same token, and sends the hub nothing", async () => {
   let calls = 0;
@@ -107,7 +107,7 @@ test("a join through a config with another workspace still meets the run's lock 
   } finally {
     hub.stop(true);
   }
-});
+}, CLI_TIMEOUT);
 
 test("a relative XDG_STATE_HOME is ignored: the same token's lock is the home state dir's from any working directory", () => {
   const token = join(root, "node.token");

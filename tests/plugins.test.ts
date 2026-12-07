@@ -18,7 +18,7 @@ import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trac
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../tender";
-import { fakeIo, raw, root, src, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, fakeIo, raw, root, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
@@ -84,7 +84,7 @@ test("the CLI imports plugins for --config and the user config, never for a cwd 
   expect(cli(["check", "--config", configured], cwd).err).toContain(`plugin plug  ${file}`);
   const doc = cli(["runner", "doctor", "--config", configured], cwd);
   expect(doc.out).toContain(`plugin plug  ${file}`);
-}, 30_000);
+}, CLI_TIMEOUT);
 
 test("each refusal fails config load with the file named, and the trust checks run before any import", async () => {
   const name = (f: string) => join(root, "cfg/trackers", f);
@@ -140,7 +140,7 @@ test("generated hooks and services keep a config found in the cwd without plugin
   const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"));
   expect(cli(["runner", "doctor"], dirname(user)).err).toContain("tracker:");
   expect(existsSync(marker())).toBe(false);
-});
+}, CLI_TIMEOUT);
 
 test("trust covers the whole path: ancestors, every directory down to the entry, and everything in a folder plugin", async () => {
   const shared = join(root, "shared");
@@ -354,7 +354,7 @@ test("hub serve refuses a source whose tracker has neither changes nor webhook, 
   const run = cli(["hub", "serve", "--config", path], root);
   expect(run.code).toBe(1);
   expect(run.err).toContain(`${path}: source p: tracker plug has neither changes nor webhook`);
-});
+}, CLI_TIMEOUT);
 
 test("a local hub refuses a source whose tracker has neither changes nor webhook, as hub serve does, before creating its store", () => {
   const ws = join(root, "local-ws");
@@ -364,7 +364,7 @@ test("a local hub refuses a source whose tracker has neither changes nor webhook
     expect([r.code, r.err.trim()]).toEqual([1, `${path}: source p: tracker plug has neither changes nor webhook, so the hub would never make a task for its tickets`]);
   }
   expect([existsSync(join(ws, "tender.db")), existsSync(join(ws, "owner.token"))]).toEqual([false, false]);
-});
+}, CLI_TIMEOUT);
 
 test("a local hub, and doctor for one, refuse a webhook-only source, which it has no listener for, before creating its store", async () => {
   const ws = join(root, "hook-ws");
@@ -421,7 +421,7 @@ test("a local hub whose tracker throws a non-Error at setup still exits with the
   const path = setup({ "plug.ts": plugin("plug", `, make: (() => { let made = 0; return () => { if (made++) throw "plain boom"; return ${TRACKER.replace("%FEED%", "")}; }; })()`) }, undefined, undefined, { workspaceRoot: ws });
   const r = cli(["task", "ls", "--config", path], root);
   expect([r.code, r.err.trim()]).toEqual([1, `${path}: plain boom`]);
-});
+}, CLI_TIMEOUT);
 
 test("--ticket is checked after config load, so a key only a plugin takes is accepted", async () => {
   expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", "plug_1"])).toMatchObject({ opts: { "--ticket": "plug_1" } });

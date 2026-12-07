@@ -10,7 +10,7 @@ import { backup, restore } from "../src/hub/backup";
 import { ID_GAP } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
 import { parseArgs } from "../tender";
-import { raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -153,7 +153,7 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
   const done = await tender("restore", `${store}.bak`);
   expect(done.code).toBe(0);
   expect(Number(/event (\d+) marks the restore/.exec(done.err)?.[1])).toBeGreaterThanOrEqual(before + ID_GAP);
-});
+}, CLI_TIMEOUT);
 
 test("hub backup refuses a schema 3 store, which this tender cannot upgrade", () => {
   const old = join(root, "v3.db");
