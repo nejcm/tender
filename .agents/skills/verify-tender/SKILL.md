@@ -1,0 +1,27 @@
+---
+name: verify-tender
+description: Verify a tender change live, beyond the test suite, without touching a real tracker, hub or home directory. Use when verifying, live-checking or smoke-testing a tender phase, branch or change, or writing a plan's `Live:` line for one.
+---
+
+# verify tender
+
+The test suite already covers the in-process hub on `memoryDb()`, `fakeIo` and `fakeTracker`. A live check runs something the suite does not: the compiled binary, the CLI on real files, or nono itself. Read the diff and the phase's success criteria, pick the checks below that exercise what changed, and report what each ran, its output, and what could not run and why. Edit no repo file; everything you create lives in a scratch directory outside the checkout, removed when you finish.
+
+## Never
+
+- Never start `tender runner run`, `node` or `hub serve` against a real tracker or hub, and never with the real `~/.config/tender/tender.json` or a `tender.json` in the checkout.
+- Never run `scripts/setup.sh` with the real `HOME`; it writes config dirs, `.env` and `tender.json`, and links skills into both agent config dirs.
+- Never read or copy real credentials: agent logins, API keys, `gh` tokens, `.env`. Use fake values.
+- Never call a tracker or provider API, push, or open a PR.
+- Don't add files to the repo, even untracked: `tests/docs-sync.test.ts` fails on a test file outside `tests/`.
+
+## Allowed checks
+
+Run each with `HOME=<scratch>/home`, so nothing reads or writes the real home.
+
+1. **Hub and node over loopback:** `bun scripts/soak.ts --minutes 3`. It compiles `dist/tender`, then runs its `hub serve` and `node` on 127.0.0.1 in a temp dir with an offline `gh` stub and no tracker, drives task cycles through the HTTP API, and prints a JSON verdict. Judge a short run by `crash`, `caughtUp`, `load.errors` and `node.disorder`; its memory trend over 3 minutes is noise, so `ok: false` from memory alone is not a failure. Use it for changes to the hub API, node protocol, leases, claims, feed delivery or `hub serve`/`node` startup.
+2. **CLI on a scratch config:** write `<scratch>/tender.json` (and a scratch repo with `.tender/config.yaml` when the change is repo config), then run `bun tender.ts check <scratch>/repo --config <scratch>/tender.json` (keys in `docs/config.md`; it needs a `hub`, `runner` or `dev` section and a `sandbox`), or without `--config` to check only the repo's `.tender/`, plus `--help` and bad-argument runs of the changed commands. Cover the happy path and the error the diff targets; quote exit codes and stderr. Use it for config loading, validation, CLI flags and messages.
+3. **In-process hub on a scratch file:** a probe test under `<scratch>`, run from the tender root with `bun test <scratch>/probe.test.ts`, that imports from `<tender>/src` and `<tender>/tests/helpers.ts` (`fakeTracker`, `fakeIo`, `config`), opens the hub store on a file under `<scratch>` instead of `memoryDb()`, and drives `hub(db, …).fetch` as `nodeSetup` does in `tests/lifecycle.ts`. Restart it on the same file to check persistence and migrations. Use it for schema, store and multi-step flows the suite only runs in memory.
+4. **nono with fake keys:** under `env -i HOME=<scratch>/home`, with fake API-key and token files in the scratch home, compose the session profile the change touches (`nono/tender-*.json` and the code under `src/agents/` that adds to it) and run a shell command inside nono that prints what the session would see: env values (phantoms, not the fake keys), which host files are denied, base URLs. Send no request to a provider. Use it for sandbox profiles, auth routing and intake scripts.
+
+If none of these reaches the change, say so and give the reason; that is the skip reason for the phase, not "tests pass".
