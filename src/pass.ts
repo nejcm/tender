@@ -250,7 +250,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         await step(io, `phases ${t.id}`, () => syncPhases(w, io, dir, !!pr, worker));
         if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker));
         // A feedback round ends when the agent writes pr.md again, after its push.
-        const round = existsSync(join(dir, t.id, ".tender", "run", "feedback.md")) && !existsSync(join(dir, t.id, ".tender", "run", "pr.md"));
+        const round = !!t.round && !existsSync(join(dir, t.id, ".tender", "run", "pr.md"));
         if (pr && !round) {
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));

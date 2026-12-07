@@ -217,7 +217,7 @@ test("a node forwards its events to the hub with the task it holds, and stats on
   writeFileSync(node.tokenFile, `${h.worker}\n`);
   const c = await h.claim("T-1");
   const ndb = nodeStore(path(root, NODE_DB));
-  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held', NULL)", [c.attempt_id, c.fence]);
+  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held', NULL, NULL)", [c.attempt_id, c.fence]);
   ndb.close();
   const logs: string[] = [];
   const event = forward({ fetch: (r: Request) => h.api.fetch(r) } as never, node, path(root, NODE_DB), (m) => logs.push(m));

@@ -34,7 +34,7 @@ link() {
   ln -s "$1" "$2" && echo "link $2 -> $1"
 }
 
-mkdir -p ~/.claude-tender ~/.claude-tender.lock ~/.codex-tender ~/agent-ws ~/agent-repos
+mkdir -p ~/.claude-tender ~/.codex-tender ~/agent-ws ~/agent-repos
 link ~/.claude/CLAUDE.md ~/.claude-tender/CLAUDE.md
 link ~/.claude/AGENTS.md ~/.claude-tender/AGENTS.md
 link ~/.claude/skills ~/.claude-tender/skills
@@ -94,7 +94,8 @@ esac
 done
 
 todo=0
-[ -n "$(find ~/.claude-tender/oauth-token -maxdepth 0 -type f -perm 600 -size +0 2>/dev/null)" ] || { todo=1; echo "TODO: bun tender.ts auth claude"; }
+token=~/.claude-tender/oauth-token
+{ [ -f "$token" ] && [ -s "$token" ] && [ "$(ls -ln "$token" | cut -c5-10)" = ------ ]; } || { todo=1; echo "TODO: bun tender.ts auth claude"; }
 CODEX_HOME=~/.codex-tender codex login status >/dev/null 2>&1 || { todo=1; echo "TODO: bun tender.ts auth codex"; }
 grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent and needs-human in the team, and set LINEAR_API_KEY in .env."
 grep -Eq '"tracker": *"plane"' tender.json && echo "Plane sources: set baseUrl, workspace and project in tender.json, PLANE_API_KEY in .env, and see docs/trackers/plane.md."

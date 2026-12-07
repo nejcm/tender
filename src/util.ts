@@ -41,6 +41,8 @@ export async function step(io: Io, what: string, fn: () => Promise<unknown>) {
 
 export const validBranch = (b: string) => /^[\w.][\w./-]*$/.test(b) && !b.includes("..");
 
+/** `s` escaped for a double-quoted attribute of a frame tag. */
+export const attr = (s: string) => s.replace(/[&"<]/g, (m) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;" })[m]!);
 /** One single-quoted shell word. */
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 

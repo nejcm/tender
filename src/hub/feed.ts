@@ -31,6 +31,19 @@ export function feed(db: Database, caller: Caller, after: number): Page {
   return { events, next: rows.length === PAGE ? rows.at(-1)!.id : top };
 }
 
+const BACKLOG = `SELECT * FROM (SELECT e.id, e.at, e.kind, e.actor_id, e.subject_type, e.subject_id, e.data FROM events e
+  JOIN tasks t ON t.id = e.subject_id JOIN repos r ON r.id = t.repo_id
+  WHERE e.subject_type = 'task' AND e.kind IN ('task.message', 'task.bounced') AND e.id > (SELECT ifnull(max(id), 0) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.in_review')
+  AND (e.subject_id = ?1 OR (e.kind = 'task.message' AND EXISTS (SELECT 1 FROM json_each(e.data, '$.to') WHERE value = 'T-' || ?1)))
+  AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) ORDER BY e.id DESC LIMIT ${PAGE}) ORDER BY id`;
+
+/** The newest `PAGE` task messages and gate bounces for task `id` since its PR last went to review that `repos` may see, oldest first: what its feedback round's claim delivers. */
+export const backlog = (db: Database, id: number, repos: string[]): FeedEvent[] =>
+  db
+    .query<Omit<FeedEvent, "payload"> & { data: string | null }, [number, number, string]>(BACKLOG)
+    .all(id, repos.includes("*") ? 1 : 0, JSON.stringify(repos))
+    .map(({ data, ...e }) => ({ ...e, payload: data === null ? null : JSON.parse(data) }));
+
 /** Moves the caller's read position forward to `eventId`; it never moves back. */
 export function ack(db: Database, caller: Caller, eventId: number) {
   if (eventId === 0 || !known(db, eventId)) throw new HubError("cursor_unknown", 400, `no event ${eventId}`);

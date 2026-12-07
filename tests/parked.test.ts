@@ -143,4 +143,3 @@ test("a failed fresh read keeps the marker", async () => {
   expect(readParked(dir(), "gh-1")).not.toBeNull();
   expect(logs).toEqual(["parked acme/web/gh-1 failed: timeout"]);
 });
-

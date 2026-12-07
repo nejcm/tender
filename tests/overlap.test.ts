@@ -150,7 +150,7 @@ test("a declared worker area matches by its globs, ** included, and reaches the 
   ]);
 
   const held = claim(h.db, T0, cloud, everything, false, { paths: ["**"], mode: "shared" }) as { attemptId: number };
-  h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL)", [`T-${everything}`, held.attemptId]);
+  h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL, NULL)", [`T-${everything}`, held.attemptId]);
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${mine}`, paths: ["src/auth/login.ts", "src/README.md"] }]);
   expect(h.notices().slice(2).map((n) => [n.task, n.session, n.files])).toEqual([
     [`T-${mine}`, "claude:s1", "2"],
@@ -217,7 +217,7 @@ test("the node reports each shared session's ref and task, a held worker clone's
   const d = nodeStore(join(root, NODE_DB));
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], ...BARE });
   mkdirSync(join(root, "acme/web", "gh-1", ".git"), { recursive: true });
-  d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-7', 1, 1, 'held', NULL)");
+  d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-7', 1, 1, 'held', NULL, NULL)");
   for (const sid of ["s1", "s2", "big"]) register(d, T0, { cli: "claude", id: sid, address: null, repo: "acme/web", mode: null, cwd: `/w/${sid}` });
   d.run("UPDATE sessions SET task = 'T-3' WHERE id = 's1'");
   d.run("UPDATE sessions SET share = 'private' WHERE id = 's2'");
@@ -470,7 +470,7 @@ test("a same-host reclaim neither overlaps on its previous attempt's paths nor d
   const first = claim(h.db, T0, cloud, t2) as { attemptId: number; fence: number };
   const report = (attempt: number, path: string) => h.send("w", [{ repo: "acme/web", task: `T-${t2}`, attempt, paths: [path] }]);
   const alice = () => h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${t1}`, paths: ["src/auth/a.ts"] }]);
-  h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL)", [`T-${t2}`, first.attemptId]);
+  h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL, NULL)", [`T-${t2}`, first.attemptId]);
   await report(first.attemptId, "src/auth/a.ts");
   await alice();
   expect(h.notices().map((n) => [n.subject, n.attempt])).toEqual([
@@ -480,7 +480,7 @@ test("a same-host reclaim neither overlaps on its previous attempt's paths nor d
 
   release(h.db, T0, cloud, { taskId: t2, attemptId: first.attemptId, fence: first.fence, reason: "retry" });
   const second = claim(h.db, T0, cloud, t2) as { attemptId: number };
-  h.node("w").run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held', NULL)", [`T-${t2}`, second.attemptId]);
+  h.node("w").run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held', NULL, NULL)", [`T-${t2}`, second.attemptId]);
   // The node's claim row moved on before it read the feed: attempt 1's notice is not attempt 2's.
   expect((await h.inboxes("w")).tickets).toEqual([]);
   await alice();
@@ -570,7 +570,7 @@ test("an overlap notice queued for a worker's attempt is not read by its next at
   const cloud = id(h.db, "bob-cloud");
   const first = claim(h.db, T0, cloud, t2) as { attemptId: number; fence: number };
   const w = h.node("w");
-  w.run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL)", [`T-${t2}`, first.attemptId]);
+  w.run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL, NULL)", [`T-${t2}`, first.attemptId]);
   await h.send("w", [{ repo: "acme/web", task: `T-${t2}`, attempt: first.attemptId, paths: ["src/auth/a.ts"] }]);
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${t1}`, paths: ["src/auth/a.ts"] }]);
   for (const e of feed(h.db, authenticate(h.db, T0, h.tokens.w), 0).events) await deliverEvent(w, {}, e, () => {});
@@ -579,6 +579,6 @@ test("an overlap notice queued for a worker's attempt is not read by its next at
 
   release(h.db, T0, cloud, { taskId: t2, attemptId: first.attemptId, fence: first.fence, reason: "retry" });
   const second = claim(h.db, T0, cloud, t2) as { attemptId: number };
-  w.run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held', NULL)", [`T-${t2}`, second.attemptId]);
+  w.run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held', NULL, NULL)", [`T-${t2}`, second.attemptId]);
   expect(inbox.list()).toEqual([]);
 });

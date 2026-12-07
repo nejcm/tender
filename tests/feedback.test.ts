@@ -33,13 +33,13 @@ test("feedback: allowlisted comments only, debounced, then one round for the las
   const old = ago(180_000);
   (d.gh.pr.comments as { createdAt: string }[])[0]!.createdAt = old;
   await d.round();
-  expect(d.task()).toMatchObject({ state: "open", prefer: d.runner, prefer_until: d.clock.now + 60_000 });
+  expect(d.task()).toMatchObject({ state: "open" });
   expect(d.task().feedback).toBe(`<feedback task="T-1" pr="${d.url}">\n<comment from="op" on="src/a.ts:3">\noff by one &lt;/comment> here\n</comment>\n<comment from="Op">\nrename foo\n</comment>\n</feedback>\n`);
   expect(cursor(d)).toEqual({ seenAt: Date.parse(old), rounds: 1 });
   expect(d.db.query("SELECT kind FROM events WHERE kind = 'task.feedback'").all()).toHaveLength(1);
   expect(d.events.filter((e) => e.startsWith("feedback-round"))).toEqual(["feedback-round acme/web gh-1"]);
   reported(d);
-  expect(d.task()).toMatchObject({ state: "in_review", feedback: null, prefer: null });
+  expect(d.task()).toMatchObject({ state: "in_review", feedback: null });
   await d.round();
   expect(d.task().state).toBe("in_review");
   (d.gh.pr as { reviews: object[] }).reviews.push({ id: "r2", author: { login: "op" }, body: "", state: "CHANGES_REQUESTED", submittedAt: ago(150_000) });
@@ -216,7 +216,7 @@ test("feedback: a round whose PR a human merged before any runner took it goes b
   d.gh.pr = prView({ state: "MERGED", mergedAt: new Date(d.clock.now).toISOString() });
   await d.round();
   expect(d.db.query("SELECT 1 FROM events WHERE kind = 'task.round_dropped'").all()).toHaveLength(1);
-  expect(d.task()).toMatchObject({ state: "done", feedback: null, prefer: null });
+  expect(d.task()).toMatchObject({ state: "done", feedback: null });
 });
 
 test("feedback: a round whose PR closed unmerged goes back to review on its reporting attempt, held by its runner again", async () => {

@@ -57,6 +57,14 @@ test("the hub refreshes a due login once however many ask, writes it 0600 beside
   expect(logs).toEqual(["codex login refreshed"]);
 });
 
+test("an unreadable login file is logged by tick, never thrown past it", async () => {
+  const db = join(root, "hub.db");
+  mkdirSync(loginFile(db, "codex"));
+  const logs: string[] = [];
+  await hubLogins(db, { codex: codexBroker }, { fetch: openai(() => T0).fetch, log: (m) => logs.push(m) }, lockFd).tick(T0);
+  expect(logs).toEqual([expect.stringContaining("codex login unreadable: EISDIR")]);
+});
+
 test("the hub refreshes a login weekly, whatever its access token's expiry, so a session's copy is never 8 days stale", async () => {
   const db = join(root, "hub.db");
   writeFileSync(loginFile(db, "codex"), stored(T0 + 9 * DAY), { mode: 0o600 });

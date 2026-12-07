@@ -155,7 +155,7 @@ const sink = () => {
   const sent: unknown[][] = [];
   return { sent, worker: { attach: async (...a: unknown[]) => void sent.push(a) } as any };
 };
-const mirrored = (phases = true) => ({ ...ticket(1), repo: "acme/web", hub: { system: "github", phases, filing: false, ready: false } });
+const mirrored = (phases = true) => ({ ...ticket(1), repo: "acme/web", hub: { system: "github", phases, filing: false } });
 
 test("syncPhases: sends all phases once a phase is new or moved forward, done held at in-progress until final", async () => {
   const { sent, worker } = sink();

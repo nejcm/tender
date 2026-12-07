@@ -41,8 +41,12 @@ function setup(files: Record<string, string>, sources: object[] = [{ name: "p", 
   return join(dir, "tender.json");
 }
 const refused = (path: string) => loadConfig(path, true).then(() => "loaded", (e: Error) => e.message);
+// gh and nono fail fast, so doctor never reaches the network or a real sandbox.
 const cli = (argv: string[], cwd: string) => {
-  const r = Bun.spawnSync(["bun", TENDER, ...argv], { cwd, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const b of ["gh", "nono"]) writeFileSync(join(bin, b), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const r = Bun.spawnSync(["bun", TENDER, ...argv], { cwd, env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 };
 

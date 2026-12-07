@@ -24,10 +24,10 @@ function minted(home: string, token?: string) {
   }
 }
 
-function envMinted(date: string | undefined) {
+function envMinted(date: string | undefined, now: number) {
   if (!date) return undefined;
   const at = Date.parse(`${date}T00:00:00Z`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(at) || new Date(at).toISOString().slice(0, 10) !== date) throw new Error("CLAUDE_CODE_OAUTH_TOKEN_MINTED must be the token's mint date as YYYY-MM-DD");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(at) || new Date(at).toISOString().slice(0, 10) !== date || at > now) throw new Error("CLAUDE_CODE_OAUTH_TOKEN_MINTED must be the token's mint date as YYYY-MM-DD, not in the future");
   return at;
 }
 
@@ -58,7 +58,7 @@ export const claudeToken: AuthSource = {
     }
     token = token.trim();
     // An env token's age is unknown unless the pod says when it was minted; never today.
-    const at = fromEnv ? envMinted(flow.env.CLAUDE_CODE_OAUTH_TOKEN_MINTED) : (minted(io.home, token) ?? now);
+    const at = fromEnv ? (envMinted(flow.env.CLAUDE_CODE_OAUTH_TOKEN_MINTED, now) ?? minted(io.home, token)) : (minted(io.home, token) ?? now);
     const path = storeSecret(io, CLAUDE_TOKEN, token);
     if (at === undefined) {
       rmSync(join(io.home, CLAUDE_MINTED), { force: true });

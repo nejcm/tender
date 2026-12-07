@@ -127,7 +127,7 @@ test("tender task park while the task runs holds its session as on a node host, 
   expect([h.row(), existsSync(parked), h.starts()]).toEqual([{ state: "working", paused: 0 }, false, ["acme/web/T-1"]]);
 });
 
-test("a local run's start gates, and its feed follow brings a gate bounce and a tender msg to the feedback round's session", async () => {
+test("a local run's start gates; a gate bounce and a tender msg sent in review wait at the hub and reach the feedback round's session", async () => {
   const h = single();
   await h.cli("new", ["acme/web", "Native work"]);
   await h.once();
@@ -140,11 +140,12 @@ test("a local run's start gates, and its feed follow brings a gate bounce and a 
   try {
     const ndb = nodeStore(join(h.ws, NODE_DB));
     const inbox = () => ndb.query<{ text: string }, []>("SELECT text FROM ticket_inbox").all().map((r) => r.text).join("\n");
-    for (let i = 0; !inbox().includes("not merged"); i++) {
-      if (i > 200) throw new Error(`no bounce in the inbox: ${inbox()}`);
+    for (let i = 0; !h.local.db.query("SELECT 1 FROM events WHERE kind = 'task.bounced'").get(); i++) {
+      if (i > 200) throw new Error("no bounce");
       await Bun.sleep(10);
     }
-    expect(inbox()).toContain("rebase on main first");
+    await Bun.sleep(50);
+    expect(inbox()).toBe("");
   } finally {
     stop();
   }

@@ -93,7 +93,7 @@ test("the forge never imports a tracker", () => {
 // src/intake.ts, src/judge.ts and src/guardrail.ts are the hub's halves of intake, the judge and guardrails; the runner reads their wire format from src/intake-protocol.ts.
 const HUB_SIDE = /^src\/(hub|trackers|intake|judge|guardrail)(\/|\.ts$|$)/;
 const ROLES = {
-  runner: /^src\/(node\/|session\/|agents\/|(review\/round|pass|doctor|notify)\.[^/]+$)/,
+  runner: /^src\/(node\/|session\/|agents\/|(pass|doctor|notify)\.[^/]+$)/,
   dev: /^src\/ui\//,
   protocol: /^src\/(protocol|intake-protocol)\.[^/]+$/,
 };
@@ -165,7 +165,7 @@ test("the role check refuses every spelling of a hub or tracker path but one sta
   ])
     expect(caught(src), src).toBe(false);
   expect(caught('import { hubChip } from "./hub";', "src/ui/dash.ts")).toBe(false);
-  const odd = ["src/node/bridge.mts", "src/ui/panel.tsx", "src/session/x.js", "src/agents/y.cts", "src/review/round.mts", "src/protocol.js"];
+  const odd = ["src/node/bridge.mts", "src/ui/panel.tsx", "src/session/x.js", "src/agents/y.cts", "src/pass.mts", "src/protocol.js"];
   expect(notTs([...odd, "src/node/ok.ts", "src/review/merge.mts", "src/hub/z.js"])).toEqual(odd.map((f) => `${f}: a role module must be .ts`));
 });
 

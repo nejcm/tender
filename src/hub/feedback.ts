@@ -4,6 +4,7 @@ import { forgeOf } from "../forges";
 import type { Pr } from "../forges/forge";
 import { byOperator } from "../session/question";
 import type { Io, Repo, TicketComment } from "../types";
+import { attr } from "../util";
 import { enqueue, readyHead, ticketRef } from "./outbox";
 import { pause } from "./tasks";
 
@@ -11,8 +12,6 @@ const DEBOUNCE_MS = 2 * 60_000;
 const MAX_RUNS = 3;
 const LOG_LINES = 80;
 const MAX_ITEM_CHARS = 8000;
-/** How long a feedback round waits for the runner of its last attempt before any runner may claim it: one default runner poll. */
-export const AFFINITY_MS = 60_000;
 
 // seenAt: code-host time of the newest comment taken; the SHA lists keep the last 10 heads taken.
 type Cursor = { seenAt: number; ciShas?: string[]; dirtyShas?: string[]; rounds: number; capped?: boolean };
@@ -30,7 +29,6 @@ export function prItems(pr: Pick<Pr, "talk">, lines: any[]): Item[] {
 /** What the gate's PR view fetches for `prFeedback`. */
 export const feedbackExtra = (r: Repo): "talk"[] => (r.feedbackAuthors.length ? ["talk"] : []);
 
-const attr = (s: string) => s.replace(/[&"<]/g, (m) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;" })[m]!);
 const esc = (s: string) => (s.length > MAX_ITEM_CHARS ? `${s.slice(0, MAX_ITEM_CHARS)}\n[truncated]` : s).replace(/<\/(feedback|comment|log)/gi, "&lt;/$1");
 
 async function runLog(io: Io, repo: string, run: string) {
@@ -45,7 +43,7 @@ async function runLog(io: Io, repo: string, run: string) {
 /** What `prFeedback` asks of its caller: the round limit, read only once feedback is found, and whether a human holds the task now. */
 export type FeedbackHold = { rounds: () => Promise<number>; held?: () => boolean; parked?: () => Promise<boolean> };
 
-/** Reopens in-review task `t` as a feedback round on its unparked PR's new author comments, failed checks or conflict, its last runner first; parks it past `rounds`. */
+/** Reopens in-review task `t` as a feedback round on its unparked PR's new author comments, failed checks or conflict; parks it past `rounds`. */
 export async function prFeedback(db: Database, at: () => number, io: Io, t: { id: number; slug: string; attempt: number }, r: Repo, pr: Pr, h: FeedbackHold): Promise<"clear" | "pending" | "round" | "capped"> {
   const forge = forgeOf(t.slug);
   const n = String(pr.number);
@@ -100,7 +98,7 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   return tx(db, () => {
     const now = at();
     if (!still()) return "pending";
-    const opened = db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, prefer = (SELECT agent_id FROM attempts WHERE id = ?1), prefer_until = ?2, feedback = ?3, feedback_cursor = ?4, updated_at = ?5 WHERE id = ?6 AND attempt_id = ?1 AND state = 'in_review' AND NOT paused", [t.attempt, now + AFFINITY_MS, text, JSON.stringify(next), now, t.id]).changes;
+    const opened = db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = ?2, feedback_cursor = ?3, updated_at = ?4 WHERE id = ?5 AND attempt_id = ?1 AND state = 'in_review' AND NOT paused", [t.attempt, text, JSON.stringify(next), now, t.id]).changes;
     if (!opened) return "pending";
     append(db, { at: now, actorId: null, kind: "task.feedback", subjectType: "task", subjectId: t.id, payload: { attempt_id: t.attempt, pr: pr.url, round: next.rounds, comments: items.length, failed_checks: failed.length, conflict: dirty } });
     if (readyHead(db, t.id) !== null) enqueue(db, now, null, t.id, { op: "to_review", note: `back in review, new feedback: ${pr.url}`, ready: true }, `feedback:${t.id}:${t.attempt}:${next.rounds}`);

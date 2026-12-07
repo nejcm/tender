@@ -75,17 +75,18 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY
 export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache'
 `;
+  const unset = box.slice(0, box.indexOf("\n") + 1);
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' `;
   const probe = "expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n";
   const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid\n`;
   expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${nono("claude", own)}${claude}`);
-  expect(s("claude", "none")).toBe(`${head}${claudeEnv}${author("Claude")}${probe}exec ${scope}${claude}`);
+  expect(s("claude", "none")).toBe(`${head}${unset}${claudeEnv}${author("Claude")}${probe}exec ${scope}${claude}`);
   const codexEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex
 `;
   const codexNonoEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
   expect(s("codex", "nono")).toBe(`${head}${box}${codexNonoEnv}${author("Codex")}${probe}exec ${scope}${nono("codex", own)}${codex("--no-daemon ")}`);
-  expect(s("codex", "none")).toBe(`${head}${codexEnv}${author("Codex")}${probe}exec ${scope}${codex("")}`);
+  expect(s("codex", "none")).toBe(`${head}${unset}${codexEnv}${author("Codex")}${probe}exec ${scope}${codex("")}`);
 });
 
 test("launcher: without systemd the agent is exec'd directly, no scope and no expand probe", () => {

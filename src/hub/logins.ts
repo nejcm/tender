@@ -75,9 +75,9 @@ export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: 
       closeSync(fd);
     }
   };
-  const current = (agent: string, now: number) => {
+  const current = async (agent: string, now: number) => {
     const login = read(agent);
-    if (login === undefined || !due(agent, login, now)) return Promise.resolve(login);
+    if (login === undefined || !due(agent, login, now)) return login;
     let p = busy.get(agent);
     if (!p) busy.set(agent, (p = refresh(agent, now).finally(() => busy.delete(agent))));
     return p;

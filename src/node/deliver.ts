@@ -83,7 +83,7 @@ export function message(e: FeedEvent): Message | undefined {
   return { from: p.author ?? "unknown", trust: TRACKER_TRUST[p.trust ?? ""] ?? "external", task: `T-${e.subject_id}`, kind: "tracker", body: String(p.body ?? "") };
 }
 
-/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message or bounce also to each worker ticket this node still holds or has in review on one of them. An overlap notice goes only to the shared session or worker task it names. A held message the owner released goes to its session's hook pull. */
+/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message or bounce also to each worker ticket this node holds on one of them. An overlap notice goes only to the shared session or worker task it names. A held message the owner released goes to its session's hook pull. */
 export async function deliverEvent(db: Database, native: Deliverers, e: FeedEvent, log: (line: string) => void, holder?: Holder) {
   if (e.kind === "hold.released") {
     const p = (e.payload ?? {}) as { ask_id?: number; session?: string; text?: string };
@@ -100,12 +100,21 @@ export async function deliverEvent(db: Database, native: Deliverers, e: FeedEven
     return;
   }
   const to = new Set([m.task, ...(e.kind === "task.message" ? ((e.payload as { to?: string[] }).to ?? []) : [])]);
-  const routed = { ...m, trust: ROUTED_TRUST[m.trust] ?? m.trust };
-  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, s.task === m.task ? m : routed, log, holder, e.id);
-  // Tracker comments reach a worker session through its own pass; task messages and bounces wait there for its next prompt, in review too.
+  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, s.task === m.task ? m : routedOf(m), log, holder, e.id);
+  // Tracker comments reach a worker session through its own pass; task messages and bounces wait there for its next prompt, those sent in review coming with the round's grant (`backfill`, `through`).
   if (e.kind === "task.tracker_comment") return;
-  for (const a of db.query<{ repo: string; ticket: string; task: string }, []>("SELECT repo, ticket, task FROM attempts WHERE state <> 'lost'").all())
-    if (to.has(a.task)) db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [a.repo, a.ticket, envelope(a.task === m.task ? m : routed)]);
+  for (const a of db.query<{ repo: string; ticket: string; task: string }, [number]>("SELECT repo, ticket, task FROM attempts WHERE state = 'held' AND ifnull(through, 0) < ?").all(e.id)) if (to.has(a.task)) inbox(db, a.repo, a.ticket, a.task, m);
+}
+
+const routedOf = (m: Message) => ({ ...m, trust: ROUTED_TRUST[m.trust] ?? m.trust });
+const inbox = (db: Database, repo: string, ticket: string, task: string, m: Message) => db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [repo, ticket, envelope(m.task === task ? m : routedOf(m))]);
+
+/** Queues for the worker ticket on `task` the messages and bounces the hub kept for it while its PR was in review, which its feedback round's grant carries. */
+export function backfill(db: Database, repo: string, ticket: string, task: string, events: FeedEvent[]) {
+  for (const e of events) {
+    const m = message(e);
+    if (m) inbox(db, repo, ticket, task, m);
+  }
 }
 
 /** Holds at the hub, for the human owner of this node's token, who alone may release it (`tender asks release`). */

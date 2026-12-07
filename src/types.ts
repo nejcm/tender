@@ -162,8 +162,8 @@ export interface Ticket {
   attempted?: boolean;
   /** Its hub task is a PR feedback round, so its PR exists and a new one is never opened. */
   round?: boolean;
-  /** A hub task's ticket: its tracker, whether the hub mirrors phases to it, files findings on it and can move it to Ready to merge, the PR head of the hub's last such move, and the PR body line that closes it on merge. */
-  hub?: { system: string; phases: boolean; filing: boolean; ready: boolean; readyHead?: string; closes?: string };
+  /** A hub task's ticket: its tracker, whether the hub mirrors phases to it and files findings on it, and the PR body line that closes it on merge. */
+  hub?: { system: string; phases: boolean; filing: boolean; closes?: string };
 }
 
 export interface TicketComment {
@@ -233,8 +233,10 @@ export interface Tracker {
   webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }
 
+/** A tracker as a runner sees it: the hub, never the runner, moves a ticket to review. */
+export type RunnerTracker = Omit<Tracker, "toReview">;
 /** The hub's tasks as the runner's pass lists them (`tenderTracker`); tracker adapters list nothing, the hub reads them through `changes` and `webhook`. */
-export type HubTracker = Tracker & {
+export type HubTracker = RunnerTracker & {
   listInProgress(): Promise<Ticket[]>;
   /** In Review and Ready to merge tasks. */
   listInReview(): Promise<Ticket[]>;

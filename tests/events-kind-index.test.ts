@@ -11,7 +11,7 @@ const plan = (db: Database, sql: string) => db.query<{ detail: string }, []>(`EX
 // The intake reads of guardrail candidates, judge verdicts and the dashboard's history.
 const BY_KIND = [
   `SELECT f.repo, f.ticket, max(f.at), (SELECT json_extract(m.data, '$.pr') FROM events m WHERE m.kind IN ('merged', 'done') AND m.repo = f.repo AND m.ticket = f.ticket AND m.actor_id IS NULL AND m.at >= '2026' AND json_extract(m.data, '$.pr') IS NOT NULL ORDER BY m.id DESC LIMIT 1) AS pr
-   FROM events f WHERE f.kind = 'feedback-round' AND (f.actor_id IS NULL OR f.subject_type = 'attempt') GROUP BY f.repo, f.ticket HAVING pr IS NOT NULL ORDER BY max(f.id)`,
+   FROM events f WHERE f.kind = 'feedback-round' AND f.actor_id IS NULL GROUP BY f.repo, f.ticket HAVING pr IS NOT NULL ORDER BY max(f.id)`,
   "SELECT 1 FROM events WHERE kind = 'judge' AND repo = 'acme/web' AND ticket = 'gh-1' AND actor_id IS NULL",
   "SELECT json_extract(data, '$.rule'), count(*) FROM events WHERE kind = 'recheck' GROUP BY 1",
   "SELECT max(at) FROM events WHERE kind = 'judge'",

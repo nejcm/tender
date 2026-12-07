@@ -68,7 +68,7 @@ The placeholders are `{{id}} {{title}} {{body}} {{url}} {{branch}} {{base}} {{ve
 
 ## 5. Validate
 
-Run `bun <tender>/tender.ts check . --config <tender.json>` from the root of the repo being set up, so `types` are checked against the host's profile. tender installs no `tender` command. With an `origin` on an SSH host alias (`git@github-work:owner/name`), the check finds this repo's entry only when `<tender.json>` lists the alias in `sshAliases`; tell the user to add it there, never edit it yourself.
+Run `bun <tender>/tender.ts check . --config <tender.json>` from the root of the repo being set up, so `types` are checked against the host's profile. tender installs no `tender` command. With an `origin` on an SSH host alias (`git@github-work:owner/name`), the check finds this repo's entry only when `<tender.json>` lists the alias in `dev.sshAliases`; tell the user to add it there, never edit it yourself.
 
 The check prints the settings with defaults filled in, or lists every problem and exits non-zero. Fix the problems and run it again until it passes. The check does not apply the host ceiling or the host's `criticalPaths`.
 

@@ -15,6 +15,7 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 - Always on, with a clock in sync (leases and token expiry are time-based).
 - Disk for one clone per live ticket plus the agent's build output; size it for `maxConcurrent` clones of your largest repo.
 - The hub host needs `gh` and the tracker credentials: its gate merges PRs and closes tickets.
+- A runner host, a pod included, needs a `gh` login (`gh auth status`) that can read its repos and add labels: it clones and fetches the base, looks up repos and PRs, runs `runner doctor` and cleanup, and labels its PRs `tender` with it. With `hub.githubApp`, pushes and PR creation use the claim's App token instead, so that login needs no push rights.
 - Outbound HTTPS to GitHub (and Linear, Jira, ClickUp or your Plane, if used) and to the agents' model APIs.
 
 ## Network
@@ -98,7 +99,7 @@ Required for workers: without it the hub refuses a worker's `claim-next` for Git
    `hub serve` reads and parses the key at start and refuses to start with a bad one.
 5. For the `Co-authored-by` trailer, link each developer's GitHub login: `tender hub link <name> github <login> <trust>` (see [CLI](config.md#cli)). Unlinked developers get no trailer.
 
-Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` stops workers from starting sessions; only a [local hub](config.md#local-hub) run, with no node, keeps the host's `gh` login.
+Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` stops workers from starting sessions; only a [local hub](config.md#local-hub) run, with no `runner.hub`, keeps the host's `gh` login.
 
 ## Backups
 

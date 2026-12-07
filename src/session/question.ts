@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { resolve, type State } from "./state";
-import type { Io, Ticket, TicketComment, Tracker } from "../types";
-import { INVISIBLE, mtime, strip, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
+import type { Io, RunnerTracker, Ticket, TicketComment } from "../types";
+import { attr, INVISIBLE, mtime, strip, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
 const MAX_QUESTION_CHARS = 8000;
@@ -59,7 +59,7 @@ export function openQuestion(dir: string, id: string) {
 }
 
 // The hub `ask` goes first, under a key that replays, and the hub comments it on the ticket; the sidecar then marks it sent.
-export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<unknown>, answered: (hash: string) => Promise<unknown>) {
+export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<unknown>, answered: (hash: string) => Promise<unknown>) {
   let text: string | undefined;
   try {
     text = readQuestion(wt);
@@ -86,7 +86,7 @@ export async function syncQuestion(t: Ticket, tr: Tracker, io: Io, dir: string, 
 }
 
 // Parks once per question content: the session waits on it, so the operator must hear of it. `<ID>.unposted` is written last, so a failed comment is retried.
-async function unposted(t: Ticket, tr: Tracker, io: Io, dir: string, hash: string, why: string) {
+async function unposted(t: Ticket, tr: RunnerTracker, io: Io, dir: string, hash: string, why: string) {
   const file = join(dir, `${t.id}.unposted`);
   if (existsSync(file) && readFileSync(file, "utf8") === hash) return;
   io.log(`question ${t.id}: question.md: ${why}, not posted`);
@@ -146,7 +146,7 @@ async function waiterLive(io: Io, unit: string, waiter: string) {
 
 export function answerFrame(c: TicketComment, id: string, tag: "answer" | "message" = "answer") {
   const body = c.body.length > MAX_ANSWER_CHARS ? `${c.body.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : c.body;
-  return `<${tag} from="${c.author}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
+  return `<${tag} from="${attr(String(c.author))}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
 }
 
 /** A restarted ticket's comments by tender (those the hub marks `trust: "hub"`) or an operator, oldest first, the newest kept under the cap. */
@@ -158,7 +158,7 @@ export function historyFrame(comments: TicketComment[], id: string) {
     const cut = raw.length > MAX_ANSWER_CHARS ? `${raw.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : raw;
     const body = cut.replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(history|operator|tender)\b/gi, "&lt;$1$2");
     const when = at(c) ? ` at="${new Date(at(c)).toISOString()}"` : "";
-    return own ? `<tender${when}>\n${body}\n</tender>\n` : `<operator from="${c.author}"${when}>\n${body}\n</operator>\n`;
+    return own ? `<tender${when}>\n${body}\n</tender>\n` : `<operator from="${attr(String(c.author))}"${when}>\n${body}\n</operator>\n`;
   });
   let n = items.length, size = 0;
   while (n && size + items[n - 1]!.length <= MAX_HISTORY_CHARS) size += items[--n]!.length;

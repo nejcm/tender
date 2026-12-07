@@ -1,4 +1,4 @@
-import { CLOSED, INTAKE_KIND, NATIVE_ID, PLANNER, type State } from "../protocol";
+import { CLOSED, type FeedEvent, INTAKE_KIND, NATIVE_ID, PLANNER, type State } from "../protocol";
 import type { Wire } from "./cli";
 import type { Worker } from "./worker";
 import type { Config, HubTracker, Io, Source, Ticket } from "../types";
@@ -20,7 +20,7 @@ const LISTED = ["open", "claimed", "working", "blocked", "orphaned", "in_review"
 const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned"];
 const parkedTask = (t: Task) => !!t.paused || t.park_queued || (!!t.ticket?.label && hasLabel(t.labels ?? [], t.ticket.label));
 /** A claim-next grant, with when it was asked for by this host's clock. */
-export type Grant = { task: Task; attempt_id: number; fence: number; area?: { paths: string[] }; taken: { task: string; paths: string[] }[]; state?: string; at: number; mono?: number };
+export type Grant = { task: Task; attempt_id: number; fence: number; area?: { paths: string[] }; taken: { task: string; paths: string[] }[]; backlog?: FeedEvent[]; through?: number; state?: string; at: number; mono?: number };
 
 /** The ticket a hub task runs as: a task with a ticket is named by its ticket's id, so its worktree and branch keep that name. */
 export const hubTicket = (t: Task): Ticket => {
@@ -29,7 +29,7 @@ export const hubTicket = (t: Task): Ticket => {
   const extra = { ...(t.priority !== null && { priority: t.priority }), ...(t.attempts > 0 && { attempted: true }), ...(!!t.feedback && { round: true }) };
   if (!k) return { id: t.id, ref: t.id, externalId: t.id, title: t.title, body: t.body, url: "", repo: t.repo, labels: [...(workflowLabel(t.kind) ? [] : [t.kind]), ...hold], ...extra };
   const labels = (t.labels ?? []).filter((l) => !hasLabel([l], NATIVE.needsHumanLabel) && !(k.label && hasLabel([l], k.label)));
-  return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, ...(k.ready_head && { readyToMerge: true }), hub: { system: k.system, phases: k.phases, filing: k.filing, ready: k.ready, ...(k.ready_head && { readyHead: k.ready_head }), ...(k.closes && { closes: k.closes }) } };
+  return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, hub: { system: k.system, phases: k.phases, filing: k.filing, ...(k.closes && { closes: k.closes }) } };
 };
 /** Why a task with a ticket cannot run here, if it cannot. */
 export const unnamed = (t: Task) => (t.ticket && (t.ticket.id === null || !SAFE_ID.test(t.ticket.id)) ? `its ticket ${t.ticket.system}:${t.ticket.external_id} has no usable id here` : undefined);
@@ -79,10 +79,6 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
     },
     claim: async (t) => {
       if (ticketed(t)) await worker.track(t.repo!, t.id, { op: "claim" });
-    },
-    toReview: async (t, note, go) => {
-      await go?.();
-      if (ticketed(t)) await worker.track(t.repo!, t.id, { op: "to_review", note, ...(t.readyToMerge && { ready: true as const }) });
     },
     done: async () => {},
     park: async (t, go) => {

@@ -17,7 +17,7 @@ const writeFindings = (id: string, v: unknown) => {
 };
 const f = (n: number, over: object = {}) => ({ title: `Bug ${n}`, body: `where ${n}`, ...over });
 const hashOf = (n: number) => createHash("sha256").update(`Bug ${n}\nwhere ${n}`).digest("hex");
-const filing = (n = 1) => ({ ...ticket(n), repo: "acme/web", hub: { system: "github", phases: false, filing: true, ready: false } });
+const filing = (n = 1) => ({ ...ticket(n), repo: "acme/web", hub: { system: "github", phases: false, filing: true } });
 const sink = () => {
   const sent: unknown[][] = [];
   return { sent, worker: { attach: async (...a: unknown[]) => void sent.push(a) } as any };
@@ -39,7 +39,7 @@ test("findings: each is sent to the hub once across polls, and its hash recorded
 test("findings: nothing is sent when the hub does not file for the ticket's tracker", async () => {
   const { sent, worker } = sink();
   writeFindings("gh-1", [f(1)]);
-  await fileFindings({ ...filing(), hub: { system: "github", phases: true, filing: false, ready: false } }, fakeIo().io, dir(), worker);
+  await fileFindings({ ...filing(), hub: { system: "github", phases: true, filing: false } }, fakeIo().io, dir(), worker);
   await fileFindings({ ...ticket(1), repo: "acme/web" }, fakeIo().io, dir(), worker);
   expect(sent).toEqual([]);
 });

@@ -7,7 +7,7 @@ import { repoDir, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
-import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type Ticket, type Tracker } from "../types";
+import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
 import { agentBranch, findBun, GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers/registry";
@@ -120,7 +120,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // A private XDG cache: the host's ~/.cache (the agent CLIs' caches included) stays out of the sandbox.
   const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
-  const box = nono ? `unset ${agentSecrets().join(" ")}\nexport ${forgeEnv} XDG_CACHE_HOME=${quote(join(tmp, "cache"))}\n` : forgeEnv && `export ${forgeEnv}\n`;
+  const box = `unset ${agentSecrets().join(" ")}\n${nono ? `export ${forgeEnv} XDG_CACHE_HOME=${quote(join(tmp, "cache"))}\n` : forgeEnv && `export ${forgeEnv}\n`}`;
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
   const expand = !systemd ? "" : `expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
@@ -254,7 +254,7 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string, push
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
 /** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken here. */
-export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds, held?: Held, feedback?: string, notes?: string) {
+export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: RunnerTracker, io: Io, tenderDir: string, bounds?: Bounds, held?: Held, feedback?: string, notes?: string) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
   // Can be slow after downtime; per-poll fetches keep the 60 s default so one hang cannot stall a pass.
@@ -468,7 +468,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
 }
 
 /** Claims a started session's ticket; `<ID>.claim` marks it unclaimed until the claim succeeds. */
-export async function claim(io: Io, tr: Tracker, file: string, t: Ticket) {
+export async function claim(io: Io, tr: RunnerTracker, file: string, t: Ticket) {
   await tr.claim(t);
   io.event?.("claim", t.repo!, t.id);
   remove(io, file);

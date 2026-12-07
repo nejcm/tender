@@ -730,6 +730,6 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     f.calls.splice(0, f.calls.length, ...f.calls.map((x) => x.replace(/\n\ntender-hub: T-\d+ \S+$/, "")));
     return steps;
   };
-  const task = () => db.query<{ state: string; prefer: number | null; prefer_until: number | null; feedback: string | null; attempt_id: number; fence: number; claimed_by: number | null }, []>("SELECT state, prefer, prefer_until, feedback, attempt_id, fence, claimed_by FROM tasks WHERE id = 1").get()!;
+  const task = () => db.query<{ state: string; feedback: string | null; attempt_id: number; fence: number; claimed_by: number | null }, []>("SELECT state, feedback, attempt_id, fence, claimed_by FROM tasks WHERE id = 1").get()!;
   return { db, gh, f, t, views, cmds, logs, events, clock, runner, round, task, url: GATE_PR };
 }

@@ -1,6 +1,6 @@
 # Code layout
 
-- `tender.ts`: CLI entry (`runner run`, `runner tail`, `runner open`, `runner resume`, `runner doctor`, `status`, `watch`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `pool`, `join` (and the dev-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `private`, `share`).
+- `tender.ts`: CLI entry (`runner run`, `runner tail`, `runner open`, `runner resume`, `runner doctor`, `auth`, `status`, `watch`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `pool`, `join` (and the dev-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `private`, `share`).
 - `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun build --compile tender.ts --outfile dist/tender` resolves; `dist/` is ignored.
 
 ## Roles
@@ -43,7 +43,7 @@ The coordination hub's core, plain functions over the db.
 - `src/hub/intake-rules.ts`: `tender intake`: one task of kind `intake` per due rule and `every` slot, filing a done run's `result` (dedupe, a hub task per filed ticket through `propose`, open-ticket updates, recheck answers), then the judge and guardrails with one `maxPerRun` budget less their asks in flight (canceling those the config turned off), and `reportResult`, the report route's half for a `result` or a `verdict`. It never runs a script or an agent; `tests/boundary.test.ts` checks that no hub module, nor `src/intake.ts`, `src/judge.ts` or `src/guardrail.ts`, imports one.
 - `src/hub/intake.ts`: tracker poll intake: the stored cursor per source, one task per ready ticket, tasks that follow their ticket (closed cancels, reassigned blocks, no longer ready blocks an unclaimed intake task, reopened or handed back reopens), human comments added to the task with the author's trust decided once there (its `hub link` mapping, else `allowlisted` for a stable author in `feedbackAuthors`), never the hub's own, and `linkPr`/`settle`, which record each PR (taken only from a watch marked `forge`, so never from a plugin) and recompute a branch's links from current state: refs to its one matched task (by a holding session's branch or the ticket the branch names), a session claim moved to the branch's eligible PR, and a session review blocked while its PR cannot merge.
 - `src/hub/webhook.ts`: `POST /v1/hooks/:system`: the signature check before the body is parsed, one application per delivery id, and the changes applied as a poll applies them.
-- `src/hub/feedback.ts`: PR feedback read by the gate (allowlisted comments and reviews, failed checks with their log tail, conflicts), debounced per head, that opens a feedback round for the last runner first, up to `feedback.maxRounds`.
+- `src/hub/feedback.ts`: PR feedback read by the gate (allowlisted comments and reviews, failed checks with their log tail, conflicts), debounced per head, that opens a feedback round any runner may claim, up to `feedback.maxRounds`.
 - `src/hub/gate.ts`: the gate, the only writer of `done` and the only place tender merges: auto-merge and the hub's round over tasks in review (`hub serve`'s or a local hub's) that merges a reported PR the merge decision passes, moves `in_review → verifying → done`, closes the ticket (a task without one is judged on its `agent/T-<n>` branch), and bounces a refused one with its reason, ignoring checks its base branch fails too and keeping a verdict across a rebase with the same patch-id; it bounces a PR that leaves its declared area or enters another task's, and links two PRs that change a path in common so the newer merges after the older; it closes a planner once every child is done.
 - `src/hub/planner.ts`: planner tasks (kind `plan`): a planner attempt's report proposes its children with their `needs` and one `plan` artifact instead of a PR, and the planners whose children are all done, for the gate to close.
 - `src/hub/runs.ts`: the run log: runner events (forwarded by nodes through `POST /v1/events`, or the hub's own) kept where `stats` reads them, and `GET /v1/runs`, one JSON line per finished attempt.
@@ -52,7 +52,7 @@ The coordination hub's core, plain functions over the db.
 - `src/hub/overlap.ts`: overlap notices: which sides (developer sessions, worker tasks) of a repo meet on their current observed paths and declared areas, each session told once per other task and top-level directory (`task.overlap`, an event on that session's or worker's node), and listed for `status`.
 - `src/hub/serve.ts`: `hub serve`: `Bun.serve` around the API with a long-poll idle timeout and a body cap; `loops`, the timers for the lease sweeper, the outbox, the gate, the tracker poll and the agent login refresh, shared with the local hub.
 - `src/hub/logins.ts`: the agent logins a hub holds for its runners, one 0600 file per agent beside the store (`<store>.<agent>-login.json`, outside `hub backup`), refreshed by the hub process alone, one refresh at a time, through the agent's broker, under a lock held from read to write that `tender auth` waits on (`commitLogin`), served by `POST /v1/tasks/:id/agent-token`, with each one's state in every renew answer (`states`).
-- `src/local.ts`: the local hub of a host with repos and no node: its store, its sources' `watches` and `refRouter` (as `hub serve` wires them), owner and node token files (the node token re-minted once dead), the in-process `fetch` route to the API, and `start` (the hub's `loops`, and with a node token the feed follow into `node.db`; its stop ends both) for `tender runner run`; `probeSources`, doctor's tracker check (each source's first read).
+- `src/local.ts`: the local hub of a host with repos and no `runner.hub`: its store, its sources' `watches` and `refRouter` (as `hub serve` wires them), owner and node token files (the node token re-minted once dead), the in-process `fetch` route to the API, and `start` (the hub's `loops`, and with a node token the feed follow into `node.db`; its stop ends both) for `tender runner run`; `probeSources`, doctor's tracker check (each source's first read).
 
 ## `src/node/`
 
@@ -132,7 +132,7 @@ Adding an agent:
 
 ## `src/session/`
 
-Agent sessions: launch, live state, questions and feedback.
+Agent sessions: launch (a feedback round's fresh clone included), live state and questions.
 
 - `src/session/question.ts`: agent questions: `.tender/run/question.md` posted to the ticket, the hub's answer pasted back into the session, other ticket comments the hub trusts (`owner`, `allowlisted`) and a worker ticket's hub task messages delivered as messages before the PR, a restarted ticket's comment history, and its run notes framed as data.
 - `src/session/parked.ts`: the `<ID>.parked` marker: its read, clear and reason guess from the park sidecars, and one poll's guards (no rewrite after a clear, a fresh label read for an unlisted marked ticket).

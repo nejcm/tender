@@ -10,6 +10,7 @@ import type { Bounds } from "../session/launcher";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { handedOff, hubTokenFile, INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk, intakeRuns, stopSession, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
+import { backfill } from "./deliver";
 import type { Grant } from "./tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, renewed, save, TOKEN_EXIT, token, type Wire } from "./cli";
@@ -655,7 +656,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     hold: (repo: string, ticket: string, g: Grant) =>
       serial(async () => {
         const k = winName(repo, ticket);
-        db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held', ?)", [repo, ticket, g.task.id, g.attempt_id, g.fence, g.at + START_LEASE]);
+        db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held', ?, ?)", [repo, ticket, g.task.id, g.attempt_id, g.fence, g.at + START_LEASE, g.through ?? null]);
+        backfill(db, repo, ticket, g.task.id, g.backlog ?? []);
         unstopped.delete(k);
         if (granted.get(g.task.id) === g) granted.delete(g.task.id);
         until(row(repo, ticket)!, g.at + START_LEASE, g.mono === undefined ? undefined : g.mono + START_LEASE);
@@ -762,7 +764,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const s: Standing = got.standing;
         if (!(s.as === "review" && s.of === "work" && typeof got.pr === "string")) return false;
         if (r.state === "held") mark(r, "ended");
-        io.log(`${repo}/${ticket}: PR in review, no session opened; its next feedback round starts here first`);
+        io.log(`${repo}/${ticket}: PR in review, no session opened`);
         return true;
       }),
     /** Opens a resumed hand-off's window past a start's check while this attempt holds the task. */

@@ -10,13 +10,13 @@ import { clean, excerpt, has, hasLabel } from "../util";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
-import { ack, feed, type Page, position } from "./feed";
+import { ack, backlog, feed, type Page, position } from "./feed";
 import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
-import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, routed, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
+import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { enroll, instances } from "./pools";
@@ -297,8 +297,9 @@ const HOUR = 3_600_000;
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false, logins?: HubLogins) {
   // A release for `agent`'s broken credential, while the hub's login for it is broken and the caller last reported that agent broken on the `hub` source.
   const loginOutage = (id: number, at: number, agent: unknown) => {
-    if (agent === undefined || !logins) return false;
+    if (agent === undefined) return false;
     if (typeof agent !== "string" || !/^[a-z]{1,32}$/.test(agent)) throw bad("broken must be an agent name");
+    if (!logins) return false;
     const mine = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
     return logins.states(at)[agent]?.status === "broken" && mine[agent]?.source === "hub" && mine[agent]?.status === "broken";
   };
@@ -401,7 +402,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const covered = (c: Ctx) => {
     if (!inScopes(db.query<Pick<Task, "kind" | "labels">, [number]>("SELECT kind, labels FROM tasks WHERE id = ?").get(c.task!.id)!, c.caller.scopes)) throw new HubError("scope_denied", 403, `this token does not cover T-${c.task!.id}'s kind or labels`);
   };
-  const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), ...(r.task.kind === INTAKE_KIND && { state: intakeState(db, r.task.id) }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
+  const granted = (c: Ctx, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), ...(r.task.feedback !== null && { backlog: backlog(db, r.task.id, c.caller.scopes.repos), through: db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id }), ...(r.task.kind === INTAKE_KIND && { state: intakeState(db, r.task.id) }), taken: taken(db, c.at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
 
   // A branch's ticket (`branchTicket`) as the ref of a task the hub has, else of a ticket one of its tracker sources routes.
   const ticketRef = (repo: string, ticket: string): Ref => {
@@ -558,7 +559,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         room(c);
         try {
           const declared = area(c);
-          return granted(c.at, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold, c.caller.tokenId), declared);
+          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold, c.caller.tokenId), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;
@@ -598,7 +599,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, pace, ticketHold, tokenId: c.caller.tokenId };
         const grants = [];
         for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
-          grants.push(granted(c.at, r));
+          grants.push(granted(c, r));
           if (r.task.kind === INTAKE_KIND) continue;
           const s = slug(r.task.repo_id).toLowerCase();
           const n = limits.get(s) ?? Infinity;

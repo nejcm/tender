@@ -15,7 +15,7 @@ test("node.db waits for another writer's lock as long as the hub's store does", 
   await reader.read();
   const db = openNodeDb(file);
   expect(db.query("PRAGMA busy_timeout").get()).toEqual({ timeout: HUB_BUSY_MS });
-  db.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', 1, 1, 'held', NULL)");
+  db.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', 1, 1, 'held', NULL, NULL)");
   expect(db.query("SELECT count(*) AS n FROM attempts").get()).toEqual({ n: 1 });
   db.close();
   await holder.exited;

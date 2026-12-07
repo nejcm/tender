@@ -379,8 +379,8 @@ export function codexHubSource(home: (wt: string) => string): AuthSource {
       const login = hubCopy(dir);
       if (!login) {
         if (purpose === "helper") return {};
-        // An empty file is a failed ask; none, a claim it was never asked under (a PR in review's).
-        if (!existsSync(codexHubFile(dir))) throw new Error("the hub serves its Codex login only to a claim's live holder, so a PR in review's feedback round or resume cannot run Codex on the hub source");
+        // An empty file is a failed ask; none, a claim that has ended.
+        if (!existsSync(codexHubFile(dir))) throw new Error("the hub serves its Codex login only to a claim's live holder; this session's claim has ended");
         throw new Error(`${codexHubFile(dir)} holds no Codex login from the hub: the runner log has the hub's answer`);
       }
       const copy = JSON.parse(login);

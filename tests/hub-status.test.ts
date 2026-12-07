@@ -377,13 +377,15 @@ test("a runner's partial auth report after its restart keeps the agents it leave
   expect(status(h.db, clock, { identityId: h.ownerId, scopes: { repos: ["*"], actions: ["*"] } }, new Set()).nodes[0]!.auth).toEqual(broken);
 });
 
-test("a runner's merged auth report holds at most 8 agents", async () => {
+test("a runner's merged auth report holds at most 8 agents: one past that replaces the last, and its leases still renew", async () => {
   const h = hubWithWork();
   const api = hub(h.db, () => T0);
   const renew = (auth: object) => api.fetch(new Request("http://hub.test/v1/renew", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ holds: [], auth }) }));
   const agents = (from: number, n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`a${from + i}`, { source: "token", status: "ok" }]));
   expect((await renew(agents(0, 6))).status).toBe(200);
   expect((await renew(agents(6, 2))).status).toBe(200);
-  expect((await renew(agents(8, 1))).status).toBe(400);
   expect(Object.keys(JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE auth IS NOT NULL").get()!.auth))).toHaveLength(8);
+  expect((await renew(agents(8, 1))).status).toBe(200);
+  expect(Object.keys(JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE auth IS NOT NULL").get()!.auth))).toEqual(["a8"]);
+  expect((await renew(agents(0, 9))).status).toBe(400);
 });
