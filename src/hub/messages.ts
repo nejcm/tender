@@ -6,7 +6,7 @@ import { mirror } from "./outbox";
 import { accepted, type Hold, standing, type Task } from "./tasks";
 
 export const MESSAGE_KINDS = ["question", "finding", "handoff", "status"] as const;
-export const ARTIFACT_KINDS = ["plan", "finding", "contract", "phases"] as const;
+export const ARTIFACT_KINDS = ["plan", "finding", "contract", "phases", "result"] as const;
 /** The default `hub.limits.hopLimit`: the most replies a chain of `reply_to` may hold. */
 export const HOP_LIMIT = 4;
 export const MESSAGES_PER_HOUR = 30;

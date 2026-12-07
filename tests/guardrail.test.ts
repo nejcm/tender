@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DB_FILE, openDb, recorder } from "../src/db";
-import { intake } from "../src/intake";
 import { candidates, guardrailMarker, guardrailPrompt, guardrails, parseProposal, rejected } from "../src/guardrail";
 import { register } from "../src/trackers";
 import { TENDER_DIR } from "../src/util";
@@ -44,7 +43,7 @@ function setup({ lines = [{ id: 4, body: "use the typed client", created_at: "20
   if (!dry) io.event = ev;
   const { tr, calls } = fakeTracker({ markers });
   const prompts: string[] = [];
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], hub: { sources: [src(source)], intake: { enabled: [], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun, guardrails: on } } });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], hub: { sources: [src(source)], intake: { enabled: [] }, judge: { agent: "claude", model: "sonnet", maxPerRun, guardrails: on } } });
   const go = (budget = { left: maxPerRun }) =>
     guardrails(cfg, io, db, join(root, ".intake"), TENDER_DIR, budget, () => tr, Date.now(), async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: reply() })));
   const decisions = () => db.query<{ ticket: string; data: string }, []>("SELECT ticket, data FROM events WHERE kind = 'guardrail' ORDER BY id").all().map((d) => ({ ticket: d.ticket, ...JSON.parse(d.data) }));
@@ -53,7 +52,7 @@ function setup({ lines = [{ id: 4, body: "use the typed client", created_at: "20
 }
 
 test("config: judge.guardrails is opt-in and boolean", () => {
-  const intake = { enabled: [], host: "box" };
+  const intake = { enabled: [] };
   expect(config({ hub: { intake, judge: { agent: "claude", model: "x" } } }).judge!.guardrails).toBeUndefined();
   expect(config({ hub: { intake, judge: { agent: "claude", model: "x", guardrails: true } } }).judge!.guardrails).toBe(true);
   expect(config({ hub: { intake, judge: { agent: "claude", model: "x", guardrails: false } } }).judge!.guardrails).toBeUndefined();
@@ -231,18 +230,6 @@ test("parseProposal and rejected", () => {
   expect(rejected(parseProposal(proposal()))).toBeUndefined();
   for (const prose of ["CLAUDE.md", ".github/copilot-instructions.md", ".cursor/rules/x.mdc", ".tender/prompts/default.md", "agents.md"]) expect(rejected(parseProposal(proposal({ body: `edit ${prose}` })))).toBe("targets a prose instruction file");
   expect(guardrailPrompt({ repo: "r", pr: "p", files: [], feedback: [] }, "N")).toEndWith(`BEGIN PULL REQUEST DATA N\n{"repo":"r","pr":"p","files":[],"feedback":[]}\nEND PULL REQUEST DATA N`);
-});
-
-test("runs inside tender intake after the rules, only when on and no single rule is named", async () => {
-  for (const [on, only, runs] of [[true, undefined, true], [false, undefined, false], [true, "errs", false]] as const) {
-    const s = setup({ guardrails: on });
-    rmSync(join(root, DB_FILE), { force: true });
-    const ev = recorder(join(root, DB_FILE), "box", s.io.log);
-    ev("feedback-round", "acme/web", "gh-1", { round: 1 });
-    ev("merged", "acme/web", "gh-1", { pr: PR(1) }, PR(1));
-    await intake(s.cfg, s.io, TENDER_DIR, { only, tracker: () => fakeTracker({}).tr });
-    expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: failed, retried next run"))).toBe(runs);
-  }
 });
 
 test("a line comment edited after the merge still counts as feedback", async () => {

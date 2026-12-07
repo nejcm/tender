@@ -3,6 +3,16 @@ export type State = (typeof STATES)[number];
 export const CLOSED: State[] = ["done", "failed", "canceled"];
 /** The kind of a planner task: it ends by proposing child tasks (see `plan`), never a PR. */
 export const PLANNER = "plan";
+/** The kind of a scheduled intake rule run: its body is an `IntakeRun`, and its runner ends it by reporting an `IntakeResult`, never a PR. Only a runner that asks for this kind claims it. */
+export const INTAKE_KIND = "intake";
+/** An intake task's body: the rule `owner/name:rule`, the keys whose Done tickets the script rechecks, each with its `TENDER_DONE_AT`, and whether it was scheduled as `private`. */
+export type IntakeRun = { rule: string; rechecks: { key: string; done_at: string }[]; private?: true };
+/** A finding as the rule's script printed it. */
+export type Finding = { key: string; title: string; body: string; facts: Record<string, string | number>; fixes?: string };
+/** An intake run's `result` artifact: `findings` from collect with the rule's next `state` (base64), or `error` when the run failed (`timeout` when a script ran out of time); with findings, one answer per asked recheck. */
+export type IntakeResult = ({ findings: Finding[]; state?: string } | { error: string; timeout?: true }) & { rechecks: ({ key: string; state: "gone" | "still"; detail: string } | { key: string; error: string })[] };
+/** The most bytes of request body the hub accepts. */
+export const MAX_REQUEST = 1 << 20;
 /** A hub task's id when it has no ticket. */
 export const NATIVE_ID = /^T-\d+$/;
 

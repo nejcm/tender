@@ -34,7 +34,7 @@ const setup = () => {
     expect(res.status).toBe(200);
     return res.json();
   };
-  const cfg = config({ repos: [{ name: "acme/web", path: path(root, "src-web"), feedbackAuthors: ["op"] }], hub: { intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun: 10 } } });
+  const cfg = config({ repos: [{ name: "acme/web", path: path(root, "src-web"), feedbackAuthors: ["op"] }], hub: { intake: { enabled: [ID] }, judge: { agent: "claude", model: "sonnet", maxPerRun: 10 } } });
   return { file, db, agent, api, post, cfg, local: recorder(file, "box", () => {}) };
 };
 

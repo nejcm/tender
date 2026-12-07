@@ -5,8 +5,8 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 export PATH="$HOME/.local/bin:$PATH"
 
 [ -e tender.json ] || { echo "tender.json missing: run scripts/setup.sh first"; exit 1; }
-sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log([...Object.values(c.repos).map((r) => r.sandbox), c.intake?.host === c.host && "intake"].filter(Boolean).join(" "))' 2>/dev/null || echo nono) "
-case $sandboxes in *" nono "* | *" intake "*) nono=nono ;; *) nono= ;; esac
+sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(Object.values(c.repos).map((r) => r.sandbox).join(" "))' 2>/dev/null || echo nono) "
+case $sandboxes in *" nono "*) nono=nono ;; *) nono= ;; esac
 mac=; [ "$(uname)" = Darwin ] && mac=1
 for c in bun git gh tmux $nono $([ -n "$mac" ] && echo gtimeout flock || echo systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c (run scripts/setup.sh)"; exit 1; }; done
 out=$(bun tender.ts runner doctor 2>&1) || { echo "$out"; echo "preflight failed: bun tender.ts runner doctor"; exit 1; }

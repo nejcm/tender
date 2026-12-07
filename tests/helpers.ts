@@ -14,12 +14,16 @@ import { type Adapter, register, type SourceBase } from "../src/trackers";
 import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
 import { repoDir } from "../src/config/config";
-import { memoryDb, tx } from "../src/db";
+import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
-import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { apply, readBlockers } from "../src/hub/intake";
 import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
-import { claim, exited, findTask, propose, report } from "../src/hub/tasks";
+import { claim, claimNext, exited, findTask, propose, report } from "../src/hub/tasks";
+import { intake, intakeState, reportResult } from "../src/hub/intake-rules";
+import { parseResult } from "../src/intake-protocol";
+import { INTAKE_KIND, type IntakeRun } from "../src/protocol";
+import { runIntake } from "../src/session/intake";
 import { LOCAL_HUB } from "../src/node/client";
 import type { GithubApp } from "../src/forges/github/app";
 import { forward, openNodeDb } from "../src/node/client";
@@ -625,4 +629,26 @@ export function hubMirror(tr: Tracker, t: Ticket, system: string, externalId: st
     tx(db, () => mirror(db, 0, agentId, { taskId: task.id, attemptId: c.attemptId, fence: c.fence, kind: "phases", body }));
     await drain(db, () => 0, route, () => {});
   };
+}
+
+/** A runner's half of intake in one process: claims each open intake task in the hub's store, runs its rule and reports the result. */
+export async function runIntakeTasks(cfg: Config, io: Io, at: number) {
+  if (io.dry || !existsSync(hubFile(cfg))) return;
+  const db = openHubDb(hubFile(cfg));
+  try {
+    const node = db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'node' AND name = 'intake-runner'").get()?.id ?? createIdentity(db, at, "node", "intake-runner");
+    for (let c; (c = claimNext(db, at, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) {
+      const result = parseResult(await runIntake(cfg, io, TENDER_DIR, JSON.parse(c.task.body) as IntakeRun, intakeState(db, c.task.id)));
+      reportResult(db, at, node, { taskId: c.task.id, attemptId: c.attemptId, fence: c.fence, result });
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/** One intake round at `o.now`: the hub schedules, a runner runs the due tasks, then the hub's next pass files their results. */
+export async function intakeCycle(cfg: Config, io: Io, o: Parameters<typeof intake>[2] & { now: number }) {
+  await intake(cfg, io, o);
+  await runIntakeTasks(cfg, io, o.now);
+  await intake(cfg, io, { ...o, only: undefined });
 }

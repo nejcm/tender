@@ -1,4 +1,4 @@
-import { CLOSED, NATIVE_ID, PLANNER, type State } from "../protocol";
+import { CLOSED, INTAKE_KIND, NATIVE_ID, PLANNER, type State } from "../protocol";
 import type { Wire } from "./cli";
 import type { Worker } from "./worker";
 import type { Config, HubTracker, Io, Source, Ticket } from "../types";
@@ -44,7 +44,7 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
       const all: Task[] = [];
       for (let after = ""; ; ) {
         const page = (await worker.get(`/v1/tasks?${new URLSearchParams({ state: LISTED.join(","), claimable: "1", ...(after && { after }) })}`)).tasks as Task[];
-        all.push(...page.filter((t) => t.kind !== PLANNER && serves(t.repo)));
+        all.push(...page.filter((t) => t.kind !== PLANNER && t.kind !== INTAKE_KIND && serves(t.repo)));
         if (page.length < PAGE) break;
         after = page.at(-1)!.id;
       }

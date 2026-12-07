@@ -3,7 +3,7 @@ import { append, tx } from "../db";
 import { forgeOf } from "../forges";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
-import { CLOSED, COMMENTS_PAGE, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
+import { CLOSED, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
 
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.
@@ -128,6 +128,7 @@ export const checkRef = (r: Ref) => {
 
 function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" | "link") {
   checkRef(r);
+  if (r.system === "pr" && get(db, task)?.kind === INTAKE_KIND) throw new HubError("result_expected", 409, `T-${task} is an intake run: it reports its result, not a PR`);
   if (r.system === "pr") r = { ...r, externalId: forgeOf().prKey(r.externalId), url: r.url && forgeOf().prKey(r.url) };
   const owner = refTask(db, r.system, r.externalId);
   if (owner === task) return false;
@@ -208,10 +209,12 @@ const since = (db: Database, taskId: number, kind: string, field: string, value:
     )
     .get(taskId, kind, field, value, reset)!;
 
+// An intake run out of retries fails instead, so its rule's next slot schedules a new one.
 function exhausted(db: Database, at: number, actor: number | null, t: Task, reason: string) {
   const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause: "retries_exhausted", end_reason: reason };
-  db.run("UPDATE tasks SET state = 'blocked', requeue_ok = 0, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
-  event(db, at, actor, "task.blocked", t.id, { by: "hub", ...blocked });
+  const end = t.kind === INTAKE_KIND ? "failed" : "blocked";
+  db.run("UPDATE tasks SET state = ?, requeue_ok = 0, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [end, at, t.id]);
+  event(db, at, actor, `task.${end}`, t.id, { by: "hub", ...blocked });
   freeAreas(db, at, t.id);
   alert(db, at, t.claimed_by, t.id, "retries_exhausted", blocked, `T-${t.id}@${t.attempt_id}`);
 }
@@ -290,14 +293,15 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` or `staggered`, and stays open. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, or for a `reservedOnly` session claim, an unreserved task is also reserved for the caller's owner, only if the claim is granted. */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false, ticketHold?: (t: Task) => HubError | undefined, tokenId: number | null = null) {
+/** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` (only for a kind that goes to review) or `staggered`, and stays open. An intake run needs `intake`, the opt-in only `claimNext` passes. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, or for a `reservedOnly` session claim, an unreserved task is also reserved for the caller's owner, only if the claim is granted. */
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false, ticketHold?: (t: Task) => HubError | undefined, tokenId: number | null = null, intake = false) {
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
   if (!claimable(seen)) throw new HubError("not_claimable", 409, `T-${taskId} is ${seen.state}`);
   if (seen.paused) throw new HubError("paused", 409, `T-${taskId} is paused for a human`);
   const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
+  if (seen.kind === INTAKE_KIND && (!intake || who?.kind === "human" || reservedOnly || session || reserve || area)) throw new HubError("intake_runner", 409, `T-${taskId} is an intake run; only a runner that asks claim-next for intake claims it, with no area`);
   const reserving = (reserve || (session && reservedOnly)) && seen.reserved_for === null;
   if (reserving && (!who || (who.kind !== "human" && !reservedOnly))) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
   const reservedFor = reserving ? who!.owner : seen.reserved_for;
@@ -350,7 +354,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
 
 // Under the claim's write lock, so two racing siblings never both start inside the stagger.
 function paced(db: Database, at: number, t: Task, pace: Pace) {
-  const open = pace.maxInReview === undefined ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr') AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = t.attempt_id AND a.session = 1)`).get(t.repo_id)!.n;
+  const open = pace.maxInReview === undefined || t.kind === INTAKE_KIND ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr') AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = t.attempt_id AND a.session = 1)`).get(t.repo_id)!.n;
   if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review, its cap of ${pace.maxInReview}`);
   const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? AND a.end_reason IS NOT 'given_back' ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
@@ -366,21 +370,22 @@ export const inScopes = (t: Pick<Task, "kind" | "labels">, s: { kinds?: string[]
 };
 const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
 
-/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners`; undefined when none. */
-export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
+/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners` and an intake run only with `intake`; undefined when none. */
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; intake?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
   const rows = db
-    .query<{ id: number; slug: string }, [string | null, number, string, string | null, number, string | null, string, number, string]>(
-      `SELECT t.id, r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
+    .query<{ id: number; slug: string; kind: string }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string]>(
+      `SELECT t.id, r.slug, t.kind FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
-    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER);
+    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND);
   const full = new Set(o.full);
+  const pressed = new Set<string>();
   for (const r of rows) {
-    if (full.has(r.slug)) continue;
+    if (full.has(r.slug) || (pressed.has(r.slug) && r.kind !== INTAKE_KIND)) continue;
     try {
-      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold, o.tokenId);
+      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold, o.tokenId, o.intake);
     } catch (e) {
       if (!(e instanceof HubError) || e.status !== 409) throw e;
-      if (e.code === "backpressure") full.add(r.slug);
+      if (e.code === "backpressure") pressed.add(r.slug);
     }
   }
 }
@@ -391,6 +396,7 @@ export function reserve(db: Database, at: number, actor: number, taskId: number,
     const t = must(db, taskId);
     const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
     if (!who || (who.kind !== "human" && !reservedOnly)) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
+    if (t.kind === INTAKE_KIND) throw new HubError("not_reservable", 409, `T-${taskId} is an intake run, which only a runner claims`);
     if (t.state !== "open" || t.claimed_by !== null) throw new HubError("not_reservable", 409, `T-${taskId} is ${t.state}; only an open, unclaimed task can be reserved`);
     if (t.reserved_for === who.owner) return t;
     if (t.reserved_for !== null) throw new HubError("reserved", 409, `T-${taskId} is reserved for another owner`);
@@ -451,6 +457,7 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     }
     const t = accepted(s, actor, h, s.as === "holder" && s.live);
     if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
+    if (h.outcome === "in_review" && t.kind === INTAKE_KIND) throw new HubError("result_expected", 409, `T-${h.taskId} is an intake run: it reports its result, not a PR`);
     if (h.outcome === "in_review" && !h.pr) throw new HubError("pr_required", 400, `T-${h.taskId} goes to review only with its PR`);
     if (t.state === "blocked" && h.outcome === "working") throw new HubError("awaiting_human", 409, `T-${h.taskId} waits for its owner's answer`);
     if (h.outcome === "failed" && !free(db, h.attemptId)) return void requeue(db, at, actor, t, "failed");
@@ -520,10 +527,10 @@ export function exited(db: Database, at: number, actor: number, h: Hold, note?: 
   });
 }
 
-/** Cancels a task that is not closed yet; only a human may. */
-export function cancel(db: Database, at: number, actor: number, taskId: number) {
+/** Cancels a task that is not closed yet; only a human may, or the hub itself (`byHub`). */
+export function cancel(db: Database, at: number, actor: number, taskId: number, byHub = false) {
   tx(db, () => {
-    mustHuman(db, actor, "cancel");
+    if (!byHub) mustHuman(db, actor, "cancel");
     const t = must(db, taskId);
     if (CLOSED.includes(t.state)) throw new HubError("task_closed", 409, `T-${taskId} is already ${t.state}`);
     db.run("UPDATE tasks SET state = 'canceled', lease_expires_at = NULL, merging = NULL, updated_at = ? WHERE id = ?", [at, taskId]);

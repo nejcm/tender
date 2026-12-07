@@ -13,10 +13,10 @@ const UNREAD_TRIGGER = `CREATE TRIGGER tasks_unread AFTER UPDATE OF state, reque
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 11,
+  version: 12,
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
-    "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT)",
+    "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT, task_id INTEGER, state TEXT, pending_state TEXT, filed INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('human', 'agent', 'node', 'adapter')), name TEXT NOT NULL, owner_id INTEGER, created_at INTEGER NOT NULL, disabled_at INTEGER, last_seen_at INTEGER, pool_id INTEGER, CHECK (kind <> 'agent' OR owner_id IS NOT NULL)); CREATE UNIQUE INDEX identities_name ON identities (kind, ifnull(owner_id, 0), ifnull(pool_id, 0), name); CREATE INDEX identities_pool ON identities (pool_id) WHERE pool_id IS NOT NULL",
     "CREATE TABLE pools (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner_id INTEGER NOT NULL, secret_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, max_instances INTEGER NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER); CREATE UNIQUE INDEX pools_name ON pools (name) WHERE revoked_at IS NULL",
     "CREATE TABLE tokens (id INTEGER PRIMARY KEY, identity_id INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, session_key TEXT, attempt_id INTEGER, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, idle_expires_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER); CREATE INDEX tokens_identity ON tokens (identity_id)",

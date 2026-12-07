@@ -229,15 +229,14 @@ export function parseConfig(raw: any, base: string): Config {
     const by = Map.groupBy(sources.filter((s) => s.tracker === system), (s) => adapter(system)!.keyPrefix!(s));
     for (const [key, on] of by) check(on.length === 1, `hub.sources: ${on.map((s) => s.name).join(", ")} all own ${system} key ${key}; hub refs carry no workspace, so give each a project of its own key`);
   }
-  const intake = shaped(hub?.intake, "hub.intake", ["enabled", "host"]);
+  const intake = shaped(hub?.intake, "hub.intake", ["enabled"]);
   if (obj(intake)) {
-    check(str(intake.host) && /^[A-Za-z0-9._-]+$/.test(intake.host), "hub.intake.host: required, the one host that runs intake");
     check(Array.isArray(intake.enabled) && intake.enabled.every((e: unknown) => typeof e === "string" && keys.includes(e.slice(0, e.lastIndexOf(":"))) && INTAKE_NAME.test(e.slice(e.lastIndexOf(":") + 1))), `hub.intake.enabled: array of "owner/name:rule" for repos in repos`);
   }
   const rawJudge = shaped(hub?.judge, "hub.judge", ["agent", "model", "maxPerRun", "guardrails"]);
   const judge = rawJudge === undefined ? undefined : { agent: rawJudge.agent, model: rawJudge.model, maxPerRun: or(rawJudge.maxPerRun, 10), ...(rawJudge.guardrails === true && { guardrails: true as const }) };
   if (judge) {
-    check(obj(intake), "hub.judge: needs hub.intake, as it runs during `tender intake` on the intake host");
+    check(obj(intake), "hub.judge: needs hub.intake, as it scores intake tickets");
     check(AGENT_NAMES.includes(judge.agent), `hub.judge.agent: ${AGENT_NAMES.map((n) => `"${n}"`).join(" | ")}`);
     check(typeof judge.model === "string" && MODEL.test(judge.model), "hub.judge.model: required, the model name, e.g. sonnet");
     check(Number.isInteger(judge.maxPerRun) && judge.maxPerRun > 0 && judge.maxPerRun <= 100, "hub.judge.maxPerRun: integer 1-100");
@@ -270,7 +269,7 @@ export function parseConfig(raw: any, base: string): Config {
   const sshAliases = dev?.sshAliases;
   check(sshAliases === undefined || (Array.isArray(sshAliases) && sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "dev.sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
-  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, host: intake.host } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
+  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
     ...(remote && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(dev?.share && { share: dev.share }) } }),

@@ -10,12 +10,11 @@ import { hubMarker } from "../src/hub/outbox";
 import { loops, serve } from "../src/hub/serve";
 import { webhook } from "../src/hub/webhook";
 import { cancel, claim, exited, findTask, follow, linkRef, propose, release, renew, reopen, report, UNREAD, unread } from "../src/hub/tasks";
-import { intake } from "../src/intake";
 import { refRouter, watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, lin, repoFiles, root, src, ticket, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, intakeCycle, lin, repoFiles, root, src, ticket, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -58,8 +57,8 @@ const hub = (db: Database = memoryDb()) => {
   const owner = createIdentity(db, T0, "human", "nejc");
   return { db, owner, agent: createIdentity(db, T0, "agent", "claude", owner) };
 };
-const tasks = (db: Database) => db.query<{ id: number; state: string; claimed_by: number | null }, []>("SELECT id, state, claimed_by FROM tasks ORDER BY id").all();
-const kinds = (db: Database) => db.query<{ kind: string }, []>("SELECT kind FROM events WHERE subject_type = 'task' ORDER BY id").all().map((e) => e.kind);
+const tasks = (db: Database) => db.query<{ id: number; state: string; claimed_by: number | null }, []>("SELECT id, state, claimed_by FROM tasks WHERE kind <> 'intake' ORDER BY id").all();
+const kinds = (db: Database) => db.query<{ kind: string }, []>("SELECT kind FROM events WHERE subject_type = 'task' AND subject_id NOT IN (SELECT id FROM tasks WHERE kind = 'intake') ORDER BY id").all().map((e) => e.kind);
 const tick = (db: Database, w: Watch, min = 1) => poll(db, () => T0 + min * 60_000, w, () => {});
 const refusal = (f: () => unknown) => {
   try {
@@ -673,13 +672,13 @@ function rule(out: string, over: object = {}) {
   repoFiles["config.yaml"] = RULE;
   const { io, logs } = fakeIo((a) => (a.some((x) => x.endsWith("/clone/.tender/intake/errs.sh")) ? { out } : undefined));
   const { tr, calls } = fakeTracker({});
-  const cfg = config({ ...over, hub: { intake: { enabled: ["acme/web:errs"], host: "box" }, ...(over as { hub?: object }).hub } });
-  return { logs, filed: () => calls.filter((c) => c.startsWith("intake ")), go: (min: number) => intake(cfg, io, TENDER_DIR, { now: T0 + min * 60_000, only: "errs", tracker: () => tr }) };
+  const cfg = config({ ...over, hub: { intake: { enabled: ["acme/web:errs"] }, ...(over as { hub?: object }).hub } });
+  return { logs, filed: () => calls.filter((c) => c.startsWith("intake ")), go: (min: number) => intakeCycle(cfg, io, { now: T0 + min * 60_000, only: "errs", tracker: () => tr }) };
 }
 const intakeTasks = (db: Database) =>
   db
-    .query<{ id: number; state: string; dedupe_key: string | null; ref: string; role: string; by: string }, []>(
-      "SELECT t.id, t.state, t.dedupe_key, r.external_id AS ref, r.role, i.name AS by FROM tasks t JOIN external_refs r ON r.task_id = t.id JOIN identities i ON i.id = t.created_by ORDER BY t.id",
+    .query<{ state: string; dedupe_key: string | null; ref: string; role: string; by: string }, []>(
+      "SELECT t.state, t.dedupe_key, r.external_id AS ref, r.role, i.name AS by FROM tasks t JOIN external_refs r ON r.task_id = t.id JOIN identities i ON i.id = t.created_by ORDER BY t.id",
     )
     .all();
 
@@ -691,8 +690,8 @@ test("intake: a finding yields one task with dedupe_key rule:key however often t
   const db = openHubDb(file);
   try {
     expect(intakeTasks(db)).toEqual([
-      { id: 1, state: "open", dedupe_key: "acme/web:errs:a", ref: "acme/web#101", role: "origin", by: "web" },
-      { id: 2, state: "blocked", dedupe_key: "acme/web:errs:b", ref: "acme/web#102", role: "origin", by: "web" },
+      { state: "open", dedupe_key: "acme/web:errs:a", ref: "acme/web#101", role: "origin", by: "web" },
+      { state: "blocked", dedupe_key: "acme/web:errs:b", ref: "acme/web#102", role: "origin", by: "web" },
     ]);
     // A human hands the shadow ticket over: the poll opens its task and creates no other.
     const { w } = world([issue(101), issue(102)]);
@@ -709,7 +708,7 @@ test("intake: a task a rule makes waits for its ticket's first blocker and label
   await rule(finding("a", 500), { hub: { db: file } }).go(0);
   const db = openHubDb(file);
   try {
-    expect(findTask(db, "T-1")).toMatchObject({ blocked: UNREAD, labels: null });
+    expect(findTask(db, "T-2")).toMatchObject({ kind: "task", blocked: UNREAD, labels: null });
   } finally {
     db.close();
   }
@@ -721,8 +720,8 @@ test("intake: a rule whose key names the period creates one task per period acro
   repoFiles["config.yaml"] = RULE;
   const { io } = fakeIo((a) => (a.some((x) => x.endsWith("/clone/.tender/intake/errs.sh")) ? { out: finding(week) } : undefined));
   const { tr } = fakeTracker({});
-  const cfg = config({ hub: { db: file, intake: { enabled: ["acme/web:errs"], host: "box" } } });
-  const go = (min: number) => intake(cfg, io, TENDER_DIR, { now: T0 + min * 60_000, only: "errs", tracker: () => tr });
+  const cfg = config({ hub: { db: file, intake: { enabled: ["acme/web:errs"] } } });
+  const go = (min: number) => intakeCycle(cfg, io, { now: T0 + min * 60_000, only: "errs", tracker: () => tr });
   const restart = async () => {
     const db = openHubDb(file);
     await serve(db, "127.0.0.1", 0, () => {}).stop();
@@ -737,10 +736,7 @@ test("intake: a rule whose key names the period creates one task per period acro
   await go(7 * 24 * 60 + 15);
   const db = openHubDb(file);
   try {
-    expect(db.query("SELECT id, dedupe_key FROM tasks ORDER BY id").all()).toEqual([
-      { id: 1, dedupe_key: "acme/web:errs:deps:2026-W48" },
-      { id: 2, dedupe_key: "acme/web:errs:deps:2026-W49" },
-    ]);
+    expect(db.query("SELECT dedupe_key FROM tasks WHERE kind <> 'intake' ORDER BY id").all()).toEqual([{ dedupe_key: "acme/web:errs:deps:2026-W48" }, { dedupe_key: "acme/web:errs:deps:2026-W49" }]);
   } finally {
     db.close();
   }
@@ -763,8 +759,8 @@ test("intake: existing intake_seen rows map to tasks without re-filing", async (
   const hubDb = openHubDb(join(root, "tender.db"));
   try {
     expect(intakeTasks(hubDb)).toEqual([
-      { id: 1, state: "open", dedupe_key: "acme/web:errs:c", ref: "acme/web#9", role: "origin", by: "nejc" },
-      { id: 2, state: "blocked", dedupe_key: "acme/web:errs:a", ref: "acme/web#7", role: "origin", by: "web" },
+      { state: "open", dedupe_key: "acme/web:errs:c", ref: "acme/web#9", role: "origin", by: "nejc" },
+      { state: "blocked", dedupe_key: "acme/web:errs:a", ref: "acme/web#7", role: "origin", by: "web" },
     ]);
   } finally {
     hubDb.close();

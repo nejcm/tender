@@ -3,14 +3,19 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { autoLabels, changed, intake, intakeSource, marker, parseCollect, parseRecheck, ticketAt } from "../src/intake";
-import { openDb } from "../src/db";
+import { autoLabels, changed, intakeSource, marker, ticketAt } from "../src/intake";
+import { parseCollect, parseRecheck } from "../src/intake-protocol";
+import { intake } from "../src/hub/intake-rules";
+import { runIntake } from "../src/session/intake";
+import { TENDER_DIR } from "../src/util";
+import { openDb, openHubDb } from "../src/db";
+import { createIdentity } from "../src/hub/auth";
+import { claimNext, findTask, propose, report } from "../src/hub/tasks";
 import { adapter, register } from "../src/trackers";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { Session } from "../src/types";
-import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, fakeTracker, repoFiles, requiredOnly, root, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, repoFiles, requiredOnly, root, intakeCycle as cycle, runIntakeTasks, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -47,12 +52,14 @@ function setup(script: (argv: string[]) => { code?: number; out?: string; err?: 
   const once = (what: string) => {
     if (fail.delete(what)) throw new Error(`${what} failed`);
   };
-  const { comment, reopen } = tr;
+  const { comment, reopen, fileTicket } = tr;
+  tr.fileTicket = async (...a) => (once("file"), fileTicket(...a));
   tr.comment = async (t, b) => (once("comment"), comment(t, b));
   tr.comments = async (t) => calls.filter((c) => c.startsWith(`comment ${t.id} `)).map((c, i) => ({ id: String(i), body: c.slice(`comment ${t.id} `.length), createdAt: "" }));
   tr.reopen = async (t) => (once("reopen"), await reopen(t), done.splice(0, done.length, ...done.filter((d) => d !== t.id)), once("reopen-landed"));
-  const cfg = config({ ...over, hub: { intake: { enabled: ["acme/web:errs"], host: "box" }, ...(over as { hub?: object }).hub } });
-  return { io, logs, calls, runs, events, done, fail, cfg, go: (now = T0, only?: string) => intake(cfg, io, TENDER_DIR, { now, only, tracker: () => tr }) };
+  const cfg = config({ ...over, hub: { intake: { enabled: ["acme/web:errs"] }, ...(over as { hub?: object }).hub } });
+  const go = (now = T0, only?: string) => cycle(cfg, io, { now, only, tracker: () => tr });
+  return { io, logs, calls, runs, events, done, fail, cfg, tr, go };
 }
 
 test("protocol: valid lines parse; bad JSON, extra keys, repeated keys, bad facts and over 100 lines fail", () => {
@@ -111,16 +118,14 @@ test("runs: a failing rule records its error, the next good run clears it, a dry
   expect(errors()).toEqual([null]);
 });
 
-test("heartbeat: a full run touches .intake.beat; an only run, a dry run and another host do not", async () => {
+test("heartbeat: a full run touches .intake.beat; an only run and a dry run do not", async () => {
   const lock = join(root, ".intake.beat");
   const s = setup(() => ({ out: "" }));
   s.io.dry = true;
   await s.go();
   expect(existsSync(lock)).toBe(false);
   s.io.dry = false;
-  await s.go(T0, "errs");
-  expect(existsSync(lock)).toBe(false);
-  await intake({ ...s.cfg, intake: { ...s.cfg.intake!, host: "other" } }, s.io, TENDER_DIR, { now: T0 });
+  await intake(s.cfg, s.io, { now: T0, only: "errs", tracker: () => s.tr });
   expect(existsSync(lock)).toBe(false);
   await s.go();
   expect(statSync(lock).mtimeMs).toBe(T0);
@@ -177,12 +182,12 @@ test("args reach the script as argv, unexpanded, on collect and before --recheck
   expect(s.events.filter((e) => e[0] === "recheck").map((e) => (e[3] as any).state)).toEqual(["gone"]);
 });
 
-test("dedupe: intake_seen alone stops a refile, and every gates the timer", async () => {
+test("dedupe: intake_seen alone stops a refile, and a rule runs once per every-long slot", async () => {
   const s = setup(() => ({ out: line("a") }));
   await s.go();
-  await s.go(T0 + 10 * 60_000);
-  expect(s.runs).toHaveLength(1);
   await s.go(T0 + 59 * 60_000);
+  expect(s.runs).toHaveLength(1);
+  await s.go(T0 + 60 * 60_000);
   expect(s.runs.filter((r) => !r.argv.includes("--recheck"))).toHaveLength(2);
   expect(s.calls.filter((c) => c.startsWith("intake "))).toHaveLength(1);
 });
@@ -354,6 +359,7 @@ test("recheck: turning recheck off or a human reopening cancels a queued recheck
   s.done.push("gh-101");
   await s.go(T0 + 4 * HOUR);
   repoFiles["config.yaml"] = RULE + "    recheck: false\n";
+  setBaseSha("e".repeat(40));
   setBaseSha("b".repeat(40));
   await s.go(T0 + 40 * HOUR);
   expect(seen()[0]!.state).toBe("closed");
@@ -402,25 +408,19 @@ test("recheck: a failing or malformed --recheck changes nothing, is retried next
   expect(seen().map((r) => r.state)).toEqual(["closed", "closed", "open", "closed"]);
 });
 
-test("a disabled rule does not run, nor does any rule on another host", async () => {
-  const off = setup(() => ({ out: line("a") }), {}, { hub: { intake: { enabled: [], host: "box" } } });
+test("a disabled rule does not run", async () => {
+  const off = setup(() => ({ out: line("a") }), {}, { hub: { intake: { enabled: [] } } });
   await off.go();
   expect(off.runs).toEqual([]);
-  const other = setup(() => ({ out: line("a") }), {}, { hub: { intake: { enabled: ["acme/web:errs"], host: "laptop" } } });
-  await other.go();
-  expect(other.runs).toEqual([]);
-  expect(other.logs).toContain("intake: runs on laptop, not box");
-  await other.go(T0, "errs");
-  expect(other.runs).toEqual([]);
 });
 
-test("sandbox: nono with the rule's network allowlist, only declared secrets, no tracker key, a state file", async () => {
+test("sandbox: nono with the rule's network allowlist, only declared secrets, no tracker key, a scratch state file", async () => {
   const yaml = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [SENTRY_TOKEN]\n    network: [sentry.io]\n";
   const prev = { s: process.env.SENTRY_TOKEN, l: process.env.LINEAR_API_KEY };
   const missing = setup(() => ({ out: "" }), {}, {}, yaml);
   delete process.env.SENTRY_TOKEN;
   await missing.go();
-  expect(missing.logs.some((l) => l.includes("secrets not set in the host's environment (.env): SENTRY_TOKEN"))).toBe(true);
+  expect(missing.logs.some((l) => l.includes("secrets not set in the runner's environment (.env): SENTRY_TOKEN"))).toBe(true);
   expect(missing.runs).toEqual([]);
   process.env.SENTRY_TOKEN = "s3cret";
   process.env.LINEAR_API_KEY = "lin";
@@ -429,10 +429,10 @@ test("sandbox: nono with the rule's network allowlist, only declared secrets, no
     await s.go(T0, "errs");
     const [r] = s.runs;
     expect(r!.argv.slice(0, 2)).toEqual(["nono", "run"]);
-    expect(r!.argv).toContain(join(root, ".intake/acme/web/errs.state"));
+    expect(r!.argv).toContain(join(root, ".intake/acme/web/errs/state"));
     expect(r!.profile.network).toEqual({ allow_domain: ["sentry.io"] });
     expect(r!.profile.environment.allow_vars).toContain("SENTRY_TOKEN");
-    expect(r!.env).toMatchObject({ SENTRY_TOKEN: "s3cret", TENDER_STATE: join(root, ".intake/acme/web/errs.state"), TENDER_RULE: "acme/web:errs" });
+    expect(r!.env).toMatchObject({ SENTRY_TOKEN: "s3cret", TENDER_STATE: join(root, ".intake/acme/web/errs/state"), TENDER_RULE: "acme/web:errs" });
     expect(Object.keys(r!.env!).filter((k) => /LINEAR|GH_|GITHUB/.test(k))).toEqual([]);
   } finally {
     for (const [k, v] of [["SENTRY_TOKEN", prev.s], ["LINEAR_API_KEY", prev.l]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
@@ -469,12 +469,15 @@ test("filing: the whole body stays within 4000 characters, and a marker in scrip
 
 const dryDirs = () => readdirSync(tmpdir()).filter((n) => n.startsWith("tender-intake-dry-"));
 
-test("dry run: no db is created, and the clone sits outside the live intake dir", async () => {
+test("dry run: the hub creates no db and schedules nothing; a runner's dry run clones outside the live intake dir", async () => {
   const before = dryDirs();
   const s = setup(() => ({ out: line("a") }));
   s.io.dry = true;
   await s.go();
   expect(existsSync(join(root, "tender.db"))).toBe(false);
+  expect(s.logs).toContain("dry: intake acme/web:errs: would schedule a run");
+  expect(s.runs).toEqual([]);
+  expect(await runIntake(s.cfg, s.io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] })).toMatchObject({ findings: [{ key: "a" }], rechecks: [] });
   expect(dryDirs()).toEqual(before);
   const { argv } = s.runs[0]!;
   expect(argv.filter((x) => x.startsWith(join(root, ".intake")))).toEqual([]);
@@ -492,7 +495,7 @@ test("dry run: a current WAL db whose writer has closed is left byte for byte, w
   const s = setup(() => ({ out: line("a") }));
   s.io.dry = true;
   await s.go();
-  expect(s.runs).toHaveLength(1);
+  expect(s.logs).toContain("dry: intake acme/web:errs: would schedule a run");
   expect(listing()).toEqual(before);
 });
 
@@ -525,15 +528,16 @@ test("autoLabel: a finding whose categories list SECURITY never gets the ready l
   expect(autoLabels([{ level: "WARN" }], { level: "WARN", categories: "PERFORMANCE" })).toBe(true);
 });
 
-test("private: a rule refuses a public or unknown GitHub repo before running its script, asking gh once per run", async () => {
+test("private: a rule refuses a public or unknown GitHub repo before running its script, asking gh once per pass for both rules", async () => {
   const yaml = RULE.replace("  - name: errs", "  - name: errs\n    private: true") + "  - name: more\n    run: .tender/intake/errs.sh\n    private: true\n";
   for (const [i, [vis, files]] of ([["PUBLIC", false], ["", false], ["PRIVATE", true], ["INTERNAL", true]] as const).entries()) {
-    const s = setup(() => ({ out: line(`k${vis}`) }), {}, { hub: { intake: { enabled: ["acme/web:errs", "acme/web:more"], host: "box" } } }, yaml);
+    const s = setup(() => ({ out: line(`k${vis}`) }), {}, { hub: { intake: { enabled: ["acme/web:errs", "acme/web:more"] } } }, yaml);
     const run = s.io.run;
     const asked: string[][] = [];
     s.io.run = (argv, ...rest) => (argv.includes("visibility") ? (asked.push(argv), Promise.resolve({ code: 0, out: `${vis}\n`, err: "" })) : run(argv, ...rest));
     await s.go(T0 + i * 2 * HOUR);
-    expect(asked).toEqual([["gh", "repo", "view", "acme/web", "--json", "visibility", "--jq", ".visibility"]]);
+    // A run that files is checked again before its result is filed.
+    expect(asked).toEqual(Array(files ? 2 : 1).fill(["gh", "repo", "view", "acme/web", "--json", "visibility", "--jq", ".visibility"]));
     expect(s.runs.length > 0).toBe(files);
     if (!files) expect(s.logs).toContain(`intake acme/web:errs: failed: private: acme/web is ${vis || "of unknown visibility"}, so this rule files nothing there`);
   }
@@ -551,19 +555,11 @@ test("private: with a Linear tracker the GitHub repo is still checked, since the
   });
 });
 
-test("host config: intake names repos in repos and one host", () => {
-  expect(config({ hub: { intake: { enabled: ["acme/web:errs"], host: "box" } } }).intake).toEqual({ enabled: ["acme/web:errs"], host: "box" });
-  expect(() => config({ hub: { intake: { enabled: ["acme/api:errs"], host: "box" } } })).toThrow("intake.enabled");
-  expect(() => config({ hub: { intake: { enabled: [] } } })).toThrow("intake.host");
+test("config: intake names repos in repos; the hub runs it, so it names no host", () => {
+  expect(config({ hub: { intake: { enabled: ["acme/web:errs"] } } }).intake).toEqual({ enabled: ["acme/web:errs"] });
+  expect(() => config({ hub: { intake: { enabled: ["acme/api:errs"] } } })).toThrow("intake.enabled");
+  expect(() => config({ hub: { intake: { enabled: [], host: "box" } } })).toThrow("hub.intake.host");
   expect(config().intake).toBeUndefined();
-});
-
-test("judge: runs after filing on every intake run, not only when the rule is due", async () => {
-  const s = setup(() => ({ out: line("a") }), {}, { hub: { judge: { agent: "claude", model: "sonnet" } } });
-  await s.go();
-  await s.go(T0 + 15 * 60_000);
-  expect(s.logs.filter((l) => l.startsWith("judge acme/web:errs gh-101: failed, retried next run"))).toHaveLength(2);
-  expect(s.calls.filter((c) => c.startsWith("intake "))).toHaveLength(1);
 });
 
 test("a registered tracker named by the repo's tracker block gets the intake ticket, and its URL is read back through its adapter", async () => {
@@ -572,7 +568,7 @@ test("a registered tracker named by the repo's tracker block gets the intake tic
     const targets: unknown[] = [];
     const { tr } = fakeTracker({});
     const filed = ["https://odd.example/t?key=ODD-7", "https://github.com/acme/web/issues/8"];
-    await intake(s.cfg, s.io, TENDER_DIR, { now: T0, tracker: (x) => ({ ...tr, fileTicket: async (target) => (targets.push([x.name, target]), filed.shift()!), findMarker: async () => undefined }) });
+    await cycle(s.cfg, s.io, { now: T0, tracker: (x) => ({ ...tr, fileTicket: async (target) => (targets.push([x.name, target]), filed.shift()!), findMarker: async () => undefined }) });
     expect(targets).toEqual([["odd", { repo: "acme/web", config: { spaceKey: "WEB" } }], ["odd", { repo: "acme/web", config: { spaceKey: "WEB" } }]]);
     expect(s.events.map((e) => [e[0], e[2]])).toEqual([["intake-filed", "odd-7"]]);
     expect(seen()).toEqual([{ key: "a", state: "open", ticket_url: "https://odd.example/t?key=ODD-7" }, { key: "b", state: "filing", ticket_url: null }]);
@@ -594,7 +590,7 @@ for (const [to, yaml, want] of [["odd", RULE + "tracker:\n  odd:\n    space: web
       const s = setup(() => ({ out }), { markers: {} }, { hub: { sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] } }, yaml);
       const filed: string[] = [];
       const { tr } = fakeTracker({});
-      await intake(s.cfg, s.io, TENDER_DIR, { now: T0, tracker: (x) => ({ ...tr, fileTicket: async (_t, title, body) => (filed.push(x.tracker, title, body), "https://odd.example/t?key=ODD-7"), findMarker: async () => undefined }) });
+      await cycle(s.cfg, s.io, { now: T0, tracker: (x) => ({ ...tr, fileTicket: async (_t, title, body) => (filed.push(x.tracker, title, body), "https://odd.example/t?key=ODD-7"), findMarker: async () => undefined }) });
       expect(filed.slice(0, 2)).toEqual([to, `Err ${want}`]);
       expect(filed[2]).toContain(`boom ${want}`);
     });
@@ -605,7 +601,7 @@ test("open tickets: the facts comment on a registered tracker's ticket is escape
     let events = "10";
     const s = setup(() => ({ out: line("a", { events }) }), {}, { hub: { sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] } }, RULE + "tracker:\n  odd:\n    space: web\n");
     const { tr, calls } = fakeTracker({});
-    const go = (now: number, only?: string) => intake(s.cfg, s.io, TENDER_DIR, { now, only, tracker: () => ({ ...tr, fileTicket: async () => "https://odd.example/t?key=ODD-7", findMarker: async () => undefined }) });
+    const go = (now: number, only?: string) => cycle(s.cfg, s.io, { now, only, tracker: () => ({ ...tr, fileTicket: async () => "https://odd.example/t?key=ODD-7", findMarker: async () => undefined }) });
     await go(T0);
     events = "NEEDLE";
     await go(T0 + 25 * HOUR, "errs");
@@ -618,7 +614,7 @@ test("recheck: the reopen comment on a registered tracker's ticket is escaped by
     const script = (a: string[]) => (a.includes("--recheck") ? { out: '{"state":"still","detail":"NEEDLE"}' } : { out: line("a") });
     const s = setup(script, {}, { hub: { sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] } }, RULE + "tracker:\n  odd:\n    space: web\n");
     const { tr, calls } = fakeTracker({ done: ["odd-7"] });
-    const go = (now: number) => intake(s.cfg, s.io, TENDER_DIR, { now, tracker: () => ({ ...tr, fileTicket: async () => "https://odd.example/t?key=ODD-7", findMarker: async () => undefined }) });
+    const go = (now: number) => cycle(s.cfg, s.io, { now, tracker: () => ({ ...tr, fileTicket: async () => "https://odd.example/t?key=ODD-7", findMarker: async () => undefined }) });
     await go(T0);
     await go(T0 + 2 * HOUR);
     await go(T0 + 27 * HOUR);
@@ -633,8 +629,8 @@ test("intakeSource: a repo with no tracker block and no repo-native source names
 test("filing: a source whose tracker has no intake group is no filing target: no script run, nothing filed, one log line", async () => {
   const s = setup(() => ({ out: line("a") }), {}, { hub: { sources: [src({ name: "no-intake" })] } });
   const tr = requiredOnly(fakeTracker({}).tr);
-  await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
-  await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+  await cycle(s.cfg, s.io, { now: T0, only: "errs", tracker: () => tr });
+  await cycle(s.cfg, s.io, { now: T0, only: "errs", tracker: () => tr });
   expect(s.runs).toEqual([]);
   expect(seen()).toEqual([]);
   expect(s.logs.filter((l) => l.includes("no-intake"))).toEqual(["source no-intake: no intake, its tracker has no fileTicket, findMarker, reopen, addLabels"]);
@@ -645,8 +641,8 @@ test("an adapter without fromUrl gets no intake even with the tracker group: not
   const off = register({ ...oddAdapter(tr), fromUrl: undefined });
   try {
     const s = setup(() => ({ out: line("a") }), {}, { hub: { sources: [src({ name: "odd", tracker: "odd", space: "S" })] } }, RULE + "tracker:\n  odd:\n    space: web\n");
-    await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
-    await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+    await cycle(s.cfg, s.io, { now: T0, only: "errs", tracker: () => tr });
+    await cycle(s.cfg, s.io, { now: T0, only: "errs", tracker: () => tr });
     expect(s.runs).toEqual([]);
     expect(seen()).toEqual([]);
     expect(s.logs.filter((l) => l.includes("source odd"))).toEqual(["source odd: no intake, its adapter has no fromUrl"]);
@@ -661,9 +657,108 @@ test("private: a source that cannot file skips before the visibility lookup, log
   const run = s.io.run;
   const asked: string[][] = [];
   s.io.run = (argv, ...rest) => (argv.includes("visibility") ? (asked.push(argv), Promise.resolve({ code: 1, out: "", err: "boom" })) : run(argv, ...rest));
-  await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
-  await intake(s.cfg, s.io, TENDER_DIR, { now: T0, only: "errs", tracker: () => tr });
+  await cycle(s.cfg, s.io, { now: T0, only: "errs", tracker: () => tr });
+  await cycle(s.cfg, s.io, { now: T0, only: "errs", tracker: () => tr });
   expect(asked).toEqual([]);
   expect(s.logs.filter((l) => l.includes("failed"))).toEqual([]);
   expect(s.logs.filter((l) => l.includes("no-intake-private"))).toEqual(["source no-intake-private: no intake, its tracker has no fileTicket, findMarker, reopen, addLabels"]);
+});
+
+const runRow = () => {
+  const db = new Database(join(root, "tender.db"));
+  try {
+    return db.query<{ task_id: number | null; error: string | null; filed: number }, []>("SELECT task_id, error, filed FROM intake_runs").get();
+  } finally {
+    db.close();
+  }
+};
+
+test("filing: a result that fails to file stays pending, files on the next pass and keeps maxPerRun across the retry", async () => {
+  const s = setup(() => ({ out: [line("a"), line("b"), line("c")].join("\n") }));
+  const file = s.tr.fileTicket;
+  let n = 0;
+  // a files, b fails: the retry may file b but not c, since a and b were both counted against maxPerRun 2.
+  s.tr.fileTicket = async (...a) => (++n === 2 ? Promise.reject(new Error("file failed")) : file(...a));
+  await s.go();
+  expect(s.logs).toContain("intake acme/web:errs: failed: file failed");
+  expect(runRow()).toMatchObject({ task_id: 1, error: "file failed", filed: 2 });
+  await intake(s.cfg, s.io, { now: T0 + 1000, tracker: () => s.tr });
+  expect(s.calls.filter((c) => c.startsWith("intake ")).map((c) => c.split(" ")[3])).toEqual(["a", "b"]);
+  expect(runRow()).toEqual({ task_id: null, error: null, filed: 0 });
+  expect(s.runs).toHaveLength(1);
+});
+
+test("private: a result is not filed when the repo turned public after its run was scheduled", async () => {
+  const s = setup(() => ({ out: line("a") }), {}, {}, RULE + "    private: true\n");
+  const vis = ["PRIVATE", "PUBLIC"];
+  const run = s.io.run;
+  s.io.run = (argv, ...rest) => (argv.includes("visibility") ? Promise.resolve({ code: 0, out: `${vis.shift() ?? "PUBLIC"}\n`, err: "" }) : run(argv, ...rest));
+  await s.go();
+  expect(s.runs).toHaveLength(1);
+  expect(s.calls.filter((c) => c.startsWith("intake "))).toEqual([]);
+  expect(runRow()).toMatchObject({ task_id: null, error: "result of T-1 not filed: private: acme/web is PUBLIC, so this rule files nothing there" });
+});
+
+test("recheck: answers to a run are not applied once the rule's recheck is switched off", async () => {
+  const s = setup(STILL, { done: ["gh-101"] });
+  await s.go();
+  await s.go(T0 + 2 * HOUR);
+  await intake(s.cfg, s.io, { now: T0 + 27 * HOUR, tracker: () => s.tr });
+  await runIntakeTasks(s.cfg, s.io, T0 + 27 * HOUR);
+  repoFiles["config.yaml"] = RULE + "    recheck: false\n";
+  setBaseSha("e".repeat(40));
+  await intake(s.cfg, s.io, { now: T0 + 27 * HOUR, tracker: () => s.tr });
+  expect(s.runs.some((r) => r.argv.includes("--recheck"))).toBe(true);
+  expect(sideCalls(s)).toEqual([]);
+});
+
+test("the scheduler refuses a run key another proposer took, instead of counting that task as its run", async () => {
+  const s = setup(() => ({ out: line("a") }));
+  const db = openHubDb(join(root, "tender.db"));
+  propose(db, T0, createIdentity(db, T0, "node", "squatter"), { repo: "acme/web", title: "squat", dedupeKey: "intake:acme/web:errs@2026-01-01T00:00:00.000Z" });
+  db.close();
+  await intake(s.cfg, s.io, { now: T0, tracker: () => s.tr });
+  expect(s.logs).toContain("intake acme/web:errs: failed: the run key for 2026-01-01T00:00:00.000Z is T-1's, which the scheduler did not create");
+  expect(runRow()?.task_id).toBeNull();
+});
+
+test("two passes racing on one store schedule one run", async () => {
+  const s = setup(() => ({ out: line("a") }));
+  await Promise.all([intake(s.cfg, s.io, { now: T0, tracker: () => s.tr }), intake(s.cfg, s.io, { now: T0 + HOUR, only: "errs", tracker: () => s.tr })]);
+  const db = openHubDb(join(root, "tender.db"));
+  expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM tasks WHERE kind = 'intake'").get()!.n).toBe(1);
+  db.close();
+});
+
+test("lifecycle: a run out of retries fails, its rule records why and schedules its next slot", async () => {
+  const s = setup(() => ({ out: line("a") }));
+  await intake(s.cfg, s.io, { now: T0, tracker: () => s.tr });
+  const db = openHubDb(join(root, "tender.db"));
+  const node = createIdentity(db, T0, "node", "box");
+  for (let i = 0; i < 2; i++) {
+    const c = claimNext(db, T0, node, { repos: ["*"], intake: true })!;
+    report(db, T0, node, { taskId: c.task.id, attemptId: c.attemptId, fence: c.fence, outcome: "failed" });
+  }
+  expect(findTask(db, "T-1")!.state).toBe("failed");
+  db.close();
+  await intake(s.cfg, s.io, { now: T0 + 1000, tracker: () => s.tr });
+  expect(runRow()).toMatchObject({ task_id: null, error: "T-1 failed" });
+  await intake(s.cfg, s.io, { now: T0 + HOUR, tracker: () => s.tr });
+  expect(runRow()).toMatchObject({ task_id: 2 });
+});
+
+test("lifecycle: a full pass cancels the pending run of a rule no longer enabled or no longer in the repo", async () => {
+  const s = setup(() => ({ out: line("a") }), {}, { hub: { intake: { enabled: ["acme/web:errs", "acme/web:more"] } } }, RULE + "  - name: more\n    run: .tender/intake/errs.sh\n");
+  await intake(s.cfg, s.io, { now: T0, tracker: () => s.tr });
+  repoFiles["config.yaml"] = RULE;
+  setBaseSha("e".repeat(40));
+  await intake(s.cfg, s.io, { now: T0 + 1000, tracker: () => s.tr });
+  await intake({ ...s.cfg, intake: { enabled: [] } }, s.io, { now: T0 + 2000, tracker: () => s.tr });
+  const db = openHubDb(join(root, "tender.db"));
+  expect(db.query<{ id: number; state: string }, []>("SELECT id, state FROM tasks ORDER BY id").all()).toEqual([{ id: 1, state: "canceled" }, { id: 2, state: "canceled" }]);
+  expect(db.query<{ rule: string; task_id: number | null; error: string }, []>("SELECT rule, task_id, error FROM intake_runs ORDER BY rule").all()).toEqual([
+    { rule: "acme/web:errs", task_id: null, error: "not enabled in tender.json: T-1 canceled" },
+    { rule: "acme/web:more", task_id: null, error: "no rule more in .tender/config.yaml: T-2 canceled" },
+  ]);
+  db.close();
 });

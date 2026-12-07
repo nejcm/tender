@@ -26,7 +26,6 @@ import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } 
 import { RENEW_MS, worker } from "./src/node/worker";
 import { AGENT_NAMES, AGENTS, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
-import { intake } from "./src/intake";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
@@ -43,6 +42,7 @@ import { tail } from "./src/ui/tail";
 import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
 import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
+import { intake } from "./src/hub/intake-rules";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
@@ -433,7 +433,7 @@ async function main(argv: string[]) {
     console.error(`${path}: runner ${job} needs a "runner" section`);
     process.exit(1);
   }
-  if (!cfg.hub && ["hub", "agent", "pool", "backup"].includes(job)) {
+  if (!cfg.hub && ["hub", "agent", "pool", "backup", "intake"].includes(job)) {
     console.error(`${path}: ${cmd === "service" ? `service ${job}` : [cmd, id].join(" ")} needs a "hub" section`);
     process.exit(1);
   }
@@ -499,8 +499,8 @@ async function main(argv: string[]) {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender runner run holds ${hubDb}.lock; stop it first`);
-      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool or hub link, or on a local hub a task, asks, msg, prs, status, watch, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
-      for (const [what, lock] of [["runner run", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["runner open or runner resume", ".pass.lock"]]) {
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, prs, status, watch, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
+      for (const [what, lock] of [["runner run", ".lock"], ["prs", ".prs.lock"], ["runner open or runner resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
       }
@@ -738,15 +738,18 @@ async function main(argv: string[]) {
       process.exit(1);
     });
   if (cmd === "intake") {
-    const held = join(cfg.workspaceRoot, ".intake.lock");
-    if (!io.dry && !holdLock(held)) {
-      console.error(`another tender intake holds ${held}`);
+    // Keyed to the store, so two workspaces on one hub.db never file the same result twice.
+    if (!io.dry && !holdLock(`${hubDb}.intake.lock`)) {
+      console.error(`another tender intake holds ${hubDb}.intake.lock`);
       process.exit(1);
     }
-    for (const key of new Set(cfg.intake?.host === cfg.host ? cfg.intake.enabled.map((e) => e.slice(0, e.lastIndexOf(":"))) : []))
+    if (!io.dry && !holdLock(`${hubDb}.admin.lock`, true)) {
+      console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+      process.exit(1);
+    }
+    for (const key of new Set(cfg.intake?.enabled.map((e) => e.slice(0, e.lastIndexOf(":")))))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    // Intake runs beside the hub and reads its own events back from the hub's store (judge verdicts, guardrails).
-    return intake(cfg, { ...io, event: events(cfg, dry, log) }, TENDER_DIR, { only: id });
+    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id });
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");

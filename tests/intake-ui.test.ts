@@ -4,6 +4,8 @@ import { utimesSync, writeFileSync } from "node:fs";
 import { holdLock } from "../tender";
 import { join } from "node:path";
 import { openDb, SCHEMA } from "../src/db";
+import { propose } from "../src/hub/tasks";
+import { INTAKE_KIND } from "../src/protocol";
 import { header, type Line, palette } from "../src/ui/dash-view";
 import { type IntakeInfo, intakeChip, intakeInfo, intakeScreen, nextRun, tickAt } from "../src/ui/intake";
 import { config, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
@@ -19,7 +21,7 @@ const hm = (t: number) => new Date(t).toTimeString().slice(0, 5);
 function setup(over: object = {}) {
   repoFiles["config.yaml"] = RULES;
   const { io, cmds, logs } = fakeIo((a) => (a[3] === "symbolic-ref" ? { out: "origin/main\n" } : undefined));
-  const cfg = config({ ...over, hub: { intake: { enabled: ["acme/web:errs", "acme/web:deps"], host: "box" }, ...(over as { hub?: object }).hub } });
+  const cfg = config({ ...over, hub: { intake: { enabled: ["acme/web:errs", "acme/web:deps"] }, ...(over as { hub?: object }).hub } });
   return { io, cmds, logs, cfg, info: () => intakeInfo(cfg, io, NOW) };
 }
 const beat = (t: number) => (writeFileSync(join(root, ".intake.beat"), ""), utimesSync(join(root, ".intake.beat"), t / 1000, t / 1000));
@@ -29,11 +31,12 @@ const db = (fn: (d: Database) => void) => {
   d.close();
 };
 
-test("nextRun: never ran is due at the next tick; every less the slack, rounded up to a quarter hour", () => {
+test("nextRun: never ran or ran in an earlier every-long slot is due at the next tick; else the next slot's start", () => {
   expect(nextRun(undefined, "1h", NOW)).toEqual({ at: Date.parse("2026-01-01T12:15:00Z"), due: true });
   expect(nextRun(NOW - 58 * MIN, "1h", NOW)).toEqual({ at: Date.parse("2026-01-01T12:15:00Z"), due: true });
-  expect(nextRun(NOW - 57 * MIN, "1h", NOW)).toEqual({ at: Date.parse("2026-01-01T12:15:00Z"), due: false });
-  expect(nextRun(NOW - 10 * MIN, "1h", NOW)).toEqual({ at: Date.parse("2026-01-01T13:00:00Z"), due: false });
+  expect(nextRun(NOW - 10 * MIN, "1h", NOW)).toEqual({ at: Date.parse("2026-01-01T12:15:00Z"), due: true });
+  expect(nextRun(NOW - 7 * MIN, "1h", NOW)).toEqual({ at: Date.parse("2026-01-01T13:00:00Z"), due: false });
+  expect(nextRun(NOW - 7 * MIN, "1d", NOW)).toEqual({ at: Date.parse("2026-01-02T00:00:00Z"), due: false });
   expect(tickAt(Date.parse("2026-01-01T12:15:00Z"))).toBe(Date.parse("2026-01-01T12:15:00Z"));
 });
 
@@ -41,19 +44,37 @@ test("info: rules with mode, last run, error, next, counts; not-enabled rules li
   const s = setup({ hub: { judge: { agent: "claude", model: "opus", maxPerRun: 5 } } });
   beat(NOW - 5 * MIN);
   db((d) => {
-    d.run("INSERT INTO intake_runs (rule, ran_at, error) VALUES ('acme/web:errs', ?, 'boom\x1b[31m')", [at(NOW - 30 * MIN)]);
+    d.run("INSERT INTO intake_runs (rule, ran_at, error) VALUES ('acme/web:errs', ?, 'boom\x1b[31m')", [at(NOW - 5 * MIN)]);
     d.run("INSERT INTO intake_seen (rule, key, ticket_url, state) VALUES ('acme/web:errs', 'a', 'u1', 'open'), ('acme/web:errs', 'b', 'u2', 'reopened'), ('acme/web:errs', 'c', NULL, 'filing')");
     d.run("INSERT INTO events (at, host, repo, ticket, kind, data) VALUES (?, 'box', 'acme/web', 'gh-1', 'recheck', '{\"rule\":\"acme/web:errs\",\"state\":\"gone\"}'), (?, 'box', 'acme/web', 'gh-2', 'judge', '{}')", [at(NOW - 60 * MIN), at(NOW - 3 * MIN)]);
   });
   const i = (await s.info())!;
-  expect(i).toMatchObject({ host: "box", here: true, timer: "ok", judge: { agent: "claude", model: "opus", maxPerRun: 5, last: NOW - 3 * MIN }, errors: 1 });
+  expect(i).toMatchObject({ timer: "ok", judge: { agent: "claude", model: "opus", maxPerRun: 5, last: NOW - 3 * MIN }, errors: 1 });
   expect(i.guardrails).toBeUndefined();
   expect(i.rules.map((r) => [r.name, r.enabled, r.mode, r.every])).toEqual([["errs", true, "auto", "1h"], ["deps", true, "judge", "1d"], ["lint", false, "shadow", "1h"]]);
-  expect(i.rules[0]).toMatchObject({ ranAt: NOW - 30 * MIN, error: "boom", filed: 2, open: 1, reopened: 1, gone: 1, still: 0, due: false, next: tickAt(NOW + 28 * MIN) });
+  expect(i.rules[0]).toMatchObject({ ranAt: NOW - 5 * MIN, error: "boom", filed: 2, open: 1, reopened: 1, gone: 1, still: 0, due: false, next: Date.parse("2026-01-01T13:00:00Z") });
   expect(i.rules[1]).toMatchObject({ due: true, ranAt: undefined });
   expect(i.rules[2]!.next).toBeUndefined();
   expect(s.cmds.some((c) => c.includes("fetch") || c.startsWith("gh "))).toBe(false);
   expect(s.cmds.some((c) => c.includes("symbolic-ref"))).toBe(true);
+});
+
+test("info: a rule's pending run shows as waiting, blocked or filing in place of its next run", async () => {
+  const s = setup();
+  beat(NOW - 5 * MIN);
+  db((d) => {
+    const run = (state: string) => {
+      const id = propose(d, NOW, 1, { repo: "acme/web", title: "intake", kind: INTAKE_KIND, dedupeKey: `intake:${state}` }).task.id;
+      d.run("UPDATE tasks SET state = ? WHERE id = ?", [state, id]);
+      return id;
+    };
+    d.run("INSERT INTO intake_runs (rule, ran_at, task_id) VALUES ('acme/web:errs', ?, ?), ('acme/web:deps', ?, ?)", [at(NOW - 5 * MIN), run("blocked"), at(NOW - 5 * MIN), run("open")]);
+  });
+  const i = (await s.info())!;
+  expect(i.rules.map((r) => r.pending)).toEqual([{ task: "T-1", state: "blocked" }, { task: "T-2", state: "waiting" }, undefined]);
+  const text = intakeScreen(i, 0, "", NOW, 120, 30, palette({})).lines.map((l) => l.map((x) => x.t).join("")).join("\n");
+  expect(text).toContain("T-1 blocked");
+  expect(text).toContain("T-2 waiting");
 });
 
 test("info: judge without a judge in tender.json is judge(off); stale or missing heartbeat; missing db", async () => {
@@ -73,15 +94,6 @@ test("info: a still-empty db is no history; one of another version is a db probl
   expect((await s.info())!.problem).toBeUndefined();
   db((d) => d.run(`PRAGMA user_version = ${SCHEMA.version + 1}`));
   expect((await s.info())!.problem).toContain("tender.db unreadable: ");
-});
-
-test("info: another intake host shows definitions, never the local db", async () => {
-  const s = setup({ hub: { intake: { enabled: ["acme/web:errs"], host: "other" } } });
-  beat(NOW);
-  db((d) => d.run("INSERT INTO intake_runs (rule, ran_at, error) VALUES ('acme/web:errs', ?, 'x')", [at(NOW)]));
-  const i = (await s.info())!;
-  expect(i).toMatchObject({ host: "other", here: false, timer: "none", errors: 0 });
-  expect(i.rules[0]).toEqual({ id: "acme/web:errs", repo: "acme/web", name: "errs", enabled: true, mode: "auto", every: "1h" });
 });
 
 test("info: an invalid config or a missing rule is a problem on the rule; no intake is undefined", async () => {
@@ -104,8 +116,6 @@ const C = palette({});
 const M = palette({ NO_COLOR: "1" });
 const text = (l: Line) => l.map((x) => x.t).join("");
 const INFO: IntakeInfo = {
-  host: "box",
-  here: true,
   timer: "ok",
   beat: NOW - 5 * MIN,
   judge: { agent: "claude", model: "opus", maxPerRun: 5, last: NOW - 3 * MIN },
@@ -120,13 +130,12 @@ const INFO: IntakeInfo = {
 test("view: every line is exactly n columns at any width, colour or not, and the selected rule's error is shown", () => {
   for (const P of [C, M])
     for (const n of [120, 80, 40, 20])
-      for (const info of [INFO, { ...INFO, here: false, errors: 0 }, { ...INFO, timer: "late" as const }, undefined]) {
+      for (const info of [INFO, { ...INFO, errors: 0 }, { ...INFO, timer: "late" as const }, undefined]) {
         const ls = scr(info, 0, "", NOW, n, 14, P);
         expect(ls).toHaveLength(14);
         for (const l of ls) expect(Bun.stringWidth(text(l))).toBe(n);
       }
   const wide = scr(INFO, 0, "", NOW, 120, 14, C).map(text);
-  expect(wide[0]).toContain("on box (this host)");
   expect(wide[0]).toContain("timer ok");
   expect(wide.join("\n")).toContain("gone/still");
   expect(wide.slice(1, -1).join("\n")).toContain("errs: errs.sh exited 1: boom");
@@ -141,7 +150,6 @@ test("view: every line is exactly n columns at any width, colour or not, and the
   expect(late).toContain("timer not running");
   expect(late).toContain("due, timer not running");
   expect(late).toContain("in 38m if the timer runs");
-  expect(scr({ ...INFO, here: false }, 0, "", NOW, 120, 14, C).map(text)[0]).toContain("intake runs on box");
 });
 
 test("chip: next run, errors or a stalled timer in warn; dropped before the clock on a narrow header", () => {

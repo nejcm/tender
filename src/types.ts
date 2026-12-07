@@ -121,9 +121,9 @@ export interface Config {
   profile: Profile;
   repos: Record<string, Repo>;
   sources: Source[];
-  /** Rules as `owner/name:rule`; only `host` runs them. */
-  intake?: { enabled: string[]; host: string };
-  /** Scores shadow intake tickets during `tender intake`; off when unset. `guardrails` also proposes guardrail tickets from merged PRs' feedback. */
+  /** Rules as `owner/name:rule`, which the hub schedules. */
+  intake?: { enabled: string[] };
+  /** Scores shadow intake tickets; off when unset. `guardrails` also proposes guardrail tickets from merged PRs' feedback. */
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
   prs: { staleDays: number; digestIssue?: string };

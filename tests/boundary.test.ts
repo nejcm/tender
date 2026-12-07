@@ -90,15 +90,16 @@ test("the forge never imports a tracker", () => {
 });
 
 // src/local.ts and tender.ts wire both sides into one process; runner and developer code may read only id shapes and secret names from the registry.
-const HUB_SIDE = /^src\/(hub|trackers)(\/|\.ts$|$)/;
+// src/intake.ts is the hub's tracker-facing half of intake; the runner reads its wire format from src/intake-protocol.ts.
+const HUB_SIDE = /^src\/(hub|trackers|intake)(\/|\.ts$|$)/;
 const ROLES = {
   runner: /^src\/(node\/|session\/|agents\/|(review\/round|pass|doctor|notify)\.[^/]+$)/,
   dev: /^src\/ui\//,
-  protocol: /^src\/protocol\.[^/]+$/,
+  protocol: /^src\/(protocol|intake-protocol)\.[^/]+$/,
 };
 const inRole = (f: string) => Object.values(ROLES).some((re) => re.test(f));
 const notTs = (files: string[]) => files.filter((f) => inRole(f) && !f.endsWith(".ts")).map((f) => `${f}: a role module must be .ts`);
-const roleCheck = (f: string, src: string) => crossings(f, src, HUB_SIDE, f !== "src/protocol.ts");
+const roleCheck = (f: string, src: string) => crossings(f, src, HUB_SIDE, !ROLES.protocol.test(f));
 
 test("runner, developer and protocol modules never import the hub or a tracker", () => {
   const all = [...new Bun.Glob("src/**/*").scanSync(ROOT)];
@@ -166,6 +167,20 @@ test("the role check refuses every spelling of a hub or tracker path but one sta
   expect(caught('import { hubChip } from "./hub";', "src/ui/dash.ts")).toBe(false);
   const odd = ["src/node/bridge.mts", "src/ui/panel.tsx", "src/session/x.js", "src/agents/y.cts", "src/review/round.mts", "src/protocol.js"];
   expect(notTs([...odd, "src/node/ok.ts", "src/review/merge.mts", "src/hub/z.js"])).toEqual(odd.map((f) => `${f}: a role module must be .ts`));
+});
+
+// The hub schedules intake and files its results; runners spawn the scripts and the agents.
+const SPAWNS = /^src\/(judge|guardrail|session\/intake)\.ts$|^src\/agents\//;
+
+test("hub and shared intake modules never spawn a script or an agent", () => {
+  const files = ["src/intake.ts", "src/intake-protocol.ts", ...new Bun.Glob("src/hub/**/*.ts").scanSync(ROOT)];
+  expect(files.length).toBeGreaterThan(10);
+  const hits = files.flatMap((f) => {
+    const src = readFileSync(join(ROOT, f), "utf8");
+    return [...crossings(f, src, SPAWNS), ...(/\bnonoRun\b/.test(src) ? [`${f}: nonoRun`] : [])];
+  });
+  expect(hits).toEqual([]);
+  expect(crossings("src/hub/x.ts", 'import { judgeRule } from "../judge";', SPAWNS)).not.toEqual([]);
 });
 
 const AGENT_NAMED = /claude|codex|anthropic|openai|chatgpt/i;

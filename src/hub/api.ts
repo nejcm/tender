@@ -24,7 +24,9 @@ import { record, runs } from "./runs";
 import { inbox, status } from "./status";
 import { accepted, alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, reportedPr, reserve, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
-import { COMMENTS_PAGE, LAUNCH_MARGIN, MAX_AREA_PATHS, PLANNER, STATES } from "../protocol";
+import { COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, PLANNER, STATES } from "../protocol";
+import { parseResult } from "../intake-protocol";
+import { intakeState, reportResult } from "./intake-rules";
 
 export const WRITES_PER_MINUTE = 120;
 export const OPEN_CLAIMS = 8;
@@ -206,6 +208,7 @@ const message = (b: Body): Post => {
 const artifact = (b: Body) => {
   const body = obj(b.body, "body");
   const kind = oneOf(b, "kind", ARTIFACT_KINDS);
+  if (kind === "result") throw bad("a result is reported with the task's report, not attached");
   const max = kind === "phases" ? MAX_PHASES_ARTIFACT : MAX_ARTIFACT;
   if (JSON.stringify(body).length > max) throw bad(`body must be at most ${max} characters of JSON`);
   const only = (...keys: string[]) => {
@@ -372,7 +375,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const covered = (c: Ctx) => {
     if (!inScopes(db.query<Pick<Task, "kind" | "labels">, [number]>("SELECT kind, labels FROM tasks WHERE id = ?").get(c.task!.id)!, c.caller.scopes)) throw new HubError("scope_denied", 403, `this token does not cover T-${c.task!.id}'s kind or labels`);
   };
-  const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
+  const granted = (at: number, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), ...(r.task.kind === INTAKE_KIND && { state: intakeState(db, r.task.id) }), taken: taken(db, at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
 
   // A branch's ticket (`branchTicket`) as the ref of a task the hub has, else of a ticket one of its tracker sources routes.
   const ticketRef = (repo: string, ticket: string): Ref => {
@@ -436,6 +439,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
         const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
         for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
+        if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
         if (native) {
           checkProposal(p);
           const named = findTask(db, ticket);
@@ -468,10 +472,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const unknown = states?.find((x) => !(STATES as readonly string[]).includes(x));
         if (unknown !== undefined) throw bad(`state ${JSON.stringify(unknown)} is not one of ${STATES.join(", ")}`);
         const rows = db
-          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null, string | null, string | null, number]>(
-            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR (t.reserved_for IS ?11 AND (NOT ${CLAIMABLE} OR ${IN_SCOPE("?12", "?13")}))) AND (?14 = 0 OR (${CLAIMABLE} AND NOT t.paused AND t.reserved_for IS NULL)) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
+          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null, string | null, string | null, number, string]>(
+            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR (t.reserved_for IS ?11 AND (NOT ${CLAIMABLE} OR ${IN_SCOPE("?12", "?13")}))) AND (?14 = 0 OR (${CLAIMABLE} AND NOT t.paused AND t.reserved_for IS NULL)) AND (?10 = 0 AND ?14 = 0 OR t.kind <> ?15) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
           )
-          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, c.caller.scopes.claim === "reserved" ? (c.caller.ownerId ?? null) : null, kinds ? JSON.stringify(kinds) : null, labels ? JSON.stringify(labels) : null, open === null ? 0 : 1);
+          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, c.caller.scopes.claim === "reserved" ? (c.caller.ownerId ?? null) : null, kinds ? JSON.stringify(kinds) : null, labels ? JSON.stringify(labels) : null, open === null ? 0 : 1, INTAKE_KIND);
         return { tasks: rows.map(wire) };
       },
     },
@@ -561,7 +565,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           limits.set(k.toLowerCase(), n);
         }
         const full: string[] = [];
-        const o = { repos: c.caller.scopes.repos, only: pushable, full, skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", pace, ticketHold, tokenId: c.caller.tokenId };
+        const o = { repos: c.caller.scopes.repos, only: pushable, full, skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && !!asked?.includes(INTAKE_KIND), pace, ticketHold, tokenId: c.caller.tokenId };
         const grants = [];
         for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
           grants.push(granted(c.at, r));
@@ -609,6 +613,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id/report",
       action: "tasks:claim",
       run: (c) => {
+        if (c.body.result !== undefined) {
+          if (["outcome", "pr", "merge", "plan"].some((k) => c.body[k] !== undefined)) throw bad("a result is reported alone, with no outcome, pr, merge or plan");
+          let result;
+          try {
+            result = parseResult(c.body.result);
+          } catch (e) {
+            throw bad((e as Error).message);
+          }
+          return reportResult(db, c.at, c.caller.identityId, { ...hold(c), result });
+        }
         if (c.body.plan !== undefined) return plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) });
         const [outcome, pr] = [str(c.body, "outcome"), prUrl(c.body)];
         // The ticket moves with the report, in its transaction, so a lost answer cannot strand it in progress.

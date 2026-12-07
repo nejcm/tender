@@ -270,7 +270,7 @@ test("config: sshAliases lists host names, kept as given", () => {
 });
 
 test("an explicit null for a defaulted key is an error; only an omitted key takes its default", () => {
-  const intake = { enabled: ["acme/web:scan"], host: "box" };
+  const intake = { enabled: ["acme/web:scan"] };
   const cases: [object, string][] = [
     [{ runner: { maxConcurrent: null } }, "runner.maxConcurrent: positive integer"],
     [{ runner: { pollIntervalMs: null } }, "runner.pollIntervalMs: integer >= 5000"],

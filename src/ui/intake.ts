@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { repoConfig } from "../config/repo-config";
 import { hubFile, isStore, SCHEMA } from "../db";
-import { HEARTBEAT, ms, SLACK_MS } from "../intake";
+import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { clean, GIT, mtime, read } from "../util";
 import { clip, cut, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
@@ -24,6 +24,8 @@ export interface RuleInfo {
   problem?: string;
   ranAt?: number;
   error?: string;
+  /** Its pending run while one is: the task, and whether it waits for a runner, is blocked or waits to be filed. */
+  pending?: { task: string; state: "waiting" | "blocked" | "filing" };
   next?: number;
   due?: boolean;
   filed?: number;
@@ -33,8 +35,6 @@ export interface RuleInfo {
   still?: number;
 }
 export interface IntakeInfo {
-  host: string;
-  here: boolean;
   timer: "ok" | "late" | "none";
   beat?: number;
   judge?: { agent: string; model: string; maxPerRun: number; last?: number };
@@ -48,9 +48,9 @@ export interface IntakeInfo {
 /** The first timer tick at or after `at`: the timer fires on the quarter hour. */
 export const tickAt = (at: number) => Math.ceil(at / TICK) * TICK;
 
-/** When the rule next runs, and whether it is due now (never ran, or `every` has passed). */
+/** When the rule next runs, and whether it is due now (never ran, or its last run was in an earlier `every` slot). */
 export function nextRun(ranAt: number | undefined, every: string, now: number) {
-  const target = ranAt === undefined ? now : ranAt + ms(every) - SLACK_MS;
+  const target = ranAt === undefined ? now : slotOf(ranAt, every) + ms(every);
   return { at: tickAt(Math.max(now, target)), due: target <= now };
 }
 
@@ -73,7 +73,7 @@ async function definitions(cfg: Config, parent: Io) {
   return out;
 }
 
-type Runs = Map<string, { ranAt: number; error?: string }>;
+type Runs = Map<string, { ranAt: number; error?: string; pending?: RuleInfo["pending"] }>;
 type Counts = Map<string, Pick<RuleInfo, "filed" | "open" | "reopened" | "gone" | "still">>;
 
 // Read-only, like stats: a missing or still-empty file is no history.
@@ -86,8 +86,8 @@ function history(file: string) {
   try {
     if (!isStore(db, SCHEMA, file)) return { runs, counts, last };
     const count = (rule: string) => counts.get(rule) ?? counts.set(rule, {}).get(rule)!;
-    for (const r of db.query<{ rule: string; ran_at: string; error: string | null }, []>("SELECT rule, ran_at, error FROM intake_runs").all())
-      runs.set(r.rule, { ranAt: Date.parse(r.ran_at), ...(r.error && { error: clean(r.error, 300) }) });
+    for (const r of db.query<{ rule: string; ran_at: string; error: string | null; task: number | null; state: string | null }, []>("SELECT r.rule, r.ran_at, r.error, t.id AS task, t.state FROM intake_runs r LEFT JOIN tasks t ON t.id = r.task_id").all())
+      runs.set(r.rule, { ranAt: Date.parse(r.ran_at), ...(r.error && { error: clean(r.error, 300) }), ...(r.task !== null && { pending: { task: `T-${r.task}`, state: r.state === "blocked" ? "blocked" : r.state === "done" ? "filing" : "waiting" } }) });
     for (const r of db.query<{ rule: string; filed: number; open: number; reopened: number }, []>("SELECT rule, count(ticket_url) AS filed, sum(state = 'open') AS open, sum(state = 'reopened') AS reopened FROM intake_seen GROUP BY rule").all())
       Object.assign(count(r.rule), { filed: r.filed, open: r.open ?? 0, reopened: r.reopened ?? 0 });
     for (const r of db.query<{ rule: string; gone: number; still: number }, []>("SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1").all())
@@ -105,17 +105,15 @@ function history(file: string) {
 /** What the dashboard shows about intake; undefined without `intake` in tender.json. Never touches the network. */
 export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise<IntakeInfo | undefined> {
   if (!cfg.intake) return;
-  const here = cfg.intake.host === cfg.host;
-  const beat = here ? mtime(join(cfg.workspaceRoot, HEARTBEAT)) : undefined;
+  const beat = mtime(join(cfg.workspaceRoot, HEARTBEAT));
   const timer = beat === undefined ? "none" : now - beat > STALE ? "late" : "ok";
   let h: ReturnType<typeof history> = { runs: new Map(), counts: new Map(), last: {} };
   let problem: string | undefined;
-  if (here)
-    try {
-      h = history(hubFile(cfg));
-    } catch (e) {
-      problem = `${basename(hubFile(cfg))} unreadable: ${clean((e as Error).message)}`;
-    }
+  try {
+    h = history(hubFile(cfg));
+  } catch (e) {
+    problem = `${basename(hubFile(cfg))} unreadable: ${clean((e as Error).message)}`;
+  }
   const defs = await definitions(cfg, io);
   const enabled = new Set(cfg.intake.enabled);
   const ids = [...cfg.intake.enabled, ...[...defs].flatMap(([repo, d]) => (d.rules ?? []).map((x) => `${repo}:${x.name}`).filter((id) => !enabled.has(id)))];
@@ -127,14 +125,12 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
     const base: RuleInfo = { id, repo, name, enabled: enabled.has(id) };
     if (!rule) return { ...base, problem: d?.problem ?? `no rule ${name} in .tender/config.yaml` };
     const info: RuleInfo = { ...base, every: rule.every, mode: modeOf(rule, cfg) };
-    if (!here || !info.enabled) return info;
+    if (!info.enabled) return info;
     const run = h.runs.get(id);
     const { at: next, due } = nextRun(run?.ranAt, rule.every, now);
-    return { ...info, ...h.counts.get(id), ranAt: run?.ranAt, error: run?.error, next, due };
+    return { ...info, ...h.counts.get(id), ranAt: run?.ranAt, error: run?.error, ...(run?.pending && { pending: run.pending }), next, due };
   });
   return {
-    host: cfg.intake.host,
-    here,
     timer,
     beat,
     ...(cfg.judge && { judge: { agent: cfg.judge.agent, model: cfg.judge.model, maxPerRun: cfg.judge.maxPerRun, last: h.last.judge }, ...(cfg.judge.guardrails && { guardrails: { last: h.last.guardrail } }) }),
@@ -152,7 +148,6 @@ export function intakeChip(info: IntakeInfo | undefined, P: Palette): Line {
   if (!info) return [];
   const bg = { bg: P.head };
   if (info.errors) return [sp(P, "warn", ` intake ✕${info.errors} `, { ...bg, b: true })];
-  if (!info.here) return [sp(P, "dim", " intake ↗ ", bg)];
   if (info.timer !== "ok") return [sp(P, "warn", " intake timer? ", { ...bg, b: true })];
   const next = Math.min(...info.rules.flatMap((r) => (r.next === undefined ? [] : [r.next])));
   return [sp(P, "dim", ` ⏲ intake${Number.isFinite(next) ? ` ~${hhmm(next)}` : ""} `, bg)];
@@ -161,7 +156,8 @@ export function intakeChip(info: IntakeInfo | undefined, P: Palette): Line {
 // Full and short forms: a value is never cut, so narrow terminals get the short one.
 function nextText(r: RuleInfo, info: IntakeInfo, now: number, short: boolean) {
   if (!r.enabled) return short ? "off" : "not enabled";
-  if (!info.here || r.problem || r.next === undefined) return "-";
+  if (r.problem || r.next === undefined) return "-";
+  if (r.pending) return short ? r.pending.state : `${r.pending.task} ${r.pending.state}`;
   if (info.timer === "ok") return `${r.due ? "due " : ""}~${hhmm(r.next)}`;
   if (short) return r.due ? "due, no timer" : `in ${dur(r.next - now)}?`;
   return r.due ? "due, timer not running" : `in ${dur(r.next - now)} if the timer runs`;
@@ -206,7 +202,7 @@ type Col = { head: string; w: number; cell: (r: RuleInfo) => string };
 
 // Fixed columns first; next gets its widest value, the rule what is left.
 function columns(info: IntakeInfo, n: number, now: number): Col[] {
-  const run = (f: (r: RuleInfo) => string) => (r: RuleInfo) => (info.here && r.enabled && !r.problem ? f(r) : "-");
+  const run = (f: (r: RuleInfo) => string) => (r: RuleInfo) => (r.enabled && !r.problem ? f(r) : "-");
   const num = (v?: number) => String(v ?? 0);
   const rule: Col = { head: "rule", w: 0, cell: (r) => ruleText(r, rule.w, info.rules) };
   let short = false;
@@ -252,14 +248,13 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
   let hint = " j/k select  i/esc back  r refresh  ? help  q quit";
   if (!info) body.push([sp(P, "dim", " no intake in tender.json")]);
   else {
-    const where = sp(P, "dim", ` ${info.here ? `on ${clean(info.host, 40)} (this host)` : `intake runs on ${clean(info.host, 40)}; run data is there`} `, bg);
-    const timer: Line = !info.here ? [] : info.timer === "ok" ? [sp(P, "ok", `timer ok · ${ago(info.beat, now)} `, bg)] : [sp(P, "warn", info.timer === "late" ? `timer late · last ${ago(info.beat, now)} ` : "timer not running ", { ...bg, b: true })];
+    const timer: Line = info.timer === "ok" ? [sp(P, "ok", `timer ok · ${ago(info.beat, now)} `, bg)] : [sp(P, "warn", info.timer === "late" ? `timer late · last ${ago(info.beat, now)} ` : "timer not running ", { ...bg, b: true })];
     const width = (l: Line) => Bun.stringWidth(l.map((x) => x.t).join(""));
-    top = width([mark, where, ...timer]) < n ? spread([mark, where], timer, n, bg) : [mark, ...timer.map((x) => ({ ...x, t: ` ${x.t.split(" · ")[0]!.trim()} ` })), where];
+    top = width([mark, ...timer]) < n ? spread([mark], timer, n, bg) : [mark, ...timer.map((x) => ({ ...x, t: ` ${x.t.split(" · ")[0]!.trim()} ` }))];
     const j = info.judge;
     const pre: Line[] = [
-      [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${info.here ? ago(j.last, now) : "-"}`) : sp(P, "dim", "off")],
-      [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${info.here ? ago(info.guardrails.last, now) : "-"}`) : sp(P, "dim", "off")],
+      [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · paused: no runner runs it yet · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
+      [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `paused: no runner runs them yet · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
       ...(info.problem ? [[sp(P, "bad", ` ${info.problem}`)]] : []),
       [],
     ];

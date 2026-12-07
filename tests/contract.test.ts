@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { globKey, globRe, main } from "../intake/contract";
 import { globRe as tenderGlobRe } from "../src/review/merge";
-import { parseCollect, parseRecheck } from "../src/intake";
+import { parseCollect, parseRecheck } from "../src/intake-protocol";
 
 const SCRIPT = join(import.meta.dir, "../intake/contract.ts");
 const NO_PARSER = "/nonexistent/repo-config.ts";

@@ -13,7 +13,7 @@ export const JOBS: Record<string, { description: string; schedule: Schedule; hin
     args: ["runner", "run"],
   },
   intake: {
-    description: "tender: run the intake rules enabled for this host",
+    description: "tender: schedule the hub's intake rules and file their results",
     schedule: { kind: "interval", minutes: 15 },
     hint: "systemctl --user list-timers tender-intake; logs: journalctl --user -u tender-intake",
   },
