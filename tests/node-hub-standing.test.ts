@@ -45,11 +45,11 @@ test("the hub's fenced task answer says how the asking attempt stands", async ()
   expect(seen).toEqual([{ as: "holder", mine: true, live: true }]);
 });
 
-test("a reported attempt stands in review on its work", async () => {
+test("a reported attempt stands in review on its work, which the node no longer holds", async () => {
   const { w, seen, f, cfg } = setup((s) => s);
   await claimFor(w, f.io, cfg.node!, "T-1", "acme/web", "gh-1");
   expect(await w.report("acme/web", "gh-1", "https://github.com/acme/web/pull/7")).toBe(true);
-  expect(await w.check(t1)).toBe("mine");
+  expect(await w.check(t1)).toBeUndefined();
   expect(seen).toEqual([{ as: "review", of: "work", mine: true }]);
 });
 

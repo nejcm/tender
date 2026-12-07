@@ -35,18 +35,6 @@ test("an older stall does not outrank a later unposted question", () => {
   expect(reason()).toBe("unposted question");
 });
 
-test("feedback counts only when capped is true", () => {
-  clone();
-  sidecar("stall", 1000);
-  sidecar("feedback", 2000, JSON.stringify({ capped: false }));
-  listed();
-  expect(reason()).toBe("stall");
-  clearParked(fakeIo().io, dir(), "gh-1");
-  sidecar("feedback", 2000, JSON.stringify({ capped: true }));
-  listed();
-  expect(reason()).toBe("feedback rounds");
-});
-
 test("no sidecar reads as a hand-added label", () => {
   clone();
   listed();

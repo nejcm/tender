@@ -233,7 +233,7 @@ test("a worker sends its merge file with the PR report and leaves merging and do
   expect([h.state(), tr.calls.filter((c) => c.startsWith("done")), a.cmds.filter((c) => c.startsWith("gh pr merge"))]).toEqual(["in_review", [], []]);
 });
 
-test("a worker sends its merge file again once it changes while the task is in review", async () => {
+test("a worker sends its merge file with its report; once in review it holds no claim to send a changed one with", async () => {
   const h = setup();
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -247,7 +247,7 @@ test("a worker sends its merge file again once it changes while the task is in r
   writeFileSync(join(run, "merge.json"), "second");
   await a.run(fakeTracker({ inReview: [t1()] }).tr);
   await a.run(fakeTracker({ inReview: [t1()] }).tr);
-  expect([h.state(), sent()]).toEqual(["in_review", ["first", "second"]]);
+  expect([h.state(), sent()]).toEqual(["in_review", ["first"]]);
 });
 
 test("a parked in-progress ticket whose task was requeued is not restarted", async () => {
@@ -418,7 +418,7 @@ test("a canceled attempt is stopped and acked before it looks for, opens or sync
   expect([h.count("task.stopped"), a.hold().state]).toEqual([1, "ended"]);
 });
 
-test("a renew racing a report never stops the reported session", async () => {
+test("a renew racing a report ends the claim and stops its session", async () => {
   for (let i = 0; i < 10; i++) {
     const h = setup();
     const a = h.node(`a${i}`);
@@ -427,7 +427,7 @@ test("a renew racing a report never stops the reported session", async () => {
     const [, reported] = await Promise.all([a.w.tick(), a.w.report("acme/web", "gh-1", "https://pr/1")]);
     await a.w.tick();
     expect([reported, a.hold().state]).toEqual([true, "ended"]);
-    expect(a.cmds.filter((c) => c.startsWith("tmux kill-window"))).toEqual([]);
+    expect(a.cmds).toContain("tmux kill-window -t @0");
   }
 });
 
@@ -476,7 +476,7 @@ test("a pass that reaches the hub before the renew keeps a session whose claim l
   h.step(LEASE + 1);
   a.live.pr = "https://github.com/acme/web/pull/1";
   await a.run(fakeTracker({ inProgress: [t1()] }).tr);
-  expect([a.hold().state, h.state(), h.count("alert.session_dead"), kills()]).toEqual(["ended", "in_review", 0, []]);
+  expect([a.hold().state, h.state(), h.count("alert.session_dead"), kills()]).toEqual(["ended", "in_review", 0, ["tmux kill-window -t @0"]]);
 });
 
 test("a resume of a hand-off whose claim was orphaned meanwhile renews it and opens, rather than stopping it", async () => {
@@ -507,24 +507,22 @@ test("a renew answered after the stop timer stopped the session still ends the c
   expect([a.hold().state, a.cmds.includes("tmux kill-window -t @0"), h.count("task.requeued")]).toEqual(["lost", true, 1]);
 });
 
-test("a report the hub took whose answer was lost keeps its session, found by the next renew or pass; the hub moved the ticket to review with the report", async () => {
-  for (const finder of ["tick", "pass"]) {
-    const h = setup();
-    const a = h.node(`a-${finder}`);
-    await a.run(fakeTracker({ ready: [t1()] }).tr);
-    a.live.wins = ["acme/web/gh-1"];
-    a.live.pr = "https://pr/1";
-    const started = a.cmds.length;
-    const tr = fakeTracker({ inProgress: [t1()] });
-    a.live.drop = "/report";
-    await a.run(tr.tr);
-    a.live.drop = "";
-    expect([h.state(), a.hold().state, tr.calls]).toEqual(["in_review", "held", ["review gh-1 PR: https://pr/1"]]);
-    if (finder === "tick") await a.w.tick();
-    await a.run(tr.tr);
-    expect([a.hold().state, tr.calls]).toEqual(["ended", ["review gh-1 PR: https://pr/1"]]);
-    expect(a.cmds.slice(started).filter((c) => /kill/.test(c))).toEqual([]);
-  }
+test("a report the hub took whose answer was lost keeps its session until the next renew finds it, which stops it; the hub moved the ticket to review with the report", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "https://pr/1";
+  const started = a.cmds.length;
+  const tr = fakeTracker({ inProgress: [t1()] });
+  a.live.drop = "/report";
+  await a.run(tr.tr);
+  a.live.drop = "";
+  expect([h.state(), a.hold().state, tr.calls]).toEqual(["in_review", "held", ["review gh-1 PR: https://pr/1"]]);
+  expect(a.cmds.slice(started).filter((c) => /kill/.test(c))).toEqual([]);
+  await a.w.tick();
+  expect([a.hold().state, tr.calls]).toEqual(["ended", ["review gh-1 PR: https://pr/1"]]);
+  expect(a.cmds.slice(started)).toContain("tmux kill-window -t @0");
 });
 
 test("a claim whose answer was lost is sent again with its key, so the hub replays it and the session starts", async () => {
@@ -1515,7 +1513,7 @@ const revoke = async (h: ReturnType<typeof setup>, a: ReturnType<ReturnType<type
   expect(a.w.refusedToken()).toBe("token_revoked");
 };
 
-test("a refused token's halt also stops a review session and clears its App token; the hub's review state stays", async () => {
+test("a refused token's halt also stops a window an ended claim left and clears its App token; the hub's review state stays", async () => {
   const h = setup();
   const a = h.node("a");
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -1526,11 +1524,12 @@ test("a refused token's halt also stops a review session and clears its App toke
   const app = join(root, "a", "acme/web", "gh-1.ghtoken");
   writeFileSync(app, "ghs_x");
   await revoke(h, a);
+  const before = a.cmds.length;
   a.live.kill = 1;
   expect(await a.w.halt()).toBe(false);
   a.live.kill = 0;
   expect(await a.w.halt()).toBe(true);
-  expect(a.cmds.filter((c) => c === "tmux kill-window -t @0")).toHaveLength(2);
+  expect(a.cmds.slice(before).filter((c) => c === "tmux kill-window -t @0")).toHaveLength(2);
   expect(readFileSync(app, "utf8")).toBe("");
   expect([a.hold().state, h.state()]).toEqual(["ended", "in_review"]);
 });
@@ -1612,6 +1611,7 @@ test("a refused token's halt stops every session before it sends an exit proof, 
   a.live.listFail = false;
   expect(rows()).toEqual([{ ticket: "gh-1", state: "ended" }, { ticket: "gh-2", state: "held" }]);
   const fetch = a.io.fetch;
+  const kills0 = a.cmds.filter((c) => c.startsWith("tmux kill-window")).length;
   let killsAtProof = -1;
   a.io.fetch = (async (r: Request) => {
     if (!new URL(r.url).pathname.endsWith("/exited")) return fetch(r);
@@ -1620,7 +1620,7 @@ test("a refused token's halt stops every session before it sends an exit proof, 
   }) as typeof fetch;
   const started = Date.now();
   expect(await a.w.halt()).toBe(true);
-  expect(killsAtProof).toBe(2);
+  expect(killsAtProof - kills0).toBe(2);
   expect(Date.now() - started).toBeLessThan(10_000);
   expect(rows()).toEqual([{ ticket: "gh-1", state: "ended" }, { ticket: "gh-2", state: "lost" }]);
 }, 20_000);
@@ -1652,12 +1652,13 @@ test("a tick that meets a refused token goes straight to shutdown: both sessions
   const started = Date.now();
   await a.w.tick();
   expect(a.w.refusedToken()).toBe("token_revoked");
+  const before = a.cmds.length;
   await a.w.stopAll(async () => {
     throw new Error("no retry expected");
   });
   over = true;
   for (const f of hung) f();
-  expect(a.cmds.filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
+  expect(a.cmds.slice(before).filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
   expect(calls).toEqual(["/v1/tasks/T-2/exited"]);
   expect(Date.now() - started).toBeLessThan(10_000);
 }, 20_000);
@@ -1691,10 +1692,11 @@ test("a report refused for the token, from a hub that then goes silent, leaves n
   const passing = a.run(fakeTracker({ inProgress: [t2] }).tr).catch(() => {});
   while (!a.w.refusedToken() && Date.now() - started < 5_000) await Bun.sleep(5);
   expect(a.w.refusedToken()).toBe("token_revoked");
+  const before = a.cmds.length;
   await a.w.stopAll(async () => {
     throw new Error("no retry expected");
   });
-  expect(a.cmds.filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
+  expect(a.cmds.slice(before).filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
   expect(Date.now() - started).toBeLessThan(10_000);
   await passing;
 }, 20_000);

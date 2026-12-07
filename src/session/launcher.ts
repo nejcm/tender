@@ -149,7 +149,7 @@ export async function stopSession(cfg: Config, io: Io, key: string, id: string, 
 // Only tmux's own "no server" or "no session" answer proves there is no window; a timeout or any other error does not.
 export const NO_SESSION = /^(can't find session|no server running on |error connecting to .* \(No such file or directory\))/;
 
-// Live session windows in one repo, or in any repo, configured or not (one dropped from repos still runs): read from `wins` each time, so a start, relaunch or stop counts at once.
+// Live session windows in one repo, or in any repo, configured or not (one dropped from repos still runs): read from `wins` each time, so a start or stop counts at once.
 export const running = (wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => (key === undefined ? validRepo(k) : k === key)).length;
 /** Where a runner keeps one dir per intake attempt in flight, `T-<n>.<attempt>`, with its sandboxes; a `resume` beside it counts them too. */
 export const intakeRoot = (cfg: Config) => join(cfg.workspaceRoot, ".intake");
@@ -225,10 +225,14 @@ async function ensureClone(cfg: Config, io: Io, r: Repo) {
 }
 
 // Shares the base clone's objects (--shared): the session never writes the base, and tender never prunes it (maintenance.auto=false, gc.pruneExpire=never).
-async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
+async function cloneSession(io: Io, r: Session, wt: string, branch: string, pushed = false) {
   const url = (await read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"])).trim();
   const base = `refs/remotes/origin/${r.baseBranch}`;
   await write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]);
+  // A feedback round on a runner without the clone goes on from the branch its PR was pushed with.
+  const tip = `refs/remotes/origin/${branch}`;
+  if (pushed) await write(io, [...GIT, "-C", r.path, "fetch", "-q", "origin", `+refs/heads/${branch}:${tip}`], undefined, SLOW_SECS);
+  const from = pushed ? (await read(io, [...GIT, "-C", r.path, "rev-parse", "--verify", tip])).trim() : undefined;
   // Built beside wt and renamed, so a failed step never leaves a half-made clone to reuse; nothing else writes <ID>.tmp.
   const tmp = `${wt}.tmp`;
   if (!io.dry) rmSync(tmp, { recursive: true, force: true });
@@ -236,7 +240,8 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
     // file:// only for this copy of tender's own clone; the session clone then pushes to the real origin.
     await write(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", base, "--", r.path, tmp], undefined, SLOW_SECS);
     for (const a of [["remote", "set-url", "origin", url], ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], ["config", "remote.origin.tagOpt", "--no-tags"], ["update-ref", base, "HEAD"]]) await write(io, [...GIT, "-C", tmp, ...a]);
-    await write(io, [...GIT, "-C", tmp, "switch", "-q", "-c", branch], undefined, SLOW_SECS);
+    if (from) await write(io, [...GIT, "-C", tmp, "update-ref", tip, from]);
+    await write(io, [...GIT, "-C", tmp, "switch", "-q", "-c", branch, ...(from ? [from] : [])], undefined, SLOW_SECS);
   } catch (e) {
     if (!io.dry) rmSync(tmp, { recursive: true, force: true });
     throw e;
@@ -249,7 +254,7 @@ async function cloneSession(io: Io, r: Session, wt: string, branch: string) {
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
 /** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken here. */
-export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds, held?: Held) {
+export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: Tracker, io: Io, tenderDir: string, bounds?: Bounds, held?: Held, feedback?: string) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
   // Can be slow after downtime; per-poll fetches keep the 60 s default so one hang cannot stall a pass.
@@ -280,10 +285,12 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: T
   const history = rerun ? historyFrame(cs, t.id) : undefined;
   // Past every comment read here, so none is re-sent as a message.
   const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
-  await launch(cfg, io, ses, t.id, (vars) => (history ? render(RESTART, vars) : "") + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seen, undefined, bounds, held);
+  const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
+  await launch(cfg, io, ses, t.id, (vars) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, s.name, type, history, seen, feedback, bounds, held);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
-  await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
+  // A feedback round's ticket stays In Review.
+  if (feedback === undefined) await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   if (picked.error) await tr.comment(t, ignored).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`));
   return true;
 }
@@ -298,13 +305,13 @@ const RESTART = "You are restarting ticket {{id}}: an earlier session worked on 
 
 const CONTINUE = "You are taking ticket {{id}} back after a human worked on it outside tender. Before changing anything, read `git status`, `git log origin/{{base}}..HEAD`, the PR for branch {{branch}} (" + forgeOf().prLookup + ") if there is one, and `.tender/run/`, then finish the task below from where it stands. Open the PR by writing `.tender/run/pr.md` (first line the title, the rest the body); " + forgeOf().noPrCreate + ".\n\n";
 
-const RELAUNCH = "Your earlier session on ticket {{id}} ended while its PR had feedback waiting. Before changing anything, read `.tender/run/feedback.md`, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback and push; the original task follows.\n\n";
+const RELAUNCH = "Your PR for ticket {{id}} has new feedback. Before changing anything, read `.tender/run/feedback.md`, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback, push, and as your last step write `.tender/run/pr.md` again (the PR keeps its title and body): that ends this round. The original task follows.\n\n";
 
 // shortcut: `held` is optional only because tests call resume without one; the CLI always passes it, make it required when those tests get a fake.
-/** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `mint` runs once the checks pass, `held` opens its window, as at a start. */
-export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held?: Held, mint?: () => Promise<unknown>) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held, mint));
+/** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `mint` runs once the checks pass, `held` opens its window, as at a start. With `reviewing` true (its PR is in review) it only ends the hand-off. */
+export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held?: Held, mint?: () => Promise<unknown>, reviewing?: () => Promise<boolean>) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held, mint, reviewing));
 
-async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id: string }, tenderDir: string, held?: Held, mint?: () => Promise<unknown>) {
+async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id: string }, tenderDir: string, held?: Held, mint?: () => Promise<unknown>, reviewing?: () => Promise<boolean>) {
   const dir = repoDir(cfg, key);
   const host = Object.hasOwn(cfg.repos, key) ? cfg.repos[key]! : undefined;
   if (!host) throw new Error(`${key} is not in tender.json`);
@@ -313,18 +320,16 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   const wins = await windows(cfg, io);
   if (!wins.listed) throw new Error("tmux windows unknown; not resumed");
   if (wins.has(winName(key, id))) throw new Error(`${key}/${id} already has a tmux window`);
+  if (await reviewing?.()) return remove(io, join(dir, `${id}.handoff`));
   if (!hasRoom(cfg, wins, key)) throw new Error(`${key}/${id}: no free session slot (runner.maxConcurrent, or the repo's maxConcurrent); not resumed`);
   const r = await loadSession(io, host, SLOW_SECS);
   if (!r) throw new Error(`${key}'s .tender/ on its base branch is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
   await mint?.();
-  await again(cfg, io, r, id, CONTINUE, tenderDir, undefined, held);
+  await again(cfg, io, r, id, CONTINUE, tenderDir, held);
   remove(io, join(dir, `${id}.handoff`));
 }
 
-/** Starts a new session in `<ID>`'s existing clone whose window is gone, with `feedback` as `.tender/run/feedback.md` and the original prompt behind a relaunch note. */
-export const relaunch = (cfg: Config, io: Io, r: Session, id: string, tenderDir: string, feedback: string) => again(cfg, io, r, id, RELAUNCH, tenderDir, feedback);
-
-async function again(cfg: Config, io: Io, r: Session, id: string, note: string, tenderDir: string, feedback?: string, held?: Held) {
+async function again(cfg: Config, io: Io, r: Session, id: string, note: string, tenderDir: string, held?: Held) {
   const dir = repoDir(cfg, r.key);
   const old = readFileSync(join(dir, `${id}.prompt.md`), "utf8");
   await launch(cfg, io, withAgent(r, recordedAgentConfig(dir, id)), id, (vars) => {
@@ -333,7 +338,7 @@ async function again(cfg: Config, io: Io, r: Session, id: string, note: string, 
     let head: string | undefined;
     while ((head = notes.find((n) => task.startsWith(n)))) task = task.slice(head.length);
     return render(note, vars) + task;
-  }, tenderDir, undefined, undefined, undefined, undefined, feedback, undefined, held);
+  }, tenderDir, undefined, undefined, undefined, undefined, undefined, undefined, held);
 }
 
 export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
@@ -387,11 +392,16 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
       io.log(`${id}: no session \`tender\` command, so it uses the run files: ${(e as Error).message}`);
     }
   const text = (hub ? render(HUB, { id }) : "") + told;
+  // A round starts from the pushed branch the reviewer saw; git never runs in a kept, agent-written clone on the host.
+  if (feedback !== undefined && existsSync(wt)) {
+    io.log(`${io.dry ? "dry: " : ""}rm -rf ${wt}`);
+    if (!io.dry) rmSync(wt, { recursive: true, force: true });
+  }
   const fresh = !existsSync(wt);
   if (!fresh) io.log(`reuse ${wt}`);
   else {
     remove(io, join(dir, `${id}.pushed`));
-    await cloneSession(io, r, wt, branch);
+    await cloneSession(io, r, wt, branch, feedback !== undefined);
   }
   // After the clone: a lone `<ID>.source` would route a non-repo-native ticket to this repo with nothing to clean it up.
   if (source !== undefined) {
@@ -424,7 +434,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     // Unlink + exclusive create: never write through a symlink or hardlink the agent left there.
     inRun(wt, (d) => (rmSync(`${d}/.gitignore`, { force: true }), writeFileSync(`${d}/.gitignore`, "*\n", { flag: "wx" })));
     // The last run's question was never asked by this session; its answer would be delivered to it.
-    if (source !== undefined) inRun(wt, (d) => ["question.md", "answer.md", "message.md", "history.md", "pr.md"].forEach((f) => rmSync(`${d}/${f}`, { recursive: true, force: true })));
+    if (source !== undefined) inRun(wt, (d) => ["question.md", "answer.md", "message.md", "history.md", "pr.md", "feedback.md"].forEach((f) => rmSync(`${d}/${f}`, { recursive: true, force: true })));
     if (source !== undefined && history) writeRun(wt, "history.md", history);
     if (feedback !== undefined) writeRun(wt, "feedback.md", feedback);
   }
@@ -443,8 +453,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const sources = Object.values(auth);
   if (profile) put(io, profile, JSON.stringify(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources)), 0o600);
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources }), 0o755);
-  // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives.
-  if (source !== undefined) put(io, join(dir, `${id}.claim`), new Date().toISOString());
+  // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
+  if (source !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);
   if (!held) return void (await open());
   if (await held(open)) return;

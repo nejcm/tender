@@ -9,9 +9,8 @@ import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, handedOff, hasRoom, nonoRun, running, scopeUnit, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
+import { claim, handedOff, nonoRun, running, scopeUnit, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
-import { reviewRound } from "./review/round";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, nudge, syncQuestion } from "./session/question";
@@ -21,7 +20,7 @@ import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/te
 import { runTask } from "./session/intake";
 import { INTAKE_KIND } from "./protocol";
 import type { Worker } from "./node/worker";
-import type { Config, HubTracker, Io, Repo, Session, Source, Ticket } from "./types";
+import type { Config, HubTracker, Io, Repo, Source, Ticket } from "./types";
 import { agentBranch, TENDER_DIR, clean, excerpt, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, SLOW_SECS, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
@@ -145,7 +144,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
   const r = cfg.repos[key]!;
   if (wins.has(winName(key, t.id))) return `${key}/${t.id} has a window open`;
   if (handedOff(repoDir(cfg, key), t.id)) return `${key}/${t.id} is handed off`;
-  if (running() >= cfg.maxConcurrent || running(key) >= (r.maxConcurrent ?? Infinity) || (reviewing.get(key) ?? 0) >= (r.maxInReview ?? Infinity)) return `${key} is at its cap`;
+  if (running() >= cfg.maxConcurrent || running(key) >= (r.maxConcurrent ?? Infinity) || (!g.task.feedback && (reviewing.get(key) ?? 0) >= (r.maxInReview ?? Infinity))) return `${key} is at its cap`;
   const owner = sourceOf(repoDir(cfg, key), t.id);
   if (owner !== undefined && owner !== s.name) return `${key}/${t.id} belongs to source ${JSON.stringify(owner)}`;
   // Uncached: a transfer must stop new clones and starts at once, not after the listing cache expires.
@@ -158,7 +157,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
     let broken: AgentName | undefined;
     try {
       const coAuthor = await worker.github(key, t.id);
-      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open));
+      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined);
     } catch (e) {
       if (e instanceof BrokenAuth) await worker.waitFor(g.task.id, (broken = e.agent));
       throw e;
@@ -217,7 +216,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   put(io, file, String(at));
 }
 
-async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, sessions: Map<string, Promise<Session | undefined>>, room: (key: string) => boolean, tenderDir: string, parks: ParkPoll, worker: Worker) {
+async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, tenderDir: string, parks: ParkPoll, worker: Worker) {
   await step(io, "list in-progress", async () => {
     for (const t of await tr.listInProgress())
       await step(io, `check ${t.id}`, async () => {
@@ -231,7 +230,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         let pr = await forgeOf(key).findPr(key, t.id, io, dir);
         // A PR file that could still become a PR holds back the ended notice for that poll.
         let pending = false;
-        if (!pr && !parked)
+        if (!pr && !parked && !t.round)
           await step(io, `open pr ${t.id}`, async () => {
             try {
               pr = await openPr(cfg.repos[key]!, w, io, dir, () => worker.fresh(key, t.id));
@@ -242,7 +241,9 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           });
         await step(io, `phases ${t.id}`, () => syncPhases(w, io, dir, !!pr, worker));
         if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker));
-        if (pr) {
+        // A feedback round ends when the agent writes pr.md again, after its push.
+        const round = existsSync(join(dir, t.id, ".tender", "run", "feedback.md")) && !existsSync(join(dir, t.id, ".tender", "run", "pr.md"));
+        if (pr && !round) {
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
           // The hub moves the ticket to review with the report.
@@ -267,32 +268,6 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         // The hub comments from the exit (`alert.session_dead`).
         put(io, ended, new Date().toISOString());
       });
-  });
-
-  const poll = { cfg, io, tr, wins, state, sessions, room, tenderDir, worker };
-  // Retries a final sync that failed when the parent moved to review; a no-op once in sync.
-  await step(io, "list in-review", async () => {
-    for (const t of await tr.listInReview()) {
-      const key = SAFE_ID.test(t.id) && workRepo(cfg, s, t);
-      if (!key) continue;
-      if ((await worker.check({ ...t, repo: key })) !== "mine") {
-        clearParked(io, repoDir(cfg, key), t.id);
-        continue;
-      }
-      const w = { ...t, repo: key };
-      const dir = repoDir(cfg, key);
-      await step(io, `merge file ${t.id}`, () => worker.sendMerge(key, t.id, mergeFile(io, dir, t.id)));
-      const win = wins.get(winName(key, t.id));
-      // A hand-off parks too, so its killed window never reads as a finished session for Ready to merge.
-      const handoff = handedOff(dir, t.id);
-      // checkStall marks w parked, so feedback and auto-merge stop in the same poll.
-      if (win && !handoff && !hasLabel(w.labels, s.needsHumanLabel)) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
-      parks.listed(io, dir, t.id, hasLabel(w.labels, s.needsHumanLabel));
-      const parked = handoff || hasLabel(w.labels, s.needsHumanLabel);
-      await step(io, `phases ${t.id}`, () => syncPhases(w, io, dir, true, worker));
-      if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
-      await reviewRound(poll, w, parked);
-    }
   });
 }
 
@@ -327,7 +302,6 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutTrackerSecrets() }).catch((e) => io.log(`tmux: ${e.message}`));
   worker.newPass();
   worker.auth(authStates(cfg, io));
-  const sessions = new Map<string, Promise<Session | undefined>>();
   const x = native(cfg, io, worker);
   const wins = await windows(cfg, io);
   // Every start, count and ended notice reads `wins`; an empty map from a failed listing would read as no live sessions.
@@ -418,9 +392,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     }
   }
 
-  const room = (key: string) => hasRoom(cfg, wins, key, worker.intakeRuns());
-  // Before new starts, so a session relaunched for PR feedback gets a slot ahead of new work.
-  await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, sessions, room, tenderDir, parks, worker).catch((e) => x.io.log(`source failed: ${(e as Error).message}`));
+  await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, tenderDir, parks, worker).catch((e) => x.io.log(`source failed: ${(e as Error).message}`));
   await parks.reread();
   const reviewing = await countInReview(cfg, io, x, worker);
   if (reviewing) await pull(cfg, x, worker, wins, reviewing, tenderDir);
@@ -434,11 +406,13 @@ async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Ma
   const keys: string[] = [];
   for (const key of Object.keys(cfg.repos)) if (forgeOf(key).sameRepo((await forgeOf(key).canonical(io, key)) ?? "", key)) keys.push(key);
   const hostFull = [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity);
-  const open = hostFull ? [] : keys.filter((k) => running(wins, k) < (cfg.repos[k]!.maxConcurrent ?? Infinity) && (reviewing.get(k) ?? 0) < (cfg.repos[k]!.maxInReview ?? Infinity));
+  const open = keys.filter((k) => running(wins, k) < (cfg.repos[k]!.maxConcurrent ?? Infinity));
   if (!open.length) return intake && keys.length ? { max: free, repos: keys, kinds: [INTAKE_KIND], intake } : undefined;
   const repos = intake ? keys : open;
   const limits = Object.fromEntries(repos.flatMap((k) => (!open.includes(k) ? [[k, 0]] : cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, cfg.repos[k]!.maxConcurrent! - running(wins, k)]])));
-  return { max: free, repos, ...(Object.keys(limits).length && { limits }), intake };
+  // A feedback round's ticket is already in review, so a repo at its review cap still takes rounds.
+  const reviewFull = open.filter((k) => hostFull || (reviewing.get(k) ?? 0) >= (cfg.repos[k]!.maxInReview ?? Infinity));
+  return { max: free, repos, ...(Object.keys(limits).length && { limits }), ...(reviewFull.length && { review_full: reviewFull }), intake };
 }
 
 // Starts each grant, giving back (and logging why) those never tried; the host's pulls pass over every one not started. Answers how many started.

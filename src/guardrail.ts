@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { sanitized } from "./review/findings";
 import { byOperator } from "./session/question";
 import { forgeOf } from "./forges";
-import { prItems } from "./session/feedback";
+import { prItems } from "./hub/feedback";
 import { loadSession } from "./config/repo-config";
 import { answerOf, ask, ASKS, lastAsk, safeReason } from "./judge";
 import { canFile, defang, intakeSource, intakeTarget, ownLabels } from "./intake";
@@ -73,12 +73,12 @@ export function guardrailPrompt(data: { repo: string; pr: string; files: string[
 
 type Candidate = { repo: string; ticket: string; pr: string; deliveredAt: string };
 
-/** Agent PRs with a feedback round and a merge or done recorded since `since`, in allowlisted repos, with no guardrail decision yet; oldest first. Only this host's writers count (`actor_id` null), and a node's feedback round only when the hub bound it to its attempt. */
+/** Agent PRs with a feedback round and a merge or done recorded since `since`, in allowlisted repos, with no guardrail decision yet; oldest first. Only this host's writers count (`actor_id` null), the gate's feedback rounds included. */
 export function candidates(cfg: Config, db: Database, since: string): Candidate[] {
   const rows = db
     .query<Candidate, [string]>(
       `SELECT f.repo, f.ticket, max(f.at) AS deliveredAt, (SELECT json_extract(m.data, '$.pr') FROM events m WHERE m.kind IN ('merged', 'done') AND m.repo = f.repo AND m.ticket = f.ticket AND m.actor_id IS NULL AND m.at >= ?1 AND json_extract(m.data, '$.pr') IS NOT NULL ORDER BY m.id DESC LIMIT 1) AS pr
-       FROM events f WHERE f.kind = 'feedback-round' AND (f.actor_id IS NULL OR f.subject_type = 'attempt') GROUP BY f.repo, f.ticket HAVING pr IS NOT NULL ORDER BY max(f.id)`,
+       FROM events f WHERE f.kind = 'feedback-round' AND f.actor_id IS NULL GROUP BY f.repo, f.ticket HAVING pr IS NOT NULL ORDER BY max(f.id)`,
     )
     .all(since);
   const decided = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'guardrail' AND repo = ? AND once = ? AND actor_id IS NULL");

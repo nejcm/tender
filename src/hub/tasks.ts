@@ -49,6 +49,13 @@ export type Task = {
   blocked: string | null;
   /** When the hub last tried to read its ticket's blockers. */
   blocked_at: number | null;
+  /** The runner a feedback round goes to first, until `prefer_until`. */
+  prefer: number | null;
+  prefer_until: number | null;
+  /** The PR feedback of the round its next claim works on; cleared by the round's PR report. */
+  feedback: string | null;
+  /** JSON: how far the gate has read the PR's feedback, and how many rounds it opened. */
+  feedback_cursor: string | null;
 };
 export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
 /** `paths`: the globs the task expects to touch; `labels` and `priority`: its ticket's; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it; `parentId`: the planner task it is a child of. */
@@ -333,13 +340,14 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   if (held) throw held;
   const out = db.transaction(() => {
     const won = db
-      .query<{ fence: number }, [number, number, number, number]>(
-        `UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND ${CLAIMABLE} AND NOT paused AND ${NEEDS_MET("?4")} RETURNING fence`,
+      .query<{ fence: number }, [number, number, number, number, number]>(
+        `UPDATE tasks SET state = 'claimed', claimed_by = ?1, fence = fence + 1, lease_expires_at = ?2, requeue_ok = 0, updated_at = ?3 WHERE id = ?4 AND ${CLAIMABLE} AND NOT paused AND ${NEEDS_MET("?4")} AND (?5 = 0 OR prefer IS NULL OR prefer = ?1 OR prefer_until <= ?3) RETURNING fence`,
       )
-      .get(actor, at + lease, at, taskId);
+      .get(actor, at + lease, at, taskId, runner ? 1 : 0);
     if (!won) {
       const t = must(db, taskId);
       if (t.paused) throw new HubError("paused", 409, `T-${taskId} is paused for a human`);
+      if (claimable(t) && runner && t.prefer !== null && t.prefer !== actor && t.prefer_until! > at) throw new HubError("preferred", 409, `T-${taskId} is a feedback round its last runner may take first, until ${new Date(t.prefer_until!).toISOString()}`);
       if (claimable(t)) throw new HubError("needs_open", 409, `T-${taskId} needs a task that is not done, failed or canceled`);
       throw new HubError("not_claimable", 409, `T-${taskId} is ${t.state}`);
     }
@@ -373,7 +381,8 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
 
 // Under the claim's write lock, so two racing siblings never both start inside the stagger.
 function paced(db: Database, at: number, t: Task, pace: Pace) {
-  const open = pace.maxInReview === undefined || t.kind === INTAKE_KIND ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr') AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = t.attempt_id AND a.session = 1)`).get(t.repo_id)!.n;
+  // A feedback round's task already has its PR, so it adds none to review; its PR still counts while the round runs.
+  const open = pace.maxInReview === undefined || t.kind === INTAKE_KIND || t.feedback !== null ? 0 : db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks t WHERE repo_id = ? AND ((state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = t.id AND r.system = 'pr')) OR feedback IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = t.attempt_id AND a.session = 1)`).get(t.repo_id)!.n;
   if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review, its cap of ${pace.maxInReview}`);
   const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? AND a.end_reason IS NOT 'given_back' ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
@@ -389,17 +398,18 @@ export const inScopes = (t: Pick<Task, "kind" | "labels">, s: { kinds?: string[]
 };
 const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
 
-/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners` and an intake run only with `intake`; undefined when none. */
-export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; intake?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
+/** Claims the first task `claim` grants the caller, its own feedback rounds first (another runner's only once its `prefer_until` passed), then most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners` and an intake run only with `intake`; undefined when none. */
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; reviewFull?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; intake?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
   const rows = db
-    .query<{ id: number; slug: string; kind: string }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string]>(
-      `SELECT t.id, r.slug, t.kind FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
+    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string, number, number]>(
+      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND ${NEEDS_MET("t.id")} AND (t.prefer IS NULL OR t.prefer = ?12 OR t.prefer_until <= ?13) ORDER BY t.prefer IS ?12 DESC, ifnull(t.priority, 5), t.id`,
     )
-    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND);
+    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND, actor, at);
   const full = new Set(o.full?.map((s) => s.toLowerCase()));
+  const reviewFull = new Set(o.reviewFull?.map((s) => s.toLowerCase()));
   const pressed = new Set<string>();
   for (const r of rows) {
-    if ((full.has(r.slug.toLowerCase()) || pressed.has(r.slug)) && r.kind !== INTAKE_KIND) continue;
+    if ((full.has(r.slug.toLowerCase()) || ((pressed.has(r.slug) || reviewFull.has(r.slug.toLowerCase())) && !r.round)) && r.kind !== INTAKE_KIND) continue;
     try {
       return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold, o.tokenId, o.intake);
     } catch (e) {
@@ -478,10 +488,12 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
     if (h.outcome === "in_review" && t.kind === INTAKE_KIND) throw new HubError("result_expected", 409, `T-${h.taskId} is an intake run: it reports its result, not a PR`);
     if (h.outcome === "in_review" && !h.pr) throw new HubError("pr_required", 400, `T-${h.taskId} goes to review only with its PR`);
+    const roundPr = t.feedback === null ? undefined : db.query<{ pr: string | null }, [number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' ORDER BY id DESC LIMIT 1").get(h.taskId)?.pr;
+    if (h.outcome === "in_review" && roundPr && h.pr !== roundPr) throw new HubError("pr_changed", 409, `T-${h.taskId}'s feedback round is on ${roundPr}, not ${h.pr}`);
     if (t.state === "blocked" && h.outcome === "working") throw new HubError("awaiting_human", 409, `T-${h.taskId} waits for its owner's answer`);
     if (h.outcome === "failed" && !free(db, h.attemptId)) return void requeue(db, at, actor, t, "failed");
     if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
-    db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : h.outcome === "working" ? `, lease_expires_at = ${at + LEASE}` : ""}${h.outcome === "failed" ? ", merging = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
+    db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : h.outcome === "working" ? `, lease_expires_at = ${at + LEASE}` : ""}${h.outcome === "failed" ? ", merging = NULL" : ""}${h.outcome === "in_review" ? ", feedback = NULL, prefer = NULL, prefer_until = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
     if (ends) endAttempt(db, at, h.attemptId, ends);
     event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }), ...(h.branch !== undefined && { branch: h.branch }) });
     if (h.outcome === "failed") freeAreas(db, at, h.taskId);
@@ -581,7 +593,7 @@ export function notMerging(db: Database, taskId: number) {
 export const paused = (db: Database, taskId: number) => db.query("SELECT 1 FROM tasks WHERE id = ? AND paused").get(taskId) !== null;
 
 /** Sets (`on`) or clears the task's pause flag inside the caller's transaction, with `task.parked` or `task.unparked`; false when it already was so. */
-export function pause(db: Database, at: number, actor: number, taskId: number, on: boolean, payload?: object) {
+export function pause(db: Database, at: number, actor: number | null, taskId: number, on: boolean, payload?: object) {
   if (db.run("UPDATE tasks SET paused = ?1, updated_at = ?2 WHERE id = ?3 AND paused <> ?1", [+on, at, taskId]).changes === 0) return false;
   event(db, at, actor, on ? "task.parked" : "task.unparked", taskId, payload);
   return true;
@@ -615,8 +627,8 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
     const last = db.query<{ actor_id: number | null; by: string | null }, [number]>("SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
     // The gate cancels for the tracker (actor null) a task in review whose ticket closed unmerged.
     const ours = (t.state === "canceled" || t.state === "blocked") && (last?.actor_id === actor || (last?.actor_id === null && last.by === "tracker"));
-    // A review blocked on its PR is the gate's once that PR merges or can again.
-    const gated = (REVIEWING.includes(t.state) && !(t.kind === PLANNER && t.state === "in_review")) || (t.attempt_id !== null && pinBlocked(db, taskId, t.attempt_id));
+    // A review blocked on its PR is the gate's once that PR merges or can again; a round's ticket closing is the gate's drop.
+    const gated = (REVIEWING.includes(t.state) && !(t.kind === PLANNER && t.state === "in_review")) || (t.feedback !== null && !CLOSED.includes(t.state)) || (t.attempt_id !== null && pinBlocked(db, taskId, t.attempt_id));
     const to =
       seen === "closed" ? (CLOSED.includes(t.state) || gated ? undefined : "canceled")
       : seen === "taken" ? (WORKABLE.includes(t.state) || awaiting(db, t) || (ours && t.state === "canceled") ? "blocked" : undefined)

@@ -13,11 +13,12 @@ import { canonCache, labelCache, lookupFailed } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
-import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type IntakeRule, type Session, type Source, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
+import { INTAKE, PHASES, type AutoMerge, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type IntakeRule, type Session, type Source, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
 import { repoDir } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
+import { gate } from "../src/hub/gate";
 import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { apply, readBlockers } from "../src/hub/intake";
 import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
@@ -692,4 +693,43 @@ export async function guardrailCycle(cfg: Config, io: Io, db: Database, budget: 
   await guardrails(cfg, io, db, budget, tracker, (clock += 60_000));
   await runAsks(cfg, io, db, clock, call);
   await guardrails(cfg, io, db, { left: 0 }, tracker, (clock += 1));
+}
+
+const GATE_PR = "https://github.com/acme/web/pull/7";
+/** A `gh pr view` answer for PR 7 on acme/web, open, clean and green, with `over` on top. */
+export const prView = (over: object = {}) => ({
+  number: 7, url: GATE_PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a", headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1,
+  statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], labels: [], reviewDecision: "", mergeStateStatus: "CLEAN", reviews: [], comments: [], ...over,
+});
+/** Hub task T-1 (ticket gh-1) in review on PR 7, claimed and reported by runner identity `runner`; `round()` runs one gate round at `clock.now` and delivers its ticket writes into `calls`. */
+export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicket?: boolean; autoMerge?: AutoMerge } = {}) {
+  const db = memoryDb();
+  closers.push(() => db.close());
+  const clock = { now: Date.now() };
+  ownerToken(db, clock.now, "nejc");
+  const runner = redeem(db, clock.now, newAgent(db, clock.now, "host-a")).agentId;
+  propose(db, clock.now, 1, { repo: "acme/web", title: "Fix thing 1", refs: o.noTicket ? [] : [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
+  const c = claim(db, clock.now, runner, 1);
+  report(db, clock.now, runner, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: GATE_PR });
+  const gh = { pr: prView(), lines: [] as object[], log: "" };
+  const t = { ...ticket(1), externalId: "acme/web#1" };
+  const views: Record<string, { open?: boolean }> = {};
+  const f = fakeTracker({ inReview: [t], readyToMerge: o.readyToMerge, views });
+  const { io, cmds, logs } = fakeIo((a) =>
+    a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.pr) }
+    : a[1] === "api" && a[2]?.includes("/comments") ? { out: JSON.stringify(gh.lines) }
+    : a[0] === "sh" ? { out: gh.log }
+    : a[1] === "api" ? { out: "[]" } : undefined);
+  const events: string[] = [];
+  io.event = (kind, repo, ticket) => void events.push(`${kind} ${repo} ${ticket}`);
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: o.autoMerge ?? "off", feedbackAuthors: ["op"], ...(o.maxRounds && { feedback: { maxRounds: o.maxRounds } }) }] });
+  const route: Route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: f.tr, ticket: t } : undefined);
+  const round = async () => {
+    const steps = await gate(db, () => clock.now, cfg, io, route);
+    await drain(db, () => clock.now, route, () => {});
+    f.calls.splice(0, f.calls.length, ...f.calls.map((x) => x.replace(/\n\ntender-hub: T-\d+ \S+$/, "")));
+    return steps;
+  };
+  const task = () => db.query<{ state: string; prefer: number | null; prefer_until: number | null; feedback: string | null; attempt_id: number; fence: number; claimed_by: number | null }, []>("SELECT state, prefer, prefer_until, feedback, attempt_id, fence, claimed_by FROM tasks WHERE id = 1").get()!;
+  return { db, gh, f, t, views, cmds, logs, events, clock, runner, round, task, url: GATE_PR };
 }

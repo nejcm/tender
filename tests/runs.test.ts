@@ -57,9 +57,9 @@ test("one JSON line per finished attempt, with every run-log field; a task still
   expect(await h.post(h.worker, "/v1/events", { kind: "start", repo: "acme/web", ticket: "gh-1", data: { agent: "claude", model: "claude-opus-5-5", source: "web" }, task: "T-1" })).toEqual({ ok: true });
   h.step(MIN);
   await h.post(h.worker, "/v1/tasks/T-1/report", { ...h.hold(a), outcome: "in_review", pr: PR });
-  for (const round of [1, 2]) await h.post(h.worker, "/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", data: { round }, task: "T-1" });
-  // Not the holder: kept for stats, but not counted in T-1's run.
-  await h.post(h.other, "/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-1" });
+  // The gate's rounds count; a token's `feedback-round` is stats telemetry alone.
+  for (const round of [1, 2]) tx(h.db, () => append(h.db, { at: T0 + MIN, actorId: null, kind: "task.feedback", subjectType: "task", subjectId: 1, payload: { attempt_id: a.attempt_id, round } }));
+  await h.post(h.worker, "/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-1" });
   await h.post(h.worker, "/v1/events", { kind: "park", repo: "acme/web", ticket: "gh-1", data: { why: "feedback rounds" }, task: "T-1" });
   await h.post(h.worker, "/v1/events", { kind: "handoff", repo: "acme/web", ticket: "gh-1", data: { tool: "claude" }, task: "T-1" });
   h.step(MIN);
@@ -155,6 +155,31 @@ test("a holder's park counts only on its own attempt, not on an earlier one stil
   cancel(h.db, h.step(MIN), 1, 1);
   const { text } = await h.lines();
   expect(text.trimEnd().split("\n").map((l) => JSON.parse(l)).map((x) => [x.attempts, x.parked])).toEqual([[1, false], [2, true]]);
+});
+
+test("a feedback round's attempts: the run it reopened ends at the feedback, unmerged, and only the last one is merged", async () => {
+  const h = setup();
+  ticketed(h.db, 1);
+  const round = (n: number) =>
+    tx(h.db, () => {
+      h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = 'f' WHERE id = 1");
+      append(h.db, { at: h.step(MIN), actorId: null, kind: "task.feedback", subjectType: "task", subjectId: 1, payload: { pr: PR, round: n } });
+    });
+  for (let n = 1; n <= 3; n++) {
+    const c = await h.claim("T-1");
+    h.step(MIN);
+    await h.post(h.worker, "/v1/tasks/T-1/report", { ...h.hold(c), outcome: "in_review", pr: PR });
+    if (n < 3) round(n);
+  }
+  h.step(MIN);
+  h.done(1);
+  const { text } = await h.lines();
+  const at = (m: number) => new Date(T0 + m * MIN).toISOString().replace(".000", "");
+  expect(text.trimEnd().split("\n").map((l) => JSON.parse(l)).map((x) => [x.attempts, x.rounds, x.merged, x.finished_at])).toEqual([
+    [1, 1, false, at(2)],
+    [2, 1, false, at(4)],
+    [3, 0, true, at(6)],
+  ]);
 });
 
 test("POST /v1/events checks its input and keeps the event where stats reads it", async () => {

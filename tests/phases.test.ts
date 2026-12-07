@@ -57,18 +57,6 @@ test("phases: done is held at in-progress until the PR exists, then closed befor
   expect(calls.slice(2)).toEqual(["set sub-1 done", "review gh-1 PR: https://pr/1"]);
 });
 
-test("phases: a ticket in review sends its done phases as done, adopting a sub-ticket made before", async () => {
-  const c = config();
-  const { tr, calls, subs } = fakeTracker({ inReview: [ticket(1)] });
-  subs.push({ ref: "sub-a", title: "gh-1: Do a", body: "tender-phase: a" });
-  const { io } = fakeIo(noPr);
-  writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
-  writeFileSync(join(root, "acme/web/gh-1.phases.json"), JSON.stringify({ a: "in-progress" }));
-  await pass(c, io, () => tr, tenderFixture());
-  await pass(c, io, () => tr, tenderFixture());
-  expect(calls).toEqual(["set sub-a done", "create gh-1 gh-1: Do b", "set sub-2 done"]);
-});
-
 test("phases: a sub-ticket created before a lost sidecar write is adopted by its marker, not duplicated; an unmarked one never is", async () => {
   const c = config();
   const { tr, calls, subs } = fakeTracker({ inProgress: [ticket(1)] });

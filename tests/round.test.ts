@@ -1,79 +1,249 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { combine, parseRepoConfig } from "../src/config/repo-config";
-import type { Worker } from "../src/node/worker";
-import { type Poll, reviewRound } from "../src/review/round";
-import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree, tenderFixture } from "./helpers";
+import { repoDir } from "../src/config/config";
+import { forgeOf } from "../src/forges";
+import type { Pr } from "../src/forges/forge";
+import { AFFINITY_MS, prFeedback } from "../src/hub/feedback";
+import { cancel, claim, claimNext, propose, report } from "../src/hub/tasks";
+import { memoryDb, openHubDb } from "../src/db";
+import { config, fakeIo, fakeTracker, root, useTempRoot, web } from "./helpers";
+import { NEW, nodeSetup, PR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
 
-const URL = "https://github.com/acme/web/pull/7";
-const ok = { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" };
-const facts = (over: object = {}): object => ({
-  number: 7, url: URL, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1,
-  statusCheckRollup: [ok], labels: [], headRefOid: "a", reviewDecision: "", mergeStateStatus: "CLEAN", reviews: [], comments: [], ...over,
-});
-const nit = facts({ comments: [{ id: "c1", author: { login: "op" }, body: "nit", createdAt: new Date(Date.now() - 600_000).toISOString() }] });
+const conflict = { number: 7, url: PR, state: "open", base: "main", headSha: "a", mergeState: "dirty", checks: [] } as unknown as Pr;
+const PUSHED = "c".repeat(40);
+const attempt = (db: ReturnType<typeof memoryDb>) => db.query<{ a: number }, []>("SELECT attempt_id AS a FROM tasks WHERE id = 1").get()!.a;
+const openRound = (h: ReturnType<typeof nodeSetup>) => prFeedback(h.db, h.now, fakeIo(() => undefined).io, { id: 1, slug: "acme/web", attempt: attempt(h.db) }, web(config()), conflict, { rounds: async () => 3 });
 
-// One In Review ticket on a node host whose PR views come from `views` in order, then `pr`; `live` adds an idle session window with its pane.
-function rig(o: { autoMerge?: string; live?: boolean; win?: string; noPr?: boolean; yaml?: string } = {}) {
-  worktree("gh-1");
-  if (o.live) {
-    writeFileSync(join(root, "acme/web/gh-1.agent"), "codex");
-    mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
-  }
-  const t: Ticket & { repo: string } = { ...ticket(1), repo: "acme/web" };
-  const f = fakeTracker({ inReview: [t] });
-  const s = { parked: false, pr: facts(), views: [] as object[], files: "[]", inbox: [] as { seq: number; text: string }[] };
-  f.tr.parked = async () => s.parked;
-  const { io, cmds } = fakeIo((a) =>
-    a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` }
-    : a[1] === "list-windows" ? windowsOut(o.live ? ["acme/web/gh-1"] : [], Math.floor(Date.now() / 1000) - 600)
-    : a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify(o.noPr ? [] : [{ url: URL, state: "OPEN" }]) }
-    : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(s.views.shift() ?? s.pr) }
-    : a[1] === "api" ? { out: a[3]?.includes("/files") ? s.files : "[]" } : undefined);
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: o.autoMerge ?? "off", feedbackAuthors: ["op"] }] });
-  const sessions = new Map([["acme/web", Promise.resolve(combine(web(cfg), "main", parseRepoConfig(o.yaml ? [{ name: "config.yaml", regular: true, size: o.yaml.length, text: o.yaml }] : [])))]]);
-  const wins = new Map(o.live || o.win ? [["acme/web/gh-1", o.win ?? "@0"]] : []);
-  const poll: Poll = { cfg, io, tr: f.tr, wins, state: async () => "idle", sessions, room: () => true, tenderDir: tenderFixture(), worker: { inbox: () => ({ list: () => s.inbox, drop: (n: number) => void (s.inbox = s.inbox.filter((m) => m.seq > n)) }) } as unknown as Worker };
-  return { s, t, calls: f.calls, cmds, run: (parked = false) => reviewRound(poll, t, parked) };
+// Runner `a` starts T-1 and reports its PR, which ends its claim and stops its session.
+async function inReview() {
+  const h = nodeSetup();
+  const [a, b] = [h.node("a"), h.node("b")];
+  const { tr, calls } = fakeTracker({ ready: [t1()] });
+  await a.run(tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = PR;
+  await a.run(tr);
+  a.live.wins = [];
+  return { h, a, b, tr, calls };
 }
 
-test("round: no local merge verdict or merge call is made, and no tracker move", async () => {
-  const d = rig({ autoMerge: "all" });
-  await d.run();
-  expect(existsSync(join(root, "acme/web/gh-1.merge"))).toBe(false);
-  expect(d.cmds.some((c) => c.startsWith("gh pr merge"))).toBe(false);
-  expect(d.calls).toEqual([]);
+test("after its PR report the runner holds no claim, no session and no App token", async () => {
+  const { h, a } = await inReview();
+  expect(h.state()).toBe("in_review");
+  expect(a.rows().map((r) => r.state)).toEqual(["ended"]);
+  expect(a.cmds.some((c) => c.startsWith("tmux kill-window") || c.includes("systemctl --user stop"))).toBe(true);
+  const [row] = a.rows();
+  expect((await h.send(a.token, "/v1/tasks/T-1/github-token", { attempt_id: row!.attempt_id, fence: row!.fence })).body.error).toBe("fence_stale");
 });
 
-test("round: a parked ticket gets no feedback", async () => {
-  const d = rig({ live: true });
-  d.s.pr = nit;
-  await d.run(true);
-  expect(d.cmds.some((c) => c.includes("paste-buffer"))).toBe(false);
-  await d.run();
-  expect(d.cmds.some((c) => c.includes("paste-buffer"))).toBe(true);
+test("a feedback round goes to the last runner first, with the feedback, and ends when the agent writes pr.md again", async () => {
+  const { h, a, b, tr } = await inReview();
+  expect(await openRound(h)).toBe("round");
+  expect(h.state()).toBe("open");
+  await b.run(tr);
+  expect([b.starts(), h.state()]).toEqual([0, "open"]);
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  const wt = join(repoDir(a.cfg, "acme/web"), "gh-1");
+  expect(readFileSync(join(wt, ".tender/run/feedback.md"), "utf8")).toContain("<conflict>");
+  expect(readFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1.prompt.md"), "utf8")).toContain("\n\nYour PR for ticket gh-1 has new feedback.");
+  expect(existsSync(join(wt, ".tender/run/pr.md"))).toBe(false);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.run(tr);
+  expect(h.state()).not.toBe("in_review");
+  writeFileSync(join(wt, ".tender/run/pr.md"), "title\n\nbody\n");
+  await a.run(tr);
+  expect(h.state()).toBe("in_review");
+  expect(a.rows().map((r) => r.state)).toEqual(["ended"]);
 });
 
-test("round: an unparked ticket with no PR yet ends the round quietly", async () => {
-  const d = rig({ autoMerge: "all", noPr: true });
-  await d.run();
-  expect(d.calls).toEqual([]);
+test("a round whose PR closed before the gate noticed opens no new PR, even once the agent writes pr.md", async () => {
+  const { h, a, tr } = await inReview();
+  await openRound(h);
+  await a.run(tr);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = "";
+  writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1", ".tender/run/pr.md"), "title\n\nbody\n");
+  const run0 = a.io.run;
+  a.io.run = async (argv, ...rest) => (argv.includes("ls-remote") ? { code: 0, out: `${PUSHED}\trefs/heads/agent/gh-1\n`, err: "" } : run0(argv, ...rest));
+  await a.run(tr);
+  expect(a.cmds.filter((c) => c.includes("/pulls"))).toEqual([]);
+  expect(h.state()).not.toBe("in_review");
 });
 
-test("round: hub messages are delivered a pass after its feedback, and never merged", async () => {
-  const d = rig({ autoMerge: "all", live: true });
-  const message = join(root, "acme/web/gh-1/.tender/run/message.md");
-  d.s.pr = nit;
-  d.s.inbox = [{ seq: 1, text: "bounced" }];
-  await d.run();
-  expect(d.cmds.some((c) => c.includes("paste-buffer"))).toBe(true);
-  expect(existsSync(message)).toBe(false);
-  await d.run();
-  expect(readFileSync(message, "utf8")).toBe("bounced\n");
-  expect(d.s.inbox).toEqual([]);
-  expect(d.cmds.some((c) => c.startsWith("gh pr merge"))).toBe(false);
+test("a round never claims the ticket: no claim file, a stale one removed, and no tracker claim or review move", async () => {
+  const { h, a, tr, calls } = await inReview();
+  await openRound(h);
+  const pending = join(repoDir(a.cfg, "acme/web"), "gh-1.claim");
+  writeFileSync(pending, "stale");
+  const ops = () => h.db.query<{ op: string }, []>("SELECT op FROM outbox WHERE op IN ('claim', 'to_review')").all().map((r) => r.op);
+  const [before, made] = [ops(), calls.length];
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.run(tr);
+  expect(existsSync(pending)).toBe(false);
+  writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1/.tender/run/pr.md"), "title\n\nbody\n");
+  await a.run(tr);
+  expect(h.state()).toBe("in_review");
+  expect([existsSync(pending), ops(), calls.slice(made).filter((c) => /^(claim|review) /.test(c))]).toEqual([false, before, []]);
+});
+
+test("a runner at its maxInReview cap, counting the round's own PR, still starts the round", async () => {
+  const { h, a, tr } = await inReview();
+  await openRound(h);
+  a.cfg.repos["acme/web"]!.maxInReview = 1;
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+});
+
+test("after the affinity window another runner takes the round, starting fresh from the pushed branch", async () => {
+  const { h, a, b, tr } = await inReview();
+  await openRound(h);
+  a.live.down = true;
+  h.step(AFFINITY_MS);
+  const run0 = b.io.run;
+  b.io.run = async (argv, ...rest) => (argv.at(-1) === "refs/remotes/origin/agent/gh-1" && argv.includes("rev-parse") ? { code: 0, out: `${PUSHED}\n`, err: "" } : run0(argv, ...rest));
+  await b.run(tr);
+  expect(b.starts()).toBe(1);
+  expect(b.cmds).toContainEqual(expect.stringContaining("fetch -q origin +refs/heads/agent/gh-1:refs/remotes/origin/agent/gh-1"));
+  expect(b.cmds).toContainEqual(expect.stringContaining(`update-ref refs/remotes/origin/agent/gh-1 ${PUSHED}`));
+  expect(b.cmds).toContainEqual(expect.stringContaining(`switch -q -c agent/gh-1 ${PUSHED}`));
+  expect(b.cmds.filter((c) => c.startsWith(NEW))).toHaveLength(1);
+});
+
+test("affinity lives in the store: the round a gate opened is still preferred after the store is reopened, until it expires", async () => {
+  const file = join(root, "hub.db");
+  const first = openHubDb(file);
+  propose(first, T0, 1, { repo: "acme/web", title: "x" });
+  const c = claim(first, T0, 1, 1);
+  report(first, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR });
+  expect(await prFeedback(first, () => T0, fakeIo().io, { id: 1, slug: "acme/web", attempt: c.attemptId }, web(config()), conflict, { rounds: async () => 3 })).toBe("round");
+  first.close();
+  const db = openHubDb(file);
+  expect(claimNext(db, T0, 2, { repos: ["*"] })).toBeUndefined();
+  expect(claimNext(db, T0 + AFFINITY_MS, 2, { repos: ["*"] })?.task.id).toBe(1);
+  db.close();
+});
+
+test("a direct claim by another runner is refused while the round is preferred; a human's is not", () => {
+  const db = memoryDb();
+  propose(db, T0, 1, { repo: "acme/web", title: "x" });
+  propose(db, T0, 1, { repo: "acme/web", title: "y" });
+  propose(db, T0, 1, { repo: "acme/web", title: "z" });
+  db.run("UPDATE tasks SET prefer = 1, prefer_until = ?, feedback = 'f'", [T0 + AFFINITY_MS]);
+  expect(() => claim(db, T0, 2, 1)).toThrow(expect.objectContaining({ code: "preferred" }));
+  db.run("UPDATE tasks SET prefer = 3, prefer_until = ? WHERE id = 1", [T0 + AFFINITY_MS]);
+  const lostRace = () => void claim(db, T0, 3, 1);
+  expect(() => claim(db, T0, 2, 1, false, undefined, {}, false, false, lostRace)).toThrow(expect.objectContaining({ code: "not_claimable" }));
+  expect(claim(db, T0 + AFFINITY_MS, 2, 3).task.id).toBe(3);
+  const human = Number(db.run("INSERT INTO identities (kind, name, created_at) VALUES ('human', 'h', ?)", [T0]).lastInsertRowid);
+  expect(claim(db, T0, human, 2).task.id).toBe(2);
+});
+
+test("a round on a ticketed task is not marked unread, so its preferred runner can claim it before the next blocker read", async () => {
+  const { h } = await inReview();
+  await openRound(h);
+  expect(h.db.query("SELECT state, blocked FROM tasks WHERE id = 1").get()).toEqual({ state: "open", blocked: null });
+});
+
+test("maxInReview counts an open round's PR, and a round is still granted after a fresh task met the cap", () => {
+  const db = memoryDb();
+  propose(db, T0, 1, { repo: "acme/web", title: "fresh" });
+  propose(db, T0, 1, { repo: "acme/web", title: "round" });
+  db.run("UPDATE tasks SET feedback = 'f' WHERE id = 2");
+  expect(claimNext(db, T0, 2, { repos: ["*"], pace: () => ({ maxInReview: 1 }) })?.task.id).toBe(2);
+  expect(() => claim(db, T0, 2, 1, false, undefined, { maxInReview: 1 })).toThrow(expect.objectContaining({ code: "backpressure" }));
+});
+
+test("a canceled round gives back its review slot and its feedback", () => {
+  const db = memoryDb();
+  propose(db, T0, 1, { repo: "acme/web", title: "round" });
+  propose(db, T0, 1, { repo: "acme/web", title: "fresh" });
+  db.run("UPDATE tasks SET feedback = 'f', prefer = 2, prefer_until = ? WHERE id = 1", [T0 + AFFINITY_MS]);
+  cancel(db, T0, 1, 1, true);
+  expect(db.query("SELECT feedback, prefer, prefer_until FROM tasks WHERE id = 1").get()).toEqual({ feedback: null, prefer: null, prefer_until: null });
+  expect(claim(db, T0, 2, 2, false, undefined, { maxInReview: 1 }).task.id).toBe(2);
+});
+
+test("claim-next: a repo whose review is full still grants rounds, and a runner's own round goes before an urgent fresh task", async () => {
+  const db = memoryDb();
+  propose(db, T0, 1, { repo: "acme/web", title: "fresh", priority: 1 });
+  propose(db, T0, 1, { repo: "acme/web", title: "another's round" });
+  propose(db, T0, 1, { repo: "acme/web", title: "own round" });
+  db.run("UPDATE tasks SET feedback = 'f', prefer = 3, prefer_until = ? WHERE id = 2", [T0]);
+  db.run("UPDATE tasks SET feedback = 'f', prefer = 2, prefer_until = ? WHERE id = 3", [T0 + AFFINITY_MS]);
+  expect(claimNext(db, T0, 2, { repos: ["*"] })?.task.id).toBe(3);
+  expect(claimNext(db, T0, 2, { repos: ["*"], reviewFull: ["acme/web"] })?.task.id).toBe(2);
+  expect(claimNext(db, T0, 2, { repos: ["*"], reviewFull: ["acme/web"] })).toBeUndefined();
+});
+
+test("a report whose session stop fails still empties the App token file, and the next tick stops its scope even with no window listed", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const tr = fakeTracker({ ready: [t1()] }).tr;
+  await a.run(tr);
+  const token = forgeOf("acme/web").tokenFile(repoDir(a.cfg, "acme/web"), "gh-1");
+  expect(readFileSync(token, "utf8")).not.toBe("");
+  const run0 = a.io.run;
+  let broken = true;
+  a.io.run = async (argv, ...rest) => (broken && argv[1] === "kill-window" ? { code: 1, out: "", err: "server busy" } : run0(argv, ...rest));
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = PR;
+  await a.run(tr);
+  expect([h.state(), a.rows()[0]!.state, readFileSync(token, "utf8")]).toEqual(["in_review", "ended", ""]);
+  broken = false;
+  a.live.wins = [];
+  const kills = () => a.cmds.filter((c) => c.startsWith("systemctl --user kill")).length;
+  const before = kills();
+  await a.w.tick();
+  expect(kills()).toBe(before + 1);
+  expect(a.logs).toContain("stopped acme/web/gh-1: PR in review; clone kept");
+});
+
+test("a tick never stops a round claimed after it read the ended row", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const tr = fakeTracker({ ready: [t1()] }).tr;
+  await a.run(tr);
+  const token = forgeOf("acme/web").tokenFile(repoDir(a.cfg, "acme/web"), "gh-1");
+  const run0 = a.io.run;
+  let broken = true;
+  a.io.run = async (argv, ...rest) => (broken && argv[1] === "kill-window" ? { code: 1, out: "", err: "server busy" } : run0(argv, ...rest));
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = PR;
+  await a.run(tr);
+  broken = false;
+  writeFileSync(token, "round");
+  const query0 = a.ndb.query.bind(a.ndb);
+  a.ndb.query = ((sql: string) => {
+    const st = query0(sql);
+    if (!sql.includes("state = 'ended'")) return st;
+    const all = st.all.bind(st);
+    return Object.assign(Object.create(st), { all: (...args: []) => (([rows]) => (a.ndb.run("UPDATE attempts SET state = 'held', attempt_id = attempt_id + 1"), rows))([all(...args)]) });
+  }) as typeof a.ndb.query;
+  const kills = () => a.cmds.filter((c) => c.startsWith("systemctl --user kill") || c.startsWith("tmux kill-window")).length;
+  const before = kills();
+  await a.w.tick();
+  expect([kills(), readFileSync(token, "utf8")]).toEqual([before, "round"]);
+});
+
+test("a round never runs git in the kept clone: it is replaced by a fresh clone of the pushed branch, fetched in the base clone", async () => {
+  const { h, a, tr } = await inReview();
+  await openRound(h);
+  const wt = join(repoDir(a.cfg, "acme/web"), "gh-1");
+  writeFileSync(join(wt, "planted"), "x");
+  const run0 = a.io.run;
+  a.io.run = async (argv, ...rest) => (argv.at(-1) === "refs/remotes/origin/agent/gh-1" && argv.includes("rev-parse") ? { code: 0, out: `${PUSHED}\n`, err: "" } : run0(argv, ...rest));
+  const before = a.cmds.length;
+  await a.run(tr);
+  const cmds = a.cmds.slice(before);
+  expect(a.starts()).toBe(2);
+  expect(existsSync(join(wt, "planted"))).toBe(false);
+  expect(cmds.filter((c) => c.includes(`-C ${wt} `))).toEqual([]);
+  expect(cmds.filter((c) => c.includes("fetch -q origin +refs/heads/agent/gh-1:")).map((c) => c.includes(wt))).toEqual([false]);
+  expect(cmds).toContainEqual(expect.stringContaining(`switch -q -c agent/gh-1 ${PUSHED}`));
 });

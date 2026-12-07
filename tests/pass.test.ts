@@ -1306,13 +1306,6 @@ test("stall: nothing while activity is recent, the session is not working, or th
   expect(existsSync(join(root, "acme/web/gh-1.stall"))).toBe(false);
 });
 
-test("stall: also checked while in review, and feedback stops in the same poll", async () => {
-  const d = stall({ inReview: true });
-  await d.run();
-  expect(d.calls.filter((c) => /^(park|comment)/.test(c)).map((c) => c.slice(0, 33))).toEqual(["park gh-1", "comment gh-1 T-1: its session had"]);
-  expect(d.cmds.filter((c) => c.startsWith("gh pr view"))).toEqual([]);
-});
-
 test("stall: half way a quiet working session gets exactly one resume prompt, then the park as before; it stops working, and the next stall gets one again", async () => {
   const d = stall();
   const half = new Date(Date.now() - 16 * 60_000);

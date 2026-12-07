@@ -127,7 +127,7 @@ test("tender task park while the task runs holds its session as on a node host, 
   expect([h.row(), existsSync(parked), h.starts()]).toEqual([{ state: "working", paused: 0 }, false, ["acme/web/T-1"]]);
 });
 
-test("a local run's start gates, and its feed follow brings a gate bounce and a tender msg to the session", async () => {
+test("a local run's start gates, and its feed follow brings a gate bounce and a tender msg to the feedback round's session", async () => {
   const h = single();
   await h.cli("new", ["acme/web", "Native work"]);
   await h.once();
@@ -148,8 +148,12 @@ test("a local run's start gates, and its feed follow brings a gate bounce and a 
   } finally {
     stop();
   }
-  // The failed check goes out as PR feedback first; the hub messages follow a pass behind it.
+  // The failed check opens a feedback round; its session gets the hub messages a pass after it opens.
+  h.live.wins = [];
   await h.once();
+  await h.once();
+  expect(readFileSync(join(h.ws, "acme/web/T-1/.tender/run/feedback.md"), "utf8")).toContain("<failed-check");
+  h.live.wins = ["acme/web/T-1"];
   await h.once();
   const message = readFileSync(join(h.ws, "acme/web/T-1/.tender/run/message.md"), "utf8");
   expect(message).toContain(`kind="gate">not merged: 1 check(s) failed`);

@@ -100,14 +100,7 @@ test("parked: a poll that sees needs-human writes <ID>.parked with the newest pa
 
   const old = new Date(Date.now() - 3_600_000);
   utimesSync(join(root, "acme/web/gh-1.stall"), old, old);
-  writeFileSync(join(root, "acme/web/gh-1.feedback"), JSON.stringify({ seenAt: 0, rounds: 3, capped: true }));
   d.t.labels = ["Needs-Human"];
-  await d.run();
-  expect(JSON.parse(readFileSync(parkedFile(), "utf8")).reason).toBe("feedback rounds");
-  d.t.labels = [];
-  await d.run();
-  writeFileSync(join(root, "acme/web/gh-1.feedback"), JSON.stringify({ seenAt: 0, rounds: 0 }));
-  d.t.labels = ["needs-human"];
   await d.run();
   expect(JSON.parse(readFileSync(parkedFile(), "utf8")).reason).toBe("stall");
 });

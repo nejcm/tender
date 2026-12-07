@@ -127,7 +127,7 @@ test("findings: GitHub files a plain issue with no labels and no parent; Linear 
   expect(inputs).toEqual([{ teamId: "team-1", stateId: "s-todo", title: "T", description: "B" }]);
 });
 
-test("findings: the hub files them at the review move and while in review, and links each from its ticket; skipped while parked", async () => {
+test("findings: the hub files them at the review move and links each from its ticket; skipped while parked, and once in review, with no claim to send them under", async () => {
   const c = config();
   const pr = (a: string[]) => (a[1] === "pr" ? { out: '[{"url":"https://pr/1","state":"OPEN"}]' } : a[1] === "list-windows" ? windowsOut(["acme/web/gh-1", "acme/web/gh-2", "acme/web/gh-3"]) : undefined);
   for (const id of ["gh-1", "gh-2", "gh-3"]) writeFindings(id, [f(1)]);
@@ -136,7 +136,7 @@ test("findings: the hub files them at the review move and while in review, and l
   const { io } = fakeIo(pr);
   await pass(c, io, () => tr, tenderFixture());
   const link = (id: string, n: number) => `comment ${id} out-of-scope finding from this session, filed as a new ticket (not picked up automatically):\n- https://x/acme/web/issues/${n} Bug 1`;
-  expect(calls.map((x) => x.split(" | ")[0])).toEqual(["file gh-1 Bug 1", "review gh-1 PR: https://pr/1", "file gh-2 Bug 1", link("gh-1", 1), link("gh-2", 3)]);
+  expect(calls.map((x) => x.split(" | ")[0])).toEqual(["file gh-1 Bug 1", "review gh-1 PR: https://pr/1", link("gh-1", 1)]);
 });
 
 

@@ -10,7 +10,7 @@ export const runsNative = (cfg: Config) => Object.keys(cfg.repos).length > 0;
 export const NATIVE_DESCRIBE = "hub tasks in the repos this host serves";
 
 export type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null; closes: string | null };
-export type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; attempts: number; paused: number; labels: string[] | null; park_queued: boolean; priority: number | null; ticket: HubTicket | null };
+export type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; attempts: number; paused: number; labels: string[] | null; park_queued: boolean; priority: number | null; feedback?: string | null; ticket: HubTicket | null };
 
 const PAGE = 500;
 // A kind is the task type's label, so one the core reads as a workflow label is left off.
@@ -26,7 +26,7 @@ export type Grant = { task: Task; attempt_id: number; fence: number; area?: { pa
 export const hubTicket = (t: Task): Ticket => {
   const k = t.ticket;
   const hold = parkedTask(t) ? [NATIVE.needsHumanLabel] : [];
-  const extra = { ...(t.priority !== null && { priority: t.priority }), ...(t.attempts > 0 && { attempted: true }) };
+  const extra = { ...(t.priority !== null && { priority: t.priority }), ...(t.attempts > 0 && { attempted: true }), ...(!!t.feedback && { round: true }) };
   if (!k) return { id: t.id, ref: t.id, externalId: t.id, title: t.title, body: t.body, url: "", repo: t.repo, labels: [...(workflowLabel(t.kind) ? [] : [t.kind]), ...hold], ...extra };
   const labels = (t.labels ?? []).filter((l) => !hasLabel([l], NATIVE.needsHumanLabel) && !(k.label && hasLabel([l], k.label)));
   return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, ...(k.ready_head && { readyToMerge: true }), hub: { system: k.system, phases: k.phases, filing: k.filing, ready: k.ready, ...(k.ready_head && { readyHead: k.ready_head }), ...(k.closes && { closes: k.closes }) } };
@@ -66,7 +66,8 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
   return {
     describe: () => NATIVE_DESCRIBE,
     listInProgress: () => listed((t) => IN_PROGRESS.includes(t.state) || (t.state === "open" && t.attempt_id !== null)),
-    listInReview: () => listed((t) => t.state === "in_review" || t.state === "verifying"),
+    // A feedback round's PR is still in review while the round runs.
+    listInReview: () => listed((t) => t.state === "in_review" || t.state === "verifying" || !!t.feedback),
     closed: async (id, repo) => {
       const ref = taskOf({ id, repo });
       if (!ref) return void once(io, `${repo}/${id}: no hub task recorded for it here; left alone`);

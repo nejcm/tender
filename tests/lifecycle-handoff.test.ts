@@ -58,7 +58,7 @@ async function handedOff(name = "a") {
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff"), "claude\n");
   a.live.wins = [];
-  const resuming = () => resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), (open) => a.w.resumed("acme/web", "gh-1", open), () => a.w.seated("acme/web", "gh-1"));
+  const resuming = () => resume(a.cfg, a.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), (open) => a.w.resumed("acme/web", "gh-1", open), () => a.w.seated("acme/web", "gh-1"), () => a.w.reviewing("acme/web", "gh-1"));
   return { h, a, resuming, marked: () => existsSync(join(repoDir(a.cfg, "acme/web"), "gh-1.handoff")) };
 }
 
@@ -149,11 +149,12 @@ test("a resume refused by the hub keeps the <ID>.claim marker it did not write",
   expect(existsSync(marker)).toBe(true);
 });
 
-test("resume of a reported attempt opens a window only while the hub still reviews that attempt", async () => {
+test("resume of a reported attempt opens no window and gives the clone back for its feedback rounds while the hub still reviews it, even with no free slot", async () => {
   const live = await handedOff();
   await live.a.w.report("acme/web", "gh-1", PR);
+  live.a.cfg.maxConcurrent = 0;
   await live.resuming();
-  expect(live.a.starts()).toBe(2);
+  expect([live.a.starts(), existsSync(join(repoDir(live.a.cfg, "acme/web"), "gh-1.handoff"))]).toEqual([1, false]);
 
   const gone = await handedOff();
   await gone.a.w.report("acme/web", "gh-1", PR);
@@ -162,14 +163,14 @@ test("resume of a reported attempt opens a window only while the hub still revie
   expect(gone.a.starts()).toBe(1);
 });
 
-test("resume after a report the hub committed but whose answer was lost launches and keeps the attempt", async () => {
+test("resume after a report the hub committed but whose answer was lost ends the attempt and opens no window", async () => {
   const { a, h, resuming } = await handedOff();
   a.live.drop = "/report";
   await a.w.report("acme/web", "gh-1", PR).catch(() => {});
   a.live.drop = "";
   expect([h.state(), a.rows()[0]!.state]).toEqual(["in_review", "held"]);
   await resuming();
-  expect([a.starts(), a.rows()[0]!.state]).toEqual([2, "ended"]);
+  expect([a.starts(), a.rows()[0]!.state]).toEqual([1, "ended"]);
 });
 
 test("the start check refuses an answer slower than the launch margin, by the monotonic clock or by the wall clock across a suspend", async () => {

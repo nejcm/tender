@@ -29,7 +29,7 @@ Details in [docs/setup.md](docs/setup.md).
 - **[Running agents](docs/sandbox.md):** Claude Code or Codex per repo, sandboxed by nono in a tmux window per ticket, with its own clone, `agent/<ID>` branch, config dir and [Claude token](docs/auth.md#claude-auth); [task types](docs/config.md#profile) (shipped: `planned`, `bug`, `docs`, `default`) pick instructions and agent (`agent-model:` / `agent-effort:` labels override) and get [ports and services](docs/sandbox.md#ports-and-services).
 - **[While it works](docs/lifecycle.md#phases):** phases mirrored to sub-tickets, [questions](docs/lifecycle.md#questions) posted and answers and comments delivered back (also after [restarts](docs/lifecycle.md#restarts)), out-of-scope [findings](docs/lifecycle.md#findings) filed as tickets, stalls parked with `needs-human`.
 - **[After the PR](docs/lifecycle.md#pr-feedback):** In Review, then [Ready to merge](docs/lifecycle.md#ready-to-merge) once clean; review comments, failed checks and conflicts go back to the session for up to `feedback.maxRounds`; [auto-merge](docs/auto-merge.md) `off`, `all`, `shadow` or `intelligent` per path; done tickets end their session and delete the clone once nothing is unpushed; canceled or reassigned ones end it and keep the clone.
-- **[Parked](docs/watching.md#parked):** a `needs-human` ticket shows `parked: <reason>` (stall, feedback rounds, handoff, unposted question, label) in `status` and `⏸ parked` in `watch` (`waiting` and `question` win over it), from `<ID>.parked`.
+- **[Parked](docs/watching.md#parked):** a `needs-human` ticket shows `parked: <reason>` (stall, handoff, unposted question, label) in `status` and `⏸ parked` in `watch` (`waiting` and `question` win over it), from `<ID>.parked`.
 - **[Notify](docs/config.md#runner):** a `runner.notify` command in `tender.json` runs on each `park`, `question` and `ready-to-merge` event with the event as JSON on stdin (ntfy, `notify-send`, …).
 - **[Watching](docs/watching.md):** `status [--json]`, `team [--json]` (the hub's sessions and claims in your repos), the `watch` dashboard, `runner tail <ID>`, `tmux attach -t tender`, and [`runner open <ID>` / `runner resume <ID>`](docs/hand-off.md) to take a session over and give it back.
 - **[Trust signals](docs/stats.md):** `stats` gives merge, revert and shadow numbers per path with trust recommendations; `stats --by type` adds merged, reverted, feedback rounds, parks and hours per task type.
@@ -45,7 +45,7 @@ The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender r
 1. clones the repo and makes a session clone on branch `agent/<ID>`;
 2. starts the agent in a tmux window, sandboxed by nono, with a prompt built from the ticket and the repo's `.tender/` config;
 3. mirrors the agent's phases, questions and findings to the tracker;
-4. opens the PR from the agent's PR file and moves the ticket to In Review, feeds review comments, failed checks and conflicts back to the session (relaunching it in the same clone if it has ended), and optionally auto-merges.
+4. opens the PR from the agent's PR file and moves the ticket to In Review, ends the claim; review comments, failed checks and conflicts reopen the ticket as a feedback round (the same runner and clone first), and the hub optionally auto-merges.
 
 ## History: `tender.db`
 

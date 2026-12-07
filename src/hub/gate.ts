@@ -6,19 +6,20 @@ import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
 import { baseBranch, foreignPr, forgeOf } from "../forges";
 import type { Pr, PrFile } from "../forges/forge";
-import { type Assessment, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyHoldMayBeOff, prField, prHatch, prMode, WOULD } from "../review/merge";
+import { type Assessment, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyBlocked, policyHoldMayBeOff, prField, prHatch, prMode, prReady, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { put, readRun, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
-import { hubMarker, parkQueued, safeRouted, type Route } from "./outbox";
+import { feedbackExtra, prFeedback } from "./feedback";
+import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, type Route } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, inSet, paused, pinned, REVIEWING, unmergeable } from "./tasks";
+import { alert, endAttempt, inSet, paused, pinned, REVIEWING, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFile[]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void } };
+export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFile[]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void }; clear?: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -100,6 +101,7 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   const noise = hub ? await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), [])) : [];
   // Judged as if green, so a medium change or a required check counts it; `noisy` below still holds the merge.
   if (noise.length) {
+    pr.noise = noise;
     for (const c of pr.checks ?? []) if (noise.includes(c.name) && c.state === "failed") c.state = "success";
     if (pr.mergeState === "blocked") pr.mergeState = undefined;
   }
@@ -136,6 +138,8 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     return pr;
   }
   if (d.merge && mode !== "shadow") {
+    // Feedback that came with green checks is the agent's to address before any merge.
+    if (hub?.clear && !(await hub.clear(pr))) return pr;
     if (!(await ours())) return;
     // The merge can pin the head but not the base, so a retarget after this fresh view still races.
     const now = await forge.viewPr(io, r.key, n);
@@ -207,6 +211,34 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
   });
 }
 
+const whyBack = (pr: Pr, at: string) =>
+  pr.state !== "open" ? `PR is ${pr.state.toUpperCase()}`
+  : pr.draft ? "PR is a draft"
+  : at !== pr.headSha ? "new commits"
+  : pr.mergeable === "no" ? "merge conflicts"
+  : prField(pr.checks, "checks").some((c) => c.state === "failed") ? "a check failed"
+  : pr.review === "changes" ? "changes requested"
+  : undefined;
+
+// The task's last ticket move stands for its status: Ready to merge once its PR could merge with no feedback pending, back to In Review once it no longer could.
+// Queued only while the judged attempt still holds the review and no human holds the task, so a move never lands after a park, a cancel or a new claim.
+function ready(db: Database, at: number, t: { id: number; attempt: number; held: () => boolean }, pr: Pr, fb: string, promote: boolean) {
+  const head = readyHead(db, t.id);
+  const red = !!pr.noise?.length;
+  const queue = (op: Op) =>
+    tx(db, () => {
+      const hold = db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(t.id, t.attempt);
+      if (!hold || t.held()) return false;
+      enqueue(db, at, null, t.id, op, crypto.randomUUID(), { taskId: t.id, attemptId: t.attempt, fence: hold.fence });
+      return true;
+    });
+  if (head) {
+    const why = whyBack(pr, head) ?? (red ? "a check failed" : !promote ? (pr.review === "required" ? "needs review" : "blocked by branch protection") : fb !== "clear" ? "new feedback" : undefined);
+    return why && queue({ op: "to_review", note: `back in review, ${why}: ${pr.url}`, ready: true }) ? (["review", { pr: pr.url, why }] as const) : undefined;
+  }
+  if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
+}
+
 const changed = (files: PrFile[]) => [...new Set(files.flatMap((f) => [f.filename, ...(f.previous ? [f.previous] : [])]))];
 
 // Of two PRs in review in one repo that change a path in common, the newer (higher number) needs the older, unless a link already orders them.
@@ -265,17 +297,37 @@ async function reconcile(db: Database, io: Io) {
   }
 }
 
+// A round, waiting or running, whose PR a human merged or closed, or whose ticket closed, goes back to review on its reporting attempt, for the gate to close it as any reviewed PR.
+// The fence moves on past a claimed round, so its session can neither renew, report nor mint a token, and is stopped.
+async function dropRound(db: Database, now: () => number, io: Io, id: number, slug: string, attempt: number, url: string, ticketOpen: () => Promise<boolean>) {
+  const forge = forgeOf(slug);
+  const n = forge.numberOf(url);
+  const pr = n ? await forge.prState(io, slug, n).catch((e) => void io.log(`gate T-${id}: ${url} unread: ${e.message}`)) : undefined;
+  if (!pr || (pr.state === "open" && (await ticketOpen().catch((e) => (io.log(`gate T-${id}: ticket unread: ${e.message}`), true))))) return false;
+  return tx(db, () => {
+    const at = now();
+    const t = db.query<{ attempt_id: number | null }, [number]>(`SELECT attempt_id FROM tasks WHERE id = ? AND feedback IS NOT NULL AND state NOT IN ${inSet(CLOSED)}`).get(id);
+    if (!t) return false;
+    if (t.attempt_id !== attempt) endAttempt(db, at, t.attempt_id, "canceled"), freeAreas(db, at, id);
+    db.run("UPDATE tasks SET state = 'in_review', attempt_id = ?2, claimed_by = (SELECT agent_id FROM attempts WHERE id = ?2), fence = iif(attempt_id = ?2, fence, fence + 1), feedback = NULL, prefer = NULL, prefer_until = NULL, requeue_ok = 0, lease_expires_at = NULL, updated_at = ?1 WHERE id = ?3", [at, attempt, id]);
+    append(db, { at, actorId: null, kind: "task.round_dropped", subjectType: "task", subjectId: id, payload: { attempt_id: attempt, pr: url, pr_state: pr.state } });
+    return true;
+  });
+}
+
 /** One gate round on the hub: each task in review is judged on the PR its attempt reported, with the same decision and merge as a single-host poll, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route) {
   await reconcile(db, io);
   const sessions = new Map<string, Promise<Session | undefined>>();
   const load = (r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, cloned(cfg, io, r).then((ok) => (ok ? loadSession(io, r) : undefined))).get(r.key)!;
-  const tasks = db.query<{ id: number; slug: string; repo_id: number }, [string]>(`SELECT t.id, r.slug, t.repo_id FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.state IN ${inSet(REVIEWING)} AND t.kind <> ? ORDER BY t.id`).all(PLANNER);
+  // A feedback round's PR is still the task's: a human may merge or close it, or close its ticket, in any state of the round.
+  const tasks = db.query<{ id: number; slug: string; repo_id: number; state: State }, [string]>(`SELECT t.id, r.slug, t.repo_id, t.state FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state IN ${inSet(REVIEWING)} OR (t.feedback IS NOT NULL AND t.state NOT IN ${inSet(CLOSED)})) AND t.kind <> ? ORDER BY t.id`).all(PLANNER);
   // The fence-checked report, not external_refs, which any token may add to.
   const reported = (id: number) =>
     db
-      .query<{ pr: string | null; branch: string | null; merge: string | null; attempt: number; since: number }, [number]>(
-        "SELECT json_extract(e.data, '$.pr') AS pr, json_extract(e.data, '$.branch') AS branch, json_extract(e.data, '$.merge') AS merge, a.id AS attempt, a.started_at AS since FROM events e JOIN attempts a ON a.id = json_extract(e.data, '$.attempt_id') WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.in_review' ORDER BY e.id DESC LIMIT 1",
+      .query<{ pr: string | null; branch: string | null; merge: string | null; attempt: number; since: number; session: number }, [number]>(
+        // `since` is the start of the first attempt that reported this PR, so a merge during a feedback round is still this PR's.
+        "SELECT json_extract(e.data, '$.pr') AS pr, json_extract(e.data, '$.branch') AS branch, json_extract(e.data, '$.merge') AS merge, a.id AS attempt, a.session, (SELECT min(f.started_at) FROM events p JOIN attempts f ON f.id = json_extract(p.data, '$.attempt_id') WHERE p.subject_type = 'task' AND p.subject_id = e.subject_id AND p.kind = 'task.in_review' AND json_extract(p.data, '$.pr') = json_extract(e.data, '$.pr')) AS since FROM events e JOIN attempts a ON a.id = json_extract(e.data, '$.attempt_id') WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.in_review' ORDER BY e.id DESC LIMIT 1",
       )
       .get(id);
   const open = tasks.flatMap((t) => {
@@ -287,7 +339,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     const forge = forgeOf(t.slug);
     const n = forge.numberOf(t.rep?.pr ?? "");
     const r = cfg.repos[t.slug];
-    if (!n || !t.hit || !r || r.autoMerge === "off") continue;
+    if (!n || !t.hit || !r || r.autoMerge === "off" || !REVIEWING.includes(t.state)) continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
     const own = async (pr: Owner) => (pr.state === "open" && !foreignPr(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
@@ -296,12 +348,16 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   let steps = overlap(db, now(), open);
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
   const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
-  for (const { id, slug, repo_id, rep, hit, files } of open) {
+  for (const { id, slug, repo_id, rep, hit, files, state } of open) {
     const url = rep?.pr;
     const r = cfg.repos[slug];
     if (!rep || !url || !hit || !r || (hit.ticket.repo ?? slug) !== slug) {
       io.log(`gate T-${id}: skipped, ${!url ? "no PR reported" : !r ? `repo ${slug} is not configured` : !hit ? "no configured tracker for its ticket" : `its ticket is in ${hit.ticket.repo}`}`);
       continue;
+    }
+    if (!REVIEWING.includes(state)) {
+      if (!(await dropRound(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open)))) continue;
+      steps++;
     }
     const step = (to: keyof typeof NEXT, reason: string, once?: string) => {
       const m = move(db, now(), id, rep.attempt, to, { pr: url, reason, ...(to === "canceled" && { by: "tracker" as const }) }, once && `T-${id}@${rep.attempt}:${once}`);
@@ -327,7 +383,31 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const wait = waits.get(id)!;
       const scope = (f = files) => f && trespass(db, now(), repo_id, id, rep.attempt, changed(f));
       const rs = ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([]));
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, undefined, { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, merging });
+      const stateNow = () => db.query<{ state: State }, [number, number]>("SELECT state FROM tasks WHERE id = ? AND attempt_id = ?").get(id, rep.attempt)?.state;
+      const reviewing = () => stateNow() === "in_review";
+      // A developer's session PR is theirs to fix: no runner gets a round for it.
+      const rounds = !rep.session && !rep.branch;
+      let fb: Awaited<ReturnType<typeof prFeedback>> | undefined;
+      const feedback = async (pr: Pr) =>
+        (fb ??= !rounds || pr.state !== "open" ? "clear" : await prFeedback(db, now, io, { id, slug, attempt: rep.attempt }, r, pr, { rounds: async () => (ses ?? (await load(r).catch(() => undefined)) ?? r).feedbackRounds, held, parked: () => hit.tracker.parked(t) }));
+      // A verifying task whose merge failed is merged again only without feedback, which sends it back to review for a round.
+      const clear = async (pr: Pr) => {
+        const was = stateNow();
+        if (was !== "in_review" && was !== "verifying") return true;
+        const ok = (await feedback(pr)) === "clear";
+        if (!ok && was === "verifying") step("back", "new feedback");
+        return ok;
+      };
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, { extra: feedbackExtra(r) }, { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, merging, clear });
+      const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
+      // `clear` may have opened the round or hit the cap already.
+      const got = asks ? await feedback(pr) : fb;
+      if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}` });
+      else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, `feedback-cap:${id}:${rep.attempt}`);
+      else if (asks && pr && got && hit.tracker.toReadyToMerge && !(await hit.tracker.parked(t))) {
+        const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
+        if (moved) io.event?.(moved[0], slug, hit.ticket.id, moved[1], moved[0] === "ready-to-merge" ? pr.headSha : undefined);
+      }
       // Read after the ticket, so a close made by this PR's merge is seen as merged here.
       if (!v.open && pr && pr.state !== "merged") {
         // A session's PR that cannot merge blocks its review, as PR intake would, rather than cancel it.

@@ -5,10 +5,8 @@ import { reviewLimit } from "../src/ui/status";
 import { github } from "../src/trackers/github";
 import { linear } from "../src/trackers/linear";
 import type { Ticket } from "../src/types";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { readyHead } from "../src/hub/outbox";
-import { config, fakeIo, hubTracker as fakeTracker, gh, lin, noPr, root, src, ticket, two, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass, tenderFixture } from "./helpers";
+import { config, fakeIo, gateRig, hubTracker as fakeTracker, gh, lin, noPr, prView, src, ticket, two, useTempRoot, withLinearKey, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -25,112 +23,60 @@ test("prReady: open, not a draft, mergeable, green checks and no changes request
   expect(() => prReady(pr({ checks: undefined }))).toThrow("PR checks unread");
 });
 
-const view = (over: object = {}) => ({
-  number: 7, url: URL, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1,
-  statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], labels: [], headRefOid: "a", reviewDecision: "", mergeStateStatus: "CLEAN", reviews: [], comments: [], ...over,
-});
-// One In Review ticket with no session window, its PR viewed as `s.pr`.
-const readyRig = (readyToMerge: boolean) => {
-  worktree("gh-1");
-  const f = fakeTracker({ inReview: [{ ...ticket(1), repo: "acme/web" }], readyToMerge });
-  const s = { pr: view() };
-  const { io } = fakeIo((a) =>
-    a[1] === "list-windows" ? windowsOut([])
-    : a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([{ url: URL, state: "OPEN" }]) }
-    : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(s.pr) }
-    : a[1] === "api" ? { out: "[]" } : undefined);
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "off" }] });
-  return { f, s, run: () => pass(cfg, io, () => f.tr, tenderFixture(), async () => "idle") };
-};
-
-test("ready to merge: the runner's verdict reaches the tracker through the hub once per head; a draft moves it back", async () => {
-  const d = readyRig(true);
-  await d.run();
-  await d.run();
+test("ready to merge: the hub's verdict reaches the tracker once per head; a draft moves it back", async () => {
+  const d = gateRig({ readyToMerge: true });
+  await d.round();
+  await d.round();
   expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`]);
-  d.s.pr = view({ headRefOid: "b", isDraft: true });
-  await d.run();
-  await d.run();
+  d.gh.pr = prView({ headRefOid: "b", isDraft: true });
+  await d.round();
+  await d.round();
   expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, PR is a draft: ${URL}`]);
-  d.s.pr = view({ headRefOid: "b" });
-  await d.run();
+  d.gh.pr = prView({ headRefOid: "b" });
+  await d.round();
   expect(d.f.calls.at(-1)).toBe(`ready gh-1 ready to merge: ${URL}`);
-  expect(d.f.db.query("SELECT op FROM outbox WHERE done_at IS NULL").all()).toEqual([]);
+  expect(d.db.query("SELECT op FROM outbox WHERE done_at IS NULL").all()).toEqual([]);
 });
 
-test("ready to merge: the hub's last move, not runner state, says the ticket is in Ready to merge", async () => {
-  const d = readyRig(true);
-  await d.run();
-  expect(existsSync(join(root, "acme/web/gh-1.ready"))).toBe(false);
-  expect(readyHead(d.f.db, 1)).toBe("a");
-  d.s.pr = view({ isDraft: true });
-  await d.run();
+test("ready to merge: the hub's last move says the ticket is in Ready to merge", async () => {
+  const d = gateRig({ readyToMerge: true });
+  await d.round();
+  expect(readyHead(d.db, 1)).toBe("a");
+  d.gh.pr = prView({ isDraft: true });
+  await d.round();
   expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, PR is a draft: ${URL}`]);
-  expect(readyHead(d.f.db, 1)).toBeNull();
+  expect(readyHead(d.db, 1)).toBeNull();
 });
 
 test("ready to merge: new commits on a clean PR move it back, then the new head moves it again", async () => {
-  const d = readyRig(true);
-  await d.run();
-  d.s.pr = view({ headRefOid: "b" });
-  await d.run();
-  await d.run();
+  const d = gateRig({ readyToMerge: true });
+  await d.round();
+  d.gh.pr = prView({ headRefOid: "b" });
+  await d.round();
+  await d.round();
   expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, new commits: ${URL}`, `ready gh-1 ready to merge: ${URL}`]);
-  expect(readyHead(d.f.db, 1)).toBe("b");
+  expect(readyHead(d.db, 1)).toBe("b");
 });
 
-// The first to_ready the node sends fails: before the hub reads it, or after the hub queued it with the reply lost.
-const failMove = (d: ReturnType<typeof readyRig>, landed: boolean) => {
-  let failed = false;
-  d.f.wire.cut = async (r, send) => {
-    if (failed || !r.url.endsWith("/tracker") || (await r.clone().json()).op !== "to_ready") return send();
-    failed = true;
-    if (landed) await send();
-    throw new Error("connection reset");
-  };
-};
-
-for (const landed of [false, true])
-  test(`ready to merge: a move whose ${landed ? "reply was lost" : "send failed"} is sent again on a clean poll, once`, async () => {
-    const d = readyRig(true);
-    failMove(d, landed);
-    await d.run();
-    await d.run();
-    await d.run();
-    expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`]);
-  });
-
-test("ready to merge: a PR changed after a move that never reached the hub sends no move back; one that did moves back once", async () => {
-  for (const landed of [false, true]) {
-    const d = readyRig(true);
-    failMove(d, landed);
-    await d.run();
-    d.s.pr = view({ isDraft: true });
-    await d.run();
-    await d.run();
-    expect(d.f.calls).toEqual(landed ? [`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, PR is a draft: ${URL}`] : []);
-  }
-});
-
-test("ready to merge: held back by each unmet condition; a PR closed after the move is viewed from <ID>.pr and moves it back", async () => {
+test("ready to merge: held back by each unmet condition; new feedback moves it back as it opens a round", async () => {
   for (const over of [{ isDraft: true }, { mergeable: "CONFLICTING" }, { reviewDecision: "CHANGES_REQUESTED" }, { statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" }] }]) {
-    const d = readyRig(true);
-    d.s.pr = view(over);
-    await d.run();
+    const d = gateRig({ readyToMerge: true });
+    d.gh.pr = prView(over);
+    await d.round();
     expect(d.f.calls).toEqual([]);
   }
-  const d = readyRig(true);
-  await d.run();
-  d.s.pr = view({ state: "CLOSED" });
-  await d.run();
-  expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, PR is CLOSED: ${URL}`]);
+  const d = gateRig({ readyToMerge: true });
+  await d.round();
+  d.gh.pr = prView({ comments: [{ id: "c1", author: { login: "op" }, body: "nit", createdAt: new Date(Date.now() - 600_000).toISOString() }] });
+  await d.round();
+  expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, new feedback: ${URL}`]);
 });
 
 test("ready to merge: a ticket whose tracker has no Ready to merge status queues nothing", async () => {
-  const d = readyRig(false);
-  await d.run();
+  const d = gateRig({ readyToMerge: false });
+  await d.round();
   expect(d.f.calls).toEqual([]);
-  expect(d.f.db.query("SELECT op FROM outbox WHERE op = 'to_ready'").all()).toEqual([]);
+  expect(d.db.query("SELECT op FROM outbox WHERE op = 'to_ready'").all()).toEqual([]);
 });
 
 test("github: moves to and from Ready to merge swap the labels", async () => {
@@ -192,4 +138,24 @@ test("maxInReview: host-wide and per repo, counting this node's in-review ticket
   expect(() => config({ runner: { maxInReview: 0 } })).toThrow("maxInReview: positive integer");
   expect(() => config({ repos: [{ name: "acme/web", maxInReview: "2" }] })).toThrow("repos[0] (acme/web).maxInReview: positive integer");
   expect(config({ defaults: { sandbox: "nono", maxInReview: 4 } }).repos["acme/web"]!.maxInReview).toBe(4);
+});
+
+test("ready to merge: the gate raises a ready-to-merge event once per head, for runner.notify", async () => {
+  const d = gateRig({ readyToMerge: true });
+  await d.round();
+  await d.round();
+  expect(d.events.filter((e) => e.startsWith("ready-to-merge"))).toEqual(["ready-to-merge acme/web gh-1"]);
+});
+
+test("ready to merge: the move is fenced to the judged attempt, and a hold that lands just before it queues none", async () => {
+  const d = gateRig({ readyToMerge: true });
+  await d.round();
+  const { attempt_id, fence } = d.task();
+  expect(d.db.query("SELECT attempt_id, fence FROM outbox WHERE op = 'to_ready'").all()).toEqual([{ attempt_id, fence }]);
+  const h = gateRig({ readyToMerge: true });
+  const parked0 = h.f.tr.parked;
+  let calls = 0;
+  h.f.tr.parked = async (t) => (++calls === 2 && h.db.run("UPDATE tasks SET paused = 1"), parked0(t));
+  await h.round();
+  expect([calls, h.db.query("SELECT op FROM outbox WHERE op = 'to_ready'").all(), h.f.calls]).toEqual([2, [], []]);
 });

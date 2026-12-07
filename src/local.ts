@@ -9,6 +9,7 @@ import { loops } from "./hub/serve";
 import { follow, LOCAL_HUB, NODE_DB, openNodeDb } from "./node/client";
 import { save } from "./node/cli";
 import { deliverEvent } from "./node/deliver";
+import { notifying } from "./notify";
 import { invalidTracker, makeTracker, refRouter, watches } from "./trackers";
 import { sessionOf } from "./config/repo-config";
 import { cloned } from "./session/launcher";
@@ -131,7 +132,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
     }) as typeof fetch;
   // Gate bounces and `tender msg` reach a run session's inbox only through the feed, which `tender node` follows on a worker host.
   const start = () => {
-    const hio = { ...io, fetch: route(io.fetch), event: hubEvents(db, cfg.host, log) };
+    const hio = { ...io, fetch: route(io.fetch), event: notifying(hubEvents(db, cfg.host, log), cfg, log) };
     const stop = loops(db, api, log, tickets, ws, () => gate(db, now, cfg, hio, tickets), cfg.hub?.gateMs ?? 60_000, cfg.hub?.mention ?? {}, now, hio);
     if (!node) return stop;
     const ndb = openNodeDb(join(cfg.workspaceRoot, NODE_DB));

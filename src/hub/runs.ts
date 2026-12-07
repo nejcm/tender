@@ -3,7 +3,7 @@ import { releaseOnce } from "../db";
 import { INTAKE_KIND } from "../protocol";
 import type { EventKind, Io } from "../types";
 
-export type RunEvent = { kind: EventKind; repo: string; ticket: string; data?: object; once?: string; taskId?: number; attemptId?: number };
+export type RunEvent = { kind: EventKind; repo: string; ticket: string; data?: object; once?: string; taskId?: number };
 
 type Attempt = {
   id: number;
@@ -23,20 +23,20 @@ type Attempt = {
 };
 type Ev = { kind: string; at: number; op: string | null; by: string | null; attempt: number | null };
 
-const RUN_KINDS = ["task.done", "task.canceled", "task.tracker_queued", "task.parked", "feedback-round", "handoff", "park"];
+const RUN_KINDS = ["task.done", "task.canceled", "task.tracker_queued", "task.parked", "task.feedback", "handoff", "park"];
 /** A task's run-log events, its own and its attempts', each found by subject. */
 export const RUN_EVENTS =
   "SELECT kind, at, json_extract(data, '$.op') AS op, json_extract(data, '$.by') AS by, json_extract(data, '$.attempt_id') AS attempt FROM (SELECT * FROM events WHERE subject_type IN ('task', 'run') AND subject_id = ?1 UNION ALL SELECT e.* FROM attempts a JOIN events e ON e.subject_type = 'attempt' AND e.subject_id = a.id WHERE a.task_id = ?1) e WHERE kind IN (SELECT value FROM json_each(?2)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id";
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const text = (v: unknown) => (typeof v === "string" ? v : null);
 
-/** Stores a runner event in the `events` columns `tender stats` reads; with `taskId` it also counts in that task's run log, and a `start` names the attempt's CLI and model. `attemptId`, on a feedback round the hub bound to that attempt of the task, makes the attempt its subject. */
+/** Stores a runner event in the `events` columns `tender stats` reads; with `taskId` it also counts in that task's run log, and a `start` names the attempt's CLI and model. */
 export function record(db: Database, at: number, host: string, actor: number | null, e: RunEvent) {
   db.transaction(() => insert(db, at, host, actor, e))();
 }
 
 function insert(db: Database, at: number, host: string, actor: number | null, e: RunEvent) {
-  if (e.once !== undefined && (actor === null || e.attemptId !== undefined)) releaseOnce(db, e.kind, e.repo, e.ticket, e.once, actor !== null);
+  if (e.once !== undefined && actor === null) releaseOnce(db, e.kind, e.repo, e.ticket, e.once);
   db.run("INSERT OR IGNORE INTO events (at, host, repo, ticket, kind, data, once, actor_id, subject_type, subject_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
     new Date(at).toISOString(),
     host,
@@ -46,8 +46,8 @@ function insert(db: Database, at: number, host: string, actor: number | null, e:
     e.data ? JSON.stringify(e.data) : null,
     e.once ?? null,
     actor,
-    e.attemptId !== undefined ? "attempt" : e.taskId !== undefined ? "run" : null,
-    e.attemptId ?? e.taskId ?? null,
+    e.taskId !== undefined ? "run" : null,
+    e.taskId ?? null,
   ]);
   const d = e.data as Record<string, unknown> | undefined;
   if (e.kind === "start" && e.taskId !== undefined) db.run("UPDATE attempts SET cli = ?, model = ? WHERE id = (SELECT attempt_id FROM tasks WHERE id = ?) AND agent_id = ?", [text(d?.agent), text(d?.model), e.taskId, actor]);
@@ -64,7 +64,7 @@ export const hubEvents =
     }
   };
 
-/** One line per attempt finished at or after `since` in `repos`, intake runs aside: ended, and for one that reached review, its task `done` or `canceled` since. */
+/** One line per attempt finished at or after `since` in `repos`, intake runs aside: ended, and for one that reached review, its task `done` or `canceled` since, or the feedback that opened the next round. */
 export function runs(db: Database, since: number, repos: string[]) {
   const rows = db
     .query<Attempt, [number, number, string, string]>(
@@ -92,7 +92,12 @@ export function runs(db: Database, since: number, repos: string[]) {
   return rows
     .flatMap((a) => {
       const evs = events(a.task_id);
-      const end = a.end_reason === "completed" ? evs.find((e) => (e.kind === "task.done" || e.kind === "task.canceled") && e.at >= a.ended_at) : { kind: "", at: a.ended_at };
+      // A later completed attempt was a feedback round, so this one's run ended at the feedback that opened it.
+      const next = a.end_reason === "completed" ? db.query<{ s: number | null }, [number, number]>("SELECT min(started_at) AS s FROM attempts WHERE task_id = ? AND id > ? AND end_reason = 'completed'").get(a.task_id, a.id)!.s : null;
+      const end =
+        a.end_reason !== "completed" ? { kind: "", at: a.ended_at }
+        : next !== null ? (evs.findLast((e) => e.kind === "task.feedback" && e.at >= a.ended_at && e.at <= next) ?? { kind: "", at: a.ended_at })
+        : evs.find((e) => (e.kind === "task.done" || e.kind === "task.canceled") && e.at >= a.ended_at);
       if (!end || end.at < since) return [];
       const during = evs.filter((e) => e.at >= a.started_at && e.at <= end.at);
       return [
@@ -108,7 +113,7 @@ export function runs(db: Database, since: number, repos: string[]) {
           tokens_in: a.tokens_in,
           tokens_out: a.tokens_out,
           cost_usd: a.cost_usd,
-          rounds: during.filter((e) => e.kind === "feedback-round").length,
+          rounds: during.filter((e) => e.kind === "task.feedback" && e.at >= a.ended_at).length,
           end_reason: a.end_reason,
           handoff: during.some((e) => e.kind === "handoff"),
           parked: during.some((e) => e.kind === "park" || (e.kind === "task.tracker_queued" && e.op === "park") || (e.kind === "task.parked" && e.by === "holder" && e.attempt === a.id)),

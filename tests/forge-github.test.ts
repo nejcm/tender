@@ -1,7 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { canonCache, canonical, prFeed } from "../src/forges/github";
 import { toFile, toPr as mapPr } from "../src/forges/github/pr";
-import { prItems } from "../src/session/feedback";
+import { prItems } from "../src/hub/feedback";
 import { fakeIo } from "./helpers";
 
 const toPr = (raw: unknown) => mapPr(raw)!;

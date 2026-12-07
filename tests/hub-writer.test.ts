@@ -12,7 +12,6 @@ import { claim, propose, release, report } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
-import { type Poll, reviewRound } from "../src/review/round";
 import type { Ticket, Tracker } from "../src/types";
 import { config, fakeApp, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree, nodeStore, tenderFixture } from "./helpers";
 
@@ -38,8 +37,8 @@ const world = (key = (tr: Tracker) => tr) => {
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "box")).token);
   const cfg = config({ workspaceRoot: ws, repos, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
-  const live = { wins: [] as string[], pr: "", view: "" };
-  const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && a[2] === "view" && live.view ? { out: live.view } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  const live = { wins: [] as string[], pr: "" };
+  const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
   const wk = worker({ ...cfg, node: cfg.node! }, node.io, nodeStore(join(ws, NODE_DB)));
   const run = () => pass(cfg, node.io, wk, tenderFixture(), async () => "idle");
@@ -171,10 +170,9 @@ test("a required-only tracker on the hub runs a ticket end to end", async () => 
   await h.drain();
   h.lists.inProgress = [];
   h.lists.inReview = [h.t1];
-  h.live.view = JSON.stringify({ number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefName: "agent/gh-1", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", statusCheckRollup: [ok], labels: [], reviews: [], comments: [] });
   const before = h.node.cmds.length;
   await h.run();
-  expect(h.node.cmds.slice(before).filter((x) => x.startsWith("gh pr view 1 --repo acme/web"))).toHaveLength(1);
+  expect(h.node.cmds.slice(before).filter((x) => x.startsWith("gh pr"))).toEqual([]);
   expect(h.node.logs.filter((l) => l.includes("failed"))).toEqual([]);
   expect(await h.round()).toBe(2);
   expect(h.state()).toBe("done");

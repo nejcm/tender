@@ -328,7 +328,7 @@ test("a failed ask fails only a start that needs the login: a Claude start goes 
   expect([a.starts(), readFileSync(file, "utf8"), AGENTS.codex.auth.hub!.health(a.io, true).status]).toEqual([1, "", "ok"]);
   await a.w.report("acme/web", "gh-1", "https://github.com/acme/web/pull/1");
   expect(existsSync(file)).toBe(false);
-  await a.w.github("acme/web", "gh-1");
+  await expect(a.w.github("acme/web", "gh-1")).rejects.toThrow("fence_stale");
   expect(existsSync(file)).toBe(false);
 });
 
@@ -441,4 +441,11 @@ test("a release the hub took is not logged as failed when its claim file will no
   mkdirSync(join(file, "x"), { recursive: true });
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect([a.starts(), h.count("task.released"), a.logs.some((l) => l.includes("release gh-1 failed"))]).toEqual([0, 1, false]);
+});
+
+test("agent-token refuses the attempt once its PR is in review", async () => {
+  const h = routeSetup();
+  report(h.db, T0, 2, { taskId: 1, attemptId: h.held.attempt_id, fence: h.held.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" });
+  const got = await h.call(h.held);
+  expect([got.status, got.body.login]).toEqual([409, undefined]);
 });

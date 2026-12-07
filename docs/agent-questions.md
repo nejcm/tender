@@ -20,7 +20,7 @@ An agent that is blocked asks on the ticket instead of only in its tmux session.
 - A hub task with no ticket: before its PR, the hub ask is the only channel (`tender asks`; an ask raises no owner alert, and the ticket comment is only logged). As for every task, a question written once the PR exists is not delivered; the owner's comments on the open PR reach the session as ordinary [PR feedback](lifecycle.md#pr-feedback), only from a login in the repo's `feedbackAuthors` (empty, the default, delivers none), under the ordinary feedback rules and round budget.
 - Storage stays sidecar files (no SQLite).
 
-Out of scope: a fresh session sees earlier Q&A only as `.tender/run/history.md` (docs/lifecycle.md "Restarts"), never as a live answer; several answer comments are never merged; PR review feedback (built separately: docs/lifecycle.md "PR feedback", `src/session/feedback.ts`).
+Out of scope: a fresh session sees earlier Q&A only as `.tender/run/history.md` (docs/lifecycle.md "Restarts"), never as a live answer; several answer comments are never merged; PR review feedback (built separately: docs/lifecycle.md "PR feedback", `src/hub/feedback.ts`).
 
 ## Phases
 

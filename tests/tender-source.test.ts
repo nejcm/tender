@@ -5,7 +5,7 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { type Route, trackerWrite } from "../src/hub/outbox";
-import { claim, park, propose, release, report } from "../src/hub/tasks";
+import { cancel, claim, park, propose, release, report } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
 import { hubTicket, tenderTracker } from "../src/node/tender";
@@ -144,4 +144,15 @@ test("a kind the core reads as a workflow label is left off the task's labels", 
   const h = setup();
   for (const kind of ["needs-human", "Agent-Model:opus", "agent-effort:high", "bug"]) h.task(kind, { kind });
   expect(ids(await Promise.all([1, 2, 3, 4].map(h.ticketOf)))).toEqual(["T-1 ", "T-2 ", "T-3 ", "T-4 bug"]);
+});
+
+test("the tender source counts an open or claimed feedback round in review, and not once the round is canceled", async () => {
+  const h = setup();
+  const round = h.task("round");
+  const c = claim(h.db, T0, h.agent, round);
+  report(h.db, T0, h.agent, { taskId: round, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/9" });
+  h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = 'f' WHERE id = ?", [round]);
+  expect(ids(await h.tracker().listInReview())).toEqual([`T-${round} task`]);
+  cancel(h.db, T0, 1, round);
+  expect(await h.tracker().listInReview()).toEqual([]);
 });

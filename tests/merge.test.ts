@@ -195,53 +195,6 @@ test("merge decision: renames, newline paths and skipped-only checks are held ba
   expect(mergeDecision(prFacts({ checks: [skipped] }), undefined, smart).merge).toBe(true);
 });
 
-test("in review: .pr comes from autoMerge's lookup, else its own lookup each poll when off; unchanged is not rewritten, dry run writes none", async () => {
-  let url = "https://github.com/acme/web/pull/7";
-  const f = join(root, "acme/web/gh-1.pr");
-  const respond = (a: string[]) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([{ url, state: "OPEN" }]) } : a[1] === "pr" ? { out: JSON.stringify({ ...ghPr(), number: 7, url, headRefOid: "a" }) } : undefined);
-  const run = async (autoMerge: string, dry = false) => {
-    const x = fakeIo(respond, dry);
-    await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge }] }), x.io, () => fakeTracker({ inReview: [ticket(1)] }).tr, tenderFixture());
-    return { lookups: x.cmds.filter((c) => c.startsWith("gh pr list")).length, writes: x.logs.filter((l) => l.endsWith(`write ${f}`)).length };
-  };
-  worktree("gh-1");
-  expect(await run("all", true)).toMatchObject({ lookups: 1, writes: 1 });
-  expect(existsSync(f)).toBe(false);
-  expect(await run("off")).toEqual({ lookups: 1, writes: 1 });
-  expect(readFileSync(f, "utf8")).toBe(url);
-  expect(await run("off")).toEqual({ lookups: 1, writes: 0 });
-  url = "https://github.com/acme/web/pull/9";
-  expect(await run("off")).toEqual({ lookups: 1, writes: 1 });
-  expect(readFileSync(f, "utf8")).toBe(url);
-  expect(await run("intelligent")).toEqual({ lookups: 1, writes: 0 });
-  url = "https://github.com/acme/web/pull/8";
-  expect(await run("intelligent")).toEqual({ lookups: 1, writes: 1 });
-  expect(readFileSync(f, "utf8")).toBe(url);
-});
-
-test("in review: gh calls per ticket per poll, the same whatever autoMerge says", async () => {
-  const url = "https://github.com/acme/web/pull/7";
-  const respond = (a: string[]) =>
-    a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([{ url, state: "OPEN" }]) }
-    : a[1] === "pr" ? { out: JSON.stringify({ ...ghPr({ isDraft: true }), number: 7, url, headRefOid: "a", reviews: [], comments: [] }) }
-    : a[1] === "api" ? { out: "[]" } : undefined;
-  const run = async (autoMerge: string, feedbackAuthors: string[], win: boolean) => {
-    const x = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(win ? ["acme/web/gh-1"] : []) : respond(a)));
-    await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge, feedbackAuthors }] }), x.io, () => fakeTracker({ inReview: [ticket(1)] }).tr, tenderFixture(), async () => "idle");
-    return x.cmds.filter((c) => c.startsWith("gh "));
-  };
-  const list = "gh pr list --repo acme/web --head agent/gh-1 --state all --json url,state,mergedAt,isCrossRepository";
-  const merge = "gh pr view 7 --repo acme/web --json number,url,state,isDraft,isCrossRepository,baseRefName,baseRefOid,mergeable,additions,deletions,changedFiles,statusCheckRollup,labels,headRefOid,reviewDecision,mergeStateStatus,updatedAt";
-  worktree("gh-1");
-  // The first poll also reads the repo's default branch, once.
-  expect((await run("off", [], true)).at(-1)).toStartWith("gh repo view acme/web");
-  for (const autoMerge of ["off", "intelligent"])
-    for (const win of [true, false]) {
-      expect(await run(autoMerge, [], win)).toEqual([list, merge]);
-      expect(await run(autoMerge, ["op"], win)).toEqual([list, `${merge},reviews,comments`, "gh api repos/acme/web/pulls/7/comments?per_page=100"]);
-    }
-});
-
 test("trust: a file takes its first matching rule's mode, else autoMerge; the PR takes the lowest, capped by the host", () => {
   const trust = [{ paths: ["docs/**", "**/*.md"], autoMerge: "all" as const }, { paths: ["supabase/migrations/**", "**/auth/**"], autoMerge: "off" as const }, { paths: ["docs/**"], autoMerge: "off" as const }];
   const s = { autoMerge: "intelligent" as const, ceiling: "all" as const, trust };

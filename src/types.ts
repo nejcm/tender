@@ -160,6 +160,8 @@ export interface Ticket {
   readyToMerge?: boolean;
   /** An earlier attempt claimed its hub task. */
   attempted?: boolean;
+  /** Its hub task is a PR feedback round, so its PR exists and a new one is never opened. */
+  round?: boolean;
   /** A hub task's ticket: its tracker, whether the hub mirrors phases to it, files findings on it and can move it to Ready to merge, the PR head of the hub's last such move, and the PR body line that closes it on merge. */
   hub?: { system: string; phases: boolean; filing: boolean; ready: boolean; readyHead?: string; closes?: string };
 }

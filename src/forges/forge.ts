@@ -40,6 +40,8 @@ export type Pr = {
   files?: PrFile[];
   /** From the diff, read once the file gates pass: why it holds back, or "" if nothing does; undefined skips the gate. */
   hatch?: string;
+  /** Failed checks the hub judged as passed because the base fails them too. */
+  noise?: string[];
   /** Reviews with something to say, then comments; `changes` marks a review requesting changes. */
   talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean }[];
 };

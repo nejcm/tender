@@ -99,15 +99,17 @@ test("a delegated ticket becomes one task a worker claims and opens a PR for, wh
   expect(await h.round()).toBe(0);
 });
 
-test("a gate bounce reaches the worker's session in review as a gate message", async () => {
+test("a gate bounce on a red check opens a feedback round the same worker takes back, its session told the failure", async () => {
   const h = world();
   await delegate(h);
   h.gh.pr = { ...h.gh.pr, statusCheckRollup: [red] };
-  expect(await h.round()).toBe(1);
+  expect(await h.round()).toBe(2);
+  expect(h.state()).toEqual(["open"]);
   await h.deliver();
+  h.live.wins = [];
   await h.run();
-  expect(readFileSync(join(h.ws, "acme/web/gh-1/.tender/run/message.md"), "utf8")).toBe(`<hub-message from="gate" trust="external" task="T-1" kind="gate">not merged: 1 check(s) failed (${PR})</hub-message>\n`);
-  expect(h.state()).toEqual(["in_review"]);
+  expect(h.state()).toEqual(["working"]);
+  expect(readFileSync(join(h.ws, "acme/web/gh-1/.tender/run/feedback.md"), "utf8")).toContain(`<feedback task="T-1" pr="${PR}">\n<failed-check name=`);
 });
 
 // A hub task with no ticket, next to a ticketed hub task or alone, on either tracker-write setting.

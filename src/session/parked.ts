@@ -22,11 +22,7 @@ function markParked(io: Io, dir: string, id: string, labeled: boolean) {
   if (!labeled || !existsSync(join(dir, id))) return clearParked(io, dir, id);
   if (readParked(dir, id)) return;
   const at = (ext: string) => mtime(join(dir, `${id}.${ext}`)) ?? 0;
-  let capped = false;
-  try {
-    capped = JSON.parse(readFileSync(join(dir, `${id}.feedback`), "utf8")).capped === true;
-  } catch {}
-  const why: [string, number][] = [["stall", at("stall")], ["feedback rounds", capped ? at("feedback") : 0], ["handoff", at("handoff")], ["unposted question", at("unposted")]];
+  const why: [string, number][] = [["stall", at("stall")], ["handoff", at("handoff")], ["unposted question", at("unposted")]];
   const reason = why.filter(([, t]) => t).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "label";
   put(io, marker(dir, id), JSON.stringify({ reason, since: Date.now() }));
 }

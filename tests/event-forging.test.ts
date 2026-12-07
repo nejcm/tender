@@ -6,10 +6,9 @@ import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { runs } from "../src/hub/runs";
 import { propose } from "../src/hub/tasks";
-import { forward, NODE_DB } from "../src/node/client";
 import type { IntakeRule, Session, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, root, useTempRoot, nodeStore, judgeCycle } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, root, useTempRoot, judgeCycle } from "./helpers";
 
 useTempRoot();
 
@@ -72,49 +71,24 @@ test("an agent token's judge, guardrail, merged and done events decide nothing i
   ]);
 });
 
-test("a node's feedback round counts for guardrails only from the attempt that holds the task, on its own ticket", async () => {
+test("a token's feedback round is telemetry: guardrails and the run log count only the rounds the gate opened", async () => {
   const h = setup();
   const c = await h.post("/v1/tasks/T-1/claim", {});
   await h.post("/v1/tasks/T-1/report", { attempt_id: c.attempt_id, fence: c.fence, outcome: "in_review", pr: PR });
   h.local("merged", "acme/web", "gh-1", { pr: PR, auto: false }, PR);
-  await h.post("/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-1", attempt_id: c.attempt_id, fence: c.fence + 1 });
-  await h.post("/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-2", task: "T-1", attempt_id: c.attempt_id, fence: c.fence });
-  expect(candidates(h.cfg, h.db, ago(14))).toEqual([]);
-
-  const node = { hub: "http://hub.test", tokenFile: path(root, "node.token") };
-  await Bun.write(node.tokenFile, `${h.agent}\n`);
-  const ndb = nodeStore(path(root, NODE_DB));
-  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held', NULL)", [c.attempt_id, c.fence]);
-  ndb.close();
-  const logs: string[] = [];
-  await forward({ fetch: (r: Request) => h.api.fetch(r) } as never, node, path(root, NODE_DB), (m) => logs.push(m))("feedback-round", "acme/web", "gh-1", { round: 1 });
-  expect(logs).toEqual([]);
-  expect(candidates(h.cfg, h.db, ago(14)).map((x) => [x.ticket, x.pr])).toEqual([["gh-1", PR]]);
-  expect(h.db.query("SELECT ticket, subject_type, subject_id FROM events WHERE kind = 'feedback-round' ORDER BY id").all()).toEqual([
-    { ticket: "gh-1", subject_type: "run", subject_id: 1 },
-    { ticket: "gh-2", subject_type: "run", subject_id: 1 },
-    { ticket: "gh-1", subject_type: "attempt", subject_id: c.attempt_id },
-  ]);
-  tx(h.db, () => append(h.db, { at: Date.now(), actorId: null, kind: "task.done", subjectType: "task", subjectId: 1 }));
-  expect(runs(h.db, 0, ["*"]).map((r) => r.rounds)).toEqual([3]);
-});
-
-test("a feedback round binds only on its task's ticket in the task's repo, and a token's unbound round never holds its key", async () => {
-  const h = setup();
-  propose(h.db, Date.now(), 1, { repo: "acme/web", title: "Fix api", refs: [{ system: "github", externalId: "acme/api#1", kind: "ticket" }] });
-  h.local("merged", "acme/web", "gh-1", { pr: PR, auto: false }, PR);
-  const foreign = await h.post("/v1/tasks/T-3/claim", {});
-  await h.post("/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-3", attempt_id: foreign.attempt_id, fence: foreign.fence });
-  expect(candidates(h.cfg, h.db, ago(14))).toEqual([]);
-
-  const c = await h.post("/v1/tasks/T-1/claim", {});
   const round = { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-1", once: "r1" };
   await h.post("/v1/events", round);
   await h.post("/v1/events", { ...round, attempt_id: c.attempt_id, fence: c.fence });
-  await h.post("/v1/events", { ...round, attempt_id: c.attempt_id, fence: c.fence });
-  expect(candidates(h.cfg, h.db, ago(14)).map((x) => x.ticket)).toEqual(["gh-1"]);
-  expect(h.db.query("SELECT subject_type, once FROM events WHERE kind = 'feedback-round' AND subject_id <> 3 ORDER BY id").all()).toEqual([
-    { subject_type: "run", once: null },
-    { subject_type: "attempt", once: "r1" },
+  expect(candidates(h.cfg, h.db, ago(14))).toEqual([]);
+  h.local("feedback-round", "acme/web", "gh-1", { pr: PR, task: "T-1" }, "r1");
+  expect(candidates(h.cfg, h.db, ago(14)).map((x) => [x.ticket, x.pr])).toEqual([["gh-1", PR]]);
+  expect(h.db.query("SELECT actor_id IS NULL AS gate, once FROM events WHERE kind = 'feedback-round' ORDER BY id").all()).toEqual([
+    { gate: 0, once: null },
+    { gate: 1, once: "r1" },
   ]);
+  tx(h.db, () => {
+    append(h.db, { at: Date.now(), actorId: null, kind: "task.feedback", subjectType: "task", subjectId: 1, payload: { attempt_id: c.attempt_id } });
+    append(h.db, { at: Date.now(), actorId: null, kind: "task.done", subjectType: "task", subjectId: 1 });
+  });
+  expect(runs(h.db, 0, ["*"]).map((r) => r.rounds)).toEqual([1]);
 });
