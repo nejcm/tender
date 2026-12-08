@@ -1,4 +1,5 @@
 import type { Config, EventKind, Io } from "./types";
+import { processGroup } from "./util";
 
 const KINDS: readonly EventKind[] = ["park", "question", "ready-to-merge"];
 const TIMEOUT_MS = 10_000;
@@ -14,22 +15,20 @@ export function notifying(event: Io["event"], cfg: Pick<Config, "host" | "notify
     try {
       const stdin = new Blob([JSON.stringify({ kind, host: cfg.host, repo, ticket, at: new Date().toISOString(), data: data ?? null })]);
       const p = Bun.spawn(argv, { stdin, stdout: "ignore", stderr: "ignore", detached: true });
-      let late = false;
       // Its own process group, so an `sh -c` wrapper's children die with it.
+      const group = processGroup(p.pid);
+      let late = false;
       const timer = setTimeout(() => {
         late = true;
-        try {
-          process.kill(-p.pid, "SIGKILL");
-          // The leader already exited 0, so nothing else reports the worker this kills.
-          if (p.exitCode === 0) fail(`timed out after ${timeout / 1000}s`);
-        } catch {}
+        // The leader already exited 0, so nothing else reports the worker this kills.
+        if (group.signal(9) && p.exitCode === 0) fail(`timed out after ${timeout / 1000}s`);
+        group.close();
       }, timeout);
       void p.exited.then((code) => {
         // A worker it backgrounded keeps the group, and so the deadline, alive.
-        try {
-          process.kill(-p.pid, 0);
-        } catch {
+        if (!late && !group.signal(0)) {
           clearTimeout(timer);
+          group.close();
         }
         if (code) fail(late ? `timed out after ${timeout / 1000}s` : p.signalCode ? `killed by ${p.signalCode}` : `exit ${code}`);
       });

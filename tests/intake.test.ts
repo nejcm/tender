@@ -108,7 +108,7 @@ test("protocol: an aborted command's whole group is killed at once, a child igno
 
 test("protocol: a command that ends leaves no TERM-ignoring background child in its group behind", async () => {
   const pid = join(root, "bg");
-  const r = await spawnRun(["sh", "-c", `sh -c 'trap "" TERM; echo $$ > ${pid}; exec sleep 30' >/dev/null 2>&1 & while [ ! -s ${pid} ]; do sleep 0.01; done`], undefined, 60, { signal: new AbortController().signal });
+  const r = await spawnRun(["sh", "-c", `sh -c 'trap "" TERM; echo $$ > ${pid}; exec sleep 30' >/dev/null 2>&1 & while [ ! -s ${pid} ]; do sleep 0.01; done`], undefined, 60);
   expect(r.code).toBe(0);
   const child = Number(readFileSync(pid, "utf8"));
   const alive = () => {

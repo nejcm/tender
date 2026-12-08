@@ -194,3 +194,20 @@ test("parked: the tree still moves with a working session, and an ended or orpha
   }
   expect(card(working, 40, false, false, P)[0]!.find((x) => x.t === "P")!.fg).toBe(P.fg);
 });
+
+test("notify: a TERM-ignoring worker left by a leader that already exited is killed at the deadline, logged once", async () => {
+  const logs: string[] = [];
+  const pidFile = join(root, "stubborn.pid");
+  notifying(() => {}, { host: "box", notify: ["sh", "-c", `sh -c 'trap "" TERM; exec sleep 30' >/dev/null 2>&1 & echo $! > ${pidFile}`] }, (m) => logs.push(m), 300)!("park", "acme/web", "gh-1");
+  await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n"));
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  const alive = () => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  await until(() => !alive());
+  expect(logs).toEqual(["notify park acme/web/gh-1 failed: timed out after 0.3s"]);
+});

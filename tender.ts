@@ -45,7 +45,7 @@ import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
+import { COMPILED, passLocked, processGroup, quote, TENDER_DIR } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
@@ -108,10 +108,9 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity,
   signal?.throwIfAborted();
   const p = Bun.spawn([process.platform === "darwin" ? "gtimeout" : "timeout", "-k", "5", String(secs), ...argv], { cwd, env: clean, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   // `timeout` leads its own process group; killing it too covers the moment before its setpgid.
+  const group = processGroup(p.pid);
   const stop = () => {
-    try {
-      process.kill(-p.pid, "SIGKILL");
-    } catch {}
+    group.signal(9);
     p.kill("SIGKILL");
   };
   signal?.addEventListener("abort", stop);
@@ -134,8 +133,12 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity,
     return s + d.decode();
   };
   const output = Promise.all(readers.map(text));
-  const code = await p.exited.finally(() => signal?.removeEventListener("abort", stop));
-  if (signal) stop();
+  // A background child that ignored TERM would outlive the command otherwise.
+  const code = await p.exited.finally(() => {
+    signal?.removeEventListener("abort", stop);
+    stop();
+    group.close();
+  });
   const timedOut = (code === 124 || code === 137) && performance.now() - start >= secs * 1000;
   let timer: number | undefined;
   const drained = await Promise.race([output, new Promise<undefined>((r) => (timer = setTimeout(r, 5000)))]).finally(() => clearTimeout(timer));
