@@ -35,24 +35,20 @@ function parseLinearRepo(raw: unknown, at: string, check: Check) {
   return raw as LinearRepo;
 }
 
-// Project id to the claim it last resolved to alone, so a project renamed in Linear keeps its repo.
-const knownIds = new Map<string, ProjectClaim>();
 const logged = new Set<string>();
 
-/** The repo whose config claims project `p`: the one it resolved to before while that repo still claims it, else by name (case-insensitive); none if two repos claim it. */
+/** The repo whose config claims project `p` by name (case-insensitive); none if two repos claim it. */
 export function projectRepo(claims: ProjectClaim[], team: string, p: { id: string; name?: string }, log: (m: string) => void) {
   const once = (key: string, msg: string) => {
     if (!logged.has(key)) log(msg);
     logged.add(key);
   };
-  const known = knownIds.get(p.id);
   const name = typeof p.name === "string" ? p.name.toLowerCase() : undefined;
-  const hits = claims.filter((c) => c.project.toLowerCase() === name || (c.repo === known?.repo && c.project.toLowerCase() === known.project.toLowerCase()));
+  const hits = claims.filter((c) => c.project.toLowerCase() === name);
   const repos = hits.map((h) => h.repo).join(", ");
   if (hits.length > 1) once(`${p.id} ${repos}`, `linear project ${JSON.stringify(String(p.name).slice(0, 100))} is claimed by ${repos}; its tickets need a repo: label or description line`);
   const hit = hits[0];
   if (!hit || hits.length > 1) return;
-  knownIds.set(p.id, hit);
   if (hit.team && hit.team !== team) once(`${p.id} ${hit.repo} ${team}`, `linear project ${JSON.stringify(hit.project)} is claimed by ${hit.repo} for team ${hit.team}, but routes a ${team} ticket`);
   return hit.repo;
 }
