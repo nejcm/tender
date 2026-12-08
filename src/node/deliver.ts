@@ -103,17 +103,18 @@ export async function deliverEvent(db: Database, native: Deliverers, e: FeedEven
   for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, s.task === m.task ? m : routedOf(m), log, holder, e.id);
   // Tracker comments reach a worker session through its own pass; task messages and bounces wait there for its next prompt, those sent in review coming with the round's grant (`backfill`, `through`).
   if (e.kind === "task.tracker_comment") return;
-  for (const a of db.query<{ repo: string; ticket: string; task: string }, [number]>("SELECT repo, ticket, task FROM attempts WHERE state = 'held' AND ifnull(through, 0) < ?").all(e.id)) if (to.has(a.task)) inbox(db, a.repo, a.ticket, a.task, m);
+  for (const a of db.query<{ repo: string; ticket: string; task: string }, [number]>("SELECT repo, ticket, task FROM attempts WHERE state = 'held' AND ifnull(through, 0) < ?").all(e.id)) if (to.has(a.task)) inbox(db, a.repo, a.ticket, a.task, m, e.id);
 }
 
 const routedOf = (m: Message) => ({ ...m, trust: ROUTED_TRUST[m.trust] ?? m.trust });
-const inbox = (db: Database, repo: string, ticket: string, task: string, m: Message) => db.run("INSERT INTO ticket_inbox (repo, ticket, text) VALUES (?, ?, ?)", [repo, ticket, envelope(m.task === task ? m : routedOf(m))]);
+// A hub event still pending for the ticket is queued once; one already delivered is queued again for a new round's session.
+const inbox = (db: Database, repo: string, ticket: string, task: string, m: Message, event: number) => db.run("INSERT OR IGNORE INTO ticket_inbox (repo, ticket, text, event) VALUES (?, ?, ?, ?)", [repo, ticket, envelope(m.task === task ? m : routedOf(m)), event]);
 
-/** Queues for the worker ticket on `task` the messages and bounces the hub kept for it while its PR was in review, which its feedback round's grant carries. */
+/** Queues for the worker ticket on `task` the messages and bounces the hub kept for it while its PR was in review, which its feedback round's grant carries, less those still pending there. */
 export function backfill(db: Database, repo: string, ticket: string, task: string, events: FeedEvent[]) {
   for (const e of events) {
     const m = message(e);
-    if (m) inbox(db, repo, ticket, task, m);
+    if (m) inbox(db, repo, ticket, task, m, e.id);
   }
 }
 

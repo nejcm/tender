@@ -656,8 +656,10 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     hold: (repo: string, ticket: string, g: Grant) =>
       serial(async () => {
         const k = winName(repo, ticket);
-        db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held', ?, ?)", [repo, ticket, g.task.id, g.attempt_id, g.fence, g.at + START_LEASE, g.through ?? null]);
-        backfill(db, repo, ticket, g.task.id, g.backlog ?? []);
+        db.transaction(() => {
+          db.run("INSERT OR REPLACE INTO attempts VALUES (?, ?, ?, ?, ?, 'held', ?, ?)", [repo, ticket, g.task.id, g.attempt_id, g.fence, g.at + START_LEASE, g.through ?? null]);
+          backfill(db, repo, ticket, g.task.id, g.backlog ?? []);
+        })();
         unstopped.delete(k);
         if (granted.get(g.task.id) === g) granted.delete(g.task.id);
         until(row(repo, ticket)!, g.at + START_LEASE, g.mono === undefined ? undefined : g.mono + START_LEASE);

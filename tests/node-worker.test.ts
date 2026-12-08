@@ -10,7 +10,8 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { cancel, claim, LEASE, ORPHAN_GRACE, propose, sweep, unpark } from "../src/hub/tasks";
-import { INTAKE_KIND, START_LEASE } from "../src/protocol";
+import { type FeedEvent, INTAKE_KIND, START_LEASE } from "../src/protocol";
+import { deliverEvent } from "../src/node/deliver";
 import { LOCAL_HUB, NODE_DB } from "../src/node/client";
 import { RENEW_MS, STOP_MS, worker } from "../src/node/worker";
 import { pass } from "../src/pass";
@@ -545,6 +546,51 @@ test("a pull passes over a paused task and grants it once a human unparks it", a
   unpark(h.db, T0, 1, 1);
   expect((await pull()).map((g) => g.task.id)).toEqual(["T-1"]);
   expect(h.state()).toBe("claimed");
+});
+
+const roundGrant = async () => {
+  const h = setup();
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  const head = () => h.db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id;
+  const post = async (body: string) => {
+    expect((await h.send(h.owner, "/v1/tasks/T-1/messages", { kind: "status", body })).status).toBe(200);
+    const id = head();
+    return h.db.query<{ data: string }, [number]>("SELECT data FROM events WHERE id = ?").all(id).map((r): FeedEvent => ({ id, at: "", kind: "task.message", actor_id: null, subject_type: "task", subject_id: 1, payload: JSON.parse(r.data) }))[0]!;
+  };
+  const round = (backlog: FeedEvent[], through = head()) => a.w.hold("acme/web", "gh-1", { ...g!, backlog, through });
+  const pending = a.w.inbox("acme/web", "gh-1");
+  return { a, post, round, queued: () => pending.list().map((m) => /m\d+/.exec(m.text)![0]) };
+};
+
+test("a round the same runner takes again before its session reads the inbox queues each pending message once, and one its feed passed before the first claim", async () => {
+  const { a, post, round, queued } = await roundGrant();
+  const m1 = await post("m1");
+  const through = m1.id;
+  const m2 = await post("m2");
+  await deliverEvent(a.ndb, {}, m2, () => {});
+  await round([m1], through);
+  expect(queued()).toEqual(["m1"]);
+  const m3 = await post("m3");
+  await deliverEvent(a.ndb, {}, m3, () => {});
+  await round([m1, m2, m3]);
+  expect(queued()).toEqual(["m1", "m3", "m2"]);
+});
+
+test("a backlog that fails to queue leaves no claim recorded and nothing queued", async () => {
+  const { a, post, round, queued } = await roundGrant();
+  const m1 = await post("m1");
+  const bad: FeedEvent = {
+    ...m1,
+    id: m1.id + 1,
+    payload: {
+      get body(): string {
+        throw new Error("unreadable");
+      },
+    },
+  };
+  await expect(round([m1, bad], m1.id)).rejects.toThrow("unreadable");
+  expect([a.ndb.query("SELECT 1 FROM attempts").all().length, queued()]).toEqual([0, []]);
 });
 
 test("a claim is renewed while its session still starts, with no window yet", async () => {
