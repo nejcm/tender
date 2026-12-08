@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
-import { AGENTS, AGENT_NAMES, agentSecrets, authState } from "../src/agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos } from "../src/agents";
 import { authCommand, type AuthResolution } from "../src/agents/agent";
 import { CLAUDE_MINTED, CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { CODEX_AUTH } from "../src/agents/codex/login";
@@ -158,4 +158,13 @@ test("authState reports what the hub alerts on: a known expiry, a broken source 
   expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "expiry", expires_at: minted + 365 * day });
   writeFileSync(join(root, CLAUDE_TOKEN), "", { mode: 0o600 });
   expect(authState(cfg, io, "claude")).toMatchObject({ source: "token", status: "broken", reason: expect.stringContaining(CLAUDE_TOKEN) });
+});
+
+test("authTodos names each installed agent whose selected source is broken, and nothing on a hub-only host", () => {
+  const all = () => true;
+  const runner = config({ hub: undefined, runner: { hub: "https://hub.example", token: "file:node.token" } });
+  expect(authTodos(runner, root, all)).toEqual(["TODO: bun tender.ts auth codex"]);
+  expect(authTodos(runner, root, (a) => a === "claude")).toEqual([]);
+  expect(authTodos({ ...runner, agentAuth: { codex: "hub" } }, root, all)).toEqual([]);
+  expect(authTodos({ ...config(), runner: undefined }, root, all)).toEqual([]);
 });

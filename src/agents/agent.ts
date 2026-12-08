@@ -32,7 +32,7 @@ export interface AuthSource {
   secretEnv: string[];
   /** Stores the credential on this host, from `env` when it holds one, else through the source's own flow; returns what it stored. */
   store(io: Io, flow: AuthFlow, now?: number): Promise<string>;
-  health(io: Io, nono: boolean, now?: number): AuthHealth;
+  health(io: Pick<Io, "home">, nono: boolean, now?: number): AuthHealth;
   resolve(io: Io, target: AuthTarget): Promise<AuthResolution>;
   passRefresh?(io: Io, live: () => LiveSession[], windows: () => Promise<{ listed: boolean; get(win: string): string | undefined }>): Promise<void>;
   /** A hub-held login: the host-side file beside worktree `wt` the runner writes the claim's login to, and the hub's broker that refreshes and serves it. */

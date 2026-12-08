@@ -472,7 +472,16 @@ async function main(argv: string[]) {
       env: process.env,
       tty: !!process.stdin.isTTY,
       exec: (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
-      paste: async (ask: string) => (flow.tty ? (prompt(ask) ?? "") : await Bun.stdin.text()),
+      paste: async (ask: string) => {
+        if (!flow.tty) return await Bun.stdin.text();
+        Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
+        try {
+          return prompt(ask) ?? "";
+        } finally {
+          Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
+          console.log();
+        }
+      },
     };
     try {
       return console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);

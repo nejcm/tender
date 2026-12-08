@@ -94,9 +94,17 @@ esac
 done
 
 todo=0
-token=~/.claude-tender/oauth-token
-{ [ -f "$token" ] && [ -s "$token" ] && [ "$(ls -ln "$token" | cut -c5-10)" = ------ ]; } || { todo=1; echo "TODO: bun tender.ts auth claude"; }
-CODEX_HOME=~/.codex-tender codex login status >/dev/null 2>&1 || { todo=1; echo "TODO: bun tender.ts auth codex"; }
+todos=$(bun -e '
+  import { homedir } from "node:os";
+  import { loadConfig } from "./src/config/config";
+  import { authTodos } from "./src/agents";
+  try {
+    console.log(authTodos(await loadConfig(`${process.cwd()}/tender.json`), homedir()).join("\n"));
+  } catch (e) {
+    console.log(`TODO: fix tender.json: ${(e as Error).message}`);
+  }
+')
+[ -z "$todos" ] || { todo=1; echo "$todos"; }
 grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent and needs-human in the team, and set LINEAR_API_KEY in .env."
 grep -Eq '"tracker": *"plane"' tender.json && echo "Plane sources: set baseUrl, workspace and project in tender.json, PLANE_API_KEY in .env, and see docs/trackers/plane.md."
 grep -Eq '"tracker": *"clickup"' tender.json && echo "ClickUp sources: set team and space (and prefix, with Custom Task IDs) in tender.json, CLICKUP_API_KEY in .env, and see docs/trackers/clickup.md."
