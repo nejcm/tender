@@ -15,7 +15,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture } from "./helpers";
+import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture, fakeHeld } from "./helpers";
 
 useTempRoot();
 
@@ -457,7 +457,7 @@ test("a type's agent replaces the repo's whole agent config, so a switch to code
   expect(base.sh).toContain(" --model 'opus[1m]' --effort 'high' \"$(cat ");
   writeFileSync(join(root, "acme/web/gh-1.agent"), JSON.stringify({ name: "codex", model: "gpt-5", effort: "minimal" }));
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
-  await resume(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, tenderFixture());
+  await resume(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
   const sh = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
   expect(sh).toContain(`-- codex --no-daemon --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -m 'gpt-5' -c 'model_reasoning_effort="minimal"' -C `);
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.agent"), "utf8"))).toEqual({ name: "codex", model: "gpt-5", effort: "minimal" });
@@ -489,7 +489,7 @@ test("agent-model: and agent-effort: labels override the type's agent; an invali
   }
   await start(["agent-effort:max", "agent-model:haiku"]);
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
-  await resume(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, tenderFixture());
+  await resume(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
   expect(readFileSync(join(root, "acme/web/gh-1.sh"), "utf8")).toContain(" --model 'haiku' --effort 'max' ");
 });
 

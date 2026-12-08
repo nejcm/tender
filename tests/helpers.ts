@@ -54,6 +54,8 @@ export function tenderFixture() {
   if (!existsSync(dir)) cpSync(join(TENDER_DIR, "nono"), join(dir, "nono"), { recursive: true });
   return dir;
 }
+export const fakePark = (calls: string[] = []) => async (key: string, id: string) => void calls.push(`${key}/${id}`);
+export const fakeHeld = async (open: () => Promise<unknown>) => (await open(), true);
 /** What the fake git serves as `.tender/<name>` at `origin/<base>`; reset per test. */
 export let repoFiles: Record<string, string> = {};
 export let baseSha = "a".repeat(40);

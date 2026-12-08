@@ -67,18 +67,18 @@ export const nodePark = (w: Pick<Worker, "track">) => (key: string, id: string) 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */
 export const shellLine = (cwd: string, argv: string[]) => `cd ${word(cwd)} && ${argv.map(word).join(" ")}`;
 
-/** Parks `<ID>` with `<ID>.handoff` (after `park`, when set, labels the ticket), stops its session and returns what to run to continue it in `tool` (default: the agent it ran). */
-export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) =>
+/** Parks `<ID>` with `<ID>.handoff` (after `park` labels the ticket), stops its session and returns what to run to continue it in `tool` (default: the agent it ran). */
+export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor: string | undefined, park: (key: string, id: string) => Promise<void>) =>
   passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor, park));
 
-async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) {
+async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor: string | undefined, park: (key: string, id: string) => Promise<void>) {
   const { key, dir, id, wt } = ticketClone(cfg, target);
   const agent = recordedAgent(dir, id);
   // A clone whose first launch stopped before recording its agent opens in the default agent.
   const use = tool ?? agent ?? DEFAULT_AGENT;
   // A missing editor fails before anything is stopped.
   if (use === "editor") toolArgv(use, undefined, "", editor);
-  await park?.(key, id);
+  await park(key, id);
   put(io, join(dir, `${id}.handoff`), `${use}\n`);
   io.event?.("handoff", key, id, { tool: use });
   const wins = await windows(cfg, io);
