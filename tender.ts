@@ -1,60 +1,73 @@
 #!/usr/bin/env bun
 import { createPrivateKey } from "node:crypto";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
-import { doctor } from "./src/doctor";
+import { doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
-import { localHub, runsLocal } from "./src/local";
+import { localHub, probeSources, runsLocal } from "./src/local";
 import { notifying } from "./src/notify";
+import { MAX_PULL_WAIT } from "./src/hub/api";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
+import { newPool, pools, revokePool } from "./src/hub/pools";
 import { backup, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
+import { commitLogin, hubLogins, loginFile } from "./src/hub/logins";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
-import { asks, feed, joinHub, say, thread, TOKEN_EXIT, task } from "./src/node/cli";
+import { asks, feed, flock, joinHub, say, thread, TOKEN_EXIT, task, tokenLock } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { AGENT_NAMES, AGENTS, type AgentName } from "./src/agents";
+import { AGENT_NAMES, AGENTS, authName, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
-import { intake } from "./src/intake";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
 import { cloned, cloneAll, resume } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
-import { makeTracker, pass } from "./src/pass";
-import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/trackers/tender";
+import { idle, pass } from "./src/pass";
+import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/node/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { hubLines, hubStatus, inbox, team, teamLines } from "./src/ui/hub";
-import { reviewLimit, snapshot, table } from "./src/ui/status";
+import { dur, reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
-import { linkUser, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
-import { pluginLines } from "./src/trackers/plugins";
+import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
+import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
+import { intake } from "./src/hub/intake-rules";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
 import { COMPILED, passLocked, quote, TENDER_DIR } from "./src/util";
 
-/** `tender status`'s sources: the built-in one of hub tasks with no ticket first, as the pass lists them. */
-export const sourceLines = (cfg: Config, io: Io) => [
+/** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
+export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
   ...(runsNative(cfg) ? [`source ${NATIVE.name}  ${NATIVE_DESCRIBE}`] : []),
-  ...cfg.sources.map((s) => `source ${s.name}  ${makeTracker(s, cfg.host, io, cfg.defaultHost, Object.keys(cfg.repos)).describe()}`),
+  ...cfg.sources.map((s) => `source ${s.name}  ${unbuilt ? s.tracker : makeTracker(s, io, Object.keys(cfg.repos)).describe()}`),
 ];
 
-const localLine = (cfg: Config) => `hub local  in-process with tender run, store ${hubFile(cfg)}`;
+// A local hub that cannot start (a source without a feed, a bad App key) stops the command as `hub serve` would.
+const opened = <T>(path: string, f: () => T): T => {
+  try {
+    return f();
+  } catch (e) {
+    console.error(`${path}: ${said(e)}`);
+    process.exit(1);
+  }
+};
 
-// `hub serve`'s and a local hub's named areas, claim pacing and GitHub App; the App's key is parsed now, so a bad one stops the start instead of failing every mint.
-const hubPolicy = (cfg: Config, io: Io) => {
-  const gh = cfg.hub?.githubApp;
+const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
+
+// `hub serve`'s and a local hub's named areas, claim pacing and GitHub App (only for one that `mints`); the App's key is parsed now, so a bad one stops the start instead of failing every mint.
+const hubPolicy = (cfg: Config, io: Io, mints = true) => {
+  const gh = mints ? cfg.hub?.githubApp : undefined;
   const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
   if (app) createPrivateKey(app.key);
   return {
@@ -69,15 +82,15 @@ const hubPolicy = (cfg: Config, io: Io) => {
   };
 };
 
-async function status(cfg: Config, io: Io) {
+async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbuilt = false) {
   const full = reviewLimit(cfg);
-  const [hub, rows] = await Promise.all([cfg.node && hubStatus(io, cfg.node), snapshot(cfg, io)]);
+  const [hub, crew, rows] = await Promise.all([node && hubStatus(io, node, inProc), node && team(io, node), snapshot(cfg, io)]);
   return [
-    `max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`,
+    ...(cfg.runner ? [`max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`] : []),
     ...(full ? [full] : []),
-    ...sourceLines(cfg, io),
+    ...sourceLines(cfg, io, unbuilt),
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
-    ...(hub ? hubLines(cfg.node!.hub, hub) : []),
+    ...(hub ? hubLines(node!.hub, hub, Date.now(), crew || undefined) : []),
     ...(runsLocal(cfg) ? [localLine(cfg)] : []),
     "",
     table(rows),
@@ -88,12 +101,21 @@ async function status(cfg: Config, io: Io) {
 const LOCAL_GIT = new Set(["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR"]);
 
 // timeout signals its whole group and still fires if tender is killed. The drain bound covers what outlives it holding the pipes;
-// shortcut: a grandchild ignoring TERM keeps running (signalling after the reap could hit a reused group id).
-export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity } = {}) => {
+// shortcut: outside intake, a grandchild ignoring TERM keeps running; with a signal its group is SIGKILLed once the command ends.
+export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity, signal } = {}) => {
   const start = performance.now();
   const cmd = argv.slice(0, 3).join(" ");
   const clean = Object.fromEntries(Object.entries(env ?? process.env).filter(([k]) => !LOCAL_GIT.has(k)));
+  signal?.throwIfAborted();
   const p = Bun.spawn([process.platform === "darwin" ? "gtimeout" : "timeout", "-k", "5", String(secs), ...argv], { cwd, env: clean, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  // `timeout` leads its own process group; killing it too covers the moment before its setpgid.
+  const stop = () => {
+    try {
+      process.kill(-p.pid, "SIGKILL");
+    } catch {}
+    p.kill("SIGKILL");
+  };
+  signal?.addEventListener("abort", stop);
   const readers = [p.stdout.getReader(), p.stderr.getReader()];
   let over = false;
   const text = async (r: ReadableStreamDefaultReader<Uint8Array>) => {
@@ -113,7 +135,8 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity 
     return s + d.decode();
   };
   const output = Promise.all(readers.map(text));
-  const code = await p.exited;
+  const code = await p.exited.finally(() => signal?.removeEventListener("abort", stop));
+  if (signal) stop();
   const timedOut = (code === 124 || code === 137) && performance.now() - start >= secs * 1000;
   let timer: number | undefined;
   const drained = await Promise.race([output, new Promise<undefined>((r) => (timer = setTimeout(r, 5000)))]).finally(() => clearTimeout(timer));
@@ -130,30 +153,69 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity 
 export const execHandoff = (wt: string, argv: string[], env: Record<string, string | undefined> = process.env) =>
   Bun.spawn(argv, { cwd: wt, env: withoutTrackerSecrets(env), stdio: ["inherit", "inherit", "inherit"] }).exited;
 
-/** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
-export function holdLock(file: string, shared = false) {
+/** The open descriptor holding `file`'s lock, closed to release it; undefined, with nothing left open, when another holds it. */
+export function lockFd(file: string, shared = false) {
   mkdirSync(dirname(file), { recursive: true });
   // flock locks the open file description, which this process keeps open (close-on-exec) after the child exits.
-  return Bun.spawnSync(["flock", "-n", ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", openSync(file, "a")] }).exitCode === 0;
+  const fd = openSync(file, "a");
+  let held = false;
+  try {
+    held = flock(fd, shared);
+    return held ? fd : undefined;
+  } finally {
+    if (!held) closeSync(fd);
+  }
+}
+
+/** Where `tender auth` on a hub host stores a login the hub holds, past a refresh the hub may be committing that instant. */
+export const hubStore = (file: string) => ({
+  file,
+  commit(login: string) {
+    if (!commitLogin(file, login, lockFd)) throw new Error(`${file}.lock stayed held for a minute: the hub is refreshing this login; run it again`);
+  },
+});
+
+/** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
+export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
+
+/** `tender pool <sub>` on the hub's store: prints what to keep on stdout and returns the note for stderr. */
+function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, instance: string | undefined, owner: string | undefined, opts: Record<string, string>) {
+  if (sub === "new") {
+    console.log(newPool(db, at, name, owner, { max: Number(opts["--max"]), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
+    return `pool secret for ${name}; shown once; enrolls up to ${opts["--max"]} live runners`;
+  }
+  if (sub === "revoke") {
+    revokePool(db, at, name, instance);
+    return instance === undefined ? `pool ${name} and its instances revoked` : `instance ${instance} of pool ${name} revoked`;
+  }
+  for (const p of pools(db, at)) {
+    console.log([p.name, `${p.instances.length}/${p.max} live`, `owner ${p.owner}`, `repos ${p.scopes.repos.join(",")}`, ...(p.scopes.kinds ? [`kinds ${p.scopes.kinds.join(",")}`] : []), ...(p.scopes.labels ? [`labels ${p.scopes.labels.join(",")}`] : [])].join("\t"));
+    for (const i of p.instances) console.log(`  ${i.name}\tseen ${i.last_seen_at === null ? "never" : `${dur(Math.max(0, at - i.last_seen_at))} ago`}`);
+  }
+  return "";
 }
 
 const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
-  run | once [--dry-run]
+  runner run
+  runner tail <ID | owner/repo/ID> [-n 20] [--no-follow]
+  runner open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
+  runner resume <ID | owner/repo/ID>
+  runner doctor
+  auth ${AGENT_NAMES.join(" | ")}
   status [--json]
   watch [--interval 2] [--plain]
-  tail <ID | owner/repo/ID> [-n 20] [--no-follow]
-  open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
-  resume <ID | owner/repo/ID>
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
-  doctor
   hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
-  agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>]
-  join <code> [--hub <url>]
+  agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
+  pool new <name> --max <n> [--owner <name>] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
+  pool ls
+  pool revoke <name> [<instance>]
+  join (<code> | --pool) [--hub <url>]
   task new <owner/repo> <title> [--body <text> | --body-file <path>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
-  task ls [--state <state>] [--repo <owner/repo>] [--for me]
+  task ls [--state <state>] [--repo <owner/repo>] [--for me] [--open]
   task show | cancel | reopen | park | unpark <T-12 | system:id>
   task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
   task renew <task> --attempt <n> --fence <n>
@@ -170,27 +232,27 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   hook ${AGENT_NAMES.join(" | ")} [--print]
   hook install ${AGENT_NAMES.join(" | ")}
   service run | intake | prs | hub | node | backup [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--repos", "--reply-to", "--mention"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--max", "--repos", "--kinds", "--labels", "--reply-to", "--mention"];
 export const CMD_FLAGS: Record<string, string[]> = {
-  run: ["--dry-run"],
-  once: ["--dry-run"],
+  runner: [],
+  "runner tail": ["-n", "--no-follow"],
+  "runner open": ["--tool", "--exec"],
+  auth: [],
   status: ["--json"],
   watch: ["--interval", "--plain"],
-  tail: ["-n", "--no-follow"],
-  open: ["--tool", "--exec"],
-  resume: [],
   intake: ["--dry-run"],
   prs: ["--dry-run"],
   stats: ["--days", "--by", "--json"],
   check: [],
-  doctor: [],
   hub: [],
-  agent: ["--owner", "--force", "--interactive", "--repos"],
-  join: ["--hub"],
+  agent: ["--owner", "--force", "--interactive", "--repos", "--kinds", "--labels"],
+  pool: [],
+  "pool new": ["--owner", "--max", "--repos", "--kinds", "--labels"],
+  join: ["--hub", "--pool"],
   task: [],
   "task new": ["--body", "--body-file", "--ticket", "--ref", "--for", "--areas", "--paths"],
   "task claim": ["--areas", "--paths"],
-  "task ls": ["--state", "--repo", "--for"],
+  "task ls": ["--state", "--repo", "--for", "--open"],
   "task renew": ["--attempt", "--fence"],
   "task report": ["--attempt", "--fence", "--pr"],
   "task status": [],
@@ -209,8 +271,11 @@ export const CMD_FLAGS: Record<string, string[]> = {
 };
 const TASK = ["<task>"];
 export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
+  runner: { run: [], tail: ["<ID>"], open: ["<ID>"], resume: ["<ID>"], doctor: [] },
+  auth: Object.fromEntries(AGENT_NAMES.map((n) => [n, []])),
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
+  pool: { new: ["<name>"], ls: [], revoke: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, park: TASK, unpark: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
   hook: { ...Object.fromEntries(AGENT_NAMES.map((n) => [n, []])), install: ["<cli>"] },
   asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
@@ -218,7 +283,7 @@ export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
 };
 export const flagsFor = (cmd: string, sub?: string) => CMD_FLAGS[`${cmd} ${sub}`] ?? CMD_FLAGS[cmd];
 const FLAGS = ["--config", "--no-plugins", ...Object.values(CMD_FLAGS).flat()];
-const TARGETED: Record<string, string> = { tail: "an <ID>", open: "an <ID>", resume: "an <ID>", join: "a <code>" };
+const TARGETED: Record<string, string> = { join: "a <code>" };
 const TRUSTS = ["owner", "allowlisted", "other"];
 const USER_CONFIG = ".config/tender/tender.json";
 const REAP_MS = 60_000;
@@ -270,12 +335,19 @@ export function parseArgs(argv: string[]) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (!a.startsWith("-")) pos.push(a);
-    else if (!FLAGS.includes(a)) return fail(`unknown flag ${a}`);
+    // Its name only: an inline value may be a secret.
+    else if (!FLAGS.includes(a)) {
+      const name = a.replace(/=.*/s, "");
+      if (!FLAGS.includes(name)) return fail(`unknown flag ${name}`);
+      return fail(`use \`${name}${VALUED.includes(name) ? " <value>" : ""}\`; \`=\` values are not supported`);
+    }
     else if (!VALUED.includes(a)) vals.set(a, "");
-    else if (!argv[i + 1]) return fail(`${a} needs a value`);
+    else if (!argv[i + 1] || FLAGS.includes(argv[i + 1]!.replace(/=.*/s, ""))) return fail(`${a} needs a value`);
     else vals.set(a, argv[++i]!);
   }
   const [cmd, id, ...extra] = pos;
+  // Before any diagnostic that echoes an argument: on join anything like a pool secret, elsewhere an issued one.
+  if (argv.some((a) => (cmd === "join" ? /(^|=)tdp_/ : /(^|=)tdp_[\w-]{32}$/).test(a))) return fail("a pool secret is never an argument: pass it in TENDER_POOL_SECRET or on stdin to tender join --pool");
   if (!cmd) return fail("missing <command>");
   if (!CMD_FLAGS[cmd]) return fail(`unknown command ${cmd}`);
   // A bare `asks` lists them.
@@ -284,9 +356,10 @@ export function parseArgs(argv: string[]) {
   const allowed = flagsFor(cmd, id)!;
   const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config" && f !== "--no-plugins");
   if (wrong) return fail(`${want || CMD_FLAGS[`${cmd} ${id}`] ? `${cmd} ${id}` : cmd} does not take ${wrong}`);
-  if (TARGETED[cmd] && id === undefined) return fail(`${cmd} needs ${TARGETED[cmd]}`);
+  if (cmd === "join" && vals.has("--pool") && id !== undefined) return fail("join --pool reads the pool secret from TENDER_POOL_SECRET or stdin, never an argument");
+  if (TARGETED[cmd] && id === undefined && !(cmd === "join" && vals.has("--pool"))) return fail(`${cmd} needs ${TARGETED[cmd]}`);
   if (subs && (!want || extra.length < want.length)) return fail(`usage: ${want ? [cmd, id, ...want].join(" ") : Object.entries(subs).map(([s, a]) => [cmd, s, ...a].join(" ")).join(" | ")}`);
-  const stray = want ? extra[want.length + (cmd === "task" && id === "status" ? 1 : 0)] : cmd === "msg" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
+  const stray = want ? extra[want.length + ((cmd === "task" && id === "status") || (cmd === "pool" && id === "revoke") ? 1 : 0)] : cmd === "msg" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
   if (stray !== undefined) return fail(`unexpected argument ${stray}`);
   if (cmd === "task") {
     const [target, outcome] = extra;
@@ -307,9 +380,15 @@ export function parseArgs(argv: string[]) {
     if (all.length < max - 1 || all.length > max) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
     if (all.length === max && !TASK_REF.test(all[0]!)) return fail(`${all[0]}: a task is T-<n> or <system>:<external id>`);
   }
+  if (cmd === "pool" && id === "new" && !(vals.has("--max") && count(vals.get("--max"), 1))) return fail("pool new needs --max <n>, 1 or more");
   if (!count(vals.get("--reply-to"), 1)) return fail("--reply-to must be a message id");
   const repos = vals.get("--repos")?.split(",");
   if (repos && !repos.every(validRepo)) return fail("--repos must be owner/repo,… with no spaces");
+  for (const f of ["--kinds", "--labels"]) {
+    const xs = vals.get(f)?.split(",").map((x) => x.trim());
+    if (xs?.some((x) => !x)) return fail(`${f} must be a comma-separated list with no empty entries`);
+    if (xs) vals.set(f, xs.join(","));
+  }
   if (cmd === "hook" && id === "install" && !(AGENT_NAMES as readonly string[]).includes(extra[0]!)) return fail(`usage: hook install ${AGENT_NAMES.join(" | ")}`);
   if (cmd === "hub" && id === "link") {
     const trust = extra[3];
@@ -331,19 +410,32 @@ export function parseArgs(argv: string[]) {
 }
 
 async function main(argv: string[]) {
-  if (argv[0] === "help" || argv.includes("--help") || argv.includes("-h")) return console.log(USAGE);
+  const first = argv.find((a, i) => !a.startsWith("-") && !VALUED.includes(argv[i - 1]!));
+  if (first && first !== "help" && !CMD_FLAGS[first]) {
+    console.error(`unknown command ${first}\n${USAGE}`);
+    process.exit(2);
+  }
+  if (first === "help" || argv.includes("--help") || argv.includes("-h")) return console.log(USAGE);
   const args = parseArgs(argv);
   if ("error" in args) {
     console.error(`${args.error}\n${USAGE}`);
     process.exit(2);
   }
-  const { cmd, id, interval, n, days, tool, name, owner, args: rest, opts, path, configured, plugins } = args;
+  const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, plugins } = args;
+  const [cmd, id] = args.cmd === "runner" ? [args.id!, name] : [args.cmd, args.id];
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
+  // Off argv, where any process on the host could read it.
+  const credential = async () => {
+    if (opts["--pool"] === undefined) return id!;
+    const secret = (process.env.TENDER_POOL_SECRET ?? (process.stdin.isTTY ? "" : await Bun.stdin.text())).trim();
+    if (!secret.startsWith("tdp_")) throw new Error("join --pool needs the pool secret (tdp_…) in TENDER_POOL_SECRET or on stdin");
+    return secret;
+  };
   if (cmd === "join" && opts["--hub"] !== undefined && !existsSync(path)) {
-    const raw = { host: hostname().split(".")[0]!.replace(/[^A-Za-z0-9_-]/g, "-") || "node", node: { hub: opts["--hub"], token: "file:node.token" } };
+    const raw = { host: hostname().split(".")[0]!.replace(/[^A-Za-z0-9_-]/g, "-") || "node", dev: { hub: opts["--hub"], token: "file:node.token" } };
     try {
       const node = parseConfig(raw, dirname(path)).node!;
-      const agent = await joinHub({ fetch }, node, id!, { path, text: `${JSON.stringify(raw, null, 2)}\n` });
+      const agent = await joinHub({ fetch }, node, await credential(), { path, text: `${JSON.stringify(raw, null, 2)}\n` }, raw.host);
       return console.error(`joined as agent ${agent}; token saved to ${node.tokenFile}; wrote ${path}`);
     } catch (e) {
       console.error(`${path}: ${(e as Error).message}`);
@@ -355,17 +447,52 @@ async function main(argv: string[]) {
     cfg = await loadConfig(path, plugins);
   } catch (e) {
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
-    console.error(missing ? `${path}: not found; run from the directory with tender.json, keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a node-only one" : ""}` : `${path}: ${(e as Error).message}`);
+    console.error(missing ? `${path}: not found; run from the directory with tender.json, keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a developer one" : ""}` : `${path}: ${(e as Error).message}`);
     process.exit(1);
   }
   const job = cmd === "service" ? id! : cmd;
-  if (!Object.keys(cfg.repos).length && ["run", "once", "intake", "prs"].includes(job)) {
-    console.error(`${path}: ${job} needs repos; this config only joins a hub (a "node" section and no repos)`);
+  if (!Object.keys(cfg.repos).length && ["intake", "prs"].includes(job)) {
+    console.error(`${path}: ${job} needs repos; this config only joins a hub (a "dev" section and no repos)`);
+    process.exit(1);
+  }
+  if (!cfg.runner && ["run", "open", "resume"].includes(job)) {
+    console.error(`${path}: runner ${job} needs a "runner" section`);
+    process.exit(1);
+  }
+  if (!cfg.hub && ["hub", "agent", "pool", "backup", "intake"].includes(job)) {
+    console.error(`${path}: ${cmd === "service" ? `service ${job}` : [cmd, id].join(" ")} needs a "hub" section`);
     process.exit(1);
   }
   if (cmd === "check") {
     for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
+  }
+  if (cmd === "auth") {
+    const agent = id as AgentName;
+    // A hub-only host stores the login it holds for its runners.
+    const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
+    const flow = {
+      ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
+      env: process.env,
+      tty: !!process.stdin.isTTY,
+      exec: (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
+      paste: async (ask: string) => {
+        if (!flow.tty) return await Bun.stdin.text();
+        Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
+        try {
+          return prompt(ask) ?? "";
+        } finally {
+          Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
+          console.log();
+        }
+      },
+    };
+    try {
+      return console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
+    } catch (e) {
+      console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
+      process.exit(1);
+    }
   }
   if (cmd === "hook") {
     const cli = (id === "install" ? rest[0] : id) as Cli;
@@ -402,13 +529,9 @@ async function main(argv: string[]) {
   }
   const hubDb = hubFile(cfg);
   if (cmd === "hub" && id === "serve") {
-    if (!cfg.hub) {
-      console.error(`${path}: hub serve needs a "hub" section`);
-      process.exit(1);
-    }
     mkdirSync(dirname(hubDb), { recursive: true });
     if (!holdLock(`${hubDb}.lock`)) {
-      console.error(`another hub serve, restore or local tender run holds ${hubDb}.lock; stop it first`);
+      console.error(`another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
       process.exit(1);
     }
     const db = openHubDb(hubDb);
@@ -422,15 +545,22 @@ async function main(argv: string[]) {
     }
     const route = refRouter(cfg, io);
     const { areasOf, pace, app } = hubPolicy(cfg, io);
-    return console.error(`hub on ${serve(db, cfg.hub.hostname, cfg.hub.port, io.log, route, ws, () => gate(db, Date.now, cfg, io, route), cfg.pollIntervalMs, areasOf, cfg.hub.hopLimit, cfg.hub.mention, pace, app, io).url}, store ${hubDb}`);
+    const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
+    const logins = hubLogins(hubDb, brokers, io, lockFd);
+    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins);
+    let asked = false;
+    // A second signal does not wait for the loops' running work.
+    const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
+    for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
+    return console.error(`hub on ${served.url}, store ${hubDb}`);
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
-      if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender run holds ${hubDb}.lock; stop it first`);
-      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new or hub link, or on a local hub a task, asks, msg, prs, open or resume, holds ${hubDb}.admin.lock; let it finish first`);
-      for (const [what, lock] of [["run or once", ".lock"], ["intake", ".intake.lock"], ["prs", ".prs.lock"], ["open or resume", ".pass.lock"]]) {
+      if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender runner run holds ${hubDb}.lock; stop it first`);
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, prs, status, watch, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
+      for (const [what, lock] of [["runner run", ".lock"], ["prs", ".prs.lock"], ["runner open or runner resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
       }
@@ -440,8 +570,9 @@ async function main(argv: string[]) {
       process.exit(1);
     }
   }
-  if (cmd === "hub" || cmd === "agent") {
+  if (cmd === "hub" || cmd === "agent" || cmd === "pool") {
     let user = rest[2];
+    let note = "";
     try {
       const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
       if (id === "link") user = await linkUser(io, rest[1]!, user!);
@@ -450,7 +581,8 @@ async function main(argv: string[]) {
       const db = openHubDb(hubDb);
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
-        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, argv.includes("--force"), argv.includes("--interactive"), opts["--repos"]?.split(",")));
+        else if (cmd === "pool") note = poolCommand(db, Date.now(), id!, name!, rest[1], owner, opts);
+        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, { force: argv.includes("--force"), interactive: argv.includes("--interactive"), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
       } finally {
         db.close();
       }
@@ -458,6 +590,7 @@ async function main(argv: string[]) {
       console.error((e as Error).message);
       process.exit(1);
     }
+    if (cmd === "pool") return note && console.error(note);
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
   if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "private" || cmd === "share") {
@@ -466,17 +599,18 @@ async function main(argv: string[]) {
       console.error(`hub restore is replacing ${hubDb}; run this again after it`);
       process.exit(1);
     }
+    const hio: Io = { run: spawnRun, fetch: globalThis.fetch, dry: false, log: console.error, home: homedir() };
     // No node: the local hub with its owner token only, so this never revokes a running run's node token.
-    const hub = local ? localHub(cfg, console.error, hubPolicy(cfg, { run: spawnRun, fetch: globalThis.fetch, dry: false, log: console.error, home: homedir() })) : undefined;
+    const hub = local ? opened(path, () => localHub(cfg, console.error, hio, hubPolicy(cfg, hio, false))) : undefined;
     const fetch = hub ? hub.route(globalThis.fetch) : globalThis.fetch;
     const node = cfg.node ?? hub?.owner;
     if (!node) {
-      console.error(`${path}: ${cmd} needs a "node" section with the hub's URL and token file, or no sources to use the local hub`);
+      console.error(`${path}: ${cmd} needs a hub URL: runner.hub and runner.token, or dev.hub and dev.token`);
       process.exit(1);
     }
     try {
       if (cmd === "join" && opts["--hub"] !== undefined && opts["--hub"].replace(/\/$/, "") !== node.hub) throw new Error(`${path} already names hub ${node.hub}; edit it or pass another --config`);
-      if (cmd === "join") return console.error(`joined as agent ${await joinHub({ fetch }, node, id!)}; token saved to ${node.tokenFile}`);
+      if (cmd === "join") return console.error(`joined as agent ${await joinHub({ fetch }, node, await credential(), undefined, cfg.host)}; token saved to ${node.tokenFile}`);
       if (cmd === "node") {
         const held = join(cfg.workspaceRoot, ".node.lock");
         if (!holdLock(held)) throw new Error(`another tender node holds ${held}`);
@@ -555,59 +689,80 @@ async function main(argv: string[]) {
   }
   const dry = argv.includes("--dry-run");
   const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
-  // Refused before the lock, so a refused once writes nothing.
-  if (cmd === "once" && !dry && (cfg.node || runsLocal(cfg))) {
-    console.error(`once on a ${cfg.node ? "node host" : "host with no sources (a local hub)"} would start sessions that nothing renews once it exits; use run`);
+  const lock = join(cfg.workspaceRoot, ".lock");
+  if (cmd === "run" && !holdLock(lock)) {
+    console.error(`another tender runner run holds ${lock}; stop it first`);
     process.exit(1);
   }
-  // Dry runs change nothing, so the preflight in scripts/run.sh still works while the service runs.
-  const lock = join(cfg.workspaceRoot, ".lock");
-  if ((cmd === "run" || cmd === "once") && !dry && !holdLock(lock)) {
-    console.error(`another tender run or once holds ${lock}; stop it first`);
+  // A run reads its token per call: a join swapping it underneath would read as that token refused and end the run.
+  if (cmd === "run" && cfg.node && !holdLock(tokenLock(cfg.node.tokenFile))) {
+    console.error(`a tender join or another tender runner run holds ${tokenLock(cfg.node.tokenFile)}; stop it first`);
     process.exit(1);
   }
   // open and resume work the local hub as a node host's do; their node token is minted only when dead, which a live run never lets it be.
-  const local = !dry && runsLocal(cfg) && (cmd === "run" || cmd === "open" || cmd === "resume");
+  const solo = runsLocal(cfg);
+  const shown = solo && (cmd === "status" || cmd === "watch");
+  const local = solo && (cmd === "run" || cmd === "open" || cmd === "resume" || shown);
   if (local && cmd === "run" && !holdLock(`${hubDb}.lock`)) {
-    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first`);
+    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or set runner.hub to its URL and runner.token, then tender join, to work its tasks`);
     process.exit(1);
   }
-  if (local && cmd !== "run" && !holdLock(`${hubDb}.admin.lock`, true)) {
+  const restoring = () => {
     console.error(`hub restore is replacing ${hubDb}; run this again after it`);
     process.exit(1);
-  }
-  const hub = local ? localHub(cfg, log, { node: true, ...hubPolicy(cfg, { run: spawnRun, fetch, dry, log, home: homedir() }) }) : undefined;
-  if (hub) cfg = { ...cfg, node: hub.node };
+  };
+  if (local && cmd !== "run" && !shown && !holdLock(`${hubDb}.admin.lock`, true)) restoring();
+  const hio: Io = { run: spawnRun, fetch, dry, log, home: homedir() };
+  const start = () => localHub(cfg, log, hio, { node: !shown, ...hubPolicy(cfg, hio, !shown) });
+  // status and watch still show the worktrees when the local hub cannot open.
+  const hub = !local ? undefined : !shown ? opened(path, start) : (() => {
+    let admin: number | undefined;
+    try {
+      admin = lockFd(`${hubDb}.admin.lock`, true);
+      if (admin === undefined) return restoring();
+      return start();
+    } catch (e) {
+      if (admin !== undefined) closeSync(admin);
+      console.error(`${path}: local hub not shown: ${said(e)}`);
+    }
+  })();
+  if (hub && !shown) cfg = { ...cfg, node: hub.node };
+  const viewer = cfg.node ?? hub?.owner;
+  const inProc = shown && !!hub;
+  const unbuilt = local && shown && !hub;
   const routed = hub ? hub.route(fetch) : fetch;
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
-  if (cmd === "run") hub?.start(io);
   if (cmd === "doctor")
-    return doctor(cfg, io, TENDER_DIR).then(
-      (ok) => process.exit(ok ? 0 : 1),
-      (e) => {
-        console.error(`doctor: ${e.message}`);
-        process.exit(1);
-      },
-    );
+    return preflight(cfg, io, probeSources)
+      .then(async (ready) => {
+        for (const l of pluginLines()) console.log(l);
+        return (await doctor(cfg, io, TENDER_DIR)) && ready;
+      })
+      .then(
+        (ok) => process.exit(ok ? 0 : 1),
+        (e) => {
+          console.error(`doctor: ${e.message}`);
+          process.exit(1);
+        },
+      );
   if (cmd === "stats") {
     const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type" });
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
   if (cmd === "status") {
-    if (!argv.includes("--json")) return console.log(await status(cfg, io));
-    const node = cfg.node;
-    const [worktrees, hub] = await Promise.all([snapshot(cfg, io), node && hubStatus(io, node)]);
-    return console.log(JSON.stringify(hub ? { worktrees, hub } : worktrees, null, 2));
+    if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc, unbuilt));
+    const [worktrees, hub, crew] = await Promise.all([snapshot(cfg, io), viewer && hubStatus(io, viewer, inProc), viewer && team(io, viewer)]);
+    return console.log(JSON.stringify(hub ? { worktrees, hub, team: crew } : worktrees, null, 2));
   }
   if (cmd === "watch")
     return watch({
       plain: argv.includes("--plain"),
       tty: !!process.stdout.isTTY && !!process.stdin.isTTY,
-      dash: () => dashboard(cfg, io, interval),
+      dash: () => dashboard(cfg, io, interval, viewer, inProc),
       fallback: async () => {
         for (;;) {
-          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io)}\n`);
+          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt)}\n`);
           await Bun.sleep(interval * 1000);
         }
       },
@@ -621,14 +776,14 @@ async function main(argv: string[]) {
     const env = process.env;
     const stores = Object.fromEntries(AGENT_NAMES.map((n) => [n, AGENTS[n].userHome(env, io.home)])) as Record<AgentName, string>;
     const err = (m: string) => console.error(m);
-    const hio = { ...io, log: err, event: record(err) };
-    const node = cfg.node ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-    const h = await handoff(cfg, hio, id!, tool, stores, env.VISUAL || env.EDITOR, node && nodePark(cfg, hio, node)).catch((e) => {
+    const eio = { ...io, log: err, event: record(err) };
+    const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
+    const h = await handoff(cfg, eio, id!, tool, stores, env.VISUAL || env.EDITOR, nodePark(node)).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
-    const unpark = !cfg.node ? "" : isNative(cfg, h.key, h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
-    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts resume ${h.key}/${h.id}\` gives it back${unpark}`);
+    const unpark = isNative(h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
+    console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts runner resume ${h.key}/${h.id}\` gives it back${unpark}`);
     if (!h.argv.length) return console.log(h.wt);
     if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
     process.exit(await execHandoff(h.wt, h.argv, env));
@@ -636,22 +791,25 @@ async function main(argv: string[]) {
   if (cmd === "resume")
     return (async () => {
       const c = ticketClone(cfg, id!);
-      const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
-      await resume(cfg, io, c, TENDER_DIR, node && ((open) => node.resumed(c.key, c.id, open)));
+      const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
+      await resume(cfg, io, c, TENDER_DIR, (open) => node.resumed(c.key, c.id, open), () => node.seated(c.key, c.id), () => node.reviewing(c.key, c.id));
     })().catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
   if (cmd === "intake") {
-    const held = join(cfg.workspaceRoot, ".intake.lock");
-    if (!io.dry && !holdLock(held)) {
-      console.error(`another tender intake holds ${held}`);
+    // Keyed to the store, so two workspaces on one hub.db never file the same result twice.
+    if (!io.dry && !holdLock(`${hubDb}.intake.lock`)) {
+      console.error(`another tender intake holds ${hubDb}.intake.lock`);
       process.exit(1);
     }
-    for (const key of new Set(cfg.intake?.host === cfg.host ? cfg.intake.enabled.map((e) => e.slice(0, e.lastIndexOf(":"))) : []))
+    if (!io.dry && !holdLock(`${hubDb}.admin.lock`, true)) {
+      console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+      process.exit(1);
+    }
+    for (const key of new Set(cfg.intake?.enabled.map((e) => e.slice(0, e.lastIndexOf(":")))))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    // Intake runs beside the hub and reads its own events back from the hub's store (judge verdicts, guardrails).
-    return intake(cfg, { ...io, event: events(cfg, dry, log) }, TENDER_DIR, { only: id });
+    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id });
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");
@@ -667,36 +825,43 @@ async function main(argv: string[]) {
     // The owner token on a local hub, so prs never re-mints the node token a run holds.
     let hub: ReturnType<typeof localHub> | undefined;
     try {
-      hub = own ? localHub(cfg, log) : undefined;
+      hub = own ? localHub(cfg, log, io) : undefined;
     } catch (e) {
       log(`hub tasks' PRs not checked: ${(e as Error).message}`);
     }
     const node = own ? hub?.owner : cfg.node;
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
-  if (io.dry) for (const w of feedbackWarnings(cfg)) io.log(w);
-  const refreshes: (() => unknown)[] = [];
-  for (const [name, a] of Object.entries(AGENTS)) {
-    const refresh = await a.hostRefresh?.(cfg, io).catch((e) => {
-      console.error(`${name} login: ${e.message}`);
-      process.exit(1);
-    });
-    if (refresh) refreshes.push(refresh);
-  }
   await cloneAll(cfg, io);
-  if (cfg.node && !io.dry) mkdirSync(cfg.workspaceRoot, { recursive: true });
-  const node = cfg.node && !io.dry ? worker({ ...cfg, node: cfg.node }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB))) : undefined;
+  // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
+  hub?.start();
+  mkdirSync(cfg.workspaceRoot, { recursive: true });
+  const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
   // Renewing first finds a claim lost while tender was down before reconcile writes anything for it.
-  const tick = () => node?.tick().catch((e) => io.log(`renew failed: ${e.message}`));
-  const poll = async () => (io.dry ? pass(cfg, io) : (await tick(), passLocked(cfg, io.log, () => pass(cfg, io, makeTracker, TENDER_DIR, undefined, node))));
-  if (cmd === "once") return poll();
-  // Its own timer: a pass can block for minutes, longer than a host login's 5-minute refresh window.
-  for (const refresh of refreshes) setInterval(refresh, 60_000);
-  // Off the pass for the same reason: a lease is 5 minutes.
-  if (node) setInterval(tick, RENEW_MS);
+  // A refused token ends the run, its held sessions stopped, so a supervisor's restart can join again.
+  let ending: Promise<never> | undefined;
+  const ended = () => {
+    const code = node.refusedToken();
+    // Exits only once every session is stopped, holding up passes and pulls meanwhile: a revoked instance cannot rejoin to retry.
+    return code
+      ? (ending ??= node.stopAll().then(() => {
+          console.error(`the hub refused this node's token (${code}); sessions stopped`);
+          return process.exit(TOKEN_EXIT[code]);
+        }))
+      : undefined;
+  };
+  const tick = () => ending ?? node.tick().catch((e) => io.log(`tick failed: ${e.message}`)).then(ended);
+  const renew = () => ending ?? node.renew().catch((e) => io.log(`renew failed: ${e.message}`)).then(ended);
+  // Checked again under the lock: a token refused while this waited for it starts no pass.
+  const poll = async () => (await tick(), await passLocked(cfg, io.log, async () => (node.refusedToken() ? undefined : pass(cfg, io, node))), ended());
+  // Its own timer: a pass can block for minutes, longer than a 5-minute lease.
+  setInterval(tick, RENEW_MS);
+  // Apart from the tick, so its slow upkeep never holds a renew up.
+  setInterval(renew, RENEW_MS);
   for (;;) {
     await poll();
-    await Bun.sleep(cfg.pollIntervalMs);
+    for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; )
+      await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`)).then(ended);
   }
 }
 

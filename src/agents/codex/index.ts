@@ -2,16 +2,20 @@ import { join } from "node:path";
 import { type Agent, argSummary, jsonl, textOf, tmpHome, UUID } from "../agent";
 import { claudeHome } from "../claude";
 import { writeFileSync } from "node:fs";
-import { codexHooksWarning, codexLogin, refreshCodexCopies, seedCodex } from "./login";
+import { codexHooksWarning, codexHubSource, codexSource, seedCodex } from "./login";
+import { apiKey } from "../api-key";
 import type { Deliverer } from "../../node/deliver";
 import type { Session } from "../../node/registry";
 import type { Live } from "../../session/state";
+import { withoutTrackerSecrets } from "../../trackers/registry";
 import type { Io } from "../../types";
 import { clean, quote, readRun } from "../../util";
 
 const HOOK_STATES = new Set<unknown>(["working", "waiting", "idle", "ended"]);
 const MAX_FILE = 4096;
 const QUEUE_SECS = 30;
+const API_KEY_FILE = ".codex-tender/api-key";
+const API_KEY_SETUP = String.raw`(umask 077; set -C; printf '{"auth_mode":"apikey","OPENAI_API_KEY":"%s"}\n' "$OPENAI_API_KEY" > "$CODEX_HOME/auth.json") || exit 1`;
 
 /** The ticket's own CODEX_HOME, a sidecar of its worktree; Claude sessions get one too, to run Codex. */
 export const codexHome = (wt: string) => `${wt}.codex`;
@@ -39,7 +43,16 @@ export const codex: Agent = {
   efforts: ["minimal", "low", "medium", "high", "xhigh"],
   home: codexHome,
   envPrefixes: ["CODEX", "OPENAI"],
-  seed: (io, wt, root, { login }) => seedCodex(io, codexHome(wt), login, root),
+  seed: (io, wt, root, { primary }) => {
+    const warning = primary && codexHooksWarning(io.home);
+    if (warning) io.log(warning);
+    seedCodex(io, codexHome(wt), root);
+  },
+  auth: {
+    login: codexSource(codexHome),
+    hub: codexHubSource(codexHome),
+    "api-key": apiKey("openai", API_KEY_FILE, { upstream: "https://api.openai.com/v1", env_var: "OPENAI_API_KEY", credential_format: "Bearer {}" }, { session: API_KEY_SETUP, judge: API_KEY_SETUP }),
+  },
   events: (o) => {
     const p = o?.type === "response_item" ? o.payload : undefined;
     if (p?.type === "message" && p.role === "assistant") {
@@ -51,15 +64,6 @@ export const codex: Agent = {
   say: (o) => (o?.type === "response_item" && o.payload?.type === "message" && o.payload.role === "assistant" ? textOf(o.payload.content) : ""),
   transcriptId: new RegExp(`^\\d{4}/\\d{2}/\\d{2}/rollout-[\\dT-]+-(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["codex", "resume", session] : ["codex", prompt]),
-  login: async (io, primary) => {
-    // Only a helper in other agents' sessions, so a missing login does not stop them.
-    if (!primary) return codexLogin(io).catch(() => undefined);
-    const login = await codexLogin(io);
-    const noHooks = codexHooksWarning(io.home);
-    if (noHooks) io.log(noHooks);
-    return login;
-  },
-  passRefresh: (io, live, windows) => refreshCodexCopies(io, () => live().map((s) => ({ ...s, dir: codexHome(s.wt) })), windows),
   userHome: (env, home) => env.CODEX_HOME || join(home, ".codex"),
   hooks: {
     file: "hooks.json",
@@ -75,24 +79,25 @@ export const codex: Agent = {
       const off = ["shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot", "apps", "plugins", "multi_agent", "image_generation", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "computer_use", "in_app_browser", "view_image", "hooks", "goals", "sleep_tool", "tool_suggest", "skill_search"];
       return [exe, "--no-daemon", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-C", join(dir, "cwd"), "-m", model, "--output-schema", join(dir, "home", "schema.json"), "-c", 'web_search="disabled"', ...off.flatMap((f) => ["--disable", f]), "--", prompt];
     },
-    env: async (_cfg, io, base, home, _dir, profile, spec) => {
-      profile.network = { allow_domain: ["chatgpt.com"] };
-      delete profile.credential_capture;
-      writeFileSync(join(home, "auth.json"), await codexLogin(io), { mode: 0o600 });
+    env: (home, _dir, spec) => {
       writeFileSync(join(home, "schema.json"), JSON.stringify(spec.schema));
-      return { ...base, CODEX_HOME: home };
+      return { CODEX_HOME: home };
     },
     reply: (out) => JSON.parse(out),
   },
-  doctor: (_home, primary) => (primary ? { reach: { probe: "Codex reaches chatgpt.com and auth.openai.com", domains: ["chatgpt.com", "auth.openai.com"] } } : {}),
+  doctor: (home, primary, source) => {
+    const domains = source === "api-key" ? ["api.openai.com"] : ["chatgpt.com", "auth.openai.com"];
+    return {
+      deny: { probe: "reads of the Codex API-key file are denied", write: [], read: [join(home, API_KEY_FILE)] },
+      ...(primary && { reach: { probe: `Codex reaches ${domains.join(" and ")}`, domains } }),
+    };
+  },
   manual: [["a Codex session is in the app history", false]],
 };
 
 /** Codex's `codex queue`; `--resume` loads an idle thread. */
 export const codexQueue = (io: Pick<Io, "run">): Deliverer => {
   const queue = async (s: Session, text: string, extra: string[]) => {
-    // Loaded late: the trackers import config, which imports the agent registry.
-    const { withoutTrackerSecrets } = await import("../../trackers");
     const r = await io.run(["codex", "queue", "--thread", s.id, "--message", text, ...extra], undefined, QUEUE_SECS, { env: withoutTrackerSecrets() });
     if (r.code) throw new Error(r.err.trim() || `codex queue exited ${r.code}`);
   };

@@ -7,9 +7,9 @@ import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken, type Scopes } from "../src/hub/auth";
 import { linkPr } from "../src/hub/intake";
 import { cancel, propose, reopen } from "../src/hub/tasks";
-import { forward, NODE_DB, openNodeDb } from "../src/node/client";
+import { forward, NODE_DB } from "../src/node/client";
 import { stats } from "../src/stats";
-import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
+import { config, fakeIo, repoFiles, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -57,15 +57,16 @@ test("one JSON line per finished attempt, with every run-log field; a task still
   expect(await h.post(h.worker, "/v1/events", { kind: "start", repo: "acme/web", ticket: "gh-1", data: { agent: "claude", model: "claude-opus-5-5", source: "web" }, task: "T-1" })).toEqual({ ok: true });
   h.step(MIN);
   await h.post(h.worker, "/v1/tasks/T-1/report", { ...h.hold(a), outcome: "in_review", pr: PR });
-  for (const round of [1, 2]) await h.post(h.worker, "/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", data: { round }, task: "T-1" });
-  // Not the holder: kept for stats, but not counted in T-1's run.
-  await h.post(h.other, "/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-1" });
+  // The gate's rounds count; a token's `feedback-round` is stats telemetry alone.
+  for (const round of [1, 2]) tx(h.db, () => append(h.db, { at: T0 + MIN, actorId: null, kind: "task.feedback", subjectType: "task", subjectId: 1, payload: { attempt_id: a.attempt_id, round } }));
+  await h.post(h.worker, "/v1/events", { kind: "feedback-round", repo: "acme/web", ticket: "gh-1", task: "T-1" });
   await h.post(h.worker, "/v1/events", { kind: "park", repo: "acme/web", ticket: "gh-1", data: { why: "feedback rounds" }, task: "T-1" });
   await h.post(h.worker, "/v1/events", { kind: "handoff", repo: "acme/web", ticket: "gh-1", data: { tool: "claude" }, task: "T-1" });
   h.step(MIN);
   h.done(1);
 
   const b1 = await h.claim("T-2");
+  await h.post(h.worker, "/v1/tasks/T-2/report", { ...h.hold(b1), outcome: "working" });
   await h.post(h.worker, "/v1/tasks/T-2/exited", h.hold(b1));
   const b2 = await h.claim("T-2");
   await h.post(h.worker, "/v1/tasks/T-2/report", { ...h.hold(b2), outcome: "failed" });
@@ -75,6 +76,10 @@ test("one JSON line per finished attempt, with every run-log field; a task still
 
   const d = await h.claim("T-4");
   await h.post(h.worker, "/v1/tasks/T-4/release", { ...h.hold(d), reason: "no time" });
+  // A give-back is no attempt: no line, and the next claim is attempt 1.
+  const d2 = await h.claim("T-4");
+  await h.post(h.worker, "/v1/tasks/T-4/report", { ...h.hold(d2), outcome: "working" });
+  await h.post(h.worker, "/v1/tasks/T-4/exited", h.hold(d2));
 
   const r = await h.lines();
   expect(r.text.endsWith("\n")).toBe(true);
@@ -83,9 +88,9 @@ test("one JSON line per finished attempt, with every run-log field; a task still
   const base = { cli: null, model: null, tokens_in: null, tokens_out: null, cost_usd: null, rounds: 0, handoff: false, parked: false, merged: false, kind: "task" };
   expect(runs).toEqual([
     { ...base, task: "T-1", attempt_id: 1, external_ref: "github:acme/web#1", repo: "acme/web", attempts: 1, cli: "claude", model: "claude-opus-5-5", rounds: 2, end_reason: "completed", handoff: true, parked: true, merged: true, started_at: at(0), finished_at: at(2 * MIN) },
-    { ...base, task: "T-2", attempt_id: 2, external_ref: "github:acme/web#2", repo: "acme/web", attempts: 1, end_reason: "orphaned", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
+    { ...base, task: "T-2", attempt_id: 2, external_ref: "github:acme/web#2", repo: "acme/web", attempts: 1, end_reason: "session_dead", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
     { ...base, task: "T-2", attempt_id: 3, external_ref: "github:acme/web#2", repo: "acme/web", attempts: 2, end_reason: "failed", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
-    { ...base, task: "T-4", attempt_id: 5, external_ref: "github:acme/api#4", repo: "acme/api", attempts: 1, end_reason: "released", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
+    { ...base, task: "T-4", attempt_id: 6, external_ref: "github:acme/api#4", repo: "acme/api", attempts: 1, end_reason: "session_dead", started_at: at(2 * MIN), finished_at: at(2 * MIN) },
   ]);
   expect(Object.keys(runs[0]).sort()).toEqual(["attempt_id", "attempts", "cli", "cost_usd", "end_reason", "external_ref", "finished_at", "handoff", "kind", "merged", "model", "parked", "repo", "rounds", "started_at", "task", "tokens_in", "tokens_out"]);
 
@@ -152,6 +157,31 @@ test("a holder's park counts only on its own attempt, not on an earlier one stil
   expect(text.trimEnd().split("\n").map((l) => JSON.parse(l)).map((x) => [x.attempts, x.parked])).toEqual([[1, false], [2, true]]);
 });
 
+test("a feedback round's attempts: the run it reopened ends at the feedback, unmerged, and only the last one is merged", async () => {
+  const h = setup();
+  ticketed(h.db, 1);
+  const round = (n: number) =>
+    tx(h.db, () => {
+      h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = 'f' WHERE id = 1");
+      append(h.db, { at: h.step(MIN), actorId: null, kind: "task.feedback", subjectType: "task", subjectId: 1, payload: { pr: PR, round: n } });
+    });
+  for (let n = 1; n <= 3; n++) {
+    const c = await h.claim("T-1");
+    h.step(MIN);
+    await h.post(h.worker, "/v1/tasks/T-1/report", { ...h.hold(c), outcome: "in_review", pr: PR });
+    if (n < 3) round(n);
+  }
+  h.step(MIN);
+  h.done(1);
+  const { text } = await h.lines();
+  const at = (m: number) => new Date(T0 + m * MIN).toISOString().replace(".000", "");
+  expect(text.trimEnd().split("\n").map((l) => JSON.parse(l)).map((x) => [x.attempts, x.rounds, x.merged, x.finished_at])).toEqual([
+    [1, 1, false, at(2)],
+    [2, 1, false, at(4)],
+    [3, 0, true, at(6)],
+  ]);
+});
+
 test("POST /v1/events checks its input and keeps the event where stats reads it", async () => {
   const h = setup();
   ticketed(h.db, 1);
@@ -186,8 +216,8 @@ test("a node forwards its events to the hub with the task it holds, and stats on
   const node = { hub: "http://hub.test", tokenFile: path(root, "node.token") };
   writeFileSync(node.tokenFile, `${h.worker}\n`);
   const c = await h.claim("T-1");
-  const ndb = openNodeDb(path(root, NODE_DB));
-  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held')", [c.attempt_id, c.fence]);
+  const ndb = nodeStore(path(root, NODE_DB));
+  ndb.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', ?, ?, 'held', NULL, NULL)", [c.attempt_id, c.fence]);
   ndb.close();
   const logs: string[] = [];
   const event = forward({ fetch: (r: Request) => h.api.fetch(r) } as never, node, path(root, NODE_DB), (m) => logs.push(m));
@@ -200,6 +230,11 @@ test("a node forwards its events to the hub with the task it holds, and stats on
     ...[1, 2, 3].map(() => ({ ticket: "gh-1", subject_type: "run", subject_id: 1 })),
     { ticket: "gh-9", subject_type: null, subject_id: null },
   ]);
+  await event("stall", "acme/web", "gh-1", { quietMinutes: 30 });
+  // One sent under an earlier attempt that lands after the task's next claim is not that claim's stall.
+  await h.post(h.worker, "/v1/events", { kind: "stall", repo: "acme/web", ticket: "gh-1", task: "T-1", attempt_id: c.attempt_id + 1 });
+  expect(db.query("SELECT subject_type FROM events WHERE kind = 'stall' ORDER BY id").all()).toEqual([{ subject_type: "run" }, { subject_type: null }]);
+  expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'alert.stall'").get()).toEqual({ n: 1 });
 
   const down = forward({ fetch: async () => new Response('{"error":"busy","message":"retry"}', { status: 503 }) } as never, node, path(root, NODE_DB), (m) => logs.push(m));
   await down("stall", "acme/web", "gh-1");

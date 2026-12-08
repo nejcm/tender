@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { memoryDb } from "../src/db";
-import { ownerToken } from "../src/hub/auth";
+import { authenticate, ownerToken } from "../src/hub/auth";
 import { answer, ask } from "../src/hub/asks";
 import { claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { fakeTracker, useTempRoot } from "./helpers";
@@ -8,25 +8,25 @@ import { kinds, nodeSetup, PR, stateOf, T0, t1 } from "./lifecycle";
 
 useTempRoot();
 
-test("a claim whose answer was lost before a worker restart is replayed, and its expired grant is given back", async () => {
+test("a claim-next whose answer was lost before a worker restart is given back by its startup call at once and claimed again once its blockers are read", async () => {
   const h = nodeSetup();
   const a = h.node("a");
-  a.live.drop = "/claim";
+  a.live.drop = "/claim-next";
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   a.live.drop = "";
   a.restart();
-  h.step(LEASE + 1);
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect([a.starts(), h.count("task.claimed"), h.count("task.requeued")]).toEqual([0, 1, 1]);
-  expect(a.rows().map((r) => r.state)).toEqual(["lost"]);
-  expect(a.ndb.query("SELECT * FROM claim_keys").all()).toEqual([]);
+  expect([h.state(), h.count("task.released"), h.count("task.requeued")]).toEqual(["open", 1, 0]);
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), h.count("task.claimed")]).toEqual([1, 2]);
+  expect(a.fetched.filter((p) => p === "/v1/startup")).toHaveLength(2);
 });
 
 for (const status of [401, 429]) {
   test(`a lost claim answer is still replayed after a retry refused with ${status} before reaching the claim`, async () => {
     const h = nodeSetup();
     const a = h.node("a");
-    a.live.drop = "/claim";
+    a.live.drop = "/claim-next";
     await a.run(fakeTracker({ ready: [t1()] }).tr);
     a.live.drop = "";
     const fetch0 = a.io.fetch;
@@ -45,7 +45,7 @@ for (const [kind, body, type] of [
   test(`a lost claim answer is still replayed after a 404 ${kind} from before the claim`, async () => {
     const h = nodeSetup();
     const a = h.node("a");
-    a.live.drop = "/claim";
+    a.live.drop = "/claim-next";
     await a.run(fakeTracker({ ready: [t1()] }).tr);
     a.live.drop = "";
     const fetch0 = a.io.fetch;
@@ -79,4 +79,17 @@ test("an answer after its question's lease ran out, before the sweep, orphans th
   expect(stateOf(db)).toBe("orphaned");
   expect(kinds(db).slice(-2)).toEqual(["task.unblocked", "task.orphaned"]);
   expect(sweep(db, T0 + 3 * LEASE + 2).requeued).toEqual([1]);
+});
+
+test("a task relabelled out of the token's labels is not granted, and is once its labels match again", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  h.db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["*"], actions: ["*"], labels: ["gpu"] }), authenticate(h.db, T0, a.token).tokenId]);
+  const relabel = (labels: string[]) => h.db.run("UPDATE tasks SET labels = ?", [JSON.stringify(labels)]);
+  relabel(["cpu"]);
+  await a.run(fakeTracker({ ready: [t1(["gpu"])] }).tr);
+  expect([a.starts(), h.count("task.claimed")]).toEqual([0, 0]);
+  relabel(["gpu"]);
+  await a.run(fakeTracker({ ready: [t1(["gpu"])] }).tr);
+  expect([a.starts(), h.count("task.claimed")]).toEqual([1, 1]);
 });

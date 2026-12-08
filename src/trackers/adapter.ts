@@ -6,9 +6,7 @@ export type { Check, Io, Ticket, Tracker };
 export type SourceBase = { name: string; tracker: string; readyLabel: string; needsHumanLabel: string };
 
 export type Context = {
-  host: string;
   io: Io;
-  defaultHost: boolean;
   repos: string[];
   /** Repo to base branch, for repos that set one. */
   bases: Record<string, string>;
@@ -46,12 +44,10 @@ export type Adapter<S extends SourceBase = SourceBase> = {
   escape?(text: string): string;
   /** Whether a repo's `tracker.<system>` block, as `parseRepo` returned it, files into `s`. */
   files?(s: S, target: unknown): boolean;
-  /** Another way a ticket finds its repo, told when it has none, e.g. "have exactly one repo claim it". */
-  repoHint?: string;
   /** The PR body line that closes `t` on merge. */
   closes?(t: Ticket): string | undefined;
-  /** For a local id this tracker lists, the ref its tracker calls take. */
-  refOf?(id: string): string | undefined;
+  /** A comment's `author` is a handle only its user holds (a login, an email), so a repo's `feedbackAuthors` may name it. */
+  stableAuthor?: true;
   user?: { normalize(id: string): string; lookup?(io: Io, login: string): Promise<string> };
   /** Environment names this adapter reads secrets from, webhook secrets included; never passed to scripts or sessions. */
   secretEnv: string[];

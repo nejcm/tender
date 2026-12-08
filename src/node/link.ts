@@ -3,11 +3,11 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { SHARES, validGlob, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
-import { CLOSED } from "../hub/tasks";
-import { branchTicket, ticketRefs } from "../trackers";
+import { CLOSED } from "../protocol";
+import { branchTicket, ticketRefs } from "../trackers/registry";
 import type { Config, Io, Share } from "../types";
 import { GIT, read } from "../util";
-import { call, type Wire } from "./cli";
+import { call, renewed, type Wire } from "./cli";
 import { DEAD_MS, fatal } from "./client";
 import { changed } from "./observe";
 import { bind, enqueue, type Session, sessionProcess } from "./registry";
@@ -50,6 +50,7 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "
         if (!lost(e)) throw e;
       });
   };
+  const renewing: Row[] = [];
   for (const s of db.query<Row, []>("SELECT * FROM sessions ORDER BY registered_at, cli, id").all()) {
     try {
       if (s.dead_at !== null || s.share === "private") {
@@ -74,13 +75,7 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "
         unbind(s);
         Object.assign(s, { task: null, attempt_id: null, branch: null, link: null });
       } else if (s.attempt_id !== null) {
-        try {
-          await post(io, node, at(s.task!, "renew"), { attempt_id: s.attempt_id, fence: s.fence });
-        } catch (e) {
-          if (!lost(e)) throw e;
-          io.log(`session ${s.cli}:${s.id}: ${s.task} no longer held (${(e as Error).message}); unbound`);
-          unbind(s, { mine: s.attempt_id });
-        }
+        renewing.push(s);
         continue;
       }
       if (s.task !== null || !where?.branch || where.branch === s.branch || !ticket || !s.repo) continue;
@@ -89,6 +84,20 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "
     } catch (e) {
       io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`);
     }
+  }
+  if (renewing.length) {
+    // One request for every session's claim; a refused claim unbinds only its session.
+    const got = await post(io, node, "/v1/renew", { holds: renewing.map((s) => ({ task: s.task, attempt_id: s.attempt_id, fence: s.fence })) }).catch((e: Error) => e);
+    renewing.forEach((s, i) => {
+      try {
+        if (got instanceof Error) throw got;
+        renewed(got.leases?.[i]);
+      } catch (e) {
+        if (!lost(e)) return io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`);
+        io.log(`session ${s.cli}:${s.id}: ${s.task} no longer held (${(e as Error).message}); unbound`);
+        unbind(s, { mine: s.attempt_id! });
+      }
+    });
   }
   return verified;
 }

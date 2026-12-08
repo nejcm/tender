@@ -1,0 +1,211 @@
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { existsSync, readdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { AGENTS } from "../src/agents";
+import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseJudgeResult, parseResult } from "../src/intake-protocol";
+import { runIntake, runJudge, runTask } from "../src/session/intake";
+import { TENDER_DIR } from "../src/util";
+import { baseSha, config, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const RULE = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
+const collecting = (a: string[]) => a.some((x) => x.endsWith("/errs.sh")) && !a.includes("--recheck");
+
+test("runIntake never throws: a bad recheck is that key's error, a failed collect the result's, and both parse as a result", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const cfg = config();
+  let collect = { out: '{"key":"a","title":"A","body":""}' } as { code?: number; out?: string; err?: string };
+  const { io } = fakeIo((a) => (!a.some((x) => x.endsWith("/errs.sh")) ? undefined : a.includes("--recheck") ? (a.at(-1) === "x" ? { out: "nope" } : { out: '{"state":"gone"}' }) : collect));
+  const run = { rule: "acme/web:errs", rechecks: [{ key: "x", done_at: "2026-01-01T00:00:00.000Z" }, { key: "y", done_at: "2026-01-01T00:00:00.000Z" }] };
+  const ok = await runIntake(cfg, io, TENDER_DIR, run);
+  expect(ok).toEqual({ findings: [{ key: "a", title: "A", body: "", facts: {} }], state: "", rechecks: [{ key: "x", error: "recheck: not one JSON line" }, { key: "y", state: "gone", detail: "" }] });
+  expect(parseResult(ok)).toEqual(ok);
+  collect = { code: 1, err: "boom" };
+  const failed = await runIntake(cfg, io, TENDER_DIR, run);
+  expect(failed).toMatchObject({ error: ".tender/intake/errs.sh exited 1: boom" });
+  expect(parseResult(failed)).toEqual(failed);
+  expect(await runIntake(cfg, io, TENDER_DIR, { rule: "acme/api:errs", rechecks: [] })).toEqual({ error: "acme/api:errs: not a repo of this runner", rechecks: [] });
+});
+
+test("state: the script starts from the hub's state in a scratch file the runner drops, and the result carries its next state", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const seen: string[] = [];
+  const { io } = fakeIo((a) => {
+    if (!collecting(a)) return;
+    const file = a[a.indexOf("--allow-file") + 1]!;
+    seen.push(readFileSync(file, "utf8"));
+    writeFileSync(file, "next");
+    return { out: "" };
+  });
+  const r = await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] }, Buffer.from("prev").toString("base64"));
+  expect(seen).toEqual(["prev"]);
+  expect(r).toEqual({ findings: [], state: Buffer.from("next").toString("base64"), rechecks: [] });
+  expect(readdirSync(join(root, ".intake"))).toEqual([]);
+});
+
+test("a script that runs out of time is a typed timeout; one exiting 124 on its own is a plain failure", async () => {
+  repoFiles["config.yaml"] = RULE;
+  let res = { code: 124, err: "nono run timed out after 300s" };
+  const { io } = fakeIo((a) => (collecting(a) ? res : undefined));
+  const run = { rule: "acme/web:errs", rechecks: [] };
+  const out = await runIntake(config(), io, TENDER_DIR, run);
+  expect(out).toMatchObject({ timeout: true });
+  expect(parseResult(out)).toEqual(out);
+  res = { code: 124, err: "gave up" };
+  expect(await runIntake(config(), io, TENDER_DIR, run)).not.toHaveProperty("timeout");
+});
+
+test("a scratch dir that cannot be removed never replaces a script's timeout", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const late = { code: 124, err: "nono run timed out after 300s" };
+  const { io, logs } = fakeIo((a) => (collecting(a) ? late : undefined));
+  const rm = spyOn(fs, "rmSync").mockImplementation(() => {
+    throw new Error("EBUSY");
+  });
+  try {
+    expect(await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] })).toMatchObject({ timeout: true });
+  } finally {
+    rm.mockRestore();
+  }
+  expect(logs.some((l) => l.includes("not removed: EBUSY"))).toBe(true);
+});
+
+test("a recheck that runs out of time times the attempt out, so collect never runs on its state; a recheck that fails is that key's error", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const recheck = (k: string) => (k === "slow" ? { code: 137, err: "nono run timed out after 300s" } : { code: 1, err: "boom" });
+  let collected = 0;
+  const { io } = fakeIo((a) => (!a.some((x) => x.endsWith("/errs.sh")) ? undefined : a.includes("--recheck") ? recheck(a[a.indexOf("--recheck") + 1]!) : (collected++, { out: "" })));
+  const at = "2026-01-01T00:00:00.000Z";
+  expect(await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [{ key: "bad", done_at: at }] })).toMatchObject({ rechecks: [{ key: "bad", error: expect.stringContaining("boom") }], findings: [] });
+  const out = await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [{ key: "bad", done_at: at }, { key: "slow", done_at: at }] });
+  expect([out, collected]).toMatchObject([{ timeout: true, error: expect.stringContaining("timed out"), rechecks: [{ key: "bad" }] }, 1]);
+});
+
+test("a result over MAX_RESULT bytes once escaped is reported as a bounded error that keeps its recheck answers", async () => {
+  repoFiles["config.yaml"] = RULE;
+  // Each control character is one byte of stdout and six of JSON.
+  const lines = Array.from({ length: 100 }, (_, i) => JSON.stringify({ key: `k${i}`, title: "t", body: "\u0001".repeat(2000) })).join("\n");
+  const { io } = fakeIo((a) => (!a.some((x) => x.endsWith("/errs.sh")) ? undefined : a.includes("--recheck") ? { out: '{"state":"gone"}' } : { out: lines }));
+  const out = await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [{ key: "x", done_at: "2026-01-01T00:00:00.000Z" }] });
+  expect("error" in out && out.error).toEndWith(`bytes of JSON, at most ${MAX_RESULT}`);
+  expect(out.rechecks).toEqual([{ key: "x", state: "gone", detail: "" }]);
+  expect(jsonBytes(out)).toBeLessThan(MAX_RESULT);
+  expect(parseResult(out)).toEqual(out);
+});
+
+test("a state file over MAX_STATE fails the run before it is read", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const { io } = fakeIo((a) => {
+    if (!collecting(a)) return;
+    truncateSync(a[a.indexOf("--allow-file") + 1]!, MAX_STATE + 1);
+    return { out: "" };
+  });
+  const read = spyOn(fs, "readFileSync");
+  const out = await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] });
+  expect(out).toEqual({ error: `state: ${MAX_STATE + 1} bytes, at most ${MAX_STATE}`, rechecks: [] });
+  expect(read.mock.calls.filter(([f]) => String(f).endsWith("/state"))).toEqual([]);
+  read.mockRestore();
+});
+
+test("runTask: a judge body asks the agent and answers a bounded verdict, never a throw; any other body is an intake run", async () => {
+  const cfg = config();
+  const { io } = fakeIo();
+  const judge = (o: object = {}) => ({ id: "T-1", body: JSON.stringify({ ask: "verdict", agent: "claude", model: "sonnet", prompt: "p", ...o }) });
+  const dirs: string[] = [];
+  const reply = (r: unknown) => async (_c: unknown, _io: unknown, dir: string) => (dirs.push(dir), JSON.stringify({ is_error: false, structured_output: r }));
+  expect(await runTask(cfg, io, TENDER_DIR, judge(), "", reply({ worth: 1 }))).toEqual({ verdict: { reply: { worth: 1 } } });
+  expect(dirs).toEqual([join(cfg.workspaceRoot, ".intake")]);
+  const none = await runTask(cfg, io, TENDER_DIR, judge(), "", async () => JSON.stringify({ is_error: false, result: "no schema" }));
+  expect(none).toEqual({ verdict: { error: "claude answered no structured reply" } });
+  if ("verdict" in none) expect(parseJudgeResult(JSON.parse(JSON.stringify(none.verdict)))).toEqual(none.verdict);
+  expect(() => parseJudgeResult({ reply: undefined })).toThrow("must be { reply }");
+  const big = await runTask(cfg, io, TENDER_DIR, judge(), "", reply("x".repeat(MAX_VERDICT)));
+  expect(big).toEqual({ verdict: { error: expect.stringContaining(`at most ${MAX_VERDICT}`) } });
+  if ("verdict" in big) expect(parseJudgeResult(big.verdict)).toEqual(big.verdict);
+  expect(await runTask(cfg, io, TENDER_DIR, judge({ agent: "x" }), "", reply(1))).toEqual({ verdict: { error: "not a judge task this runner can run" } });
+  expect(await runTask(cfg, io, TENDER_DIR, judge({ model: "a b" }), "", reply(1))).toEqual({ verdict: { error: "not a judge task this runner can run" } });
+  expect(await runTask(cfg, io, TENDER_DIR, judge(), "", async () => { throw new Error("claude exited 1: boom"); })).toEqual({ verdict: { error: "claude exited 1: boom" } });
+  for (const body of ["{", "null", "1", "[]"]) expect(await runTask(cfg, io, TENDER_DIR, { id: "T-2", body })).toEqual({ result: { error: "T-2: its body is not a JSON object", rechecks: [] } });
+  expect(await runTask(cfg, io, TENDER_DIR, { id: "T-3", body: JSON.stringify({ rule: "acme/api:errs", rechecks: [] }) })).toEqual({ result: { error: "acme/api:errs: not a repo of this runner", rechecks: [] } });
+});
+
+test("judge launches with the selected API-key route and a clean environment", async () => {
+  const key = fakeApiKey("codex");
+  const cfg = config({ runner: { auth: { codex: "api-key" } } });
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  try {
+    const { io } = fakeIo((argv, opts) => {
+      if (argv[0] === "mise") return { out: process.execPath };
+      if (argv[0] !== "nono") return;
+      const profile = readFileSync(argv[4]!, "utf8");
+      const network = JSON.parse(profile).network;
+      const home = join(dirname(argv[4]!), "..", "home");
+      expect(network.credentials).toEqual(["openai"]);
+      expect(network.custom_credentials.openai.credential_key).toBe(`file://${key}`);
+      expect(network.allow_domain).toEqual(["api.openai.com"]);
+      expect(opts?.env?.OPENAI_API_KEY).toBeUndefined();
+      expect(profile + JSON.stringify(opts?.env)).not.toContain(FAKE_API_KEY);
+      expect(existsSync(join(home, "auth.json"))).toBe(false);
+      expect(existsSync(join(home, "schema.json"))).toBe(true);
+      const [shell, flag, setup, label] = argv.slice(argv.indexOf("--") + 1);
+      const phantom = "1234567890abcdef".repeat(4);
+      const bootstrap = Bun.spawnSync([shell!, flag!, setup!, label!, "/bin/true"], { env: { ...opts?.env, OPENAI_API_KEY: phantom, NONO_PROXY_TOKEN: phantom } });
+      expect(bootstrap.exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(join(home, "auth.json"), "utf8"))).toEqual({ auth_mode: "apikey", OPENAI_API_KEY: phantom });
+      return { out: '{"worth":1}' };
+    });
+    expect(await runJudge(cfg, io, TENDER_DIR, { ask: "verdict", agent: "codex", model: "gpt-5", prompt: "p" })).toEqual({ reply: { worth: 1 } });
+    expect(readdirSync(join(root, ".intake"))).toEqual([]);
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("judge refuses a profile with an empty provider allowlist before spawning nono", async () => {
+  const resolve = spyOn(AGENTS.claude.auth.token!, "resolve").mockResolvedValue({ domains: [] });
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  try {
+    const { io, cmds } = fakeIo((argv) => ({ out: argv[0] === "mise" ? process.execPath : '{"structured_output":{"worth":1}}' }));
+    expect(await runJudge(config(), io, TENDER_DIR, { ask: "verdict", agent: "claude", model: "sonnet", prompt: "p" })).toEqual({ error: "judge profile requires a provider domain" });
+    expect(cmds.some((cmd) => cmd.startsWith("nono "))).toBe(false);
+    expect(readdirSync(join(root, ".intake"))).toEqual([]);
+  } finally {
+    which.mockRestore();
+    resolve.mockRestore();
+  }
+});
+
+test("each run of a rule gets a sandbox of its own, so a run still going when its task is claimed again keeps its files", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const states: string[] = [];
+  const { io } = fakeIo((a) => {
+    if (!collecting(a)) return;
+    states.push(a[a.indexOf("--allow-file") + 1]!);
+    return { out: "" };
+  });
+  const run = { rule: "acme/web:errs", rechecks: [] };
+  const both = await Promise.all([runIntake(config(), io, TENDER_DIR, run), runIntake(config(), io, TENDER_DIR, run)]);
+  expect(both).toEqual([{ findings: [], state: "", rechecks: [] }, { findings: [], state: "", rechecks: [] }]);
+  expect(new Set(states).size).toBe(2);
+  expect(readdirSync(join(root, ".intake"))).toEqual([]);
+});
+
+test("the scratch clone checks out the commit its rule was read at, though origin/<base> moves on before the clone", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const read = baseSha;
+  let loaded = false;
+  const { io, cmds } = fakeIo((a) => void (loaded ? setBaseSha("b".repeat(40)) : (loaded = a[3] === "rev-parse")));
+  expect(await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] })).toEqual({ findings: [], state: "", rechecks: [] });
+  const clone = cmds.find((c) => c.includes(" clone "))!.split(" ");
+  expect(clone[clone.indexOf("--revision") + 1]).toBe(read);
+});
+
+test("a rule id is matched to the runner's repo ignoring case, as session work is, and the hub's id is kept as is", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const rules: (string | undefined)[] = [];
+  const { io } = fakeIo((a, o) => (collecting(a) ? (rules.push(o?.env?.TENDER_RULE), { out: "" }) : undefined));
+  expect(await runIntake(config(), io, TENDER_DIR, { rule: "Acme/Web:errs", rechecks: [] })).toEqual({ findings: [], state: "", rechecks: [] });
+  expect(rules).toEqual(["Acme/Web:errs"]);
+});

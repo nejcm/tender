@@ -6,11 +6,9 @@
   "scripts": {
     "setup": "scripts/setup.sh",
     "start": "scripts/run.sh",
-    "once": "scripts/run.sh once",
     "service": "scripts/run.sh service",
     "status": "bun tender.ts status",
     "watch": "bun tender.ts watch",
-    "dry": "bun tender.ts once --dry-run",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

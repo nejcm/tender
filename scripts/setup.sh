@@ -3,6 +3,30 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
+host=$(hostname -s)
+export PATH="$HOME/.local/bin:$PATH"
+# ${repos[@]+...}: before Bash 4.4 (macOS ships 3.2), set -u fails on an empty array.
+github=0 linear=0 plane=0 clickup=0 sandbox=nono repos=()
+for a in "$@"; do
+  case $a in
+    --github) github=1 ;;
+    --linear) linear=1 ;;
+    --plane) plane=1 ;;
+    --clickup) clickup=1 ;;
+    --sandbox=none) sandbox=none ;;
+    -*) echo "usage: $0 [--github] [--linear] [--plane] [--clickup] [--sandbox=none] [owner/repo ...]"; exit 1 ;;
+    *) repos+=("$a") ;;
+  esac
+done
+
+if [ "$sandbox" = none ] && [ ! -e tender.json ]; then
+  list=; for r in ${repos[@]+"${repos[@]}"}; do list+="${list:+, }\"$r\""; done
+  echo "REFUSED: --sandbox=none runs as a runner of a hub served elsewhere, one session at a time; this script writes no such tender.json. Write one, then run setup again:"
+  echo "  { \"host\": \"$host\", \"defaults\": { \"sandbox\": \"none\" }, \"repos\": [${list:-\"owner/repo\"}], \"runner\": { \"hub\": \"https://<hub>\", \"token\": \"file:node.token\", \"maxConcurrent\": 1 } }"
+  echo "then tender join <code> from the hub's tender agent new (docs/deploying.md)."
+  exit 1
+fi
+
 link() {
   if [ -L "$2" ]; then echo "ok   $2"; return; fi
   if [ -e "$2" ]; then echo "skip $2 (exists, not a symlink)"; return; fi
@@ -10,7 +34,7 @@ link() {
   ln -s "$1" "$2" && echo "link $2 -> $1"
 }
 
-mkdir -p ~/.claude-tender ~/.claude-tender.lock ~/.codex-tender ~/agent-ws ~/agent-repos
+mkdir -p ~/.claude-tender ~/.codex-tender ~/agent-ws ~/agent-repos
 link ~/.claude/CLAUDE.md ~/.claude-tender/CLAUDE.md
 link ~/.claude/AGENTS.md ~/.claude-tender/AGENTS.md
 link ~/.claude/skills ~/.claude-tender/skills
@@ -32,22 +56,6 @@ else
 fi
 scripts/codex-hooks.sh ~/.codex-tender/config.toml
 
-host=$(hostname -s)
-export PATH="$HOME/.local/bin:$PATH"
-# ${repos[@]+...}: before Bash 4.4 (macOS ships 3.2), set -u fails on an empty array.
-github=0 linear=0 plane=0 clickup=0 sandbox=nono repos=()
-for a in "$@"; do
-  case $a in
-    --github) github=1 ;;
-    --linear) linear=1 ;;
-    --plane) plane=1 ;;
-    --clickup) clickup=1 ;;
-    --sandbox=none) sandbox=none ;;
-    -*) echo "usage: $0 [--github] [--linear] [--plane] [--clickup] [--sandbox=none] [owner/repo ...]"; exit 1 ;;
-    *) repos+=("$a") ;;
-  esac
-done
-
 for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout flock || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c"; exit 1; }; done
 gh auth status >/dev/null 2>&1 || { echo "MISSING: gh login (gh auth login)"; exit 1; }
 for c in claude codex; do command -v "$c" >/dev/null && echo "ok   $c" || echo "WARN: $c not on PATH; sessions that use it cannot start"; done
@@ -61,7 +69,7 @@ if [ ! -e tender.json ]; then
     const c = await Bun.file("tender.example.json").json();
     Object.assign(c, { host, defaults: { ...c.defaults, sandbox } }, repos.length && { repos });
     c.repos = c.repos.map((r) => ({ ...(typeof r === "string" ? { name: r } : r), feedbackAuthors: login ? [login] : [] }));
-    c.sources = c.sources.filter((s) => (s.tracker === "github" && github === "1") || (s.tracker === "linear" && linear === "1") || (s.tracker === "plane" && plane === "1") || (s.tracker === "clickup" && clickup === "1"));
+    c.hub.sources = c.hub.sources.filter((s) => (s.tracker === "github" && github === "1") || (s.tracker === "linear" && linear === "1") || (s.tracker === "plane" && plane === "1") || (s.tracker === "clickup" && clickup === "1"));
     await Bun.write("tender.json", JSON.stringify(c, null, 2) + "\n");
   ' "$host" "$sandbox" "$github" "$linear" "$plane" "$clickup" "$login" ${repos[@]+"${repos[@]}"}
   echo "write tender.json (check repos and sources)"
@@ -69,9 +77,9 @@ if [ ! -e tender.json ]; then
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
 fi
 
-sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log([...Object.values(c.repos).map((r) => r.sandbox), c.intake?.host === c.host && "intake"].filter(Boolean).join(" "))' 2>/dev/null || echo nono none) "
+sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(Object.values(c.repos).map((r) => r.sandbox).join(" "))' 2>/dev/null || echo nono none) "
 case $sandboxes in
-  *" nono "* | *" intake "*)
+  *" nono "*)
     if ! command -v nono >/dev/null; then
       echo "install nono -> ~/.local/bin"
       curl -fsSL https://nono.sh/install.sh | NONO_INSTALL_DIR="$HOME/.local/bin" sh
@@ -80,20 +88,27 @@ case $sandboxes in
 esac
 
 [ "$github" = 1 ] && for repo in ${repos[@]+"${repos[@]}"}; do
-  for l in agent in-progress in-review ready-to-merge needs-human tender "host:$host"; do
+  for l in agent in-progress in-review ready-to-merge needs-human tender; do
     gh label create "$l" --repo "$repo" --force >/dev/null && echo "label $repo $l"
   done
 done
 
 todo=0
-# nono sessions use your own login in ~/.claude through nono's proxy; this is tender's own startup check of it.
-case $sandboxes in *" nono "*) bun -e 'import { checkLogin, readLogin } from "./src/agents/claude/auth"; try { const w = checkLogin(readLogin(process.env.HOME), Date.now()); if (w) console.log(`WARN: ${w}`) } catch (e) { console.log(`TODO: ${e.message}`); process.exit(1) }' || todo=1 ;; esac
-case $sandboxes in *" none "*) [ -s ~/.claude-tender/oauth-token ] || { todo=1; echo "TODO: claude setup-token, then save the token to ~/.claude-tender/oauth-token (chmod 600); needed by sandbox: \"none\" repos"; } ;; esac
-CODEX_HOME=~/.codex-tender codex login status >/dev/null 2>&1 || { todo=1; echo "TODO: CODEX_HOME=~/.codex-tender codex login"; }
-grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent, needs-human and host:$host in the team, and set LINEAR_API_KEY in .env."
+todos=$(bun -e '
+  import { homedir } from "node:os";
+  import { loadConfig } from "./src/config/config";
+  import { authTodos } from "./src/agents";
+  try {
+    console.log(authTodos(await loadConfig(`${process.cwd()}/tender.json`), homedir()).join("\n"));
+  } catch (e) {
+    console.log(`TODO: fix tender.json: ${(e as Error).message}`);
+  }
+')
+[ -z "$todos" ] || { todo=1; echo "$todos"; }
+grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent and needs-human in the team, and set LINEAR_API_KEY in .env."
 grep -Eq '"tracker": *"plane"' tender.json && echo "Plane sources: set baseUrl, workspace and project in tender.json, PLANE_API_KEY in .env, and see docs/trackers/plane.md."
 grep -Eq '"tracker": *"clickup"' tender.json && echo "ClickUp sources: set team and space (and prefix, with Custom Task IDs) in tender.json, CLICKUP_API_KEY in .env, and see docs/trackers/clickup.md."
-case $sandboxes in *" nono "*) bun tender.ts doctor || { echo "WARN: tender doctor reported failures (exit $?)"; todo=1; } ;; esac
+case $sandboxes in *" nono "*) bun tender.ts runner doctor || { echo "WARN: tender runner doctor reported failures (exit $?)"; todo=1; } ;; esac
 [ "$todo" = 0 ] && echo "Setup done. Next: scripts/run.sh"
 grep -Eq '"sources": *\[\]' tender.json && echo "No tracker: add work with \`bun tender.ts task new <owner/repo> <title>\`; scripts/run.sh runs it on a local hub."
 exit 0

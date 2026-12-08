@@ -5,7 +5,8 @@ import { lintKey, main as lintMain, type Lint } from "../intake/pg-lint";
 import { main as slowMain, slow, type Snapshot } from "../intake/pg-slow";
 import { sqlOptions, type Open } from "../intake/pg";
 import { SQL } from "bun";
-import { autoLabels, parseCollect, parseRecheck } from "../src/intake";
+import { autoLabels } from "../src/intake";
+import { parseCollect, parseRecheck } from "../src/intake-protocol";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();

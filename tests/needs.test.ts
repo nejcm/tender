@@ -2,14 +2,13 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
-import { pass } from "../src/pass";
 import { launcher, scopeUnit } from "../src/session/launcher";
 import { allocatePorts, checkMappings, checkSources, composeProject, portFree, requireLandlock } from "../src/session/needs";
 import type { AgentName } from "../src/agents";
 import type { Config } from "../src/types";
 import { Kept } from "../src/util";
 import { check } from "../tender";
-import { config, fakeIo, fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { BARE, config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -82,7 +81,7 @@ test("launcher: each assigned port is granted in nono and exported; services sta
   expect(s).toContain(`--read '${root}/src-web/.git/objects' --open-port '20001' --open-port '20002' -- claude`);
   expect(s).toContain("unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\n(cd / && exec '/b/bun' --no-env-file '/tender/src/session/needs.ts' '/ws/web/gh-1.compose') || exit 1\nexport TMPDIR=");
   expect(s).toContain("\nexport TENDER_PORT_0=20001 TENDER_PORT_1=20002\n");
-  const none = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }] })), "/w", "/p", "u.scope", "/tender", "", [20001]);
+  const none = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE })), "/w", "/p", "u.scope", "/tender", "", [20001]);
   expect([none.includes("--open-port"), none.includes("TENDER_PORT_0=20001"), none.includes("needs.ts")]).toEqual([false, true, false]);
 });
 
@@ -91,7 +90,7 @@ test("a start with a type that needs ports and services records both before the 
   const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["web"] }] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   const c = config();
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
   const dir = join(root, "acme/web");
   const { ports } = JSON.parse(readFileSync(join(dir, "gh-1.needs"), "utf8"));
   expect(ports).toHaveLength(2);
@@ -109,12 +108,12 @@ test("done: a session's services are taken down before its clone goes; a failed 
   const { tr } = fakeTracker({ done: ["gh-5"] });
   let down = 1;
   const x = fakeIo((a) => (a[0] === "docker" ? { code: down, err: "no daemon" } : undefined));
-  await pass(config(), x.io, () => tr, "/tender");
+  await pass(config(), x.io, () => tr, tenderFixture());
   expect(x.cmds).toContain("docker compose -p p5 down -v");
   expect(x.cmds).not.toContain(`rm -rf --one-file-system -- ${dir}/gh-5`);
   expect(x.logs.some((l) => l.includes("acme/web/gh-5: services not taken down, so everything is kept: docker compose down: no daemon"))).toBe(true);
   down = 0;
-  await pass(config(), x.io, () => tr, "/tender");
+  await pass(config(), x.io, () => tr, tenderFixture());
   expect(x.cmds).toContain(`rm -rf --one-file-system -- ${dir}/gh-5`);
   expect(existsSync(join(dir, "gh-5.compose"))).toBe(false);
 });

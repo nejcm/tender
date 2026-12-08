@@ -2,11 +2,11 @@
 
 # tender — agent workflow
 
-Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude Code or Codex session for it: in its own git clone, inside the [nono](https://github.com/nolabs-ai/nono) sandbox, in a tmux window you can attach to. The agent implements the ticket, runs the tests, pushes `agent/<ID>` and writes a PR file; `tender` opens the PR, labelled `tender`, and moves the ticket to **In Review**.
+Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude Code or Codex session for it: in its own git clone, inside the [nono](https://github.com/nolabs-ai/nono) sandbox, in a tmux window you can attach to. The agent implements the ticket, runs the tests, pushes `agent/<ID>` and writes a PR file; `tender` opens the PR, labelled `tender`, and moves the ticket to **In Review**. A single host runs a [local hub](docs/config.md#local-hub) inside `tender runner run`; several hosts each run a `node` of one served hub.
 
 - **Watch and steer locally.** `tmux attach -t tender`, or open its clone in your editor. Codex sessions are interactive, so they also land in the ChatGPT/Codex app history. Claude sessions run without Remote Control: they hold an inference-only token (nono's phantom, or the setup-token without a sandbox), which cannot open Remote Control sessions.
-- **Runs where you are.** Directly on your machine (sandboxed by nono), or on a VM (`sandbox: "none"`, the VM is the boundary). Same code, same config.
-- **No moving parts to babysit.** A small Bun + TypeScript program, no database server, state is the tracker, the tmux windows and the session clones (with no tracker, the [local hub](docs/config.md#local-hub)'s `tender.db`: back that up). Polls instead of webhooks, so nothing listens on a port.
+- **Runs where you are.** Directly on your machine (sandboxed by nono), or on a VM (`sandbox: "none"`, the VM is the boundary; it then runs one session at a time as a runner of a served hub, since a local hub's store would sit where the session can read it). Same code, same config.
+- **No moving parts to babysit.** A small Bun + TypeScript program, no database server, state is the tracker, the tmux windows and the session clones (on a host whose runner names no hub URL in `runner.hub`, the [local hub](docs/config.md#local-hub)'s store, `hub.db` if set, else `tender.db`: back that up). Polls instead of webhooks, so nothing listens on a port.
 - **Your setup, read-only.** Agents use your `CLAUDE.md`, `AGENTS.md` and skills, but run from their own config dirs (a fresh `<ID>.claude` per Claude ticket and `<ID>.codex` per ticket) and cannot modify yours.
 
 ![tender watch: ticket list with phase progress bars, selected ticket detail and live transcript](docs/dashboard.png)
@@ -17,39 +17,39 @@ Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude 
 
 ```bash
 bun install
-scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (no tracker; --github for issues and their labels), nono if a repo needs it, login check, `tender doctor`
-scripts/run.sh                # preflight (dry run), then poll in the foreground
+scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (no tracker; --github for issues and their labels), nono if a repo needs it, login check, `tender runner doctor`
+scripts/run.sh                # preflight (tender runner doctor), then poll in the foreground
 ```
 
 Details in [docs/setup.md](docs/setup.md).
 
 ## Features
 
-- **[Picking up work](docs/lifecycle.md):** GitHub issues, Linear, Jira, Plane or ClickUp tickets and a hub's tasks with no ticket, side by side (with no tracker, `tender task new` and a [local hub](docs/config.md#local-hub) inside `tender run`); ready = the `agent` label plus `host:<host>` (or unlabelled with `defaultHost`); waits on open blockers; routes to an allowlisted repo; most urgent first; `maxConcurrent` and `maxInReview` limits.
-- **[Running agents](docs/sandbox.md):** Claude Code or Codex per repo, sandboxed by nono in a tmux window per ticket, with its own clone, `agent/<ID>` branch, config dir and [Claude login refresh](docs/auth.md#claude-auth); [task types](docs/config.md#profile) (shipped: `planned`, `bug`, `docs`, `default`) pick instructions and agent (`agent-model:` / `agent-effort:` labels override) and get [ports and services](docs/sandbox.md#ports-and-services).
+- **[Picking up work](docs/lifecycle.md):** a runner works only its hub's tasks: GitHub issues, Linear, Jira, Plane or ClickUp tickets the hub takes in from its `sources`, and tasks with no ticket such as `tender task new`'s, side by side; on a runner with no `runner.hub`, a [local hub](docs/config.md#local-hub) inside `tender runner run` does the intake, so a solo host works ticketed tasks too. A tracker ticket is ready with the source's `readyLabel` (default `agent`; Jira, Plane and ClickUp also take one assigned to the tracker user); a task waits on its ticket's open blockers; routes to an allowlisted repo; most urgent first; `maxConcurrent` and `maxInReview` limits.
+- **[Running agents](docs/sandbox.md):** Claude Code or Codex per repo, sandboxed by nono in a tmux window per ticket, with its own clone, `agent/<ID>` branch, config dir and [Claude token](docs/auth.md#claude-auth); [task types](docs/config.md#profile) (shipped: `planned`, `bug`, `docs`, `default`) pick instructions and agent (`agent-model:` / `agent-effort:` labels override) and get [ports and services](docs/sandbox.md#ports-and-services).
 - **[While it works](docs/lifecycle.md#phases):** phases mirrored to sub-tickets, [questions](docs/lifecycle.md#questions) posted and answers and comments delivered back (also after [restarts](docs/lifecycle.md#restarts)), out-of-scope [findings](docs/lifecycle.md#findings) filed as tickets, stalls parked with `needs-human`.
 - **[After the PR](docs/lifecycle.md#pr-feedback):** In Review, then [Ready to merge](docs/lifecycle.md#ready-to-merge) once clean; review comments, failed checks and conflicts go back to the session for up to `feedback.maxRounds`; [auto-merge](docs/auto-merge.md) `off`, `all`, `shadow` or `intelligent` per path; done tickets end their session and delete the clone once nothing is unpushed; canceled or reassigned ones end it and keep the clone.
-- **[Parked](docs/watching.md#parked):** a `needs-human` ticket shows `parked: <reason>` (stall, feedback rounds, handoff, unposted question, label) in `status` and `⏸ parked` in `watch` (`waiting` and `question` win over it), from `<ID>.parked`.
-- **[Notify](docs/config.md#top-level):** a `notify` command in `tender.json` runs on each `park`, `question` and `ready-to-merge` event with the event as JSON on stdin (ntfy, `notify-send`, …).
-- **[Watching](docs/watching.md):** `status [--json]`, `team [--json]` (the hub's sessions and claims in your repos), the `watch` dashboard, `tail <ID>`, `tmux attach -t tender`, and [`open <ID>` / `resume <ID>`](docs/hand-off.md) to take a session over and give it back.
+- **[Parked](docs/watching.md#parked):** a `needs-human` ticket shows `parked: <reason>` (stall, handoff, unposted question, label) in `status` and `⏸ parked` in `watch` (`waiting` and `question` win over it), from `<ID>.parked`.
+- **[Notify](docs/config.md#runner):** a `runner.notify` command in `tender.json` runs on each `park`, `question` and `ready-to-merge` event with the event as JSON on stdin (ntfy, `notify-send`, …).
+- **[Watching](docs/watching.md):** `status [--json]`, `team [--json]` (the hub's sessions and claims in your repos), the `watch` dashboard, `runner tail <ID>`, `tmux attach -t tender`, and [`runner open <ID>` / `runner resume <ID>`](docs/hand-off.md) to take a session over and give it back.
 - **[Trust signals](docs/stats.md):** `stats` gives merge, revert and shadow numbers per path with trust recommendations; `stats --by type` adds merged, reverted, feedback rounds, parks and hours per task type.
-- **[Checks](docs/setup.md#first-run-checklist):** `doctor` probes the sandbox boundaries in a throwaway nono sandbox (PASS, FAIL or SKIP per checklist line), and `scripts/setup.sh` runs it; `check [path]` validates a repo's `.tender/` against your profile.
+- **[Checks](docs/setup.md#first-run-checklist):** `runner doctor` probes the sandbox boundaries in a throwaway nono sandbox (PASS, FAIL or SKIP per checklist line), and `scripts/setup.sh` runs it; `check [path]` validates a repo's `.tender/` against your profile.
 - **[PR sweep](docs/prs.md):** `prs` closes orphan `agent/<ID>` PRs weekly and reports conflicting, failing, stale and ready-but-unmerged ones.
 - **[Intake](docs/intake.md):** repo scripts that print JSON lines become deduped, sanitized tickets, ready only once `autoLabel` trusts them, rechecked after Done; [recurring tickets](docs/intake.md#recurring-tickets) too.
-- **[Hub and nodes](docs/config.md#hub-and-node):** `hub serve` coordinates several machines (leases, areas, merge gate, tracker writes); `hub backup` and `hub restore` copy and swap its store; `join`, `task`, `feed` and `asks` on each node ([Hub API](docs/hub-api.md), [Deploying a hub](docs/deploying.md), [factory](docs/using-factory.md)).
+- **[Hub and nodes](docs/config.md#hub):** `hub serve` coordinates several machines (leases, areas, merge gate, tracker writes); `hub backup` and `hub restore` copy and swap its store; `pool new` mints a secret autoscaled runners [enroll](docs/deploying.md#runner-pools) with; `join`, `task`, `feed` and `asks` on each node ([Hub API](docs/hub-api.md), [Deploying a hub](docs/deploying.md), [factory](docs/using-factory.md)).
 
 ## How it works
 
-Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label plus `host:<host>`) in the repos you allowlist, and for each one:
+The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender runner run` on a host whose runner names no hub URL, polls the trackers every 20 s and makes a task per ready ticket (the source's `readyLabel`, default `agent`, or on Jira, Plane and ClickUp assignment to the tracker user; see [`sources`](docs/config.md#sources)); `host:` is an ordinary label, and a runner takes only tasks its token's [runner scopes](docs/hub-api.md#requests) cover (repos, kinds, labels). Every `runner.pollIntervalMs` (default 60 s) `tender`'s pass claims the hub's open tasks in the repos you allowlist, up to its free slots (and long-polls for more between passes), and for each:
 
 1. clones the repo and makes a session clone on branch `agent/<ID>`;
 2. starts the agent in a tmux window, sandboxed by nono, with a prompt built from the ticket and the repo's `.tender/` config;
 3. mirrors the agent's phases, questions and findings to the tracker;
-4. opens the PR from the agent's PR file and moves the ticket to In Review, feeds review comments, failed checks and conflicts back to the session (relaunching it in the same clone if it has ended), and optionally auto-merges.
+4. opens the PR from the agent's PR file and moves the ticket to In Review, ends the claim; review comments, failed checks and conflicts reopen the ticket as a feedback round (any runner, always in a fresh clone of the pushed branch), and the hub optionally auto-merges.
 
 ## History: `tender.db`
 
-`run`, `once` and `open` append an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff, question; `intake` adds intake-filed, judge, recheck, guardrail; `prs` adds pr-closed) to `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. With tracker sources it is history for later stats, never state: the tracker stays the truth. With no sources it is also the [local hub](docs/config.md#local-hub)'s store, the only copy of its tasks, attempts and messages: never delete it, and copy it with `hub backup` and `hub restore`. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. On a host with tracker sources and no hub it can be deleted while nothing runs (with its `-wal` and `-shm` files); the next event creates a fresh one, though deleting it also drops the hub's owners, agents and tokens made by `hub owner-token` and `agent new` ([CLI](docs/config.md#cli)). [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
+`run` and `open` record an event (start, claim, review, ready-to-merge, merged, done, park, stall, feedback-round, gate, handoff, question; `intake` adds intake-filed, judge, recheck, guardrail; `prs` adds pr-closed). A runner sends its events to its hub (on a [local hub](docs/config.md#local-hub), the store below); `intake` writes its own to the configured store, `hub.db` if set, else `<workspaceRoot>/tender.db`, a SQLite file in WAL mode. A file a hub uses, the [local hub](docs/config.md#local-hub)'s store or `hub serve`'s (whether or not the same config has a `runner` section), is the only copy of that hub's tasks, attempts, messages, owners, agents and tokens: never delete it, and copy it with `hub backup` and `hub restore`. `hub owner-token`, `agent new` and `intake` write credentials and hub tasks to that configured store even before any hub runs, so delete a file (with its `-wal` and `-shm` files, while nothing runs) only when you know it holds disposable history alone; the next event creates a fresh one. It sits outside every session clone and is never granted to the sandbox. A failed write is logged and skipped; `--dry-run` writes nothing. [Intake](docs/intake.md) also keeps its seen keys and last runs there; without them the next intake run searches the tracker for each key again before filing.
 
 ## Docs
 
@@ -71,6 +71,7 @@ Every poll (default 60 s), `tender` looks for ready tickets (the `agent` label p
 - [Code layout](docs/code-layout.md)
 - Design notes: [agent questions](docs/agent-questions.md)
 - [ADR 0001: company collaboration hub](docs/adr/0001-company-collaboration-hub.md): developers' local agents on the hub, what is shared, what was rejected, and the rollout
+- [ADR 0002: hub, runner and developer roles](docs/adr/0002-roles-split.md): pull dispatch, runner death, joining, agent logins, and the rollout
 
 ## Status
 

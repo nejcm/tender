@@ -6,10 +6,11 @@ import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { hub } from "../src/hub/api";
 import { openNodeDb } from "../src/node/client";
 import { ownerToken } from "../src/hub/auth";
-import { backup, ID_GAP, restore } from "../src/hub/backup";
+import { backup, restore } from "../src/hub/backup";
+import { ID_GAP } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
 import { parseArgs } from "../tender";
-import { raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -143,7 +144,7 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
   const holder = Bun.spawn(["flock", lock, "cat"], { stdin: "pipe" });
   try {
     await until(() => Bun.spawnSync(["flock", "-n", lock, "true"]).exitCode !== 0);
-    expect(await tender("restore", `${store}.bak`)).toEqual({ code: 1, err: `hub serve or a local tender run holds ${lock}; stop it first\n` });
+    expect(await tender("restore", `${store}.bak`)).toEqual({ code: 1, err: `hub serve or a local tender runner run holds ${lock}; stop it first\n` });
   } finally {
     holder.kill();
     await holder.exited;
@@ -152,24 +153,12 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
   const done = await tender("restore", `${store}.bak`);
   expect(done.code).toBe(0);
   expect(Number(/event (\d+) marks the restore/.exec(done.err)?.[1])).toBeGreaterThanOrEqual(before + ID_GAP);
-});
+}, CLI_TIMEOUT);
 
-test("a schema 2 store backs up as is and restores upgraded, the backup left untouched and old presence rows unverified", () => {
-  const old = join(root, "v2.db");
+test("hub backup refuses a schema 3 store, which this tender cannot upgrade", () => {
+  const old = join(root, "v3.db");
   const db = openDb(old);
-  db.run("ALTER TABLE presence DROP COLUMN verified");
-  db.run("INSERT INTO presence (identity_id, session_ref, state, last_seen_at) VALUES (1, 's', 'idle', 0)");
-  db.run("PRAGMA user_version = 2");
+  db.run("PRAGMA user_version = 3");
   db.close();
-  const copy = backup(old, join(root, "v2.bak"));
-  const saved = readFileSync(copy);
-  restore(copy, file());
-  expect(readFileSync(copy).equals(saved)).toBe(true);
-  const kept = new Database(copy, { readonly: true });
-  expect(kept.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
-  kept.close();
-  const live = openHubDb(file());
-  expect(live.query("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA.version });
-  expect(live.query("SELECT session_ref, verified FROM presence").all()).toEqual([{ session_ref: "s", verified: 0 }]);
-  live.close();
+  expect(() => backup(old, join(root, "v3.bak"))).toThrow(`(application_id ${SCHEMA.id}, schema 3)`);
 });

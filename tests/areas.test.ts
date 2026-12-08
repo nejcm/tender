@@ -4,29 +4,26 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb, openHubDb } from "../src/db";
-import { hub, MAX_AREA_PATHS } from "../src/hub/api";
-import { type Area, OBSERVED_MS, observe, overlaps, prePush, trespass } from "../src/hub/areas";
-import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { hub } from "../src/hub/api";
+import { MAX_AREA_PATHS } from "../src/protocol";
+import { type Area, OBSERVED_MS, observe, overlaps, trespass } from "../src/hub/areas";
+import { prePush } from "../src/session/launcher";
+import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { cancel, claim, exited, findTask, follow, LEASE, propose, release, report, sweep } from "../src/hub/tasks";
 import { globRe } from "../src/review/merge";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+import { pushPhases } from "../src/pass";
+import type { Io } from "../src/types";
+import { agentBranch } from "../src/util";
+import { spawnRun } from "../tender";
+import { BARE, config, fakeIo, fakeTracker, phase, root, ticket, useTempRoot, writePhases, refusal } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const PR = "https://github.com/acme/web/pull/7";
 const ex = (...paths: string[]): Area => ({ paths, mode: "exclusive" });
-const refusal = (f: () => unknown) => {
-  try {
-    f();
-  } catch (e) {
-    if (e instanceof HubError) return `${e.status} ${e.code}`;
-    throw e;
-  }
-  return "accepted";
-};
 const state = (db: Database, id: number) => findTask(db, `T-${id}`)!.state;
 const setup = () => {
   const db = memoryDb();
@@ -141,7 +138,8 @@ test("the waiting task opens when the holder fails, is canceled, ends its sessio
   report(h.db, T0, h.agent, { taskId: a, attemptId: won.attemptId, fence: won.fence, outcome: "in_review", pr: PR });
   expect(refusal(() => claim(h.db, T0, h.agent, b, false, ex("src/x.ts")))).toBe("409 scope_conflict");
   const d = h.task("d");
-  claim(h.db, T0, h.agent, d, false, ex("web/**"));
+  const dw = claim(h.db, T0, h.agent, d, false, ex("web/**"));
+  report(h.db, T0, h.agent, { taskId: d, attemptId: dw.attemptId, fence: dw.fence, outcome: "working" });
   sweep(h.db, T0 + LEASE);
   expect([state(h.db, b), state(h.db, d), refusal(() => claim(h.db, T0 + LEASE, h.agent, c, false, ex("web/x.ts")))]).toEqual(["blocked", "orphaned", "409 scope_conflict"]);
 });
@@ -303,11 +301,50 @@ test("with partial, a scoped node's report keeps its in-scope sessions and drops
   ownerToken(db, T0, "nejc");
   propose(db, T0, 1, { repo: "acme/web", title: "a" });
   propose(db, T0, 1, { repo: "acme/api", title: "b" });
-  const node = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", false, true, ["acme/web"])).token;
+  const node = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true, repos: ["acme/web"] })).token;
   const api = hub(db, () => T0);
   const send = async (body: object) => (await api.fetch(new Request("http://hub/v1/scopes/observed", { method: "POST", headers: { authorization: `Bearer ${node}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).status;
   const sessions = [{ repo: "acme/api", paths: ["x.ts"] }, { repo: "acme/web", paths: ["src/a.ts"] }];
   expect(await send({ sessions })).toBe(403);
   expect(await send({ sessions, partial: true })).toBe(200);
   expect(db.query("SELECT r.slug, a.paths FROM areas a JOIN repos r ON r.id = a.repo_id").all()).toEqual([{ slug: "acme/web", paths: '["/src/a.ts"]' }]);
+});
+
+test("pre-push: the WIP push, run by real git, runs the clone's pre-push area hook, and pushes once it passes", async () => {
+  const dir = join(root, "acme/web");
+  const remote = join(root, "remote.git");
+  const wt = join(dir, "gh-1");
+  const sh = (cwd: string, ...a: string[]) => {
+    const p = Bun.spawnSync(a, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    if (p.exitCode) throw new Error(p.stderr.toString());
+    return p.stdout.toString();
+  };
+  mkdirSync(wt, { recursive: true });
+  sh(root, "git", "init", "-q", "--bare", "-b", "main", remote);
+  sh(wt, "git", "init", "-q", "-b", "main");
+  sh(wt, "git", "remote", "add", "origin", remote);
+  writeFileSync(join(wt, "README.md"), "x");
+  sh(wt, "git", "add", "README.md");
+  sh(wt, "git", "commit", "-qm", "base");
+  sh(wt, "git", "push", "-q", "origin", "main");
+  sh(wt, "git", "fetch", "-q", "origin");
+  sh(wt, "git", "checkout", "-qb", agentBranch("gh-1"));
+  mkdirSync(join(wt, "src"));
+  writeFileSync(join(wt, "src/a.ts"), "a");
+  sh(wt, "git", "add", "src/a.ts");
+  sh(wt, "git", "commit", "-qm", "wip");
+  writeFileSync(join(wt, ".git/hooks/pre-push"), prePush("main", { area: ["docs/**"], taken: [] }), { mode: 0o755 });
+  writePhases("gh-1", [phase("a", "done")]);
+  const logs: string[] = [];
+  // Lets the test's local remote through GIT's protocol.file=never.
+  const local = (argv: string[]) => argv.filter((x, i) => x !== "protocol.file.allow=never" && argv[i + 1] !== "protocol.file.allow=never");
+  const io: Io = { dry: false, home: root, fetch: (() => Promise.reject(new Error("no network"))) as any, log: (m) => logs.push(m), run: (argv, ...rest) => spawnRun(local(argv), ...rest) };
+  const r = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }).repos["acme/web"]!;
+  const t = { ...ticket(1), repo: "acme/web" };
+  const worker = { fresh: async () => {} };
+  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("outside this task's declared area");
+  expect(sh(root, "git", "--git-dir", remote, "branch", "--list", agentBranch("gh-1"))).toBe("");
+  writeFileSync(join(wt, ".git/hooks/pre-push"), prePush("main", { area: ["src/**"], taken: [] }), { mode: 0o755 });
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect(sh(root, "git", "--git-dir", remote, "rev-parse", agentBranch("gh-1"))).toBe(sh(wt, "git", "rev-parse", "HEAD"));
 });

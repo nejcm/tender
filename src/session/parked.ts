@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Io, Source, Ticket, Tracker } from "../types";
-import { adapterOf } from "../trackers";
+import type { Io, RunnerTracker, Ticket } from "../types";
 import { withFile } from "../ui/tail";
 import { mtime, put, remove, step } from "../util";
 
@@ -23,11 +22,7 @@ function markParked(io: Io, dir: string, id: string, labeled: boolean) {
   if (!labeled || !existsSync(join(dir, id))) return clearParked(io, dir, id);
   if (readParked(dir, id)) return;
   const at = (ext: string) => mtime(join(dir, `${id}.${ext}`)) ?? 0;
-  let capped = false;
-  try {
-    capped = JSON.parse(readFileSync(join(dir, `${id}.feedback`), "utf8")).capped === true;
-  } catch {}
-  const why: [string, number][] = [["stall", at("stall")], ["feedback rounds", capped ? at("feedback") : 0], ["handoff", at("handoff")], ["unposted question", at("unposted")]];
+  const why: [string, number][] = [["stall", at("stall")], ["handoff", at("handoff")], ["unposted question", at("unposted")]];
   const reason = why.filter(([, t]) => t).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "label";
   put(io, marker(dir, id), JSON.stringify({ reason, since: Date.now() }));
 }
@@ -48,10 +43,8 @@ export function parkPoll() {
       clearParked(io, dir, id);
     },
     // An open ticket whose labels a human removed is in neither listing, so they never clear its marker.
-    unlisted(io: Io, tr: Tracker, key: string, dir: string, id: string, s?: Source) {
-      // No listing holds the ticket, so its ref is rebuilt from the id by its source's tracker.
-      const ref = adapterOf(id, s)?.refOf?.(id) ?? id;
-      if (readParked(dir, id)) recheck.set(marker(dir, id), () => step(io, `parked ${key}/${id}`, async () => void (readParked(dir, id) && !(await tr.parked({ id, ref, repo: key } as Ticket)) && clearParked(io, dir, id))));
+    unlisted(io: Io, tr: RunnerTracker, key: string, dir: string, id: string) {
+      if (readParked(dir, id)) recheck.set(marker(dir, id), () => step(io, `parked ${key}/${id}`, async () => void (readParked(dir, id) && !(await tr.parked({ id, ref: id, repo: key } as Ticket)) && clearParked(io, dir, id))));
     },
     async reread() {
       for (const read of recheck.values()) await read();

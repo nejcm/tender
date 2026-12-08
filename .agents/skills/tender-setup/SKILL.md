@@ -15,13 +15,13 @@ tender runs no tests itself: CI gates every merge, and a medium or large change 
 
 ## 2. Ask the user
 
-- **Agent:** `claude` (the default) or `codex`, optionally with a model and effort: `agent: { name: claude, model: sonnet, effort: high }`. Quote a model with brackets: `model: "opus[1m]"`. Effort is `low`, `medium`, `high`, `xhigh` or `max` for Claude, `minimal`, `low`, `medium`, `high` or `xhigh` for Codex.
-- **Tracker:** offer **no tracker: hub tasks only** as the default, where work is added with `tender task new <owner/repo> <title>` and `tender run` works it on a local hub; or GitHub issues, which go to their own repo; or a Linear project: its name and optionally its team key (for example `ENG`); or a Plane project on a self-hosted Plane, whose work items name their repo with a `repo: owner/name` line or a `repo:owner/name` label (its source goes in `tender.json`, see tender's `docs/trackers/plane.md`); or a ClickUp Space, whose tasks name their repo the same way (see `docs/trackers/clickup.md`).
+- **Agent:** `claude` (the default) or `codex`, optionally with a model and effort: `agent: { name: claude, model: sonnet, effort: high }`. Quote a model with brackets: `model: "opus[1m]"`. Effort is `low`, `medium`, `high`, `xhigh` or `max` for Claude, `minimal`, `low`, `medium`, `high` or `xhigh` for Codex. Runner credentials are configured in `runner.auth` in `<tender.json>`. See tender's `docs/auth.md`.
+- **Tracker:** offer **no tracker: hub tasks only** as the default, where work is added with `tender task new <owner/repo> <title>` and `tender runner run` works it on a local hub; or GitHub issues, which go to their own repo; or a Linear project: its name and optionally its team key (for example `ENG`); or a Plane project on a self-hosted Plane, whose work items name their repo with a `repo: owner/name` line or a `repo:owner/name` label (its source goes in `tender.json`, see tender's `docs/trackers/plane.md`); or a ClickUp Space, whose tasks name their repo the same way (see `docs/trackers/clickup.md`).
 - **Auto-merge:** suggest `shadow`, which posts what it would merge and never merges, or `off`. Use `intelligent` or `all` only if the user asks for it. The host's `autoMerge` for this repo in `tender.json` (default `off`) is a ceiling, and the lower of the two applies (`off < shadow < intelligent < all`).
 
 ## 3. Find type overrides
 
-Without `types`, tender uses the host profile's types (the `profile` in `<tender.json>`, else tender's own `<tender>/profile/` with `planned`, `bug`, `docs` and `default`). Read the profile's `types.yaml` and propose an override, under the same name, only where the repo gives evidence for one:
+Without `types`, tender uses the host profile's types (`defaults.profile` in `<tender.json>`, else tender's own `<tender>/profile/` with `planned`, `bug`, `docs` and `default`). Read the profile's `types.yaml` and propose an override, under the same name, only where the repo gives evidence for one:
 
 - **Labels:** `gh label list` shows the repo marks bugs or docs with a label the profile type does not match (`bug`, `documentation`): replace that type with `match.labels` holding the repo's label and the profile's own.
 - **Ports and services:** the app serves something a session has to start to check its work (a dev server, an API), or needs a database it brings up with a Compose file: give `default` and `bug` `needs: { ports: <n> }`, and `compose: <file>` when there is one, so the session gets `TENDER_PORT_0…` and tender starts the services.
@@ -68,7 +68,7 @@ The placeholders are `{{id}} {{title}} {{body}} {{url}} {{branch}} {{base}} {{ve
 
 ## 5. Validate
 
-Run `bun <tender>/tender.ts check . --config <tender.json>` from the root of the repo being set up, so `types` are checked against the host's profile. tender installs no `tender` command. With an `origin` on an SSH host alias (`git@github-work:owner/name`), the check finds this repo's entry only when `<tender.json>` lists the alias in `sshAliases`; tell the user to add it there, never edit it yourself.
+Run `bun <tender>/tender.ts check . --config <tender.json>` from the root of the repo being set up, so `types` are checked against the host's profile. tender installs no `tender` command. With an `origin` on an SSH host alias (`git@github-work:owner/name`), the check finds this repo's entry only when `<tender.json>` lists the alias in `dev.sshAliases`; tell the user to add it there, never edit it yourself.
 
 The check prints the settings with defaults filled in, or lists every problem and exits non-zero. Fix the problems and run it again until it passes. The check does not apply the host ceiling or the host's `criticalPaths`.
 
@@ -81,10 +81,6 @@ Get `owner/name` from `git remote get-url origin`, and print the entry for the u
 - `"owner/name"`, which takes the host's `defaults`; or
 - `{ "name": "owner/name", "autoMerge": "<mode>" }`, with the mode chosen in step 2, to set this repo's ceiling to that mode.
 
-With no tracker, also print the `sources` it needs, and say that a `tender.json` with tracker sources would need them removed (with no `node` either) for the local hub:
-
-```json
-"sources": []
-```
+With no tracker, `tender.json` needs nothing more: a hub's `sources` default to none, and a runner of a remote hub has no `hub` section to add them to.
 
 Then tell the user to commit `.tender/` (and `.agents/skills/verify-*/`, if written) and push it to the base branch, through a PR if the branch is protected. tender never auto-merges changes to `.tender/**`.

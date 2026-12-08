@@ -22,9 +22,9 @@ function hubOf() {
   ownerToken(db, T0, "bob");
   const tokens = {
     owner,
-    laptop: redeem(db, T0, newAgent(db, T0, "alice-laptop", "alice", false, true, ["acme/web"])).token,
-    wide: redeem(db, T0, newAgent(db, T0, "alice-wide", "alice", false, true)).token,
-    bob: redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", false, true)).token,
+    laptop: redeem(db, T0, newAgent(db, T0, "alice-laptop", "alice", { interactive: true, repos: ["acme/web"] })).token,
+    wide: redeem(db, T0, newAgent(db, T0, "alice-wide", "alice", { interactive: true })).token,
+    bob: redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", { interactive: true })).token,
   };
   const who = (t: keyof typeof tokens) => authenticate(db, T0, tokens[t]);
   let now = T0;

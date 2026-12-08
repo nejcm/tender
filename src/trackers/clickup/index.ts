@@ -1,5 +1,5 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, With } from "../../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours, SAFE_ID, signed } from "../../util";
+import { hasLabel, hasMarker, Kept, nonEmpty, SAFE_ID, signed } from "../../util";
 import type { Adapter, SourceBase } from "../adapter";
 import { plainText, restJson, ticketRepo } from "../shared";
 
@@ -27,7 +27,7 @@ export type ClickUpSource = SourceBase & {
 const digits = (v: unknown) => typeof v === "string" && /^\d+$/.test(v);
 
 export function parseClickUp(r: Record<string, any>, at: string, check: Check) {
-  const s = { team: r.team, space: r.space, lists: r.lists, prefix: r.prefix, todo: r.todo ?? "to do", inProgress: r.inProgress ?? "in progress", inReview: r.inReview ?? "in review", readyToMerge: r.readyToMerge, done: r.done ?? ["complete"], canceled: r.canceled, prField: r.prField };
+  const s = { team: r.team, space: r.space, lists: r.lists, prefix: r.prefix, todo: r.todo === undefined ? "to do" : r.todo, inProgress: r.inProgress === undefined ? "in progress" : r.inProgress, inReview: r.inReview === undefined ? "in review" : r.inReview, readyToMerge: r.readyToMerge, done: r.done === undefined ? ["complete"] : r.done, canceled: r.canceled, prField: r.prField };
   for (const k of ["todo", "inProgress", "inReview"] as const) check(nonEmpty(s[k]), `${at}.${k}: non-empty string`);
   check(s.readyToMerge === undefined || nonEmpty(s.readyToMerge), `${at}.readyToMerge: non-empty string`);
   check(Array.isArray(s.done) && s.done.length > 0 && s.done.every(nonEmpty), `${at}.done: non-empty string array`);
@@ -84,7 +84,7 @@ const cached = <T>(f: () => Promise<T>) => {
 
 type ClickUpTracker = With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "createPhase" | "listPhases" | "setPhase">;
 
-export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = false, repos: string[] = []): ClickUpTracker {
+export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUpTracker {
   const api = (method: string, path: string, body?: object) => rest(io, method, path, body);
   // A custom id needs the workspace named; every task route takes the same two parameters.
   const task = (ref: string, sub = "", q = "") => {
@@ -154,22 +154,6 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
     return t;
   };
   const delegated = async (i: any, t: Ticket) => hasLabel(t.labels, l.readyLabel) || assigned(i).includes(await me());
-  const list = async (names: string[], complete = false, reassigned = false) => {
-    await statuses();
-    const { all, more } = await pages(names.map((n): [string, unknown] => ["statuses[]", n]));
-    if (more) {
-      const msg = `clickup space ${l.space} ${names.join(", ")}: over ${all.length} tasks, the rest unknown`;
-      if (complete) throw new Error(msg);
-      io.log(msg);
-    }
-    const ts: Ticket[] = [];
-    for (const i of all.filter(named)) {
-      const t = await ticket(i);
-      if (l.readyToMerge && same(i.status?.status, l.readyToMerge)) t.readyToMerge = true;
-      if (((await delegated(i, t)) || (reassigned && t.otherAssignee)) && ours(t, host, defaultHost)) ts.push(t);
-    }
-    return ts;
-  };
   // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo.
   const seen = async (i: any): Promise<Seen> => {
     const t = await ticket(i);
@@ -223,31 +207,25 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
     return { url: urlOf(l, id), id: String(d.id) };
   };
   const tr: ClickUpTracker = {
-    globalIds: true,
-    restartHint: () => `move it to ${l.todo}`,
     describe: () => `clickup space ${l.space}`,
-    listReady: async () => (await list([l.todo])).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
-    // A ticket delegated only by assignment drops out of `delegated` once reassigned; listed, the pass stops its session.
-    listInProgress: () => list([l.inProgress], false, true),
-    listInReview: (complete) => list([l.inReview, ...(l.readyToMerge ? [l.readyToMerge] : [])], complete, !complete),
     // Only an explicit "deleted" 404 counts as deleted; other 404s and 401s may be out of the token's reach.
     async closed(id) {
       const i = await item(id).catch((e) => (deletedTask(e) ? undefined : Promise.reject(/^clickup 40[14]:/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e)));
       return i ? closedOf(i) : "deleted";
     },
-    async claim(t, by = host) {
+    async claim(t, by) {
       const [bot] = await Promise.all([me(), statuses(), scope(t.ref)]);
       await api("PUT", task(t.ref), { status: l.inProgress, assignees: { add: [Number(bot)] } });
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, text, go) {
       await move(t.ref, l.inReview, go);
       await comment(t, text).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
-      async toReadyToMerge(t: Ticket, text: string) {
-        await move(t.ref, l.readyToMerge!);
+      async toReadyToMerge(t: Ticket, text: string, go?: () => void) {
+        await move(t.ref, l.readyToMerge!, go);
         await comment(t, text).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
       },
     }),
@@ -260,9 +238,10 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
       const bot = await me();
       return (await comments(t, since)).filter((c) => c.authorId === bot);
     },
-    async createTicket(from, title, description) {
+    async createTicket(from, title, description, go) {
       const i = await item(from.ref);
       if (!within(i)) throw outside(from.ref);
+      go?.();
       return (await create(String(i.list?.id), content(title, description))).url;
     },
     async fileTicket(_target, title, description, labels) {
@@ -295,9 +274,10 @@ export function clickup(l: ClickUpSource, host: string, io: Io, defaultHost = fa
       return bs.filter((b) => !closedOf(b)).map((b) => keyOf(l, b) ?? String(b.url || b.id));
     },
     addLabels: (t, ls) => addLabels(t, ls),
-    async createPhase(parent, title, description) {
+    async createPhase(parent, title, description, go) {
       const p = await item(parent.ref);
       if (!within(p)) throw outside(parent.ref);
+      go?.();
       return (await create(String(p.list?.id), { ...content(title, description), parent: String(p.id) })).id;
     },
     async listPhases(parent) {
@@ -364,7 +344,7 @@ export const clickupAdapter: Adapter<ClickUpSource> = {
   apiVersion: 1,
   system: "clickup",
   parse: parseClickUp,
-  make: (s, c) => clickup(s, c.host, c.io, c.defaultHost, c.repos),
+  make: (s, c) => clickup(s, c.io, c.repos),
   ticket: (s, externalId) => (clickupAdapter.ownsId(externalId, s) ? idTicket(externalId) : undefined),
   ownsId: (id, s) => (!s ? isKey(id) || TASK_ID.test(id) : s.prefix ? isKey(id) && id.startsWith(`${s.prefix}-`) : TASK_ID.test(id)),
   issuePath: /^\/t\/(?:\d+\/)?[\w-]+\/?$/,

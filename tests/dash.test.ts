@@ -180,7 +180,7 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
       writeFileSync(join(run, "phases.json"), JSON.stringify([{ key: "verify", title: "Verify behavior", status: "in-progress" }, { key: "review", title: "Review result", status: "todo" }]));
     }
     mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "tender.json"), JSON.stringify({ host: "box", workspaceRoot: join(dir, "ws"), tmuxSession: "tendertest-none", defaults: { sandbox: "none" }, repos: ["acme/web"], sources: [{ name: "gh", tracker: "github" }] }));
+    writeFileSync(join(dir, "tender.json"), JSON.stringify({ host: "box", workspaceRoot: join(dir, "ws"), defaults: { sandbox: "nono" }, repos: ["acme/web"], hub: { sources: [{ name: "gh", tracker: "github" }] }, runner: { tmuxSession: "tendertest-none" } }));
     const cmd = `NO_COLOR= HOME=${dir} PATH=${dir}/bin:$PATH ${process.execPath} ${join(repo, "tender.ts")} watch --config ${dir}/tender.json; echo EXIT=$? > ${dir}/out; stty -a >> ${dir}/out; sleep 30`;
     expect(tmux("new-session", "-d", "-x", "80", "-y", "20", cmd).exitCode).toBe(0);
     const pane = () => tmux("capture-pane", "-p").stdout.toString();
@@ -188,8 +188,9 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
       for (let i = 0; i < 100 && !ok(); i++) await Bun.sleep(50);
       return ok();
     };
-    const ready = /\d\d:\d\d:\d\d · every/;
+    const ready = /\d\d:\d\d:\d\d( · every|\s*$)/m;
     expect(await until(() => ready.test(pane()))).toBe(true);
+    expect(pane().split("\n")[0]).toContain("⇄ 0");
     expect(pane()).toMatch(/▌. PER-1\s+acme\/web/);
     tmux("send-keys", "j");
     expect(await until(() => /▌. PER-2\s+acme\/web/.test(pane()))).toBe(true);

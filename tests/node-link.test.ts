@@ -6,7 +6,7 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
-import { cancel, claim, findTask, LEASE, park, propose, release, reserve, sweep, unpark } from "../src/hub/tasks";
+import { cancel, claim, findTask, LEASE, park, propose, release, report, reserve, sweep, unpark } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { bindClaim, repoShare, tend } from "../src/node/link";
 import { observe } from "../src/node/observe";
@@ -14,7 +14,7 @@ import { hook, presence, pull, register, reportPresence, sessionProcess, setShar
 import { branchTicket, refRouter } from "../src/trackers";
 import { parseArgs, spawnRun } from "../tender";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, root, src, useTempRoot, withOdd } from "./helpers";
+import { CLI_TIMEOUT, config, fakeIo, root, src, useTempRoot, withOdd, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -23,7 +23,7 @@ const MIN = 60_000;
 const self = sessionProcess(process.pid)!;
 const git = (dir: string, ...a: string[]) => expect(Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a]).exitCode).toBe(0);
 // Linear team ENG is the hub's only tracker source.
-const eng: Route = (system, id) => (system === "linear" && id.startsWith("ENG-") ? ({} as ReturnType<Route>) : undefined);
+const eng: Route = (system, id) => (system === "linear" && id.startsWith("ENG-") ? ({ tracker: {} } as ReturnType<Route>) : undefined);
 
 function setup(branch = "eng-123-foo", route: Route = eng) {
   let clock = T0;
@@ -31,7 +31,7 @@ function setup(branch = "eng-123-foo", route: Route = eng) {
   ownerToken(hubDb, T0, "nejc");
   ownerToken(hubDb, T0, "eve");
   const eve = hubDb.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'eve'").get()!.id;
-  const laptop = redeem(hubDb, T0, newAgent(hubDb, T0, "laptop", "nejc", false, true)).token;
+  const laptop = redeem(hubDb, T0, newAgent(hubDb, T0, "laptop", "nejc", { interactive: true })).token;
   const cloud = createIdentity(hubDb, T0, "agent", "cloud", 1);
   const api = hub(hubDb, () => clock, [], () => {}, undefined, undefined, undefined, route);
   const dir = mkdtempSync(join(root, "s-"));
@@ -44,7 +44,7 @@ function setup(branch = "eng-123-foo", route: Route = eng) {
   git(project, "add", "-A");
   git(project, "commit", "-qm", "init");
   git(project, "switch", "-qc", branch);
-  const d = openNodeDb(join(dir, NODE_DB));
+  const d = nodeStore(join(dir, NODE_DB));
   register(d, clock, { cli: "claude", id: "s", address: null, repo: "acme/web", mode: "default", cwd: project }, self);
   const logs: string[] = [];
   const io = { run: spawnRun, fetch: api.fetch as typeof fetch, dry: false, log: (m: string) => void logs.push(m), home: root };
@@ -144,7 +144,7 @@ test("the claim is released when the session ends, goes private or its branch le
 test("a private session is left out of presence and observed paths; an explicit repo's session reports but takes no task", async () => {
   const h = setup();
   writeFileSync(join(h.project, "src", "x.ts"), "b\n");
-  const cfg = config({ node: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
+  const cfg = config({ runner: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
   expect(presence(h.d)).toHaveLength(1);
   expect(await observe(cfg, h.io, h.d)).toEqual([{ repo: "acme/web", paths: ["src/x.ts"] }]);
   setShare(h.d, "private", self);
@@ -164,7 +164,7 @@ test("a private session is left out of presence and observed paths; an explicit 
 });
 
 test("a session on a hub task's own agent/T-<n> branch links that task, even with a tracker source that takes the key", async () => {
-  const h = setup("agent/T-1", (system) => (system === "linear" ? ({} as ReturnType<Route>) : undefined));
+  const h = setup("agent/T-1", (system) => (system === "linear" ? ({ tracker: {} } as ReturnType<Route>) : undefined));
   propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Native" });
   await h.run();
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", reserved_for: 1, claimed_by: 3 });
@@ -183,7 +183,7 @@ test("a claim made in a session on a hub task's own agent/T-<n> branch records t
 
 test("a paused native task on the session's branch is never reserved: the same session claims it after unpark, and one gone private leaves it free", async () => {
   for (const when of ["before", "after propose", "private"]) {
-    const h = setup("agent/T-1", (system) => (system === "linear" ? ({} as ReturnType<Route>) : undefined));
+    const h = setup("agent/T-1", (system) => (system === "linear" ? ({ tracker: {} } as ReturnType<Route>) : undefined));
     propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Native" });
     if (when === "before") park(h.hubDb, T0, 1, 1);
     const fetch = h.io.fetch;
@@ -246,23 +246,23 @@ test("reserve: only an open, unclaimed task, by its human or their interactive a
   expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.reserved'").get()).toEqual({ n: 1 });
 });
 
-test("share is checked in .tender/config.yaml and in node.share", () => {
+test("share is checked in .tender/config.yaml and in dev.share", () => {
   expect(parseRepoConfig([{ name: "config.yaml", regular: true, size: 20, text: "share: explicit\n" }]).share).toBe("explicit");
   expect(() => parseRepoConfig([{ name: "config.yaml", regular: true, size: 20, text: "share: always\n" }])).toThrow("share: ticket-branch | explicit");
-  const node = (share: unknown) => () => config({ node: { hub: "http://hub", token: "file:t", share } });
+  const node = (share: unknown) => () => config({ runner: { hub: "http://hub", token: "file:t" }, dev: { share } });
   expect(node({ "acme/web": "explicit" })().node!.share).toEqual({ "acme/web": "explicit" });
-  for (const bad of [{ "acme/web": "private" }, { web: "explicit" }, ["acme/web"]]) expect(node(bad)).toThrow("node.share:");
+  for (const bad of [{ "acme/web": "private" }, { web: "explicit" }, ["acme/web"]]) expect(node(bad)).toThrow("dev.share:");
 });
 
 test("tender private and share take no arguments, and refuse outside a registered session", () => {
   expect(parseArgs(["private"])).toMatchObject({ cmd: "private" });
   expect(parseArgs(["share", "now"])).toEqual({ error: "unexpected argument now" });
   const cfg = join(root, "tender.json");
-  writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: root, node: { hub: "http://127.0.0.1:1", token: "file:t" } }));
+  writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: root, dev: { hub: "http://127.0.0.1:1", token: "file:t" } }));
   openNodeDb(join(root, NODE_DB)).close();
   const r = Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "private", "--config", cfg], { env: { ...process.env, HOME: root }, stderr: "pipe" });
   expect([r.exitCode, r.stderr.toString()]).toEqual([1, expect.stringContaining("no live registered session runs this command")]);
-});
+}, CLI_TIMEOUT);
 
 test("tender private while a link is in flight claims nothing; while git reads, the session's paths are not sent", async () => {
   const h = setup();
@@ -277,7 +277,7 @@ test("tender private while a link is in flight claims nothing; while git reads, 
 
   const g = setup();
   writeFileSync(join(g.project, "src", "x.ts"), "b\n");
-  const cfg = config({ node: { hub: "http://hub", token: `file:${g.node.tokenFile}` } });
+  const cfg = config({ runner: { hub: "http://hub", token: `file:${g.node.tokenFile}` } });
   const io = { ...g.io, run: (async (cmd: string[], o?: object) => (cmd.includes("status") && setShare(g.d, "private", self), spawnRun(cmd, o as never))) as typeof spawnRun };
   expect(await observe(cfg, io, g.d)).toEqual([]);
 });
@@ -403,7 +403,7 @@ test("a session that goes private while another checkout is read sends no paths"
   writeFileSync(join(h.project, "src", "x.ts"), "b\n");
   writeFileSync(join(other, "later.ts"), "c\n");
   register(h.d, h.now(), { cli: "codex", id: "o", address: null, repo: "acme/api", mode: "default", cwd: other }, { pid: 1, start: "x" });
-  const cfg = config({ node: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
+  const cfg = config({ runner: { hub: "http://hub", token: `file:${h.node.tokenFile}` } });
   const io = { ...h.io, run: (async (cmd: string[], o?: object) => (cmd.includes(other) && cmd.includes("status") && setShare(h.d, "private", self), spawnRun(cmd, o as never))) as typeof spawnRun };
   expect(await observe(cfg, io, h.d)).toEqual([{ repo: "acme/api", paths: ["later.ts"] }]);
 });
@@ -414,7 +414,8 @@ test("a worker's lapsed claim on a reserved task is orphaned as before; a sessio
   const laptop = createIdentity(db, T0, "agent", "laptop", nejc);
   const reserved = propose(db, T0, nejc, { repo: "acme/web", title: "a", reservedFor: nejc }).task.id;
   const open = propose(db, T0, nejc, { repo: "acme/web", title: "b" }).task.id;
-  claim(db, T0, laptop, reserved, true);
+  const w = claim(db, T0, laptop, reserved, true);
+  report(db, T0, laptop, { taskId: reserved, attemptId: w.attemptId, fence: w.fence, outcome: "working" });
   claim(db, T0, nejc, open, false, undefined, {}, true);
   expect(sweep(db, T0 + LEASE)).toEqual({ orphaned: [reserved], requeued: [open], blocked: [] });
   expect(findTask(db, `T-${reserved}`)).toMatchObject({ state: "orphaned", reserved_for: nejc });
@@ -438,7 +439,7 @@ test("a presence read shows a session's task only within the reader's repos", as
   propose(h.hubDb, T0, 1, { repo: "acme/other", title: "elsewhere" });
   const post = (token: string, method: string, body?: object) => h.io.fetch(new Request("http://hub/v1/presence", { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": "k" }, body: body && JSON.stringify(body) }));
   await post(readFileSync(h.node.tokenFile, "utf8"), "POST", { sessions: [{ session_ref: "claude:s", state: "idle", task: "T-1" }] });
-  const scoped = redeem(h.hubDb, h.now(), newAgent(h.hubDb, h.now(), "laptop", "nejc", true, true, ["acme/web"])).token;
+  const scoped = redeem(h.hubDb, h.now(), newAgent(h.hubDb, h.now(), "laptop", "nejc", { force: true, interactive: true, repos: ["acme/web"] })).token;
   expect(((await (await post(scoped, "GET")).json()) as { sessions: { task: string | null }[] }).sessions).toEqual([expect.objectContaining({ session_ref: "claude:s", task: null })]);
 });
 
@@ -461,7 +462,7 @@ test("tender task claim run inside a session on its ticket's branch records the 
   try {
     const dir = join(h.node.tokenFile, "..");
     const cfg = join(dir, "tender.json");
-    writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: dir, node: { hub: `http://127.0.0.1:${server.port}`, token: `file:${h.node.tokenFile}` } }));
+    writeFileSync(cfg, JSON.stringify({ host: "laptop", workspaceRoot: dir, dev: { hub: `http://127.0.0.1:${server.port}`, token: `file:${h.node.tokenFile}` } }));
     const p = Bun.spawn([process.execPath, join(TENDER_DIR, "tender.ts"), "task", "claim", "T-1", "--config", cfg], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
     expect(await p.exited).toBe(0);
   } finally {
@@ -471,7 +472,7 @@ test("tender task claim run inside a session on its ticket's branch records the 
   git(h.project, "switch", "-q", "main");
   await h.run();
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null });
-});
+}, CLI_TIMEOUT);
 
 test("tender private after the proposal and before the reserve reserves nothing", async () => {
   const h = setup();
@@ -502,7 +503,7 @@ test("the hub takes session: true only from a human's or an interactive agent's 
 });
 
 test("a branch naming a registered tracker's key links through that tracker's ref, and only while it is registered", async () => {
-  const odd: Route = (system, id) => (system === "odd" && id === "ODD-7" ? ({} as ReturnType<Route>) : undefined);
+  const odd: Route = (system, id) => (system === "odd" && id === "ODD-7" ? ({ tracker: {} } as ReturnType<Route>) : undefined);
   const before = setup("odd-7-fix", odd);
   await before.run();
   expect(before.logs).toEqual([expect.stringContaining("ticket_unknown")]);
@@ -519,7 +520,7 @@ test("a bare key both a Linear and a Jira source take is proposed as the ref of 
   const sources = [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" }), src({ name: "lin", tracker: "linear", team: "ENG" })];
   const ops = src({ name: "ops", tracker: "jira", site: "https://acme.atlassian.net", project: "OPS" });
   for (const [order, system] of [[sources, "jira"], [[...sources].reverse(), "linear"], [[ops, ...[...sources].reverse()], "linear"]] as const) {
-    const h = setup("eng-7-fix", refRouter(config({ sources: order }), fakeIo().io));
+    const h = setup("eng-7-fix", refRouter(config({ hub: { sources: order } }), fakeIo().io));
     await h.run();
     expect(h.hubDb.query("SELECT system, external_id FROM external_refs").all()).toEqual([{ system, external_id: "ENG-7" }]);
   }
@@ -550,7 +551,7 @@ test("tend verifies a session's repo against its origin as it reads the branch, 
 
 test("a branch refused in one repo is proposed again once its origin moves to another", async () => {
   const h = setup();
-  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", false, true, ["acme/api"])).token);
+  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", { interactive: true, repos: ["acme/api"] })).token);
   await h.run();
   expect(h.row()).toMatchObject({ task: null });
   git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
@@ -579,7 +580,7 @@ test("a proposal whose answer was lost is not replayed under its key once the or
 
 test("a hook that re-registers the session under its new origin's repo between ticks drops the old repo's refusal", async () => {
   const h = setup();
-  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", false, true, ["acme/api"])).token);
+  writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", { interactive: true, repos: ["acme/api"] })).token);
   await h.run();
   expect(h.row()).toMatchObject({ task: null });
   git(h.project, "remote", "add", "origin", "git@github.com:acme/api.git");
@@ -687,4 +688,36 @@ test("an older node's pending key, spent on the old origin's proposal, is droppe
   expect(h.row().task).toBeNull();
   await h.run();
   expect(h.row()).toEqual({ task: "T-1", attempt_id: findTask(h.hubDb, "T-1")!.attempt_id, ticket: "ENG-123" });
+});
+
+test("tend renews every session's claim in one request: a refused claim unbinds only its session, a failed request unbinds none", async () => {
+  const h = setup();
+  await h.run();
+  propose(h.hubDb, h.now(), 1, { repo: "acme/web", title: "Other" });
+  const post = (path: string, body: object) => h.io.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${readFileSync(h.node.tokenFile, "utf8")}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) })).then((r) => r.json());
+  const two = await post("/v1/tasks/T-2/claim", { session: true, reserve: true });
+  register(h.d, h.now(), { cli: "claude", id: "s2", address: null, repo: "acme/web", mode: "default" });
+  h.d.run("UPDATE sessions SET task = 'T-2', attempt_id = ?, fence = ? WHERE id = 's2'", [two.attempt_id, two.fence]);
+  const real = h.io.fetch;
+  const sent: string[][] = [];
+  let down = true;
+  h.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname.endsWith("/renew")) {
+      sent.push((JSON.parse(await r.clone().text()).holds as { task: string }[]).map((x) => x.task));
+      if (down) return Response.json({ error: "busy", message: "retry" }, { status: 503 });
+    }
+    return real(r);
+  }) as typeof fetch;
+  const bound = () => h.d.query<{ id: string; task: string | null }, []>("SELECT id, task FROM sessions ORDER BY id").all().map((s) => `${s.id} ${s.task}`);
+  h.step(MIN);
+  await h.run();
+  expect(bound()).toEqual(["s T-1", "s2 T-2"]);
+  expect(h.logs).toEqual([expect.stringContaining("session claude:s: hub: busy"), expect.stringContaining("session claude:s2: hub: busy")]);
+  down = false;
+  cancel(h.hubDb, h.now(), 1, 1);
+  h.step(MIN);
+  await h.run();
+  expect(sent).toEqual([["T-1", "T-2"], ["T-1", "T-2"]]);
+  expect(bound()).toEqual(["s null", "s2 T-2"]);
+  expect(findTask(h.hubDb, "T-2")!.lease_expires_at).toBe(h.now() + LEASE);
 });

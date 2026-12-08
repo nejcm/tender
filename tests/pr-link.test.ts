@@ -11,14 +11,14 @@ import { linkPr, poll, serial, type Watch } from "../src/hub/intake";
 import { report as reportPresence, STALE_MS } from "../src/hub/presence";
 import { drain, parkQueued, trackerWrite } from "../src/hub/outbox";
 import { claim, findTask, LEASE, linkRef, propose, release, reopen, report, sweep } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { presence, register, reportPresence as sendPresence } from "../src/node/registry";
 import { watches } from "../src/trackers";
 import type { SeenPr } from "../src/forges/forge";
 import { prFeed } from "../src/forges/github";
 import { github } from "../src/trackers/github";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot, nodeStore, greenCheck } from "./helpers";
 
 useTempRoot();
 
@@ -49,6 +49,7 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
   const listed: object[] = [];
   const fake = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
+    if (a[1] === "issue" && a[2] === "view") return { out: JSON.stringify({ blockedBy: { nodes: [], totalCount: 0 } }) };
     if (a[1] === "api" && a[2] === "--paginate") {
       const since = new URL(`https://x/${a[3]}`).searchParams.get("since") ?? "";
       return { out: a[3]!.includes("/comments?") ? "" : listed.filter((x: any) => x.updated_at >= since && (!a[3]!.includes("state=open") || x.state === "open")).map((x) => JSON.stringify(x)).join("\n") };
@@ -57,13 +58,13 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
     if (broken.has(n)) return { code: 1, err: "gh: Server Error (HTTP 502)" };
     if (n) return prs.has(n) ? { out: `${JSON.stringify(prs.get(n))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: o.prsOnly ? prFeed(fake.io, [o.watched ?? "acme/web"], o.bases) : github(gh(), "box", fake.io, true, [o.watched ?? "acme/web"], o.bases), forge: true });
+  const source = (adapter: string): Watch => ({ adapter, system: "github", tracker: o.prsOnly ? prFeed(fake.io, [o.watched ?? "acme/web"], o.bases) : github(gh(), fake.io, [o.watched ?? "acme/web"], o.bases), forge: true });
   // `twice`: a second GitHub source over the same repo, as two configured sources are.
   const ws = o.twice ? [source("web"), source("web2")] : [source("web")];
   const w = ws[0]!;
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
-  const token = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", false, true)).token;
+  const token = redeem(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true })).token;
   const laptop = db.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'laptop'").get()!.id;
   const worker = createIdentity(db, T0, "agent", "worker", 1);
   const logs: string[] = [];
@@ -934,7 +935,7 @@ test("a developer's PR in review does not count toward a repo's maxInReview", as
 });
 
 test("a hub with no GitHub source still reads its repos' PRs, and only PRs", async () => {
-  const cfg = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const cfg = config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } });
   expect(watches(cfg, fakeIo().io).map((w) => [w.adapter, w.system])).toEqual([["web", "linear"], ["github.prs", "github"]]);
   const h = world({ prsOnly: true });
   const t = h.task("Login loops");
@@ -957,17 +958,17 @@ test("with no GitHub source, the forge's github.prs feed polls and takes signed 
     : a[2] === "repos/acme/web/pulls/8" ? { code: 1, err: "gh: Server Error (HTTP 502)" }
     : a[2] === "repos/acme/web/pulls/5" ? { code: 1, err: "gh: Not Found (HTTP 404)" }
     : undefined);
-  const cfg = config({ sources: [src({ tracker: "linear", team: "ENG" })] });
+  const cfg = config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } });
   const w = watches(cfg, f.io).at(-1)!;
   expect([w.adapter, w.system, w.forge]).toEqual(["github.prs", "github", true]);
   const db = memoryDb();
   const cursor = () => db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()?.cursor;
-  const listing = (q: string) => `gh api --paginate repos/acme/web/issues?${q}&sort=updated&direction=asc&per_page=100 --jq .[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]} end`;
+  const listing = (q: string) => `gh api --paginate repos/acme/web/issues?${q}&sort=updated&direction=asc&per_page=100 --jq .[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name} end`;
   const read = (n: number) => `gh api repos/acme/web/pulls/${n} --jq {number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}`;
   const reads = () => f.cmds.splice(0).filter((c) => c.startsWith("gh api"));
   // A failed first listing is logged and leaves no place, so the next poll lists the PR already open.
   await poll(db, () => T0, w, () => {});
-  expect([reads(), f.logs.at(-1), cursor()]).toEqual([[listing("state=open")], "repo acme/web: changes skipped: gh api --paginate: gh: Server Error (HTTP 502)", "{}"]);
+  expect([reads(), f.logs.at(-1), cursor()]).toEqual([[listing("state=open")], "repo acme/web: changes skipped: gh api --paginate: gh: Server Error (HTTP 502)", ""]);
   down = false;
   // The place is the latest row's stamp, though an earlier row's PR is gone.
   rows.push(row(5, "2026-12-02T09:58:00Z"), row(7, stamp));
@@ -1007,14 +1008,13 @@ test("a PR read before a ticket that fails in the same listing is still applied"
     : a[2] === "repos/acme/web/pulls/7" ? { out: JSON.stringify(pr(7, "fix")) }
     : undefined);
   const db = memoryDb();
-  await poll(db, () => T0, { adapter: "web", system: "github", tracker: github(gh(), "box", f.io, true, ["acme/web"]), forge: true }, () => {});
+  await poll(db, () => T0, { adapter: "web", system: "github", tracker: github(gh(), f.io, ["acme/web"]), forge: true }, () => {});
   expect(f.logs.some((l) => l.startsWith("repo acme/web: changes skipped:"))).toBe(true);
   expect(db.query("SELECT url FROM prs").all()).toEqual([{ url: url(7) }]);
 });
 
 const t1 = (): Ticket => ({ id: "gh-1", ref: "1", externalId: "acme/web#1", title: "", body: "", url: "", repo: "acme/web", labels: [] });
-const ok = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
-const facts = { number: 7, url: url(7), state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "1-fix-login", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [ok], labels: [] };
+const facts = { number: 7, url: url(7), state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "1-fix-login", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [] };
 
 async function gated(linked: boolean, view: object = facts, during?: (h: ReturnType<typeof world>) => void, open = true) {
   const h = world();
@@ -1090,7 +1090,7 @@ test("a node reports each session's branch and claim with its presence; the hub 
   writeFileSync(node.tokenFile, `${owner}\n`);
   const t = propose(db, T0, 1, { repo: "acme/web", title: "x" }).task.id;
   const c = claim(db, T0, 1, t, false, undefined, {}, true);
-  const d = openNodeDb(join(root, NODE_DB));
+  const d = nodeStore(join(root, NODE_DB));
   register(d, T0, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: null });
   register(d, T0, { cli: "codex", id: "t1", address: null, repo: null, mode: null });
   d.run("UPDATE sessions SET head = 'fix-login', task = ?, attempt_id = ? WHERE id = 's1'", [`T-${t}`, c.attemptId]);

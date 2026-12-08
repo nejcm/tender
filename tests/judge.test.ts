@@ -2,11 +2,12 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, recorder } from "../src/db";
-import { agentReply, judgeArgv, judgePrompt, judgeRule, parseVerdict, safeReason } from "../src/judge";
+import { judgePrompt, judgeRule, parseVerdict, safeReason } from "../src/judge";
+import { agentReply, judgeArgv } from "../src/session/intake";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { IntakeRule, Session, Source } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, lin, root, src, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, lin, root, runAsks, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -25,12 +26,18 @@ function setup({ rows = [1, 2, 3], judge = { minWorth: 0.5, minFixable: 0.5 } as
   const { tr, calls } = fakeTracker({ views });
   tr.comments = async (t) => calls.filter((c) => c.startsWith(`comment ${t.id} `)).map((c, i) => ({ id: String(i), body: `tender: ${c.slice(`comment ${t.id} `.length)}`, createdAt: "" }));
   const prompts: string[] = [];
-  const cfg = config({ intake: { enabled: [ID], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun } });
+  const cfg = config({ hub: { intake: { enabled: [ID] }, judge: { agent: "claude", model: "sonnet", maxPerRun } } });
   const rule = RULE(judge ?? undefined);
-  const go = (budget = { left: cfg.judge!.maxPerRun }) =>
-    judgeRule(cfg, io, db, join(root, ".intake"), TENDER_DIR, ID, { key: "acme/web" } as Session, rule, source(cfg), tr, budget, async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: JSON.parse(reply(p)) })));
+  let now = Date.parse("2026-03-01T00:00:00Z");
+  const call = async (_c: unknown, _io: unknown, _w: unknown, _t: unknown, p: string) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: JSON.parse(reply(p)) }));
+  const pass = (budget: { left: number }) => judgeRule(cfg, io, db, ID, { key: "acme/web" } as Session, rule, source(cfg), tr, budget, (now += 60_000));
+  const go = async (budget = { left: cfg.judge!.maxPerRun }) => {
+    await pass(budget);
+    await runAsks(cfg, io, db, now, call);
+    await pass({ left: 0 });
+  };
   const verdicts = () => db.query<{ ticket: string; data: string }, []>("SELECT ticket, data FROM events WHERE kind = 'judge' ORDER BY id").all();
-  return { db, io, logs, calls, prompts, go, verdicts, tr };
+  return { db, io, logs, calls, prompts, go, pass, answer: () => runAsks(cfg, io, db, now, call), verdicts, tr };
 }
 
 test("selection: only open shadow tickets without a verdict or needs-human, in filing order, capped by maxPerRun across rules", async () => {
@@ -75,6 +82,43 @@ test("invalid output or a failed call is logged, comments and labels nothing, an
   expect(s.calls).toEqual([]);
 });
 
+test("budget: past maxPerRun a ticket with no ask costs no tracker read; a verdict whose comment fails is filed next run, never asked again", async () => {
+  const s = setup({ rows: [1, 2] });
+  let reads = 0;
+  const { view, ownComments, comment } = s.tr;
+  s.tr.view = async (t) => (reads++, view(t));
+  s.tr.ownComments = async (t, n) => (reads++, ownComments!(t, n));
+  await s.pass({ left: 0 });
+  expect(reads).toBe(0);
+  const asks = () => s.db.query<{ n: number }, []>("SELECT count(*) AS n FROM tasks WHERE dedupe_key LIKE 'intake:judge:acme/web:errs:k1@%'").get()!.n;
+  await s.pass({ left: 1 });
+  await s.answer();
+  let down = true;
+  s.tr.comment = async (t, b) => (down ? Promise.reject(new Error("HTTP 502")) : comment(t, b));
+  await s.pass({ left: 1 });
+  expect([asks(), s.verdicts()]).toEqual([1, []]);
+  expect(s.logs).toContain("judge acme/web:errs gh-1: failed, retried next run: HTTP 502");
+  down = false;
+  await s.pass({ left: 0 });
+  expect([asks(), s.prompts.length, s.verdicts().map((v) => v.ticket)]).toEqual([1, 1, ["gh-1"]]);
+});
+
+test("budget: past maxPerRun only a valid verdict costs tracker reads; failed and malformed answers cost none", async () => {
+  const reply = (p: string) => {
+    if (p.includes('"title":"Ticket gh-3"')) throw new Error("boom");
+    return p.includes('"title":"Ticket gh-2"') ? verdict({ worth: 2 }) : verdict();
+  };
+  const s = setup({ rows: [1, 2, 3], reply });
+  await s.pass({ left: 3 });
+  await s.answer();
+  let reads = 0;
+  const { view, ownComments } = s.tr;
+  s.tr.view = async (t) => (reads++, view(t));
+  s.tr.ownComments = async (t, n) => (reads++, ownComments!(t, n));
+  await s.pass({ left: 0 });
+  expect([reads, s.verdicts().map((v) => v.ticket)]).toEqual([2, ["gh-1"]]);
+});
+
 test("labels: only with the rule's judge block, both floors met, size not l and no SECURITY fact", async () => {
   const cases: [IntakeRule["judge"] | null, object, object, boolean][] = [
     [{ minWorth: 0.5, minFixable: 0.5 }, {}, {}, true],
@@ -88,8 +132,8 @@ test("labels: only with the rule's judge block, both floors met, size not l and 
   for (const [judge, v, facts, labelled] of cases) {
     const s = setup({ rows: [1], judge, reply: () => verdict(v), facts: { 1: facts } });
     await s.go();
-    expect(s.calls.filter((c) => c.startsWith("label "))).toEqual(labelled ? ["label gh-1 [agent,host:box]"] : []);
-    expect(s.logs.includes(`judge ${ID} gh-1: labelled agent, host:box`)).toBe(labelled);
+    expect(s.calls.filter((c) => c.startsWith("label "))).toEqual(labelled ? ["label gh-1 [agent]"] : []);
+    expect(s.logs.includes(`judge ${ID} gh-1: labelled agent`)).toBe(labelled);
     expect(s.calls[0]).toStartWith("comment gh-1 judge (claude sonnet): worth 0.80, fixable 0.70");
     s.db.close();
   }
@@ -148,19 +192,18 @@ test("judge argv: no tools, no MCP, no settings, schema output, the configured m
   for (const f of [["-m", "gpt-5"], ["--sandbox", "read-only"], ["--output-schema", "/d/home/schema.json"], ["-c", 'web_search="disabled"'], ["--disable", "shell_tool"], ["--disable", "unified_exec_tty"], ["--disable", "shell_snapshot"], ["--disable", "browser_use_external"], ["--disable", "browser_use_full_cdp_access"]]) expect(x.join("\0")).toContain(f.join("\0"));
   for (const f of ["--ephemeral", "--ignore-user-config", "--ignore-rules"]) expect(x).toContain(f);
   const p = JSON.parse(readFileSync(join(TENDER_DIR, "nono/tender-judge.json"), "utf8"));
-  expect(p.network.allow_domain).toEqual(["api.anthropic.com"]);
-  expect(p.network.credentials).toEqual(["anthropic_oauth"]);
+  expect(p.network).toBeUndefined();
   expect(p.filesystem.read.some((r: string) => r.includes("$HOME"))).toBe(false);
 });
 
 test("config: host judge needs agent, model and intake; rule judge needs both floors in 0-1", () => {
-  const intake = { enabled: [ID], host: "box" };
-  expect(config({ intake, judge: { agent: "codex", model: "gpt-5" } }).judge).toEqual({ agent: "codex", model: "gpt-5", maxPerRun: 10 });
-  expect(() => config({ intake, judge: { agent: "claude" } })).toThrow("judge.model: required");
-  expect(() => config({ intake, judge: { agent: "gpt", model: "x" } })).toThrow("judge.agent");
-  expect(() => config({ intake, judge: { agent: "claude", model: "--tools=Bash" } })).toThrow("judge.model");
-  expect(() => config({ intake, judge: { agent: "claude", model: "x", maxPerRun: 0 } })).toThrow("judge.maxPerRun");
-  expect(() => config({ judge: { agent: "claude", model: "x" } })).toThrow("judge: needs intake");
+  const intake = { enabled: [ID] };
+  expect(config({ hub: { intake, judge: { agent: "codex", model: "gpt-5" } } }).judge).toEqual({ agent: "codex", model: "gpt-5", maxPerRun: 10 });
+  expect(() => config({ hub: { intake, judge: { agent: "claude" } } })).toThrow("judge.model: required");
+  expect(() => config({ hub: { intake, judge: { agent: "gpt", model: "x" } } })).toThrow("judge.agent");
+  expect(() => config({ hub: { intake, judge: { agent: "claude", model: "--tools=Bash" } } })).toThrow("judge.model");
+  expect(() => config({ hub: { intake, judge: { agent: "claude", model: "x", maxPerRun: 0 } } })).toThrow("judge.maxPerRun");
+  expect(() => config({ hub: { judge: { agent: "claude", model: "x" } } })).toThrow("hub.judge: needs hub.intake");
   const rule = (j: string) => parseRepoConfig([{ name: "config.yaml", regular: true, size: 1, text: `intake:\n  - name: errs\n    run: x.sh\n    judge: ${j}\n` }]);
   expect(rule("{ minWorth: 0.6, minFixable: 0 }").intake[0]!.judge).toEqual({ minWorth: 0.6, minFixable: 0 });
   for (const bad of ["{ minWorth: 0.6 }", "{ minWorth: 2, minFixable: 0 }", "{ minWorth: 0.5, minFixable: 0.5, x: 1 }", "true"]) expect(() => rule(bad)).toThrow("judge: { minWorth, minFixable }");
@@ -168,7 +211,7 @@ test("config: host judge needs agent, model and intake; rule judge needs both fl
 
 test("the reason is escaped by the tracker the judge comments on, and only by that one", async () => {
   const reply = () => verdict({ reason: "see https://linear.app/a/profiles/b" });
-  const linear = setup({ rows: [1], reply, link: (n) => `https://linear.app/acme/issue/ENG-${n}`, source: () => lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })) });
+  const linear = setup({ rows: [1], reply, link: (n) => `https://linear.app/acme/issue/ENG-${n}`, source: () => lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })) });
   await linear.go();
   expect(linear.calls[0]).toContain("see [linear[.]app link removed]");
   const github = setup({ rows: [1], reply });

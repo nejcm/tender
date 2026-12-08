@@ -6,9 +6,8 @@ import { linkHuman } from "../src/hub/auth";
 import { apply, poll, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { findTask } from "../src/hub/tasks";
-import { pass } from "../src/pass";
 import { plane, type PlaneSource, toHtml, toText } from "../src/trackers/plane";
-import { config, fakeIo, PLANE, PLANE_BOT, type PlaneItem, type PlaneNote, planeWorld, src, useTempRoot, windowsOut } from "./helpers";
+import { config, fakeIo, PLANE, PLANE_BOT, type PlaneItem, type PlaneNote, planeWorld, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -26,8 +25,7 @@ afterEach(restore);
 const T0 = Date.UTC(2026, 10, 28, 10);
 const NEJC = "00000000-0000-4000-8000-00000000000e";
 const planeSrc = (over: object = {}) => src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "ENG", ...over });
-const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], sources: [planeSrc(over)] }).sources[0] as PlaneSource;
-const reads = (w: ReturnType<typeof planeWorld>) => w.reqs.filter((r) => r.method === "GET").map((r) => r.path.split("?")[0]);
+const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], hub: { sources: [planeSrc(over)] } }).sources[0] as PlaneSource;
 
 test("plane config: defaults, and baseUrl, workspace and project are checked", () => {
   expect(source()).toEqual({ name: "plane", tracker: "plane", readyLabel: "agent", needsHumanLabel: "needs-human", baseUrl: PLANE, workspace: "acme", project: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", readyToMerge: undefined, done: ["Done"] });
@@ -48,7 +46,7 @@ test("plane config: defaults, and baseUrl, workspace and project are checked", (
 });
 
 test("plane config: two sources with one project key are refused, even in different workspaces, since their refs would be the same", () => {
-  const two = (b: object) => config({ sources: [planeSrc({ name: "a" }), planeSrc({ name: "b", ...b })] }).sources;
+  const two = (b: object) => config({ hub: { sources: [planeSrc({ name: "a" }), planeSrc({ name: "b", ...b })] } }).sources;
   expect(() => two({ workspace: "other" })).toThrow("sources: a, b all own plane key ENG; hub refs carry no workspace, so give each a project of its own key");
   expect(() => two({})).toThrow("sources: a, b all own plane key ENG");
   expect(two({ workspace: "other", project: "OPS" })).toHaveLength(2);
@@ -61,30 +59,23 @@ test("plane HTML: Markdown goes out as paragraphs, breaks and code, and comes ba
   expect(toText('<div><p class="editor-paragraph-block">repo: acme/web</p><ul><li><p>x &#39;y&#x27; &nbsp;&unknown;</p></li></ul></div>')).toBe("repo: acme/web\n\nx 'y'  &unknown;");
 });
 
-test("plane listings: delegated by the ready label or the bot assignee, needs-human and other hosts left out, from one listing a write drops", async () => {
-  const w = planeWorld([{ seq: 1 }, { seq: 2, labels: ["agent", "needs-human"] }, { seq: 3, labels: ["agent", "host:other"] }, { seq: 4, labels: [], assignees: [PLANE_BOT] }, { seq: 5, assignees: [NEJC] }, { seq: 6, labels: [] }, { seq: 7, state: "In Progress" }, { seq: 8, state: "In Review", priority: "urgent" }], {}, { [PLANE_BOT]: "tender", [NEJC]: "Nejc" });
-  const tr = plane(source(), "box", w.io, true);
-  const ready = await tr.listReady();
-  expect(ready.map((t) => [t.id, t.otherAssignee])).toEqual([["ENG-1", undefined], ["ENG-4", undefined], ["ENG-5", "Nejc"]]);
-  expect(ready[0]).toMatchObject({ ref: w.uuid(1), externalId: "ENG-1", url: `${PLANE}/acme/browse/ENG-1/`, repo: "acme/web", priority: 3, title: "Fix 1", body: "repo: acme/web" });
-  expect((await tr.listInProgress()).map((t) => t.id)).toEqual(["ENG-7"]);
-  expect((await tr.listInReview(true)).map((t) => [t.id, t.priority])).toEqual([["ENG-8", 1]]);
-  expect(reads(w).filter((p) => p.endsWith("work-items/"))).toHaveLength(1);
-  await tr.done(ready[0]!);
-  expect((await tr.listReady()).map((t) => t.id)).toEqual(["ENG-4", "ENG-5"]);
-  expect(reads(w).filter((p) => p.endsWith("work-items/"))).toHaveLength(2);
-  const other = planeWorld([{ seq: 1 }, { seq: 3, labels: ["agent", "host:box"] }]);
-  expect((await plane(source(), "box", other.io, false).listReady()).map((t) => t.id)).toEqual(["ENG-3"]);
+test("plane changes: delegated by the ready label or the bot assignee; needs-human and another assignee are not ready; a missing state fails the first move", async () => {
+  const w = planeWorld([{ seq: 1 }, { seq: 2, labels: ["agent", "needs-human"] }, { seq: 4, labels: [], assignees: [PLANE_BOT] }, { seq: 5, assignees: [NEJC] }, { seq: 6, labels: [] }, { seq: 8, state: "In Review", priority: "urgent" }], {}, { [PLANE_BOT]: "tender", [NEJC]: "Nejc" });
+  const { tickets } = await plane(source(), w.io, ["acme/web"]).changes!();
+  const by = (id: string) => tickets.find((t) => t.id === id)!;
+  expect(["ENG-1", "ENG-2", "ENG-4", "ENG-5", "ENG-6", "ENG-8"].map((id) => [id, by(id).state, by(id).otherAssignee])).toEqual([["ENG-1", "ready", undefined], ["ENG-2", "open", undefined], ["ENG-4", "ready", undefined], ["ENG-5", "open", "Nejc"], ["ENG-6", "open", undefined], ["ENG-8", "open", undefined]]);
+  expect(by("ENG-1")).toMatchObject({ ref: w.uuid(1), externalId: "ENG-1", url: `${PLANE}/acme/browse/ENG-1/`, repo: "acme/web", priority: 3, title: "Fix 1", body: "repo: acme/web" });
+  expect(by("ENG-8").priority).toBe(1);
   const missing = planeWorld([{ seq: 1 }]);
-  await expect(plane(source({ inReview: "Code Review", done: ["Done", "Shipped"] }), "box", missing.io, true).listReady()).rejects.toThrow('plane ENG: no state "Code Review", "Shipped"');
+  await expect(plane(source({ inReview: "Code Review", done: ["Done", "Shipped"] }), missing.io).claim({ id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" })).rejects.toThrow('plane ENG: no state "Code Review", "Shipped"');
 });
 
 test("plane claim assigns the bot and moves; park, parked, reopen and dry runs", async () => {
   const items: PlaneItem[] = [{ seq: 1, assignees: [NEJC] }];
   const w = planeWorld(items);
-  const tr = plane(source(), "box", w.io, true);
+  const tr = plane(source(), w.io);
   const t = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };
-  await tr.claim(t);
+  await tr.claim(t, "box");
   expect(items[0]).toMatchObject({ state: "In Progress", assignees: [NEJC, PLANE_BOT] });
   const path = `workspaces/acme/projects/00000000-0000-4000-8000-0000000000aa/work-items/${w.uuid(1)}/`;
   expect(w.reqs.filter((r) => r.method !== "GET")).toEqual([
@@ -104,32 +95,32 @@ test("plane claim assigns the bot and moves; park, parked, reopen and dry runs",
   expect(items[0]).toMatchObject({ state: "Todo", labels: ["needs-human"], assignees: [NEJC] });
   const dry = planeWorld([{ seq: 1 }]);
   dry.io.dry = true;
-  await plane(source(), "box", dry.io, true).park({ ...t, ref: dry.uuid(1) });
+  await plane(source(), dry.io).park({ ...t, ref: dry.uuid(1) });
   expect(dry.writes()).toBe(0);
   expect(dry.logs).toEqual([`dry: plane PATCH ${path} {"labels":["lb-agent","lb-needs-human"]}`]);
 });
 
 test("plane closed: completed is done, cancelled canceled; a 404 (deleted, archived, hidden or out of reach) is kept, never deleted; a missing route throws", async () => {
   const w = planeWorld([{ seq: 1 }, { seq: 2, state: "Done" }, { seq: 3, state: "Cancelled" }, { seq: 4, state: "In Review" }, { seq: 5, state: "archived" }]);
-  const tr = plane(source(), "box", w.io, true);
+  const tr = plane(source(), w.io);
   expect(await Promise.all(["ENG-1", "ENG-2", "ENG-3", "ENG-4"].map((id) => tr.closed(id, "acme/web")))).toEqual([undefined, "done", "canceled", undefined]);
   for (const id of ["ENG-5", "ENG-9"]) expect(await tr.closed(id, "acme/web").catch((e) => [e.constructor.name, e.key])).toEqual(["Kept", `${id}: plane 404: {"error":"The requested resource does not exist."}`]);
   const old = planeWorld([]);
   const fetch = old.io.fetch;
   old.io.fetch = (async (u: string, init: any) => (u.includes("/work-items/") ? Response.json({ error: "Page not found." }, { status: 404 }) : fetch(u, init))) as any;
-  await expect(plane(source(), "box", old.io, true).closed("ENG-1", "acme/web")).rejects.toThrow("plane GET workspaces/acme/work-items/ENG-1/: no such route on this instance; tender is tested against Plane v1.5.1");
+  await expect(plane(source(), old.io).closed("ENG-1", "acme/web")).rejects.toThrow("plane GET workspaces/acme/work-items/ENG-1/: no such route on this instance; tender is tested against Plane v1.5.1");
 });
 
 test("plane blockers: open blocked_by items, any project; a listed blocker that reads 404 throws, so the ticket waits", async () => {
   const w = planeWorld([{ seq: 1, blockedBy: [2, 3, 4] }, { seq: 2, state: "In Progress" }, { seq: 3, state: "Done" }, { seq: 4, project: "00000000-0000-4000-8000-0000000000cc" }, { seq: 5, blockedBy: [3, 9] }]);
-  const tr = plane(source(), "box", w.io, true);
+  const tr = plane(source(), w.io);
   expect(await tr.blockers({ id: "ENG-1", ref: w.uuid(1), title: "", body: "", url: "" })).toEqual(["ENG-2", "OPS-4"]);
   await expect(tr.blockers({ id: "ENG-5", ref: w.uuid(5), title: "", body: "", url: "" })).rejects.toThrow("plane 404:");
 });
 
 test("plane files tickets with labels, finds a marker by its exact line, and links a PR once", async () => {
   const w = planeWorld([{ seq: 1, description_html: "<p>x</p><p>tender-intake: errs:abc</p>" }, { seq: 2, description_html: "<p>tender-intake: errs:ab</p>" }]);
-  const tr = plane(source(), "box", w.io, true);
+  const tr = plane(source(), w.io);
   await expect(tr.fileTicket({ repo: "acme/web" }, "T", "B", ["shadow"])).rejects.toThrow('plane ENG: no label "shadow"; a project admin must create it');
   expect(await tr.fileTicket({ repo: "acme/web" }, "T", "B\n\nrepo: acme/web", ["needs-human", "agent"])).toBe(`${PLANE}/acme/browse/ENG-102/`);
   expect(w.reqs.filter((r) => r.method === "POST").map((r) => r.body)).toEqual([{ name: "T", description_html: "<p>B</p><p>repo: acme/web</p>", labels: ["lb-needs-human", "lb-agent"] }]);
@@ -158,7 +149,7 @@ test("plane changes at the hub: one task per ready ticket, reconciled, comments 
   const notes: Record<number, PlaneNote[]> = {};
   const w = planeWorld(items, notes);
   const logs: string[] = [];
-  const watch: Watch = { adapter: "plane", system: "plane", tracker: plane(source(), "box", w.io, false, ["acme/web", "acme/api"]) as Watch["tracker"] };
+  const watch: Watch = { adapter: "plane", system: "plane", tracker: plane(source(), w.io, ["acme/web", "acme/api"]) as Watch["tracker"] };
   const tick = () => poll(db, () => T0, watch, (m) => logs.push(m));
   expect(await tick()).toBe(3);
   for (let i = 0; i < 3; i++) expect(await tick()).toBe(0);
@@ -168,7 +159,7 @@ test("plane changes at the hub: one task per ready ticket, reconciled, comments 
     { ref: "ENG-1", state: "open", slug: "acme/web" },
     { ref: "ENG-2", state: "open", slug: "acme/web" },
   ]);
-  expect(logs).toContain("plane: ENG-7 skipped: a task needs a repo and a title");
+  expect(logs).toContain("plane: ENG-7 skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again");
   expect(db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'plane'").get()).toEqual({ cursor: `2026-11-28T10:05:00.000000Z,${w.uuid(8)}=2026-11-28T10:05:00.000000Z` });
 
   items[0]!.state = "Cancelled";
@@ -196,7 +187,7 @@ test("plane changes at the hub: one task per ready ticket, reconciled, comments 
 test("POST /v1/hooks/plane verifies the raw body, reads the item fresh, and a retried issue_comment under a new delivery id posts its message once", async () => {
   const items: PlaneItem[] = [{ seq: 1 }];
   const w = planeWorld(items);
-  const watch: Watch = { adapter: "plane", system: "plane", tracker: plane(source(), "box", w.io, true, ["acme/web"]) as Watch["tracker"] };
+  const watch: Watch = { adapter: "plane", system: "plane", tracker: plane(source(), w.io, ["acme/web"]) as Watch["tracker"] };
   const db = memoryDb();
   linkHuman(db, T0, "nejc", "plane", NEJC, "owner");
   const api = hub(db, () => T0, [watch], () => {});
@@ -226,29 +217,23 @@ test("POST /v1/hooks/plane verifies the raw body, reads the item fresh, and a re
   expect(gone.map((r) => [r.status, r.body])).toEqual(Array(2).fill([200, { result: "applied", changed: 0 }]));
 });
 
-test("plane API calls per pass and hub poll stay under the 60 req/min default", async () => {
+test("plane API calls per hub poll and outbox moves stay under the 60 req/min default", async () => {
   const items: PlaneItem[] = [{ seq: 1 }, { seq: 2, state: "In Progress" }, { seq: 3, state: "In Review" }, ...Array.from({ length: 150 }, (_, n) => ({ seq: 10 + n, labels: [], state: "Done", updated_at: "2026-10-01T10:00:00Z" }))];
   const w = planeWorld(items);
-  const cfg = config({ defaultHost: true, sources: [planeSrc()] });
-  const wins = ["acme/web/ENG-2"];
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(wins) : a[1] === "pr" ? { out: "[]" } : undefined));
-  io.fetch = w.io.fetch;
-  await pass(cfg, io, undefined, "/tender");
-  const first = w.reqs.length;
-  expect(items[0]!.state).toBe("In Progress");
-  wins.push("acme/web/ENG-1");
-  await pass(cfg, io, undefined, "/tender");
-  const second = w.reqs.length - first;
-  const hubTracker = plane(cfg.sources[0] as PlaneSource, "box", w.io, true, ["acme/web"]);
+  const tr = plane(source(), w.io, ["acme/web"]);
   const start = w.reqs.length;
-  const { cursor } = await hubTracker.changes!();
+  const { cursor, tickets } = await tr.changes!();
   const warm = w.reqs.length;
-  await hubTracker.changes!(cursor);
+  await tr.changes!(cursor);
   const poll = w.reqs.length - warm;
-  // A pass a minute (pollIntervalMs) and a hub poll every 20 s.
-  // The poll re-reads comments of the three items stamped within POLL_OVERLAP of its cursor.
-  expect({ first, second, firstPoll: warm - start, poll }).toEqual({ first: 10, second: 5, firstPoll: 3, poll: 4 });
-  expect(Math.max(first, second) + 3 * poll).toBeLessThan(60);
+  const t = tickets.find((x) => x.state === "ready")!;
+  const listed = w.reqs.length;
+  await tr.claim(t);
+  await tr.toReview(t, "PR opened");
+  const moves = w.reqs.length - listed;
+  // A hub poll every 20 s, and a minute's outbox moves for one ticket.
+  expect({ firstPoll: warm - start, poll, moves }).toEqual({ firstPoll: 2, poll: 4, moves: 9 });
+  expect(3 * poll + moves).toBeLessThan(60);
 });
 
 const AT = "2026-11-28T10:00:00.000000Z";
@@ -258,7 +243,7 @@ test("plane changes: a failed poll, a 429 included, keeps its cursor, and replay
   const db = memoryDb();
   const items: PlaneItem[] = [{ seq: 1, updated_at: "2026-11-28T10:00:20.000000Z" }, { seq: 2, updated_at: "2026-11-28T10:00:30.000000Z" }];
   const w = planeWorld(items, { 1: [say("c-1", "2026-11-28T10:00:20.000000Z")], 2: [say("c-2", "2026-11-28T10:00:30.000000Z")] });
-  const tracker = plane(source(), "box", w.io, false, ["acme/web"]);
+  const tracker = plane(source(), w.io, ["acme/web"]);
   const watch: Watch = { adapter: "plane", system: "plane", tracker: tracker as Watch["tracker"] };
   const cursor = () => (db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'plane'").get() as { cursor: string } | null)?.cursor.split(",")[0];
   const setCursor = (c: string) => db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('plane', ?, 0) ON CONFLICT DO UPDATE SET cursor = excluded.cursor", [c]);
@@ -296,7 +281,7 @@ test("plane changes: a row removed mid-listing holds the cursor, so a closure th
     }
     return r;
   }) as typeof fetch;
-  const tr = plane(source(), "box", w.io, true, ["acme/web"]);
+  const tr = plane(source(), w.io, ["acme/web"]);
   const first = await tr.changes!(AT);
   expect([first.tickets.some((t) => t.externalId === "ENG-1001"), first.cursor]).toEqual([false, AT]);
   const second = await tr.changes!(first.cursor);
@@ -306,7 +291,7 @@ test("plane changes: a row removed mid-listing holds the cursor, so a closure th
 test("plane changes: a save that commits after a newer one, stamped within POLL_OVERLAP of the cursor, is still read with its comments", async () => {
   const items: PlaneItem[] = [{ seq: 1, updated_at: "2026-11-28T10:00:30.000000Z" }];
   const notes: Record<number, PlaneNote[]> = {};
-  const tr = plane(source(), "box", planeWorld(items, notes).io, true, ["acme/web"]);
+  const tr = plane(source(), planeWorld(items, notes).io, ["acme/web"]);
   const a = await tr.changes!(AT);
   items.push({ seq: 2, state: "Done", updated_at: "2026-11-28T10:00:25.000000Z" });
   notes[2] = [say("c-late", "2026-11-28T10:00:25.000000Z")];
@@ -317,7 +302,7 @@ test("plane changes: a save that commits after a newer one, stamped within POLL_
 test("plane changes: after a bulk edit a quiet poll costs one request, as the cursor names the items it read; a failed poll keeps it", async () => {
   const items: PlaneItem[] = Array.from({ length: 20 }, (_, n) => ({ seq: n + 1, updated_at: "2026-11-28T10:00:30.000000Z" }));
   const w = planeWorld(items, Object.fromEntries(items.map((i) => [i.seq, [say(`c-${i.seq}`, "2026-11-28T10:00:30.000000Z")]])));
-  const tr = plane(source(), "box", w.io, true, ["acme/web"]);
+  const tr = plane(source(), w.io, ["acme/web"]);
   let { cursor } = await tr.changes!();
   const costs: number[] = [];
   const said: number[] = [];
@@ -336,7 +321,7 @@ test("plane changes: after a bulk edit a quiet poll costs one request, as the cu
 test("plane changes: a comment whose item Plane's activity job bumps late is still delivered", async () => {
   const items: PlaneItem[] = [{ seq: 1, updated_at: "2026-11-28T09:59:00.000000Z" }, { seq: 2, updated_at: "2026-11-28T10:00:20.000000Z" }];
   const notes: Record<number, PlaneNote[]> = {};
-  const tr = plane(source(), "box", planeWorld(items, notes).io, true, ["acme/web"]);
+  const tr = plane(source(), planeWorld(items, notes).io, ["acme/web"]);
   const a = await tr.changes!("2026-11-28T09:59:00.000000Z");
   notes[1] = [say("c-sol", "2026-11-28T10:00:01.000000Z"), say("c-old", "2026-11-28T09:57:30.000000Z")];
   items[0]!.updated_at = "2026-11-28T10:00:24.000000Z";
@@ -347,7 +332,7 @@ test("plane changes: a comment whose item Plane's activity job bumps late is sti
 test("plane changes: the listing cutoff and the kept pairs compare alike to the microsecond, so a quiet poll costs one request", async () => {
   const items: PlaneItem[] = [{ seq: 1, updated_at: "2026-11-28T10:01:20.000802Z" }, ...Array.from({ length: 20 }, (_, n) => ({ seq: n + 2, updated_at: "2026-11-28T10:00:20.000101Z" }))];
   const w = planeWorld(items);
-  const tr = plane(source(), "box", w.io, true, ["acme/web"]);
+  const tr = plane(source(), w.io, ["acme/web"]);
   let { cursor } = await tr.changes!("2026-11-28T10:00:00.000000Z");
   const costs: number[] = [];
   for (let n = 0; n < 3; n++) {
@@ -362,14 +347,14 @@ test("plane changes: a comment with an out-of-range character reference reads as
   expect(toText("<p>a&#x110000;b&#99999999999;c</p>")).toBe("a\ufffdb\ufffdc");
   const items: PlaneItem[] = [{ seq: 1, updated_at: "2026-11-28T10:00:30.000000Z" }, { seq: 2, state: "Done", updated_at: "2026-11-28T10:00:31.000000Z" }];
   const notes = { 1: [{ ...say("c-bad", "2026-11-28T10:00:30.000000Z"), comment_html: "<p>&#x110000;</p>" }] };
-  const r = await plane(source(), "box", planeWorld(items, notes).io, true, ["acme/web"]).changes!(AT);
+  const r = await plane(source(), planeWorld(items, notes).io, ["acme/web"]).changes!(AT);
   expect([r.comments.map((c) => c.body), r.tickets.find((t) => t.externalId === "ENG-2")?.state, r.cursor.split(",")[0]]).toEqual([["\ufffd"], "closed", "2026-11-28T10:00:31.000000Z"]);
 });
 
 test("plane changes: a comment's lookback spans both the item's listing lag and its bump lag", async () => {
   const items: PlaneItem[] = [{ seq: 1, updated_at: "2026-11-28T10:04:45.000000Z" }, { seq: 2, updated_at: "2026-11-28T10:05:30.000000Z" }];
   const w = planeWorld(items, { 1: [say("c-sol", "2026-11-28T10:00:00.000000Z")] });
-  const tr = plane(source(), "box", w.io, true, ["acme/web"]);
+  const tr = plane(source(), w.io, ["acme/web"]);
   const r = await tr.changes!(`2026-11-28T10:05:30.000000Z,${w.uuid(2)}=2026-11-28T10:05:30.000000Z`);
   expect(r.comments.map((c) => c.id)).toEqual(["c-sol"]);
 });
@@ -377,7 +362,7 @@ test("plane changes: a comment's lookback spans both the item's listing lag and 
 test("plane changes: an empty first poll stores a baseline, and a cold scan reports closures, so a hub task never stays open", async () => {
   const items: PlaneItem[] = [];
   const notes: Record<number, PlaneNote[]> = {};
-  const tr = plane(source(), "box", planeWorld(items, notes).io, true, ["acme/web"]);
+  const tr = plane(source(), planeWorld(items, notes).io, ["acme/web"]);
   const empty = await tr.changes!();
   expect(empty.cursor).not.toBe("");
   items.push({ seq: 1, updated_at: "2026-11-28T10:00:05.000000Z" });
@@ -398,7 +383,7 @@ test("plane changes: an empty first poll stores a baseline, and a cold scan repo
 test("plane comments: paging stops only at a comment strictly older than the cutoff, to the microsecond", async () => {
   const items: PlaneItem[] = [{ seq: 1, updated_at: "2026-11-28T10:06:00.000000Z" }];
   const notes = { 1: [...Array.from({ length: 99 }, (_, k) => say(`n-${k}`, "2026-11-28T10:05:00.000000Z")), say("c-802", "2026-11-28T10:00:00.000802Z"), say("c-101", "2026-11-28T10:00:00.000101Z")] };
-  const tr = plane(source(), "box", planeWorld(items, notes).io, true, ["acme/web"]);
+  const tr = plane(source(), planeWorld(items, notes).io, ["acme/web"]);
   const r = await tr.changes!("2026-11-28T10:06:00.000000Z");
   expect(r.comments.slice(-2).map((c) => c.id)).toEqual(["c-802", "c-101"]);
 });
@@ -417,7 +402,7 @@ test("plane changes: a comment deleted between comment pages fails the poll, so 
     }
     return r;
   }) as typeof fetch;
-  const tr = plane(source(), "box", w.io, true, ["acme/web"]);
+  const tr = plane(source(), w.io, ["acme/web"]);
   const start = "2026-11-28T10:00:30.000000Z";
   const first = await tr.changes!(start);
   expect([first.cursor, w.logs.at(-1)]).toEqual([start, "plane ENG: changes skipped: plane comments of ENG-1: changed while read"]);
@@ -428,7 +413,7 @@ test("plane changes: the cursor keeps Plane's microseconds, so a newer save in t
   const items: PlaneItem[] = [{ seq: 1, updated_at: "2026-11-28T10:00:30.000101Z" }];
   const notes = { 1: [say("c-1", "2026-11-28T10:00:30.000101Z")] };
   const w = planeWorld(items, notes);
-  const tr = plane(source(), "box", w.io, true, ["acme/web"]);
+  const tr = plane(source(), w.io, ["acme/web"]);
   const a = await tr.changes!(AT);
   items[0]!.updated_at = "2026-11-28T10:00:30.000802Z";
   notes[1].unshift(say("c-2", "2026-11-28T10:00:30.000802Z"));
@@ -441,32 +426,17 @@ test("plane changes: one poll reads every changed item and every new comment, at
   const notes: Record<number, PlaneNote[]> = Object.fromEntries(items.map((i) => [i.seq, [say(`c-${i.seq}`, "2026-11-28T10:00:30.000000Z")]]));
   notes[1] = Array.from({ length: 701 }, (_, k) => say(`d-${k}`, "2026-11-28T10:00:20.000000Z"));
   const w = planeWorld(items, notes);
-  const tr = plane(source(), "box", w.io, true, ["acme/web"]);
+  const tr = plane(source(), w.io, ["acme/web"]);
   const r = await tr.changes!(AT);
   expect([r.comments.length, r.tickets.length, r.tickets.find((t) => t.externalId === "ENG-4501")?.state, r.cursor!.split(",")[0]]).toEqual([9000 + 701, 9001, "closed", "2026-11-28T10:00:30.000000Z"]);
   // The project lookup, 10 listing pages, 9,000 items at one comment page and one at 8.
   expect(w.reqs.length).toBe(1 + 10 + 9000 + 8);
 }, 30_000);
 
-test("plane listInProgress and listInReview keep a ticket delegated only by assignment once reassigned, so the pass stops its session; the review count does not", async () => {
-  const items: PlaneItem[] = [
-    { seq: 1, labels: [], state: "In Progress", assignees: [PLANE_BOT] },
-    { seq: 2, labels: [], state: "In Review", assignees: [PLANE_BOT] },
-    { seq: 3, labels: [], state: "Ready to merge", assignees: [PLANE_BOT] },
-  ];
-  const w = planeWorld(items);
-  const tr = () => plane(source({ readyToMerge: "Ready to merge" }), "box", w.io, true);
-  const other = (ts: { id: string; otherAssignee?: string }[]) => ts.map((t) => [t.id, !!t.otherAssignee]);
-  expect([other(await tr().listInProgress()), other(await tr().listInReview())]).toEqual([[["ENG-1", false]], [["ENG-2", false], ["ENG-3", false]]]);
-  for (const i of items) i.assignees = [NEJC];
-  expect([other(await tr().listInProgress()), other(await tr().listInReview())]).toEqual([[["ENG-1", true]], [["ENG-2", true], ["ENG-3", true]]]);
-  expect(await tr().listInReview(true)).toEqual([]);
-});
-
 test("plane park and toReview send their write in the same tick as go, after every read", async () => {
   const w = planeWorld([{ seq: 1 }]);
-  const tr = plane(source(), "box", w.io, true);
-  const t = (await tr.listReady())[0]!;
+  const tr = plane(source(), w.io, ["acme/web"]);
+  const t = (await tr.changes!()).tickets[0]!;
   const fetch = w.io.fetch;
   let stale = false;
   const patched: boolean[] = [];
@@ -488,17 +458,15 @@ test("plane park and toReview send their write in the same tick as go, after eve
 });
 
 test("plane verifyWebhook signs the received bytes, not decoded text", async () => {
-  const tr = plane(source(), "box", planeWorld([]).io, true);
+  const tr = plane(source(), planeWorld([]).io);
   const body = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("{}")]);
   const sig = createHmac("sha256", "pw").update(body).digest("hex");
   expect(await tr.verifyWebhook!(new Request("http://hub/", { method: "POST", headers: { "x-plane-signature": sig }, body }))).toBe(true);
 });
 
-test.skipIf(process.env.TENDER_LIVE !== "plane")("plane live smoke: lists ready tickets and reads one back (TENDER_LIVE=plane, PLANE_URL, PLANE_WORKSPACE, PLANE_PROJECT)", async () => {
+test.skipIf(process.env.TENDER_LIVE !== "plane")("plane live smoke: reads ready tickets and reads one back (TENDER_LIVE=plane, PLANE_URL, PLANE_WORKSPACE, PLANE_PROJECT)", async () => {
   restore();
-  const tr = plane(source({ baseUrl: process.env.PLANE_URL, workspace: process.env.PLANE_WORKSPACE, project: process.env.PLANE_PROJECT }), "box", { ...fakeIo().io, fetch }, true);
-  const ready = await tr.listReady();
-  const first = await tr.changes!();
-  expect(first.tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual(ready.map((t) => t.externalId!));
+  const tr = plane(source({ baseUrl: process.env.PLANE_URL, workspace: process.env.PLANE_WORKSPACE, project: process.env.PLANE_PROJECT }), { ...fakeIo().io, fetch });
+  const ready = (await tr.changes!()).tickets.filter((t) => t.state === "ready");
   if (ready[0]) expect((await tr.view(ready[0])).open).toBe(true);
 });

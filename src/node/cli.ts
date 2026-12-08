@@ -1,11 +1,13 @@
-import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Config, Io } from "../types";
-import { quote } from "../util";
-import { ticketArg, ticketRefs } from "../trackers";
+import { quote, save } from "../util";
+import { ticketArg, ticketRefs } from "../trackers/registry";
 
-type Node = NonNullable<Config["node"]>;
+// `token`: a session's own token, read from its file by the caller.
+type Node = NonNullable<Config["node"]> & { token?: string };
 type Opts = Record<string, string>;
 export type Wire = Record<string, any>;
 
@@ -14,6 +16,7 @@ export const FEED_WAIT = 25;
 export const TOKEN_EXIT: Record<string, number> = { token_invalid: 3, token_revoked: 4, token_replaced: 6 };
 
 export function token(node: Node) {
+  if (node.token !== undefined) return node.token;
   try {
     return readFileSync(node.tokenFile, "utf8").trim();
   } catch (e) {
@@ -34,43 +37,42 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
   return json;
 }
 
+/** A hold's entry in a `POST /v1/renew` answer; one the hub refused, or left out, throws as `call` throws a refused write. */
+export const renewed = (x: Wire | undefined): Wire => {
+  if (!x || x.error) throw Object.assign(new Error(`hub: ${x?.error ?? "no_lease"}: ${x?.message ?? "the renew answered nothing for this claim"}`), { code: x?.error });
+  return x;
+};
+/** When a lease call was sent, by both clocks, which its answer's `requeue_ms` counts from. */
+export type Sent = { wall: number; mono: number };
+export const stamp = (): Sent => ({ wall: Date.now(), mono: performance.now() });
+
 const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
 const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });
 const show = (r: Wire) => JSON.stringify(r, null, 2);
 
-/** Writes `text` to `file` (mode 600) through a fresh temp file and a rename, making missing parents (mode 700). */
-export const save = (file: string, text: string) => {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
-  try {
-    writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
-    renameSync(tmp, file);
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
-  }
-};
-
-/** Trades a join code for a session token and saves it to `node.tokenFile`, holding `<tokenFile>.lock`; with `config`, a first join that also writes that new config. Returns the agent id. */
-export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, config?: { path: string; text: string }) {
+/** Trades a join code, or a pool secret (`tdp_…`) for instance `name`, for a token and saves it to `node.tokenFile`, holding its `tokenLock`; with `config`, a first join that also writes that new config. Returns the agent id. */
+export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, config?: { path: string; text: string }, name = "") {
   mkdirSync(dirname(node.tokenFile), { recursive: true, mode: 0o700 });
   // One real path per token, so every alias of it takes the same lock.
   const file = join(realpathSync(dirname(node.tokenFile)), basename(node.tokenFile));
-  if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${node.tokenFile} is a symlink; point node.token at the file itself`);
+  if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${node.tokenFile} is a symlink; point runner.token or dev.token at the file itself`);
   if (config && join(realpathSync(dirname(config.path)), basename(config.path)) === file) throw new Error(`${config.path} is the token file; pass another --config`);
-  const lock = `${file}.lock`;
   try {
-    closeSync(openSync(lock, "wx"));
+    accessSync(dirname(file), constants.W_OK);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${lock} exists: another join is running; remove it if none is`);
-    throw e;
+    throw new Error(`${dirname(file)} is not writable (${(e as Error).message}); join needs a writable token file, and a token mounted read-only, such as a Kubernetes Secret, is the runner's input, not join's`);
   }
+  const held = tokenLock(file);
+  const lock = openSync(held, "a");
   try {
+    if (!flock(lock)) throw new Error(`a tender runner run or another join holds ${held}; stop it first`);
     for (const f of config ? [config.path, file] : []) if (existsSync(f)) throw new Error(`${f} exists; join from another directory or pass another --config`);
-    const r = await call(io, node, "POST", "/v1/join", { code }, "");
+    const r = code.startsWith("tdp_") ? await call(io, node, "POST", "/v1/enroll", { secret: code, name }, "") : await call(io, node, "POST", "/v1/join", { code }, "");
     try {
       save(file, `${r.token}\n`);
     } catch (e) {
+      // A pool's runner logs stderr, so its long-lived token never goes there: enrolling again replaces it.
+      if (code.startsWith("tdp_")) throw new Error(`the instance is enrolled but its token was not saved (${(e as Error).message}); make ${quote(dirname(file))} writable and enroll again, which replaces that token`);
       throw new Error(`the code is spent but the token was not saved (${(e as Error).message}); save it yourself: umask 077; echo ${r.token} > ${quote(file)}`);
     }
     try {
@@ -80,9 +82,23 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, c
     }
     return r.agent_id as number;
   } finally {
-    rmSync(lock, { force: true });
+    closeSync(lock);
   }
 }
+
+/** Kernel flock on open file `fd`, released when the process holding it dies or closes the fd; false if another holds it. */
+export const flock = (fd: number, shared = false) => Bun.spawnSync(["flock", "-n", ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exitCode === 0;
+
+/** A token file's lock in the user's state dir, named by the token's real path (a symlink's target's, as join refuses a symlink), which a run holds and every join of that token takes, whatever config names it; the token may sit on a read-only mount. */
+export const tokenLock = (tokenFile: string) => {
+  // The XDG spec ignores a relative base dir; one would split the lock by working directory.
+  const xdg = process.env.XDG_STATE_HOME;
+  const dir = join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "state"), "tender");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // A missing directory holds no token yet: the run's own check then says so.
+  const real = existsSync(tokenFile) ? realpathSync(tokenFile) : existsSync(dirname(tokenFile)) ? join(realpathSync(dirname(tokenFile)), basename(tokenFile)) : resolve(tokenFile);
+  return join(dir, `.token-${createHash("sha256").update(real).digest("hex").slice(0, 16)}.lock`);
+};
 
 const bodyOf = (opts: Opts) => {
   const file = opts["--body-file"];
@@ -103,7 +119,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "new" && opts["--ticket"] !== undefined && !ticketRefs(id, ticketArg(opts["--ticket"])).length) throw new Error("--ticket must be an issue number of the repo (12) or a ticket key a tracker this config loads takes (ENG-12)");
   if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }));
   if (sub === "ls") {
-    const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"] }).filter((e): e is [string, string] => e[1] !== undefined));
+    const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"], open: opts["--open"] === undefined ? undefined : "1" }).filter((e): e is [string, string] => e[1] !== undefined));
     const r = await call(io, node, "GET", `/v1/tasks?${q}`);
     return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}${t.paused ? " paused" : ""}\t${t.repo}\t${t.title}`).join("\n");
   }
@@ -116,11 +132,11 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "cancel" || sub === "reopen" || sub === "park" || sub === "unpark")
     return show(
       await call(io, node, "POST", `${at(id)}/${sub}`).catch((e: Error & { code?: string }) => {
-        if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"node": {"token": "file:<it>"}\` in a second tender.json and run \`tender task ${sub} ${quote(id)} --config <that file>\``;
+        if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and run \`tender task ${sub} ${quote(id)} --config <that file>\``;
         throw e;
       }),
     );
-  if (sub === "renew") return show(await call(io, node, "POST", `${at(id)}/renew`, hold));
+  if (sub === "renew") return show(renewed((await call(io, node, "POST", "/v1/renew", { holds: [{ task: id, ...hold }] })).leases?.[0]));
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
   throw new Error(`unknown task command ${sub}`);
 }

@@ -5,7 +5,8 @@ import { feedbackWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, raw, root, src, useTempRoot, web, withOdd } from "./helpers";
+import { register } from "../src/trackers/registry";
+import { BARE, config, NODE, oddAdapter, raw, root, src, useTempRoot, web, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -14,11 +15,10 @@ test("config: defaults applied and errors listed", () => {
   expect(c.pollIntervalMs).toBe(60000);
   expect(c.tmuxSession).toBe("tender");
   expect(c.maxConcurrent).toBe(2);
-  expect(c.stallMinutes).toBe(30);
-  for (const v of [0, 1.5, "30"]) expect(() => config({ stallMinutes: v })).toThrow("stallMinutes: positive integer");
+  for (const v of [0, 1.5, "30"]) expect(() => config({ defaults: { sandbox: "nono", stallMinutes: v } })).toThrow("stallMinutes: positive integer");
   expect(c.reposRoot).toMatch(/\/agent-repos$/);
   expect(c.sources[0]).toEqual({ name: "web", tracker: "github", readyLabel: "agent", needsHumanLabel: "needs-human", inProgressLabel: "in-progress", inReviewLabel: "in-review", readyToMergeLabel: "ready-to-merge" });
-  expect(config({ sources: [src({ tracker: "linear", team: "ENG" })] }).sources[0]).toEqual({ name: "web", tracker: "linear", readyLabel: "agent", needsHumanLabel: "needs-human", team: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", done: ["Done"] });
+  expect(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }).sources[0]).toEqual({ name: "web", tracker: "linear", readyLabel: "agent", needsHumanLabel: "needs-human", team: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", done: ["Done"] });
   expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, profile: defaultProfile() });
   const c2 = config({ reposRoot: "/r", repos: ["acme/web", { name: "acme/api", maxConcurrent: 1, baseBranch: "dev" }] });
   expect(web(c2).path).toBe("/r/acme/web");
@@ -31,19 +31,80 @@ test("config: defaults applied and errors listed", () => {
     }
     return "";
   };
-  const e1 = err({ host: "a b", maxConcurrent: 0, sources: [{ name: "Bad Name", tracker: "gitlab" }] });
-  for (const k of ["host:", "maxConcurrent:", "repos:", ".name:", ".tracker:"]) expect(e1).toContain(k);
+  const e1 = err({ host: "a b", runner: { maxConcurrent: 0 }, hub: { sources: [{ name: "Bad Name", tracker: "gitlab" }] } });
+  for (const k of ["host:", "runner.maxConcurrent:", "repos:", "hub.sources[0] (Bad Name).name:", ".tracker:"]) expect(e1).toContain(k);
   const e2 = err(raw({ defaults: {}, repos: [{ name: "acme/web", sandbox: "vm" }, "../x", { name: "-x/y" }, "a/b/c", { path: "/p" }, 7] }));
   for (const k of [`repos[0] (acme/web).sandbox: "nono" | "none" (here or in defaults)`, `repos[1]: must be "owner/name"`, `repos[2].name: must be "owner/name"`, `repos[3]: must be`, `repos[4].name: must be`, `repos[5]: array of`])
     expect(e2).toContain(k);
   expect(err(raw({ repos: [{ name: "acme/web", path: "/a" }, { name: "ACME/Web", path: "/b" }] }))).toContain("unique ignoring case");
   expect(err(raw({ repos: [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/a" }] }))).toContain("paths must be unique");
   expect(err(raw({ repos: [] }))).toContain("repos: non-empty array");
-  expect(err(raw({ sources: [src({ tracker: "linear" })] }))).toMatch(/team/);
-  for (const tracker of ["gitlab", ["github"], { toString: null }, "toString"]) expect(err(raw({ host: "a b", sources: [src({ tracker })] }))).toContain(`sources[0] (web).tracker: "github" | "linear"`);
-  const e3 = err(raw({ sources: [src({ name: "gh", team: "ENG", done: ["Done"], bogus: 1 }), src({ name: "lin", tracker: "linear", team: "ENG", inProgressLabel: "x" })] }));
+  expect(err(raw({ hub: { sources: [src({ tracker: "linear" })] } }))).toMatch(/team/);
+  for (const tracker of ["gitlab", ["github"], { toString: null }, "toString"]) expect(err(raw({ host: "a b", hub: { sources: [src({ tracker })] } }))).toContain(`sources[0] (web).tracker: "github" | "linear"`);
+  const e3 = err(raw({ hub: { sources: [src({ name: "gh", team: "ENG", done: ["Done"], bogus: 1 }), src({ name: "lin", tracker: "linear", team: "ENG", inProgressLabel: "x" })] } }));
   for (const k of ["sources[0] (gh).team: not a github source key", "sources[0] (gh).done: not a github source key", "sources[0] (gh).bogus: not a github source key", "sources[1] (lin).inProgressLabel: not a linear source key"]) expect(e3).toContain(k);
-  expect(err(raw({ defaultHost: "yes" }))).toMatch(/defaultHost/);
+  expect(err(raw({ defaultHost: true }))).toContain("defaultHost: unknown top-level key");
+});
+
+test("sandbox none only on a runner of a remote hub with no hub section, one session at a time", () => {
+  const needs = 'repos[0] (acme/web).sandbox: "none" needs runner.hub and no "hub" section';
+  expect(() => config({ defaults: { sandbox: "none" }, runner: { maxConcurrent: 1 } })).toThrow(needs);
+  expect(() => config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], runner: { maxConcurrent: 1 } })).toThrow(needs);
+  expect(() => config({ defaults: { sandbox: "none" }, runner: { ...NODE, maxConcurrent: 1 } })).toThrow(needs);
+  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: undefined, dev: NODE })).toThrow(needs);
+  expect(web(config({ defaults: { sandbox: "none" }, ...BARE })).sandbox).toBe("none");
+  const one = 'runner.maxConcurrent: must be 1 with sandbox "none" (acme/web)';
+  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: NODE })).toThrow(one);
+  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: { ...NODE, maxConcurrent: 2 } })).toThrow(one);
+  expect(() => config({ repos: [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b", sandbox: "none" }], hub: undefined, runner: { ...NODE, maxConcurrent: 3 } })).toThrow('must be 1 with sandbox "none" (acme/api)');
+});
+
+test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
+  const err = (over: object) => {
+    try {
+      config(over);
+    } catch (e) {
+      return (e as Error).message;
+    }
+    return "";
+  };
+  expect(err({ maxConcurrent: 2 })).toContain("maxConcurrent: unknown top-level key; it belongs in runner");
+  expect(err({ sources: [] })).toContain("sources: unknown top-level key; it belongs in hub");
+  expect(err({ node: NODE })).toContain("node: unknown top-level key");
+  expect(err({ profile: "x" })).toContain("profile: unknown top-level key; it belongs in defaults");
+  expect(err({ sshAliases: [] })).toContain("sshAliases: unknown top-level key; it belongs in dev");
+  expect(err({ runner: { sources: [] } })).toContain("runner.sources: not a runner key; it belongs in hub");
+  expect(err({ hub: { maxConcurrent: 1 } })).toContain("hub.maxConcurrent: not a hub key; it belongs in runner");
+  expect(err({ hub: { repos: [] } })).toContain("hub.repos: not a hub key; it is a top-level key");
+  expect(err({ dev: { notify: ["x"] } })).toContain("dev.notify: not a dev key; it belongs in runner");
+  expect(err({ hub: { hub: "http://h" } })).toContain("hub.hub: not a hub key; it belongs in runner or dev");
+  expect(err({ defaults: { sandbox: "nono", listen: "x" } })).toContain("defaults.listen: unknown key; it belongs in hub");
+  expect(err({ repos: [{ name: "acme/web", tmuxSession: "x" }] })).toContain("repos[0] (acme/web).tmuxSession: unknown key; it belongs in runner");
+  for (const s of ["hub", "runner", "dev"]) expect(() => parseConfig({ ...raw(), [s]: [] }, root)).toThrow(`${s}: object`);
+  expect(err({ hub: undefined, runner: undefined })).toContain('needs a "hub", "runner" or "dev" section');
+});
+
+test("config: a runner with no hub URL runs the in-process hub, built from the hub section", () => {
+  const c = config({ hub: { sources: [], limits: { hopLimit: 2 } } });
+  expect([c.runner, c.node, c.sources, c.hub?.hopLimit]).toEqual([true, undefined, [], 2]);
+  expect(() => config({ hub: undefined })).toThrow('runner.hub: required without a "hub" section');
+  expect(() => config({ runner: { hub: "http://h:1" } })).toThrow('runner.token: "file:<path>"');
+  expect(() => config({ runner: { token: "file:t" } })).toThrow("runner.hub: the hub's URL");
+  expect(config({ hub: undefined, runner: NODE }).node).toEqual({ hub: "http://hub", tokenFile: join(TENDER_DIR, "node.token") });
+  expect(config({ hub: undefined, runner: undefined, dev: NODE }).runner).toBeUndefined();
+});
+
+test("config: a developer machine names its hub in dev unless a runner section does", () => {
+  const c = config({ repos: undefined, hub: undefined, runner: undefined, dev: { ...NODE, share: { "acme/web": "explicit" } } });
+  expect([c.repos, c.runner, c.hub, c.node]).toEqual([{}, undefined, undefined, { hub: "http://hub", tokenFile: join(TENDER_DIR, "node.token"), share: { "acme/web": "explicit" } }]);
+  expect(c.profile).toEqual({ dir: "", types: [] });
+  expect(() => config({ repos: undefined, hub: undefined, runner: undefined, dev: {} })).toThrow('dev.hub: required without a "hub" section');
+  expect(config({ runner: undefined, dev: {} }).node).toBeUndefined();
+  expect(() => config({ runner: NODE, dev: NODE })).toThrow("dev.hub and dev.token: this host's runner section names its hub");
+  expect(() => config({ dev: { token: "file:t" } })).toThrow("dev.hub and dev.token: this host's runner section names its hub");
+  expect(config({ runner: NODE, dev: { share: { "acme/web": "explicit" } } }).node?.share).toEqual({ "acme/web": "explicit" });
+  expect(() => config({ dev: { share: { "acme/web": "explicit" } } })).toThrow("dev.share: needs a hub URL in runner.hub");
+  expect(() => config({ hub: undefined, runner: undefined, dev: { ...NODE, share: { "acme/web": "yes" } } })).toThrow('dev.share: object of "owner/repo" to');
 });
 
 test("a base clone inside a repo's workspace dir is rejected, also through a symlink", () => {
@@ -56,6 +117,27 @@ test("a base clone inside a repo's workspace dir is rejected, also through a sym
   expect(() => config({ repos: [{ name: "acme/web", path: join(root, "ws-alias/acme/web/gh-12.claude") }] })).toThrow(msg);
   expect(web(config({ repos: [{ name: "acme/web", path: join(root, "acme/other") }] })).path).toBe(join(root, "acme/other"));
   expect(web(config()).path).toBe(join(root, "src-web"));
+});
+
+test("a base clone or hub store inside <workspaceRoot>/.intake, where runners keep intake attempts, is rejected", () => {
+  expect(() => config({ repos: [{ name: "acme/web", path: join(root, ".intake/web") }] })).toThrow("repos[0] (acme/web).path: must be outside <workspaceRoot>/.intake");
+  expect(() => config({ hub: { db: join(root, ".intake/hub.db") } })).toThrow("hub.db: must be outside <workspaceRoot>/.intake");
+  expect(config({ hub: { db: join(root, "intake/hub.db") } }).hub!.db).toBe(join(root, "intake/hub.db"));
+  mkdirSync(join(root, ".intake/T-1.1"), { recursive: true });
+  symlinkSync(join(root, ".intake/T-1.1"), join(root, "store"));
+  expect(() => config({ hub: { db: join(root, "store/hub.db") } })).toThrow("hub.db: must be outside <workspaceRoot>/.intake");
+  symlinkSync(".intake/T-1.1/hub.db", join(root, "tender.db"));
+  symlinkSync(join(root, "gone/hub.db"), join(root, "explicit.db"));
+  symlinkSync(join(root, ".intake/T-1.1"), join(root, "gone"));
+  const missing = ": a symlink on its path has a missing target; create the target or use a real path";
+  for (const c of [{}, { hub: {} }]) expect(() => config(c)).toThrow(`<workspaceRoot>/tender.db${missing}`);
+  expect(() => config({ hub: { db: join(root, "explicit.db") } })).toThrow(`hub.db${missing}`);
+  // Followed from the physical dir, `..` leads elsewhere than the path's spelling.
+  mkdirSync(join(root, "data/worker/.intake/T-1.1"), { recursive: true });
+  mkdirSync(join(root, "srv"));
+  symlinkSync(join(root, "data/worker"), join(root, "srv/ws"));
+  symlinkSync("../worker/.intake/T-1.1/hub.db", join(root, "data/worker/tender.db"));
+  expect(() => config({ workspaceRoot: join(root, "srv/ws") })).toThrow(`<workspaceRoot>/tender.db${missing}`);
 });
 
 test.skipIf(process.getuid?.() === 0)("a repo path that cannot be resolved for a reason other than missing segments is rejected", () => {
@@ -80,16 +162,17 @@ test("config: repo overrides of the wrong type are rejected, not replaced by def
   for (const b of ["a..b", "-x", "a b"]) expect(() => config({ repos: [{ name: "acme/web", baseBranch: b }] })).toThrow(".baseBranch: invalid");
 });
 
-test("config: stallMinutes per repo entry, else defaults, else the top level; feedback.maxRounds 1-10, default 3", () => {
-  const c = config({ stallMinutes: 45, defaults: { sandbox: "nono", stallMinutes: 20, feedback: { maxRounds: 2 } }, repos: [{ name: "acme/web", path: "/a", stallMinutes: 5, feedback: { maxRounds: 10 } }, { name: "acme/api", path: "/b" }] });
+test("config: stallMinutes per repo entry, else defaults, else 30; feedback.maxRounds 1-10, default 3", () => {
+  const c = config({ defaults: { sandbox: "nono", stallMinutes: 20, feedback: { maxRounds: 2 } }, repos: [{ name: "acme/web", path: "/a", stallMinutes: 5, feedback: { maxRounds: 10 } }, { name: "acme/api", path: "/b" }] });
   expect(c.repos["acme/web"]).toMatchObject({ stallMinutes: 5, feedbackRounds: 10 });
   expect(c.repos["acme/api"]).toMatchObject({ stallMinutes: 20, feedbackRounds: 2 });
-  expect(web(config({ stallMinutes: 45 }))).toMatchObject({ stallMinutes: 45, feedbackRounds: 3 });
+  expect(web(config({ defaults: { sandbox: "nono", stallMinutes: 45 } }))).toMatchObject({ stallMinutes: 45, feedbackRounds: 3 });
+  expect(web(config())).toMatchObject({ stallMinutes: 30 });
   for (const v of [0, 1.5, "5"]) expect(() => config({ repos: [{ name: "acme/web", stallMinutes: v }] })).toThrow("repos[0] (acme/web).stallMinutes: positive integer");
   for (const f of [3, { maxRounds: 0 }, { maxRounds: 11 }, { maxRounds: 2, x: 1 }, {}]) expect(() => config({ repos: [{ name: "acme/web", feedback: f }] })).toThrow("repos[0] (acme/web).feedback: { maxRounds: integer 1-10 }");
 });
 
-test("config: a profile at the top level, in defaults or on a repo entry, each validated once; tender's own by default", () => {
+test("config: a profile in defaults or on a repo entry, each validated once; tender's own by default", () => {
   const mk = (name: string, types = "types:\n  - { name: default, instructions: instructions/d.md }\n") => {
     mkdirSync(join(root, name, "instructions"), { recursive: true });
     writeFileSync(join(root, name, "instructions/d.md"), "D");
@@ -98,11 +181,11 @@ test("config: a profile at the top level, in defaults or on a repo entry, each v
   };
   const [a, b] = [mk("a"), mk("b")];
   expect(config().profile).toBe(defaultProfile());
-  const c = parseConfig(raw({ profile: a, repos: [{ name: "acme/web", path: "/w", profile: "b" }, { name: "acme/api", path: "/x" }] }), root);
+  const c = parseConfig(raw({ repos: [{ name: "acme/web", path: "/w", profile: "b" }, { name: "acme/api", path: "/x" }], defaults: { sandbox: "nono", profile: a } }), root);
   expect([c.profile.dir, c.repos["acme/web"]!.profile.dir, c.repos["acme/api"]!.profile]).toEqual([a, b, c.profile]);
   expect(parseConfig(raw({ defaults: { sandbox: "nono", profile: b } }), root).repos["acme/web"]!.profile.dir).toBe(b);
-  expect(() => config({ profile: join(root, "none") })).toThrow(`profile: profile ${join(root, "none")}: ENOENT`);
-  expect(() => config({ profile: "" })).toThrow("profile: non-empty string, a profile directory");
+  expect(() => config({ defaults: { sandbox: "nono", profile: join(root, "none") } })).toThrow(`profile: profile ${join(root, "none")}: ENOENT`);
+  expect(() => config({ defaults: { sandbox: "nono", profile: "" } })).toThrow("profile: non-empty string, a profile directory");
   const bad = mk("bad", "types:\n  - { name: default, instructions: instructions/d.md }\n  - { name: x, match: { labels: [x] }, instructions: instructions/nope.md, size: 1 }\n");
   let msg = "";
   try {
@@ -111,21 +194,21 @@ test("config: a profile at the top level, in defaults or on a repo entry, each v
     msg = (e as Error).message;
   }
   expect(msg).toBe(`invalid config:\n  repos[0] (acme/web).profile: profile ${bad} is invalid:\n  types[1] (x).size: unknown key\n  types[1] (x).instructions: "instructions/nope.md" is not a .md file in the profile ${bad}\n  types: default must be the last type`);
-  expect(() => config({ profile: mk("none-default", "types:\n  - { name: x, match: { labels: [x] }, instructions: instructions/d.md }\n") })).toThrow("types: default must be the last type");
-  expect(() => config({ profile: mk("not-list", "types: x\n") })).toThrow("types: list of at most 50 types");
-  expect(() => config({ profile: mk("extra", "types: []\nsteps: []\n") })).toThrow("types.yaml: mapping with types");
+  expect(() => config({ defaults: { sandbox: "nono", profile: mk("none-default", "types:\n  - { name: x, match: { labels: [x] }, instructions: instructions/d.md }\n") } })).toThrow("types: default must be the last type");
+  expect(() => config({ defaults: { sandbox: "nono", profile: mk("not-list", "types: x\n") } })).toThrow("types: list of at most 50 types");
+  expect(() => config({ defaults: { sandbox: "nono", profile: mk("extra", "types: []\nsteps: []\n") } })).toThrow("types.yaml: mapping with types");
 });
 
 test("config: unknown keys at the top level, in defaults and in repos entries are rejected", () => {
-  expect(() => config({ pollIntervalMS: 5000 })).toThrow("pollIntervalMS: unknown key");
+  expect(() => config({ pollIntervalMS: 5000 })).toThrow("pollIntervalMS: unknown top-level key");
   expect(() => config({ defaults: { sandbox: "nono", feedbackAuthor: ["x"] } })).toThrow("defaults.feedbackAuthor: unknown key");
   expect(() => config({ repos: [{ name: "acme/web", criticalpaths: ["x/**"] }] })).toThrow("repos[0] (acme/web).criticalpaths: unknown key");
 });
 
 test("config: values the name regexes would coerce from a non-string are rejected", () => {
-  for (const v of [3, ["tender"]]) expect(() => config({ tmuxSession: v })).toThrow("tmuxSession: [a-z0-9-]");
-  expect(() => config({ sources: [src({ name: ["web"] })] })).toThrow("sources[0].name: required");
-  expect(() => config({ sources: [src({ tracker: "linear", team: 42 })] })).toThrow("team: Linear team key");
+  for (const v of [3, ["tender"]]) expect(() => config({ runner: { tmuxSession: v } })).toThrow("tmuxSession: [a-z0-9-]");
+  expect(() => config({ hub: { sources: [src({ name: ["web"] })] } })).toThrow("sources[0].name: required");
+  expect(() => config({ hub: { sources: [src({ tracker: "linear", team: 42 })] } })).toThrow("team: Linear team key");
   for (const k of ["workspaceRoot", "reposRoot"]) expect(() => config({ [k]: 5 })).toThrow(`${k}: non-empty string`);
 });
 
@@ -154,53 +237,84 @@ test("config: feedbackAuthors defaults to [], from defaults or per repo, validat
 test("config: one warning per repo with empty feedbackAuthors, never matching run.sh's failure grep", () => {
   const c = config({ repos: ["acme/web", { name: "acme/api", feedbackAuthors: ["octocat"] }] });
   const w = feedbackWarnings(c);
-  expect(w).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but answers, operator messages and PR comments are never delivered"]);
+  expect(w).toEqual(["acme/web: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users `tender hub link` maps"]);
   expect(w[0]).not.toMatch(/ failed[:,]| unavailable/);
-  expect(feedbackWarnings({ ...c, node: {} } as Config)).toEqual(["acme/web: feedbackAuthors is empty: questions are posted but operator messages and PR comments are never delivered"]);
+  expect(feedbackWarnings({ ...c, node: {} } as Config)).toEqual(["acme/web: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users `tender hub link` maps"]);
   expect(feedbackWarnings(config({ defaults: { sandbox: "nono", feedbackAuthors: ["lead"] } }))).toEqual([]);
 });
 
 test("config: two jira sources on different sites are refused; one site is fine", () => {
   const jira = (name: string, site: string, project = "ENG") => src({ name, tracker: "jira", site, project });
-  expect(() => config({ sources: [jira("a", "https://a.atlassian.net"), jira("b", "https://b.atlassian.net", "OPS")] })).toThrow("sources: a, b are on different jira sites (https://a.atlassian.net, https://b.atlassian.net); hub refs carry no site yet, so use one");
-  expect(config({ sources: [jira("a", "https://a.atlassian.net"), jira("b", "https://a.atlassian.net", "OPS")] }).sources).toHaveLength(2);
-  expect(config({ sources: [jira("a", "https://acme.atlassian.net"), jira("b", "https://ACME.atlassian.net", "OPS")] }).sources).toHaveLength(2);
+  expect(() => config({ hub: { sources: [jira("a", "https://a.atlassian.net"), jira("b", "https://b.atlassian.net", "OPS")] } })).toThrow("sources: a, b are on different jira sites (https://a.atlassian.net, https://b.atlassian.net); hub refs carry no site yet, so use one");
+  expect(config({ hub: { sources: [jira("a", "https://a.atlassian.net"), jira("b", "https://a.atlassian.net", "OPS")] } }).sources).toHaveLength(2);
+  expect(config({ hub: { sources: [jira("a", "https://acme.atlassian.net"), jira("b", "https://ACME.atlassian.net", "OPS")] } }).sources).toHaveLength(2);
 });
 
 test("config: a source's tracker is checked against the registry, so a registered adapter's system parses through its own parse", async () => {
-  expect(() => config({ sources: [src({ tracker: "odd", space: "S" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
+  expect(() => config({ hub: { sources: [src({ tracker: "odd", space: "S" })] } })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
   expect(() => config({ hub: { mention: { odd: "@me" } } })).toThrow("hub.mention");
   await withOdd(() => {
-    expect(() => config({ sources: [src({ tracker: "gitlab" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira" | "plane" | "clickup" | "odd"`);
-    expect(config({ sources: [src({ tracker: "odd", space: "S" })] }).sources[0]).toEqual({ name: "web", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" });
-    expect(() => config({ sources: [src({ tracker: "odd" })] })).toThrow("sources[0] (web).space: non-empty string");
+    expect(() => config({ hub: { sources: [src({ tracker: "gitlab" })] } })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira" | "plane" | "clickup" | "odd"`);
+    expect(config({ hub: { sources: [src({ tracker: "odd", space: "S" })] } }).sources[0]).toEqual({ name: "web", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" });
+    expect(() => config({ hub: { sources: [src({ tracker: "odd" })] } })).toThrow("sources[0] (web).space: non-empty string");
     expect(config({ hub: { mention: { odd: "@me" } } }).hub?.mention).toEqual({ odd: "@me" });
   });
 });
 
-test("config: tender is the built-in source of hub tasks with no ticket, so no source may take it as name, tracker or mention", () => {
-  expect(() => config({ sources: [src({ name: "tender" })] })).toThrow(`sources[0] (tender).name: "tender" is the built-in source of hub tasks with no ticket`);
-  expect(() => config({ sources: [src({ tracker: "tender" })] })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
+test("config: tender names the hub's own tasks, so no source may take it as name, tracker or mention", () => {
+  expect(() => config({ hub: { sources: [src({ name: "tender" })] } })).toThrow(`sources[0] (tender).name: "tender" names the hub's own tasks`);
+  expect(() => config({ hub: { sources: [src({ tracker: "tender" })] } })).toThrow(`sources[0] (web).tracker: "github" | "linear" | "jira"`);
   expect(() => config({ hub: { mention: { tender: "@me" } } })).toThrow("hub.mention: object of github, linear, jira, plane, clickup to");
 });
 
-test("config: no node and no sources is a local hub when repos are set; sources must be an array, and neither repos nor node still fails", () => {
-  const c = config({ sources: [] });
+test("config: a hub with no sources is a local hub for its repos; sources must be an array, and a hub or runner with no repos fails", () => {
+  const c = config({ hub: { sources: [] } });
   expect([c.sources, c.node]).toEqual([[], undefined]);
-  expect(() => config({ sources: {} })).toThrow("sources: array");
-  expect(() => config({ sources: "web" })).toThrow("sources: array");
-  expect(() => config({ repos: [], sources: [] })).toThrow("sources: non-empty array required, or repos to run hub tasks on a local hub");
+  expect(() => config({ hub: { sources: {} } })).toThrow("sources: array");
+  expect(() => config({ hub: { sources: "web" } })).toThrow("sources: array");
+  expect(() => config({ repos: [], hub: { sources: [] } })).toThrow(`repos: non-empty array of "owner/name"`);
+  expect(() => config({ repos: [], runner: undefined, hub: { sources: [] } })).toThrow(`repos: non-empty array of "owner/name"`);
 });
 
-test("config: a local hub's host names its agent, so it must be a valid agent name; a tracker host keeps the wider host rule", () => {
-  expect(() => config({ host: "_x", sources: [] })).toThrow("host: on a local hub it names the run's agent");
-  expect(() => config({ host: "x".repeat(65), sources: [] })).toThrow("host: on a local hub it names the run's agent");
-  expect(config({ host: "Box.1_a", sources: [] }).host).toBe("Box.1_a");
-  expect(config({ host: "_x" }).host).toBe("_x");
+test("config: a local hub's host names its agent, with or without sources, so it must be a valid agent name; a node host keeps the wider host rule", () => {
+  expect(() => config({ host: "_x", hub: { sources: [] } })).toThrow("host: on a local hub it names the run's agent");
+  expect(() => config({ host: "x".repeat(65), hub: { sources: [] } })).toThrow("host: on a local hub it names the run's agent");
+  expect(() => config({ host: "_x" })).toThrow("host: on a local hub it names the run's agent");
+  expect(config({ host: "Box.1_a", hub: { sources: [] } }).host).toBe("Box.1_a");
+  expect(config({ host: "_x", runner: { hub: "http://h:1", token: "file:node.token" } }).host).toBe("_x");
 });
 
 test("config: sshAliases lists host names, kept as given", () => {
-  expect(config({ sshAliases: ["github-work", "gh.home"] }).sshAliases).toEqual(["github-work", "gh.home"]);
+  expect(config({ dev: { sshAliases: ["github-work", "gh.home"] } }).sshAliases).toEqual(["github-work", "gh.home"]);
   expect(config({}).sshAliases).toBeUndefined();
-  for (const v of ["github-work", [""], ["git@github-work"], ["a b"], [1]]) expect(() => config({ sshAliases: v })).toThrow("sshAliases: array of SSH host aliases");
+  for (const v of ["github-work", [""], ["git@github-work"], ["a b"], [1]]) expect(() => config({ dev: { sshAliases: v } })).toThrow("sshAliases: array of SSH host aliases");
+});
+
+test("an explicit null for a defaulted key is an error; only an omitted key takes its default", () => {
+  const intake = { enabled: ["acme/web:scan"] };
+  const cases: [object, string][] = [
+    [{ runner: { maxConcurrent: null } }, "runner.maxConcurrent: positive integer"],
+    [{ runner: { pollIntervalMs: null } }, "runner.pollIntervalMs: integer >= 5000"],
+    [{ runner: { tmuxSession: null } }, "runner.tmuxSession: [a-z0-9-]"],
+    [{ defaults: null }, "defaults: object without path"],
+    [{ repos: [{ name: "acme/web", stallMinutes: null }] }, "repos[0] (acme/web).stallMinutes: positive integer"],
+    [{ hub: { intake, judge: { agent: "claude", model: "sonnet", maxPerRun: null } } }, "hub.judge.maxPerRun: integer 1-100"],
+    [{ hub: { prs: { staleDays: null } } }, "hub.prs.staleDays: integer 1-365"],
+    [{ hub: { prs: { staleDays: "7" } } }, "hub.prs.staleDays: integer 1-365"],
+    [{ hub: { sources: [src({ readyLabel: null })] } }, "hub.sources[0] (web).readyLabel: non-empty string"],
+    [{ hub: { sources: [src({ inProgressLabel: null })] } }, "hub.sources[0] (web).inProgressLabel: non-empty string"],
+    [{ defaults: { sandbox: "nono", stallMinutes: null }, repos: [{ name: "acme/web", stallMinutes: 5 }] }, "defaults.stallMinutes: positive integer"],
+    [{ defaults: { sandbox: "nono", autoMerge: "sometimes" }, repos: [{ name: "acme/web", autoMerge: "off" }] }, "defaults.autoMerge:"],
+  ];
+  for (const [over, said] of cases) expect(() => config(over)).toThrow(said);
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "sonnet" } } })).toMatchObject({ maxConcurrent: 2, pollIntervalMs: 60000, tmuxSession: "tender", judge: { maxPerRun: 10 }, prs: { staleDays: 14 } });
+});
+
+test("a tracker adapter's own source keys reach its parse untouched, null included", () => {
+  const off = register({ ...oddAdapter(), system: "nullable", parse: (r, at, check) => (check(r.prefix === undefined || r.prefix === null || typeof r.prefix === "string", `${at}.prefix: string or null`), { space: "s", prefix: r.prefix === undefined ? "N" : r.prefix }) });
+  try {
+    expect(config({ hub: { sources: [{ name: "n", tracker: "nullable", prefix: null }] } }).sources[0]).toMatchObject({ prefix: null });
+  } finally {
+    off();
+  }
 });

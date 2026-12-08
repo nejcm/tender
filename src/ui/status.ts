@@ -8,7 +8,6 @@ import { forgeOf } from "../forges";
 import { handedOff, windows, winName } from "../session/launcher";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
 import { readParked } from "../session/parked";
-import { readReady } from "../review/round";
 import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus } from "../review/phases";
 import { openQuestion } from "../session/question";
@@ -35,8 +34,6 @@ export interface Row {
   pr: string | null;
   /** tender's last auto-merge verdict on the PR's head (the `<ID>.merge` marker): "would" in shadow would merge, "held" refused. */
   merge: "would" | "held" | null;
-  /** tender moved the ticket to Ready to merge (the `<ID>.ready` marker, once the move is confirmed). */
-  ready: boolean;
   /** The ticket carries needs-human (the parked marker the poll writes, see `readParked`): why, and since when (ms). */
   parked: { reason: string; since: number } | null;
   transcript: string | null;
@@ -109,7 +106,6 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         phases: progress(dir, id),
         pr,
         merge: mergeMark(join(dir, `${id}.merge`)),
-        ready: readReady(join(dir, `${id}.ready`))?.step === "moved",
         parked: parkedOf(dir, id),
         transcript: t,
         window: session === "running" ? wins.get(winName(r.key, id)) ?? null : null,
@@ -146,7 +142,7 @@ export const sessionLook = (r: Pick<Row, "session" | "state">) => (r.session ===
 /** `sessionLook`, except a parked ticket shows as `parked` unless waiting or asking. */
 export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked && r.state !== "waiting" && r.state !== "question" ? "parked" : sessionLook(r));
 
-export const prLabel = (r: Row) => [r.pr && `#${/\d+$/.exec(r.pr)![0]}`, r.merge, r.ready && "ready"].filter(Boolean).join(" ") || "-";
+export const prLabel = (r: Row) => [r.pr && `#${/\d+$/.exec(r.pr)![0]}`, r.merge].filter(Boolean).join(" ") || "-";
 
 /** Each `maxInReview` the last pass found reached, as one line; undefined when none is. */
 export function reviewLimit(cfg: Config) {

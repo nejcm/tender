@@ -7,7 +7,8 @@ import { hub } from "../src/hub/api";
 import { createIdentity, HubError, join, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { plan } from "../src/hub/planner";
-import { claim, claimNext, findTask, follow, PLANNER, propose } from "../src/hub/tasks";
+import { claim, claimNext, findTask, follow, propose } from "../src/hub/tasks";
+import { PLANNER } from "../src/protocol";
 import type { Ticket } from "../src/types";
 import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
 
@@ -205,4 +206,14 @@ test("a planner's children start at least the stagger apart; other tasks and res
   const mine = fanOut(owner).map((t) => Number(t.slice(2)));
   for (const id of mine) claim(db, at(121), owner, id, false, undefined, pace);
   expect(mine.map((id) => findTask(db, `T-${id}`)!.state)).toEqual(["claimed", "claimed", "claimed"]);
+});
+
+test("a planner whose ticket route throws is skipped with a log, and the gate round goes on", async () => {
+  const h = setup(true);
+  await planned(h);
+  h.db.run("UPDATE tasks SET state = 'done' WHERE parent_id = 1");
+  const { io, logs } = fakeIo();
+  expect(await gate(h.db, () => T0, config(), io, () => { throw new Error("plugin ticket() failed"); })).toBe(0);
+  expect(h.state(1)).toBe("in_review");
+  expect(logs).toContain("gate T-1: skipped, its ticket github:acme/web#1 failed to route: plugin ticket() failed");
 });

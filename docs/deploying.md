@@ -5,7 +5,7 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 ## Shape
 
 - **One hub host** runs `tender hub serve`: the store (`hub.db`), the API, the lease sweeper, tracker polling, the merge gate and tracker writes. It can also be a worker.
-- **Worker nodes** run `tender node` and `tender run`: a ticket starts only on the worker that claims its hub task. A worker takes unlabelled tickets and its own `host:<host>`, never another host's. Any number, on any machines, all using the hub's tracker account (the same `gh` login, `LINEAR_API_KEY`).
+- **Worker nodes** run `tender node` and `tender runner run`: a ticket starts only on the worker that claims its hub task. A worker takes any task its token's [scopes](hub-api.md#requests) cover (repos, kinds, labels); `host:` is an ordinary label. Any number, on any machines; they hold no tracker credentials, since the hub makes every ticket write.
 - **An interactive node** (a laptop) joins with `agent new <name> --interactive`: it claims only tasks reserved for you, and is where you `watch`, `open` and `resume`.
 - **A developer's machine** joins as an interactive node without tender's sandbox or workers: see [Joining as a developer](#joining-as-a-developer).
 
@@ -15,13 +15,14 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 - Always on, with a clock in sync (leases and token expiry are time-based).
 - Disk for one clone per live ticket plus the agent's build output; size it for `maxConcurrent` clones of your largest repo.
 - The hub host needs `gh` and the tracker credentials: its gate merges PRs and closes tickets.
+- A runner host, a pod included, needs a `gh` login (`gh auth status`) that can read its repos and add labels: it clones and fetches the base, looks up repos and PRs, runs `runner doctor` and cleanup, and labels its PRs `tender` with it. With `hub.githubApp`, pushes and PR creation use the claim's App token instead, so that login needs no push rights.
 - Outbound HTTPS to GitHub (and Linear, Jira, ClickUp or your Plane, if used) and to the agents' model APIs.
 
 ## Network
 
 `hub.listen` is plain HTTP. Never expose it directly:
 
-- **Private network (preferred):** keep `hub.listen` on loopback and put a private overlay in front, so only your machines reach it. For example, with Tailscale: `tailscale serve --bg 7420`, then `node.hub` is `https://<host>.<tailnet>.ts.net`.
+- **Private network (preferred):** keep `hub.listen` on loopback and put a private overlay in front, so only your machines reach it. For example, with Tailscale: `tailscale serve --bg 7420`, then `runner.hub` (or `dev.hub`) is `https://<host>.<tailnet>.ts.net`.
 - **Public with TLS:** a reverse proxy with TLS in front of loopback. Hub tokens are then the only protection, so keep them short-lived and scoped. For example, a Caddyfile:
 
   ```
@@ -36,40 +37,55 @@ How to run the [hub](hub-api.md) on an always-on machine so several machines sha
 
 On the hub host:
 
-1. Install as in [Setup](setup.md): `scripts/setup.sh owner/repo …`, then set `hub` in `tender.json` (`hub.listen`, and `hub.db` before the first run; see [config](config.md#hub-and-node)).
-2. `bun scripts/service.ts hub` installs `tender-hub.service`. If this host also runs agents, add `node` and `run` too (`bun scripts/service.ts node`, `scripts/run.sh service`).
+1. Install as in [Setup](setup.md): `scripts/setup.sh owner/repo …`, then set `hub` in `tender.json` (`hub.listen`, and `hub.db` before the first run; see [config](config.md#hub)).
+2. `bun scripts/service.ts hub` installs `tender-hub.service`.
 3. `tender hub owner-token <you>` prints your owner token; keep it in a password manager.
 4. `tender hub link <you> github <login> owner` so your ticket comments carry owner trust.
+5. If this host also runs agents, point its runner at the served hub: set `runner.hub` to the URL `hub.listen` serves (`http://127.0.0.1:7420` by default) and `runner.token` to `file:node.token`, run `tender agent new <host>` and `tender join <code>`, then install `node` and `run` (`bun scripts/service.ts node`, `scripts/run.sh service`). Without `runner.hub`, `node` has no hub URL to follow and `tender runner run` refuses the store lock `hub serve` holds. The runner must keep `sandbox: "nono"`.
 
 The hub's service `gh` login posts the owner alerts of tasks with no ticket as PR comments, also with `githubApp` set, whose tokens cover only worker pushes and PR creation: give that login PR comment permission on the hub's repos.
 
 On each other machine:
 
-1. Install as in [Setup](setup.md), set `node.hub` to the hub's URL and `node.token` to `file:~/.config/tender/node.token`.
+1. Install as in [Setup](setup.md), set `runner.hub` to the hub's URL and `runner.token` to `file:~/.config/tender/node.token`, and drop the `hub` section.
 2. On the hub host, `tender agent new <name>` (add `--interactive` for a laptop) prints a one-hour, one-use join code.
 3. On the machine, `tender join <code>`, then install `node` (and `run` for a worker) as services.
+
+A joined token expires 30 days after the join (or after a day unused). When it does, `tender runner run` stops its sessions and exits 3, like a pool runner whose token is refused, and `tender join` is refused while that run lives. Before day 30: on the hub host, `tender agent new <name> --force` (a code without `--force` gets `409 session_live` while the old token lives); on the machine, stop `tender runner run`, `tender join` with that code, then start the worker again; tmux sessions survive the restart and its startup call lists them; their session `tender` is refused from the join until the new run's first renew, about a minute.
+
+## Runner pools
+
+For runners that come and go (autoscaled pods or containers), one pool secret replaces a join code per machine ([how enrolling works](hub-api.md#runner-pools)):
+
+1. On the hub host: `tender pool new <name> --max <n>` (with `--repos`, `--kinds`, `--labels` as for `agent new`, and `--owner` once the hub has more than one human) prints the secret once.
+2. Give each runner the secret as the secret env var `TENDER_POOL_SECRET` (e.g. from a Kubernetes Secret) and start it with `sh -c 'tender join --pool && unset TENDER_POOL_SECRET && exec tender runner run'`. `tender join --pool` reads the secret from `TENDER_POOL_SECRET`, or from stdin when that is unset, and refuses it as an argument, where any process on the host could read it. Each start enrolls the runner as its config's `host`, replacing that instance's older token, and saves the new one in `node.token`; `unset` keeps the secret out of `tender runner run` and the sessions it starts. Every replica needs its own `host`: render it into each runner's `tender.json` at start (e.g. from the pod name), never share one config between replicas. For enrolling it must be 1-64 letters, digits, `_`, `.` or `-`, starting with a letter or digit. `tender join --pool` refuses while a `tender runner run` of the same token is live, since swapping the token under it would end it.
+3. `tender pool ls` lists the instances heard from in the last 15 minutes; `tender pool revoke <name> <instance>` stops that runner and bars its name, `tender pool revoke <name>` the secret and all of them. Instance revoke does not contain a leaked secret: whoever holds it can still enroll under another name while a slot is free, or replace a sibling's token by enrolling under its name. For a runner that may have leaked the secret, revoke the pool.
+
+An idle runner still calls the hub every minute, so it keeps its slot and learns of a refused token. When the hub refuses a runner's token (revoked, evicted from a full pool, replaced, or idle a day), `tender runner run` stops its held sessions, and any an ended claim left running, at once, without waiting out their leases, then, once every stop succeeded, sends the hub each held claim's exit proof, best-effort (5 seconds each, so an unreachable hub delays no stop or retry), and once each is stopped (a session tmux confirms gone counts as stopped, and leftover files do not hold it up) exits with 4 (`token_revoked`), 6 (`token_replaced`) or 3 (`token_invalid`), so a supervisor that restarts it enrolls it again. Restart on any exit: a revoked instance's enrollment then fails with `403 instance_revoked`. The hub orphans a revoked or evicted instance's started claims at once; another runner can claim them ten minutes after the later of their lease expiry and the last use of the token recorded on their attempt (the one that claimed or last renewed them). A refused token cannot bring that forward: its startup call is refused too. Only a still-valid token gets the early requeue: a `tender runner run` restarted with the same live `node.token` sends a startup call, and each claim bound to that token that the call does not list is requeued at once. An instance enrolled again, or a replacement pod, gets a new token: with its `node.db` intact, its startup renews and lists the holds that survived, and only those renewed holds move to the new token; the rest wait out the deadline, since the old token's runner may still hold them. Their areas stay held until then. Once the token is refused, `tender runner run` starts no pass and waits out no pull; while a stop keeps failing (or the stop itself throws), it logs `a session stop failed, trying again` every 5 seconds and starts and pulls nothing; if that persists, kill the pod (or the host's `tender` tmux session), which ends its sessions.
+
+The secret sits in every pod's environment for as long as the pool lives, and anyone holding it can enroll up to `max` runners with the pool's scopes: keep it in your platform's secret store, never in an image or a repo, scope the pool to the repos and kinds those runners need, and rotate it by revoking the pool and minting a new one, under the same name if you like: its instances enroll again under their old names as new agents, and the old ones keep their history. An instance's token is not in the environment, only in `node.token`, which must be a writable path: `tender join` refuses, before it spends anything, a token directory it cannot write. A token projected from a Kubernetes Secret (a join-code runner's) is a read-only input to `tender runner run` only; rotate it by updating the Secret and restarting the pod; a token `tender join --pool` could not save is never printed, so fix the file's directory and enroll again. Two runners enrolling under one `host` keep replacing each other's token, each ending the other's run.
 
 ## Joining as a developer
 
 A developer's own Claude Code or Codex sessions can work beside the workers through the hub, sharing tasks, changed paths and messages, without nono, tracker keys or `scripts/setup.sh`. You need the `tender` binary (`bun build --compile tender.ts --outfile dist/tender` in a checkout; below, `tender` is it), `git`, `flock` and `timeout` (on macOS `brew install coreutils flock`), and network access to the hub.
 
-1. On the hub host: `tender agent new <you>-laptop --owner <you> --interactive --repos acme/web,acme/api` prints a one-hour, one-use join code. `--repos` limits the token to those repos; leave it out for all.
-2. On your machine, from any directory without a `tender.json`: `tender join <code> --hub <url>` writes a node-only `~/.config/tender/tender.json` (`host` and `node`, no repos) and the token beside it in `node.token`. Every `tender` command run from a directory without a `tender.json`, such as your projects, uses that file, so the agent needs no `--config`.
+1. On the hub host: `tender agent new <you>-laptop --owner <you> --interactive --repos acme/web,acme/api` prints a one-hour, one-use join code. `--repos` limits the token to those repos, `--kinds` and `--labels` to tasks of those kinds carrying one of those labels; leave them out for all.
+2. On your machine, from any directory without a `tender.json`: `tender join <code> --hub <url>` writes a dev-only `~/.config/tender/tender.json` (`host` and `dev`, no repos) and the token beside it in `node.token`. Every `tender` command run from a directory without a `tender.json`, such as your projects, uses that file, so the agent needs no `--config`.
 3. `tender hook install claude` and/or `tender hook install codex` add the node's session hooks to your own `~/.claude/settings.json` or `~/.codex/hooks.json`, keeping your other settings and hooks. Run them again after moving the binary or the config; that replaces tender's older hooks. Codex skips new or changed hooks until you trust them: after each install, open `/hooks` in Codex and trust tender's hooks.
 4. `tender service node` installs `tender-node.service` (launchd on macOS), which runs this binary's `tender node` with this `tender.json`; it delivers messages to your sessions and reports their presence and changed paths.
-5. `tender team` lists the sessions and claims of everyone working in your token's repos ([watching](watching.md)).
+5. `tender team` lists the sessions, pool runners and claims of everyone working in your token's repos ([watching](watching.md)).
 
-In a session, the agent uses the `tender-hub` skill: `tender task new acme/web "<title>" --for me --paths <glob,…>`, `tender task claim T-12` (which binds the task to the session, found through `/proc` on Linux and `ps` elsewhere, such as macOS), then `tender task status "<text>"` and `tender msg <kind> "<body>"` for that task, and `tender msg ls` to read its thread. `run`, `once`, `intake` and `prs` refuse this config. A message from another developer's agent carries `cloud-agent` trust, so a session in `bypassPermissions` mode holds it for you: `tender asks` lists it, and releasing it needs your owner token, not this machine's agent token (`tender asks release <id> --config <a tender.json whose node.token is your owner token>`, see [config](config.md#cli)).
+In a session, the agent uses the `tender-hub` skill: `tender task new acme/web "<title>" --for me --paths <glob,…>`, `tender task claim T-12` (which binds the task to the session, found through `/proc` on Linux and `ps` elsewhere, such as macOS), then `tender task status "<text>"` and `tender msg <kind> "<body>"` for that task, and `tender msg ls` to read its thread. `run`, `open`, `resume`, `intake` and `prs` refuse this config. A message from another developer's agent carries `cloud-agent` trust, so a session in `bypassPermissions` mode holds it for you: `tender asks` lists it, and releasing it needs your owner token, not this machine's agent token (`tender asks release <id> --config <a tender.json whose dev.hub is this hub and whose dev.token is your owner token>`, see [config](config.md#cli)).
 
 The token sits in a file the agent could read, since an unsandboxed session runs as you; the CLI handles it so the agent need not, but nothing enforces that (see the [ADR](adr/0001-company-collaboration-hub.md)).
 
 ## Agent logins on a headless host
 
-Sign in once on the host, interactively over SSH: `claude auth login` (or `claude setup-token` for `sandbox: "none"`, see [Auth](auth.md)) and `CODEX_HOME=~/.codex-tender codex login`. `tender run` refreshes both before they expire; it warns 3 days before a Claude login's own limit. Every host signed in to the same subscription shares its rate limits, so set `maxConcurrent` per host with the total in mind.
+For the default sources, on the host over SSH: `tender auth claude` stores a `claude setup-token` token (see [Auth](auth.md#claude-auth); it lasts a year, nothing refreshes it) and `tender auth codex` signs Codex in, which `tender runner run` refreshes before it expires. A pod with no terminal sets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN_MINTED` (the date it was minted, `YYYY-MM-DD`; without it the expiry is unknown and nothing warns) (or, with `api-key`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) as a secret and runs `tender auth claude` (or `tender auth codex`) before `tender runner run`; the secret lands in a mode-600 file and sessions only ever get nono's phantom. Every host signed in to the same subscription shares its rate limits, so set `maxConcurrent` per host with the total in mind. On a nono runner you can also select [API-key auth](auth.md#api-keys) per agent. For many runners or pods on one ChatGPT plan, sign Codex in once on the hub host instead and give each runner `"auth": {"codex": "hub"}`: a ChatGPT login has one refresh token, so only one process may refresh it ([Codex on the hub](auth.md#codex-on-the-hub)).
 
 ## GitHub App for cloud workers
 
-Optional. Without it, worker sessions push and open PRs with the worker host's `gh` login. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
+Required for workers: without it the hub refuses a worker's `claim-next` for GitHub repos (`not claimed: hub: not_configured …` each pass), so it never starts one. It still grants their [intake runs](intake.md#runs), which push nothing; the refusal comes only when a pull that could select a session task has none to grant. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
 
 1. Create the App under your organization's (or account's) Settings → Developer settings → GitHub Apps → New GitHub App. Any name and homepage URL; turn the webhook off (tender does not use one). Repository permissions: **Contents** read and write, **Pull requests** read and write; Metadata read-only is added by GitHub. Nothing else: tender asks for exactly these two, and a token cannot get more than the App has. Install only on this account.
 2. Note the App ID on its settings page, then generate a private key there and copy the downloaded `.pem` to the hub host, readable only by the user running `hub serve` (`chmod 600`).
@@ -83,14 +99,18 @@ Optional. Without it, worker sessions push and open PRs with the worker host's `
    `hub serve` reads and parses the key at start and refuses to start with a bad one.
 5. For the `Co-authored-by` trailer, link each developer's GitHub login: `tender hub link <name> github <login> <trust>` (see [CLI](config.md#cli)). Unlinked developers get no trailer.
 
-Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). To stop using the App, remove `hub.githubApp` and restart `hub serve`; workers fall back to their `gh` login at the next start.
+Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` stops workers from starting sessions; only a [local hub](config.md#local-hub) run, with no `runner.hub`, keeps the host's `gh` login.
 
 ## Backups
 
 - `bun scripts/service.ts backup` installs an hourly `tender hub backup`, which writes `<store>.bak` with `VACUUM INTO` while the hub serves.
 - Copy `<store>.bak` off the host on a schedule with any tool (rsync, restic, object storage). A backup on the same disk is not a backup.
-- Restore: stop `tender-hub` and, on the hub host, `tender run` (with its sessions), intake and `prs`; `tender hub restore <file>` refuses while the hub, a run, an intake, a `prs`, an `open` or `resume`, or a `hub owner-token`, `agent new` or `hub link` holds its lock, and those three refuse while a restore runs. Then start them again. Work after the backup is lost. A node that saw newer events gets `cursor_unknown`, logs it, clears its cursor and resumes from its token's read position in the backup, passing over the events it already delivered. The restore marker lands past the newest id of the backup, of the store it replaces and of the clock (in milliseconds), so restoring the same backup twice never reuses an id.
+- Restore: stop `tender-hub` and, on the hub host, `tender runner run` (with its sessions), intake, `prs` and any `watch` or `status` reading a local hub; `tender hub restore <file>` refuses while any command on [the lock list](config.md#cli) holds its lock, and the admin commands there refuse while a restore runs. Then start them again. Work after the backup is lost. A node that saw newer events gets `cursor_unknown`, logs it, clears its cursor and resumes from its token's read position in the backup, passing over the events it already delivered. Ticket comments the hub took in after the backup are taken in again under new ids, so a live session may get them twice. The restore marker lands past the newest id of the backup, of the store it replaces and of the clock (in milliseconds), so restoring the same backup twice never reuses an id.
 - Run one restore drill on the real host before you rely on it.
+
+## Availability
+
+The hub is a single instance on a local SQLite file: no failover, and recovery is a restore from the last backup. Runners ride out a short stop of the hub process: renewals retry, a claim stays renewable until the hub requeues it (an orphaned one is revived by its runner's next renew), and a running session is stopped only 10 seconds before the hub may requeue it (2 leases past its 5-minute lease; a claim still starting, at its 3.5-minute start lease). A runner cut off from a hub that keeps running gets the same grace, on the hub's clock. Planned: a remote database option and a quick restore of the service on another host.
 
 ## Verify a deployment
 

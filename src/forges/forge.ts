@@ -40,6 +40,8 @@ export type Pr = {
   files?: PrFile[];
   /** From the diff, read once the file gates pass: why it holds back, or "" if nothing does; undefined skips the gate. */
   hatch?: string;
+  /** Failed checks the hub judged as passed because the base fails them too. */
+  noise?: string[];
   /** Reviews with something to say, then comments; `changes` marks a review requesting changes. */
   talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean }[];
 };
@@ -110,6 +112,8 @@ export interface Forge {
   comment(io: Io, repo: string, n: string, body: string): Promise<string>;
   deleteBranch(io: Io, repo: string, branch: string, secs: number): Promise<string>;
   editIssueBody(io: Io, repo: string, n: string, body: string): Promise<string>;
+  /** Throws unless the host's CLI is logged in. */
+  loggedIn(io: Io): Promise<void>;
   /** `PRIVATE`, `INTERNAL` or `PUBLIC`. */
   visibility(io: Io, repo: string): Promise<string>;
   lineComments(io: Io, repo: string, n: string): Promise<any[]>;
@@ -132,8 +136,8 @@ export interface Forge {
   /** How a session finds its PR, with `{{repo}}`, `{{owner}}` and `{{branch}}` left for the prompt to fill. */
   prLookup: string;
   noPrCreate: string;
-  /** The env assignment a sandboxed session's script exports. */
-  sessionEnv(wt: string): string;
+  /** The forge env a session and its WIP push run with: nono's capture dir, or on a `none` lane a git credential from the claim's App token file; throws when the hub refused the claim a token. */
+  sessionEnv(wt: string, nono: boolean): Record<string, string>;
   /** CLIs the service job needs on its PATH. */
   tools: string[];
   /** What the sandbox check expects of the host's CLI. */

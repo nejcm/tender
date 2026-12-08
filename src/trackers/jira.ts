@@ -1,5 +1,5 @@
 import type { Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours } from "../util";
+import { hasLabel, hasMarker, Kept, nonEmpty } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { restJson, ticketRepo } from "./shared";
 
@@ -19,7 +19,7 @@ export type JiraSource = SourceBase & {
 };
 
 export function parseJira(r: Record<string, any>, at: string, check: Check) {
-  const s = { site: r.site, project: r.project, todo: r.todo ?? "To Do", inProgress: r.inProgress ?? "In Progress", inReview: r.inReview ?? "In Review", readyToMerge: r.readyToMerge, done: r.done ?? ["Done"], issueType: r.issueType ?? "Task" };
+  const s = { site: r.site, project: r.project, todo: r.todo === undefined ? "To Do" : r.todo, inProgress: r.inProgress === undefined ? "In Progress" : r.inProgress, inReview: r.inReview === undefined ? "In Review" : r.inReview, readyToMerge: r.readyToMerge, done: r.done === undefined ? ["Done"] : r.done, issueType: r.issueType === undefined ? "Task" : r.issueType };
   for (const k of ["todo", "inProgress", "inReview", "issueType"] as const) check(nonEmpty(s[k]), `${at}.${k}: non-empty string`);
   check(s.readyToMerge === undefined || nonEmpty(s.readyToMerge), `${at}.readyToMerge: non-empty string`);
   check(Array.isArray(s.done) && s.done.length > 0 && s.done.every(nonEmpty), `${at}.done: non-empty string array`);
@@ -43,15 +43,19 @@ const iso = (s: unknown) => {
 const jql = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
 const same = (a: unknown, b: string) => String(a).toLowerCase() === b.toLowerCase();
 
-function rest(io: Io, site: string, method: string, path: string, body?: object, mutate = method !== "GET"): Promise<any> {
+function auth(io: Io, mutate: boolean) {
   const user = process.env.JIRA_EMAIL;
   const token = process.env.JIRA_API_TOKEN;
   if (!(mutate && io.dry) && (!user || !token)) throw new Error("JIRA_EMAIL and JIRA_API_TOKEN must be set");
-  const headers = { Accept: "application/json", "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}` };
+  return `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}`;
+}
+
+function rest(io: Io, site: string, method: string, path: string, body?: object, mutate = method !== "GET"): Promise<any> {
+  const headers = { Accept: "application/json", "Content-Type": "application/json", Authorization: auth(io, mutate) };
   return restJson(io, "jira", `${site}/rest/api/2/`, path, { method, headers, body }, mutate);
 }
 
-export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, repos: string[] = []): FullTracker {
+export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
   const api = (method: string, path: string, body?: object, mutate?: boolean) => rest(io, l.site, method, path, body, mutate);
   const issue = (key: string) => `issue/${encodeURIComponent(key)}`;
   const url = (key: string) => key && `${l.site}/browse/${key}`;
@@ -84,19 +88,6 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     const t: Ticket = { id: i.key, ref: i.key, externalId: i.key, title: String(f.summary ?? ""), body: String(f.description ?? ""), url: url(i.key), labels, repo: ticketRepo(labels, f.description), priority: PRIORITY[String(f.priority?.name).toLowerCase()] };
     if (nonEmpty(f.assignee?.accountId) && f.assignee.accountId !== (await viewer())) t.otherAssignee = String(f.assignee.displayName || f.assignee.accountId);
     return t;
-  };
-  const hostLabel = `host:${host}`;
-  // Delegated by the ready label or by assigning the ticket to the API user.
-  const delegated = `(labels = ${jql(l.readyLabel)} OR assignee = currentUser())`;
-  const list = async (status: string, complete = false) => {
-    const { all, more } = await search(`project = ${l.project} AND status = ${jql(status)} AND ${delegated}${defaultHost ? "" : ` AND labels = ${jql(hostLabel)}`} ORDER BY key`);
-    if (more) {
-      const msg = `jira ${l.project} ${status}: ${all.length} issues listed, the rest unknown`;
-      if (complete) throw new Error(msg);
-      io.log(msg);
-    }
-    const ts = await Promise.all(all.filter((i) => KEY.test(i.key)).map(ticket));
-    return defaultHost ? ts.filter((t) => ours(t, host, true)) : ts;
   };
   // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo.
   const seen = async (i: any): Promise<Seen> => {
@@ -134,39 +125,37 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
     if (!t) throw new Error(`jira project ${l.project}: no subtask issue type`);
     return { id: String(t.id) };
   };
-  const create = async (fields: object, subtask = false): Promise<string> => {
-    const d = await api("POST", "issue", { fields: { project: { key: l.project }, issuetype: subtask ? await subtaskType() : { name: l.issueType }, ...fields } });
+  const create = async (fields: object, subtask = false, go?: () => void): Promise<string> => {
+    const issuetype = subtask ? await subtaskType() : { name: l.issueType };
+    auth(io, true);
+    go?.();
+    const d = await api("POST", "issue", { fields: { project: { key: l.project }, issuetype, ...fields } });
     if (io.dry) return "";
     if (!nonEmpty(d?.key) || !KEY.test(d.key)) throw new Error("jira create: no issue key returned");
     return d.key;
   };
   const fields = async (t: Ticket, names: string) => (await api("GET", `${issue(t.ref)}?fields=${names}`)).fields ?? {};
   return {
-    globalIds: true,
-    restartHint: () => `move it to ${l.todo}`,
     describe: () => `jira ${l.project}`,
-    listReady: async () => (await list(l.todo)).filter((t) => !hasLabel(t.labels, l.needsHumanLabel)),
-    listInProgress: () => list(l.inProgress),
-    listInReview: async (complete) => [...(await list(l.inReview, complete)), ...(l.readyToMerge ? (await list(l.readyToMerge, complete)).map((t) => ({ ...t, readyToMerge: true })) : [])],
     // Jira answers 404 for a deleted issue and for one out of reach alike, so neither counts as deleted.
     async closed(id) {
       const i = await api("GET", `${issue(id)}?fields=status`).catch((e) => Promise.reject(/^jira 404:/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e));
       if (!isDone(i)) return;
       return l.done.some((d) => same(i.fields.status.name, d)) ? "done" : "canceled";
     },
-    async claim(t, by = host) {
+    async claim(t, by) {
       await api("PUT", `${issue(t.ref)}/assignee`, { accountId: await viewer() });
       await move(t.ref, l.inProgress);
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note, go) {
       await move(t.ref, l.inReview, go);
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
-      async toReadyToMerge(t: Ticket, note: string) {
-        await move(t.ref, l.readyToMerge!);
+      async toReadyToMerge(t: Ticket, note: string, go?: () => void) {
+        await move(t.ref, l.readyToMerge!, go);
         await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
       },
     }),
@@ -182,8 +171,8 @@ export function jira(l: JiraSource, host: string, io: Io, defaultHost = false, r
       const me = await viewer();
       return (await comments(t)).filter((c) => c.authorId === me);
     },
-    createPhase: (parent, title, description) => create({ summary: title, description, parent: { key: parent.ref } }, true),
-    createTicket: async (_from, title, description) => url(await create({ summary: title, description })),
+    createPhase: (parent, title, description, go) => create({ summary: title, description, parent: { key: parent.ref } }, true, go),
+    createTicket: async (_from, title, description, go) => url(await create({ summary: title, description }, false, go)),
     fileTicket: async (_target, title, description, ls) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) })),
     // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.
     async findMarker(_target, marker) {
@@ -246,7 +235,7 @@ export const jiraAdapter: Adapter<JiraSource> = {
   apiVersion: 1,
   system: "jira",
   parse: parseJira,
-  make: (s, c) => jira(s, c.host, c.io, c.defaultHost, c.repos),
+  make: (s, c) => jira(s, c.io, c.repos),
   ticket: (s, externalId) => (jiraAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
   ownsId: (id, s) => projectOf(id) !== undefined && (!s || projectOf(id) === s.project),
   issuePath: /^\/(?:[\w.-]+\/)*browse\/[A-Z][A-Z0-9_]*-\d+$/,

@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.233624953 +0800
+@@ -150,7 +150,7 @@
+   /\ UNCHANGED <<fence, holder, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts>>
+ 
+ SweepOrphans ==
+-  /\ st \in Holding /\ lease = "expired" /\ holder # "dev" /\ st' = "orphaned"
++  /\ st \in Holding /\ lease = "expired" /\ st' = "orphaned"
+   /\ UNCHANGED <<fence, holder, lease, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts>>
+ 
+ SweepRequeues ==

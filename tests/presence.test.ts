@@ -6,9 +6,9 @@ import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { OFFLINE_MS, report, STALE_MS } from "../src/hub/presence";
 import { propose } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { hook, presence, register, reportPresence } from "../src/node/registry";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -61,7 +61,7 @@ test("presence reports are validated", async () => {
 
 test("a node reports its live sessions, busy as working, through POST /v1/presence", async () => {
   const h = setup();
-  const db = openNodeDb(join(root, NODE_DB));
+  const db = nodeStore(join(root, NODE_DB));
   const node = { hub: "http://hub", tokenFile: join(root, "node.token") };
   writeFileSync(node.tokenFile, `${h.box}\n`);
   register(db, T0, { cli: "claude", id: "s1", address: null, repo: null, mode: null });
@@ -83,9 +83,9 @@ const Y = "acme/y";
 // nejc's agents report: box holds [X, Y], laptop holds *; eve's agents read: rx holds [X], all holds *.
 const team = () => {
   const h = setup();
-  const box = redeem(h.db, T0, newAgent(h.db, T0, "box2", "nejc", false, false, [X, Y])).token;
-  const laptop = redeem(h.db, T0, newAgent(h.db, T0, "laptop", "nejc", false, true)).token;
-  const rx = redeem(h.db, T0, newAgent(h.db, T0, "rx", "eve", false, false, [X])).token;
+  const box = redeem(h.db, T0, newAgent(h.db, T0, "box2", "nejc", { repos: [X, Y] })).token;
+  const laptop = redeem(h.db, T0, newAgent(h.db, T0, "laptop", "nejc", { interactive: true })).token;
+  const rx = redeem(h.db, T0, newAgent(h.db, T0, "rx", "eve", { repos: [X] })).token;
   const all = redeem(h.db, T0, newAgent(h.db, T0, "all", "eve")).token;
   propose(h.db, T0, 1, { repo: X, title: "on x" });
   propose(h.db, T0, 1, { repo: Y, title: "on y" });
@@ -141,7 +141,7 @@ test("a checkout the node did not verify shows only to its owner", async () => {
 
 test("a session seen through its task shows another owner's reader no checkout the hub does not know exactly, whatever the reader's repos", async () => {
   const h = team();
-  const wide = redeem(h.db, T0, newAgent(h.db, T0, "wide", "eve", false, false, [X, "nejc/dotfiles", "Acme/X"])).token;
+  const wide = redeem(h.db, T0, newAgent(h.db, T0, "wide", "eve", { repos: [X, "nejc/dotfiles", "Acme/X"] })).token;
   await h.call(h.laptop, "POST", {
     sessions: [
       { session_ref: "c:mix", state: "idle", task: "T-1", branch: "mine", repo: "nejc/dotfiles", verified: true },

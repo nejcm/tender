@@ -1,11 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { userKey } from "../trackers";
-import { pickAnswer } from "../session/question";
+import { unmention } from "../review/findings";
 import type { TicketComment } from "../types";
 import { HubError } from "./auth";
 import { MAX_MESSAGE } from "./messages";
-import { held, type Hold, type State } from "./tasks";
+import { enqueue, ticketRef } from "./outbox";
+import { held, type Hold } from "./tasks";
+import { type State } from "../protocol";
 
 export const MAX_ASK = 16_000;
 export const MAX_ANSWER = 8000;
@@ -22,15 +24,17 @@ function ownerOf(db: Database, id: number) {
 const insert = (db: Database, at: number, a: Omit<Ask, "id" | "state">) =>
   Number(db.run("INSERT INTO asks (task_id, kind, from_id, to_owner_id, attempt_id, session, question, state, from_state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)", [a.task_id, a.kind, a.from_id, a.to_owner_id, a.attempt_id, a.session, a.question, a.from_state, at]).lastInsertRowid);
 
-/** The holder's question to its human owner: the task is `blocked: awaiting_human`, its claim kept, until the owner answers; it replaces the task's open question. */
+/** The holder's question to its human owner: the task is `blocked: awaiting_human`, its claim kept, until the owner answers, which puts it back `working` (a question shows its session started); it replaces the task's open question. */
 export function ask(db: Database, at: number, actor: number, h: Hold & { question: string }) {
   return tx(db, () => {
     const t = held(db, at, actor, h);
     const prior = db.query<{ from_state: State }, [number]>("SELECT from_state FROM asks WHERE task_id = ? AND kind = 'question' AND state = 'open'").get(t.id);
     db.run("UPDATE asks SET state = 'dismissed' WHERE task_id = ? AND kind = 'question' AND state = 'open'", [t.id]);
-    const id = insert(db, at, { task_id: t.id, kind: "question", from_id: actor, to_owner_id: ownerOf(db, actor), attempt_id: h.attemptId, session: null, question: h.question, from_state: t.state === "blocked" ? prior!.from_state : t.state });
+    const id = insert(db, at, { task_id: t.id, kind: "question", from_id: actor, to_owner_id: ownerOf(db, actor), attempt_id: h.attemptId, session: null, question: h.question, from_state: t.state === "blocked" ? prior!.from_state : t.state === "claimed" ? "working" : t.state });
     db.run("UPDATE tasks SET state = 'blocked', updated_at = ? WHERE id = ?", [at, t.id]);
     append(db, { at, actorId: actor, kind: "task.blocked", subjectType: "task", subjectId: t.id, payload: { by: "hub", cause: "awaiting_human", ask_id: id, attempt_id: h.attemptId, fence: h.fence } });
+    const ref = ticketRef(db, t.id);
+    if (ref) enqueue(db, at, actor, t.id, { op: "comment", body: `question from agent:\n\n${unmention(h.question, ref.system)}` }, `ask:${id}`);
     return { ask_id: id };
   });
 }
@@ -40,14 +44,14 @@ export const hold = (db: Database, at: number, actor: number, taskId: number, se
   tx(db, () => ({ ask_id: insert(db, at, { task_id: taskId, kind: "hold", from_id: actor, to_owner_id: ownerOf(db, actor), attempt_id: null, session, question: text, from_state: null }) }));
 
 /** The owner's answer: a question's unblocks its task while the asking attempt still holds it, and a hold's releases the message to its node. Any other identity is refused. */
-export function answer(db: Database, at: number, actor: number, askId: number, text?: string, via = "hub") {
+export function answer(db: Database, at: number, actor: number, askId: number, text?: string, via = "hub", ref?: string) {
   return tx(db, () => {
     const a = db.query<Ask, [number]>("SELECT * FROM asks WHERE id = ?").get(askId);
     if (!a) throw new HubError("not_found", 404, `no ask ${askId}`);
     if (a.to_owner_id !== actor) throw new HubError("forbidden", 403, `only the owner it is for can answer ask ${askId}`);
     if (a.state !== "open") throw new HubError("ask_closed", 409, `ask ${askId} is ${a.state}`);
     if (a.kind === "question" && !text?.trim()) throw new HubError("bad_request", 400, "a question needs an answer");
-    db.run("UPDATE asks SET state = 'answered', answer = ?, answered_by = ?, answered_at = ? WHERE id = ?", [text ?? null, actor, at, askId]);
+    db.run("UPDATE asks SET state = 'answered', answer = ?, answered_by = ?, answered_at = ?, answer_ref = ? WHERE id = ?", [text ?? null, actor, at, ref ?? null, askId]);
     if (a.kind === "hold") {
       // With its task's repo, so the feed shows the released message only to a token that still covers it.
       const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(a.task_id)!.slug;
@@ -61,21 +65,19 @@ export function answer(db: Database, at: number, actor: number, askId: number, t
   });
 }
 
-/** A tracker comment answers its task's open question when its author is mapped, as `owner` or `allowlisted`, to the human the question is for. */
-export function trackerAnswer(db: Database, at: number, system: string, taskId: number, c: TicketComment) {
-  if (!c.authorId || !c.body.trim()) return;
-  const a = db
-    .query<{ id: number; owner: number; created_at: number }, [number, string, string]>(
-      "SELECT a.id, a.to_owner_id AS owner, a.created_at FROM asks a JOIN external_identities x ON x.identity_id = a.to_owner_id WHERE a.task_id = ? AND a.kind = 'question' AND a.state = 'open' AND x.tracker = ? AND x.external_user_id = ? AND x.trust IN ('owner', 'allowlisted')",
-    )
-    .get(taskId, system, userKey(system, c.authorId));
-  if (a && pickAnswer([{ ...c, author: c.author ?? c.authorId }], a.created_at, [c.author ?? c.authorId])) answer(db, at, a.owner, a.id, c.body.trim().slice(0, MAX_ANSWER), "tracker");
+/** A tracker comment answers its task's open question when it is made after the question, does not start with `tender:`, and its author is `listed` (the repo's `feedbackAuthors`) or mapped, as `owner` or `allowlisted`, to the human the question is for. */
+export function trackerAnswer(db: Database, at: number, system: string, taskId: number, c: TicketComment, listed: boolean) {
+  if (!c.body.trim() || /^\s*tender:/i.test(c.body)) return;
+  const a = db.query<{ id: number; owner: number; created_at: number }, [number]>("SELECT id, to_owner_id AS owner, created_at FROM asks WHERE task_id = ? AND kind = 'question' AND state = 'open' ORDER BY id DESC LIMIT 1").get(taskId);
+  if (!a || !(Date.parse(c.createdAt) > a.created_at)) return;
+  const mapped = !!c.authorId && !!db.query("SELECT 1 FROM external_identities WHERE identity_id = ? AND tracker = ? AND external_user_id = ? AND trust IN ('owner', 'allowlisted')").get(a.owner, system, userKey(system, c.authorId));
+  if ((listed && !!c.author) || mapped) answer(db, at, a.owner, a.id, c.body.trim().slice(0, MAX_ANSWER), "tracker", c.id);
 }
 
 /** The asks for or from `identityId` on tasks in `repos`, oldest first. */
 export const asks = (db: Database, identityId: number, repos: string[], taskId?: number, state?: string) =>
   db
     .query(
-      "SELECT a.id, 'T-' || a.task_id AS task, a.kind, f.name AS 'from', a.question, a.session, a.state, a.answer, o.name AS answered_by, a.answered_at, a.created_at FROM asks a JOIN identities f ON f.id = a.from_id LEFT JOIN identities o ON o.id = a.answered_by JOIN tasks t ON t.id = a.task_id JOIN repos r ON r.id = t.repo_id WHERE ?1 IN (a.to_owner_id, a.from_id) AND (?2 IS NULL OR a.task_id = ?2) AND (?3 IS NULL OR a.state = ?3) AND (?4 OR r.slug IN (SELECT value FROM json_each(?5))) ORDER BY a.id LIMIT 500",
+      "SELECT a.id, 'T-' || a.task_id AS task, a.kind, f.name AS 'from', a.question, a.session, a.state, a.answer, o.name AS answered_by, a.answered_at, a.answer_ref, a.created_at FROM asks a JOIN identities f ON f.id = a.from_id LEFT JOIN identities o ON o.id = a.answered_by JOIN tasks t ON t.id = a.task_id JOIN repos r ON r.id = t.repo_id WHERE ?1 IN (a.to_owner_id, a.from_id) AND (?2 IS NULL OR a.task_id = ?2) AND (?3 IS NULL OR a.state = ?3) AND (?4 OR r.slug IN (SELECT value FROM json_each(?5))) ORDER BY a.id LIMIT 500",
     )
     .all(identityId, taskId ?? null, state ?? null, repos.includes("*") ? 1 : 0, JSON.stringify(repos));

@@ -11,7 +11,7 @@ type Item = { key: string; title: string; body: string; facts: Record<string, st
 export const PARSER = join(import.meta.dir, "../src/config/repo-config.ts");
 const CONFIG_KEY = "contract:config:check";
 const KEY = /^contract:(config:check|(criticalPaths|trust):[A-Za-z0-9./-]{0,60}-[0-9a-f]{8})$/;
-// tender's collect cap (LIMITS.lines in src/intake.ts); more lines and the whole run files nothing.
+// tender's collect cap (LIMITS.lines in src/intake-protocol.ts); more lines and the whole run files nothing.
 const MAX_LINES = 100;
 
 // Same as globRe in tender's src/review/merge.ts (a test keeps them equal): gitignore-style, a pattern without "/" matches at any depth, a literal last segment also covers everything under it.

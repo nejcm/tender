@@ -6,6 +6,7 @@ import { agentConfig, defaultProfile, mergeTypes, parseTypes, repoPath } from ".
 import { baseBranch } from "../forges";
 import { adapter, adapters, secretEnv } from "../trackers";
 import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Session, TaskType } from "../types";
+import { DURATION } from "../intake-protocol";
 import { GIT, read, TENDER_DIR, write } from "../util";
 
 const MAX_FILE = 64 * 1024;
@@ -93,7 +94,6 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
 }
 
 export const INTAKE_KEYS = ["name", "run", "args", "every", "maxPerRun", "secrets", "network", "autoLabel", "labels", "recheck", "recheckAfter", "private", "loopback", "judge"];
-export const DURATION = /^([1-9]\d{0,3})([mhd])$/;
 /** A `categories` fact listing SECURITY, as splinter's lints do: such a finding never gets the ready label. */
 export const securityFact = (v: unknown) => typeof v === "string" && v.toUpperCase().split(",").some((c) => c.trim() === "SECURITY");
 const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
@@ -103,8 +103,8 @@ const reserved = (k: string) =>
   [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", ...agentPrefixes()].some((p) => k.startsWith(`${p}_`)) || secretEnv().includes(k) || /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP)$/.test(k);
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
-// No comma (gh --label splits on it) and no colon, so never host:<host>.
-const LABEL = /^(?=.{1,50}$)[\w./-]+( [\w./-]+)*$/;
+// No comma: gh --label splits on it.
+const LABEL = /^(?=.{1,50}$)[\w./:-]+( [\w./:-]+)*$/;
 
 function parseIntake(raw: unknown, check: Check): IntakeRule[] {
   if (raw === undefined) return [];

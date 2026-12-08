@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { openHubDb } from "../src/db";
+import { memoryDb, openHubDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { createIdentity } from "../src/hub/auth";
-import { loops } from "../src/hub/serve";
+import { createIdentity, join as redeem, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
+import { DRAIN_MS, loops, serve } from "../src/hub/serve";
 import { claim, LEASE, propose } from "../src/hub/tasks";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
-test("loops sweeps and gates at once on its own clock, then on its timers until stopped", async () => {
+test("loops sweeps and gates at once, a claim lapsed while the hub was down included, then on its timers until stopped", async () => {
   const db = openHubDb(join(root, "tender.db"));
   const owner = createIdentity(db, 0, "human", "nejc");
   const agent = createIdentity(db, 0, "agent", "claude", owner);
@@ -17,7 +17,7 @@ test("loops sweeps and gates at once on its own clock, then on its timers until 
   let gates = 0;
   const now = () => LEASE + 1;
   const stop = loops(db, hub(db, now), () => {}, () => undefined, [], async () => (gates++, 0), 5, {}, now);
-  expect(db.query<{ state: string }, []>("SELECT state FROM tasks").get()!.state).toBe("orphaned");
+  expect(db.query<{ state: string; lease_expires_at: number }, []>("SELECT state, lease_expires_at FROM tasks").get()).toEqual({ state: "orphaned", lease_expires_at: expect.any(Number) });
   expect(gates).toBe(1);
   for (let i = 0; gates < 3; i++) {
     if (i > 200) throw new Error("no gate timer");
@@ -27,4 +27,97 @@ test("loops sweeps and gates at once on its own clock, then on its timers until 
   const after = gates;
   await Bun.sleep(30);
   expect(gates).toBe(after);
+});
+
+test("loops logs once at start each source whose comment authors are trusted only through hub link and which has no linked user", () => {
+  const db = openHubDb(join(root, "tender.db"));
+  const owner = createIdentity(db, 0, "human", "nejc");
+  const logs: string[] = [];
+  const ws = [{ adapter: "jira", system: "jira", tracker: {} }, { adapter: "plane", system: "plane", tracker: {} }, { adapter: "gh", system: "github", tracker: {}, forge: true, authors: () => [] }];
+  linkExternal(db, 0, owner, owner, "plane", "u-1", "owner");
+  const stop = loops(db, hub(db, () => 0), (m) => void logs.push(m), () => undefined, ws as never, async () => 0, 60_000, {}, () => 0);
+  stop();
+  expect(logs).toEqual(["jira: no jira user is linked (tender hub link): its ticket comments are never trusted, so a reply answers no question and reaches no session"]);
+});
+
+test("stopping hub serve answers parked long polls as on their timeout, lets a write in flight finish, then refuses new ones", async () => {
+  const db = memoryDb();
+  const s = serve(db, "127.0.0.1", 0, () => {});
+  const owner = ownerToken(db, Date.now(), "nejc");
+  const agent = redeem(db, Date.now(), newAgent(db, Date.now(), "claude")).token;
+  const post = (token: string, path: string, body: BodyInit) => fetch(`${s.url.origin}${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body });
+  const last = db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id;
+  const feed = fetch(`${s.url.origin}/v1/feed?wait=25&after=${last}`, { headers: { authorization: `Bearer ${agent}` } });
+  const pull = post(agent, "/v1/claim-next?wait=25", "{}");
+  await Bun.sleep(50);
+  const write = post(owner, "/v1/tasks/propose", new ReadableStream({ start: async (c) => (await Bun.sleep(300), c.enqueue(new TextEncoder().encode(JSON.stringify({ repo: "acme/web", title: "late" }))), c.close()) }));
+  await Bun.sleep(50);
+  const t0 = Date.now();
+  const stopped = s.stop();
+  const [f, p, w] = await Promise.all([feed, pull, write]);
+  expect([f.status, ((await f.json()) as { events: unknown[] }).events, p.status, w.status]).toEqual([200, [], 204, 200]);
+  await stopped;
+  expect(Date.now() - t0).toBeLessThan(DRAIN_MS);
+  expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM tasks").get()!.n).toBe(1);
+  await expect(fetch(`${s.url.origin}/v1/health`)).rejects.toThrow();
+});
+
+test("a loops or hub serve stop resolves only once the gate round it started ends, and stopping hub serve twice stops it once", async () => {
+  const db = openHubDb(join(root, "tender.db"));
+  let release = () => {};
+  let gated = false;
+  const gate = () => new Promise<number>((resolve) => (release = () => ((gated = true), resolve(0))));
+  const stop = loops(db, hub(db, () => 0), () => {}, () => undefined, [], gate, 60_000, {}, () => 0);
+  const stopped = stop().then(() => gated);
+  await Bun.sleep(20);
+  release();
+  expect(await stopped).toBe(true);
+  gated = false;
+  const s = serve(memoryDb(), "127.0.0.1", 0, () => {}, () => undefined, [], gate);
+  expect(s.stop()).toBe(s.stop());
+  const served = s.stop().then(() => gated);
+  await Bun.sleep(20);
+  release();
+  expect(await served).toBe(true);
+});
+
+test("a stopped loops starts no further watch, blocker read or reconcile, and waits for a login refresh and reconcile it started", async () => {
+  const db = openHubDb(join(root, "tender.db"));
+  let unstick = () => {};
+  const polled: string[] = [];
+  const changes = (name: string) => async () => {
+    polled.push(name);
+    if (name === "a") await new Promise<void>((r) => (unstick = r));
+    return { tickets: [], comments: [], cursor: "c" };
+  };
+  const ws = ["a", "b"].map((name) => ({ adapter: name, system: name, tracker: { changes: changes(name) } }));
+  let reconciled = 0;
+  const api = { ...hub(db, () => 0), reconcile: async () => void reconciled++ };
+  let endLogin = () => {};
+  const logins = { tick: () => new Promise<void>((r) => (endLogin = r)) } as never;
+  const stop = loops(db, api, () => {}, () => undefined, ws as never, async () => 0, 60_000, {}, () => 0, undefined, logins);
+  await Bun.sleep(10);
+  let done = false;
+  const stopped = stop().then(() => (done = true));
+  unstick();
+  await Bun.sleep(10);
+  expect([polled, reconciled, done]).toEqual([["a"], 0, false]);
+  endLogin();
+  await stopped;
+  expect(done).toBe(true);
+});
+
+test("a loops stop waits for the reconcile its poll started", async () => {
+  const db = openHubDb(join(root, "tender.db"));
+  let endReconcile = () => {};
+  let reconciling = false;
+  const api = { ...hub(db, () => 0), reconcile: () => ((reconciling = true), new Promise<void>((r) => (endReconcile = r))) };
+  const stop = loops(db, api, () => {}, () => undefined, [], async () => 0, 60_000, {}, () => 0);
+  for (let i = 0; !reconciling && i < 100; i++) await Bun.sleep(5);
+  let done = false;
+  const stopped = stop().then(() => (done = true));
+  await Bun.sleep(10);
+  expect(done).toBe(false);
+  endReconcile();
+  await stopped;
 });

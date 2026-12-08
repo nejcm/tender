@@ -1,5 +1,5 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, ours, signed } from "../util";
+import { hasLabel, hasMarker, Kept, nonEmpty, signed } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { ticketRepo } from "./shared";
 
@@ -15,7 +15,7 @@ export type LinearSource = SourceBase & {
 };
 
 export function parseLinear(r: Record<string, any>, at: string, check: Check) {
-  const s = { team: r.team, todo: r.todo ?? "Todo", inProgress: r.inProgress ?? "In Progress", inReview: r.inReview ?? "In Review", readyToMerge: r.readyToMerge, done: r.done ?? ["Done"] };
+  const s = { team: r.team, todo: r.todo === undefined ? "Todo" : r.todo, inProgress: r.inProgress === undefined ? "In Progress" : r.inProgress, inReview: r.inReview === undefined ? "In Review" : r.inReview, readyToMerge: r.readyToMerge, done: r.done === undefined ? ["Done"] : r.done };
   for (const k of ["todo", "inProgress", "inReview"] as const) check(nonEmpty(s[k]), `${at}.${k}: non-empty string`);
   check(s.readyToMerge === undefined || nonEmpty(s.readyToMerge), `${at}.readyToMerge: non-empty string`);
   check(Array.isArray(s.done) && s.done.length > 0 && s.done.every(nonEmpty), `${at}.done: non-empty string array`);
@@ -61,7 +61,6 @@ export function projectRepo(claims: ProjectClaim[], team: string, p: { id: strin
 // A label inside a Linear label group is named `<group>:<name>`, so a `repo` group holding `owner/name` reads `repo:owner/name`.
 const labelNames = (c: any): string[] => (c?.nodes ?? []).map((x: any) => (x.parent?.name ? `${x.parent.name}:${x.name}` : x.name));
 
-export const LINEAR_ISSUES = `query($f: IssueFilter, $after: String) { issues(filter: $f, first: 100, after: $after) { nodes { id identifier title description url priority labels { nodes { name parent { name } } } project { id name } assignee { id name } } pageInfo { hasNextPage endCursor } } }`;
 const LIST_PAGES = 10;
 const FIELDS = "id identifier title description url priority updatedAt trashed state { name type } team { key } labels { nodes { name parent { name } } } project { id name } assignee { id name }";
 export const LINEAR_CHANGED = `query($f: IssueFilter, $after: String) { issues(filter: $f, first: 100, after: $after, includeArchived: true, sort: [{ updatedAt: { order: Ascending } }]) { nodes { ${FIELDS} } pageInfo { hasNextPage endCursor } } }`;
@@ -99,7 +98,7 @@ export async function linearUserId(io: Io, email: string) {
   return nodes[0].id as string;
 }
 
-export function linear(l: LinearSource, host: string, io: Io, defaultHost = false, repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): FullTracker {
+export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: () => Promise<ProjectClaim[]> = async () => []): FullTracker {
   const gql = (query: string, variables: object, mutate = false) => graphql(io, query, variables, mutate);
   let states: Map<string, string> | undefined;
   let teamId = "";
@@ -114,11 +113,15 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     return id;
   };
   let me: Promise<string> | undefined;
-  const viewer = () =>
-    (me ??= gql(`query { viewer { id } }`, {}).then((d) => {
+  const viewer = () => {
+    if (me) return me;
+    const p: Promise<string> = gql(`query { viewer { id } }`, {}).then((d) => {
       if (typeof d?.viewer?.id !== "string" || !d.viewer.id) throw new Error("linear viewer: no id");
       return d.viewer.id;
-    }));
+    });
+    p.catch(() => me === p && (me = undefined));
+    return (me = p);
+  };
   const issueComments = async (t: Ticket, since: number, author: "email" | "id"): Promise<TicketComment[]> => {
     const q = `query($id: String!, $since: DateTimeOrDuration!, $after: String) { issue(id: $id) { comments(filter: { createdAt: { gt: $since } }, first: 100, after: $after) { nodes { id body createdAt user { ${author} } } pageInfo { hasNextPage endCursor } } } }`;
     const nodes: any[] = [];
@@ -130,52 +133,17 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     }
     throw new Error(`linear comments: more than 2000 on ${t.id}`);
   };
-  const unrouted = new WeakSet<Ticket>();
-  const list = async (state: string, labels: string[], complete = false): Promise<Ticket[]> => {
-    const filter = { team: { key: { eq: l.team } }, state: { name: { eq: state } }, and: labels.map((n) => ({ labels: { some: { name: { eq: n } } } })) };
-    const all: any[] = [];
-    let more = true;
-    for (let page = 0, after: string | null = null; more && page < LIST_PAGES; page++) {
-      const c: any = await gql(LINEAR_ISSUES, { f: filter, after }).then(
-        (d) => d.issues,
-        (e) => {
-          if (complete || !page) throw e;
-          io.log(`linear ${l.team} ${state}: page ${page + 1} failed, ${all.length} issues kept: ${e.message}`);
-          return { nodes: [] };
-        },
-      );
-      all.push(...c.nodes);
-      more = !!c.pageInfo?.hasNextPage;
-      after = c.pageInfo?.endCursor;
-    }
-    if (more) {
-      const msg = `linear ${l.team} ${state}: ${all.length} issues listed, the rest unknown`;
-      if (complete) throw new Error(msg);
-      io.log(msg);
-    }
-    const nodes = all.filter((i: any) => /^[A-Z0-9]+-\d+$/.test(i.identifier));
-    return Promise.all(
-      nodes.map(async (i: any) => {
-        const t = linearTicket(i);
-        if (typeof i.assignee?.id === "string" && i.assignee.id !== (await viewer())) t.otherAssignee = String(i.assignee.name || i.assignee.id);
-        if (t.repo === undefined && typeof i.project?.id === "string")
-          t.repo = await claims().then(
-            (c) => projectRepo(c, l.team, i.project, io.log),
-            (e) => {
-              if (complete) throw e;
-              return void unrouted.add(t);
-            },
-          );
-        return t;
-      }),
-    );
-  };
-  // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo; project claims need the repos' clones.
-  const seen = async (i: any): Promise<Seen> => {
+  // A ready ticket naming no repo is routed by project claim, only where the repos' clones are (a local hub); undefined when the claims are unreadable.
+  const seen = async (i: any, routes: () => Promise<ProjectClaim[] | undefined> = () => claims().catch(() => undefined)): Promise<Seen | undefined> => {
     const t = linearTicket(i);
-    t.repo = repos.find((r) => r.toLowerCase() === t.repo?.toLowerCase());
     if (typeof i.assignee?.id === "string" && i.assignee.id !== (await viewer())) t.otherAssignee = String(i.assignee.name || i.assignee.id);
-    const ready = i.state?.name === l.todo && hasLabel(t.labels, l.readyLabel) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
+    const ready = isOpen(i) && i.state?.name === l.todo && hasLabel(t.labels, l.readyLabel) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
+    if (ready && t.repo === undefined && typeof i.project?.id === "string") {
+      const c = await routes();
+      if (!c) return;
+      t.repo = projectRepo(c, l.team, i.project, io.log);
+    }
+    t.repo = repos.find((r) => r.toLowerCase() === t.repo?.toLowerCase());
     return { ...t, externalId: i.identifier, state: !isOpen(i) ? "closed" : ready ? "ready" : "open" };
   };
   const note = (identifier: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.user?.email ?? undefined, authorId: c.user?.id ?? undefined, externalId: identifier });
@@ -199,8 +167,9 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     const d = await gql(`mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }`, { id: ref, i: { stateId: id, ...more } }, true);
     if (!io.dry && !d.issueUpdate?.success) throw new Error(`linear issueUpdate: not successful for ${ref}`);
   };
-  const create = async (input: object): Promise<{ id: string; url: string }> => {
+  const create = async (input: object, go?: () => void): Promise<{ id: string; url: string }> => {
     const todo = await stateId(l.todo);
+    go?.();
     const d = await gql(`mutation($i: IssueCreateInput!) { issueCreate(input: $i) { issue { id url } } }`, { i: { teamId, stateId: todo, ...input } }, true);
     if (io.dry) return { id: "", url: "" };
     const i = d.issueCreate?.issue;
@@ -230,19 +199,8 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
     const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(name) }, true);
     if (!io.dry && !d.issueRemoveLabel?.success) throw new Error(`linear issueRemoveLabel: not successful for ${t.id}`);
   };
-  const hostLabel = `host:${host}`;
-  const listMine = (state: string, labels: string[], complete = false) => defaultHost ? list(state, labels, complete).then((r) => r.filter((t) => ours(t, host, true))) : list(state, [...labels, hostLabel], complete);
   return {
-    globalIds: true,
-    restartHint: () => `move it to ${l.todo}`,
     describe: () => `linear ${l.team}`,
-    // Unrouted: some repo's claims could not be read, so the ticket waits rather than start elsewhere or be rejected.
-    listReady: async () => (await listMine(l.todo, [l.readyLabel])).filter((t) => !hasLabel(t.labels, l.needsHumanLabel) && !unrouted.has(t)),
-    listInProgress: () => listMine(l.inProgress, [l.readyLabel]),
-    listInReview: async (complete) => [
-      ...(await listMine(l.inReview, [l.readyLabel], complete)),
-      ...(l.readyToMerge ? (await listMine(l.readyToMerge, [l.readyLabel], complete)).map((t) => ({ ...t, readyToMerge: true })) : []),
-    ],
     async closed(id) {
       const i = (
         await gql(`query($id: String!) { issue(id: $id) { trashed state { name type } } }`, { id }).catch((e) => Promise.reject(/Entity not found/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e))
@@ -253,18 +211,18 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       const st = i.state;
       return st?.type === "canceled" || st?.type === "duplicate" ? "canceled" : l.done.includes(st?.name) ? "done" : undefined;
     },
-    async claim(t, by = host) {
+    async claim(t, by) {
       await move(t.ref, l.inProgress, { assigneeId: await viewer() });
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
-      await comment(t, `picked up on ${by}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
+      await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
     async toReview(t, note, go) {
       await move(t.ref, l.inReview, {}, go);
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
-      async toReadyToMerge(t: Ticket, note: string) {
-        await move(t.ref, l.readyToMerge!);
+      async toReadyToMerge(t: Ticket, note: string, go?: () => void) {
+        await move(t.ref, l.readyToMerge!, {}, go);
         await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
       },
     }),
@@ -279,8 +237,13 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
       const me = await viewer();
       return (await issueComments(t, since, "id")).filter((c) => c.author === me);
     },
-    createPhase: async (parent, title, description) => (await create({ parentId: parent.ref, title, description })).id,
-    createTicket: async (_from, title, description) => (await create({ title, description })).url,
+    createPhase: async (parent, title, description, go) => (await create({ parentId: parent.ref, title, description }, go)).id,
+    async createTicket(_from, title, description, go) {
+      const { url } = await create({ title, description }, go);
+      if (io.dry) return url;
+      if (typeof url !== "string" || !/^https:\/\/\S+$/.test(url)) throw new Error("linear issueCreate: no url returned");
+      return url;
+    },
     async fileTicket(target, title, description, labels) {
       const project = (target.config as LinearRepo | undefined)?.project;
       const projectId = project === undefined ? undefined : await projectOf(project);
@@ -334,11 +297,25 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
         const issues = await pages(LINEAR_CHANGED, from ? { team, updatedAt: { gt: from } } : { team, state: { type: { nin: ["completed", "canceled", "duplicate"] } } });
         const notes = from ? await pages(LINEAR_COMMENTS, { createdAt: { gt: from }, issue: { team } }) : { all: [], more: false };
         if (notes.more) io.log(`linear ${l.team}: over ${notes.all.length} new comments, the older ones skipped`);
-        const tickets = await Promise.all(issues.all.filter((i) => IDENTIFIER.test(i.identifier)).map(seen));
+        let read: Promise<ProjectClaim[] | undefined> | undefined;
+        const routes = () => (read ??= claims().catch(() => undefined));
+        const valid = issues.all.filter((i) => IDENTIFIER.test(i.identifier));
+        const listed = await Promise.all(valid.map((i) => seen(i, routes)));
+        const tickets = listed.filter((t) => t !== undefined);
         // Issues come oldest change first, so a listing cut short resumes after its last one; comments come newest first.
         const comments = notes.all.filter((c) => IDENTIFIER.test(c.issue?.identifier ?? "")).map((c) => note(c.issue.identifier, c)).reverse();
         const last = [...issues.all.map((i) => String(i.updatedAt ?? "")), ...(issues.more ? [] : notes.all.map((c) => String(c.createdAt ?? "")))].sort().at(-1);
-        return { tickets, comments, cursor: last && !(cursor! >= last) ? last : cursor || start };
+        // A deferred ticket holds the cursor, or on a first poll starts one at it, so the next poll lists it again; the rest replay harmlessly.
+        const next = tickets.length < listed.length ? cursor || String(valid[listed.indexOf(undefined)]!.updatedAt ?? "") : last && !(cursor! >= last) ? last : cursor || start;
+        // A full page inside the overlap would list the same issues forever; the next poll starts after its last issue instead.
+        if (issues.more && cursor && !(next > cursor)) {
+          const after = last && last > from! ? last : cursor;
+          io.log(`linear ${l.team}: stuck at ${cursor}: ${issues.all.length} changed issues listed, the page limit; the next poll starts at ${after}, without the overlap`);
+          const deferred = valid.filter((_, k) => listed[k] === undefined).map((i) => i.identifier);
+          if (deferred.length) io.log(`linear ${l.team}: skipped past ${deferred.length} deferred ticket(s): ${deferred.join(", ")}; they are read again when they next change`);
+          return { tickets, comments, cursor: new Date(Date.parse(after) + OVERLAP).toISOString() };
+        }
+        return { tickets, comments, cursor: next };
       } catch (e) {
         io.log(`linear ${l.team}: changes skipped: ${(e as Error).message}`);
         return { tickets: [], comments: [], cursor: cursor ?? "" };
@@ -353,7 +330,8 @@ export function linear(l: LinearSource, host: string, io: Io, defaultHost = fals
         // Read fresh, so a late delivery cannot roll the ticket back; a deleted one answers 200, since Linear disables a hook that keeps failing.
         const i = (await gql(`query($id: String!) { issue(id: $id) { ${FIELDS} } }`, { id: issueId }).catch((e) => (/Entity not found/.test(e.message) ? {} : Promise.reject(e)))).issue;
         if (i?.team?.key !== l.team || !IDENTIFIER.test(i.identifier)) return { tickets: [], comments: [] };
-        return { tickets: [await seen(i)], comments: c ? [note(i.identifier, { ...c, user: { id: c.userId ?? c.user?.id, email: c.user?.email } })] : [] };
+        const t = await seen(i);
+        return { tickets: t ? [t] : [], comments: c ? [note(i.identifier, { ...c, user: { id: c.userId ?? c.user?.id, email: c.user?.email } })] : [] };
       };
       return { delivery: req.headers.get("linear-delivery") ?? "", changes };
     },
@@ -379,7 +357,7 @@ export const linearAdapter: Adapter<LinearSource> = {
   system: "linear",
   parse: parseLinear,
   parseRepo: parseLinearRepo,
-  make: (s, c) => linear(s, c.host, c.io, c.defaultHost, c.repos, async () => (await c.repoTargets()).map(({ repo, target }) => ({ repo, ...(target as LinearRepo) }))),
+  make: (s, c) => linear(s, c.io, c.repos, async () => (await c.repoTargets()).map(({ repo, target }) => ({ repo, ...(target as LinearRepo) }))),
   // Linear takes an identifier wherever it takes an issue id.
   ticket: (s, externalId) => (linearAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
   ownsId: (id, s) => teamOf(id) !== undefined && (!s || teamOf(id) === s.team),
@@ -391,8 +369,8 @@ export const linearAdapter: Adapter<LinearSource> = {
   label: (t) => t.id,
   // Linear turns its profile URLs into mentions, so a word that resolves to linear.app is replaced whole (never decoded, which could reintroduce controls).
   escape: (text) => text.replace(/\S+/g, (w) => (linearLink(w) ? "[linear[.]app link removed]" : w)),
-  repoHint: "have exactly one repo claim it under `tracker.linear` in .tender/config.yaml",
   files: (s, target) => (target as LinearRepo).team === undefined || (target as LinearRepo).team === s.team,
+  stableAuthor: true,
   user: { normalize: (id) => id.toLowerCase(), lookup: linearUserId },
   secretEnv: ["LINEAR_API_KEY", "LINEAR_WEBHOOK_SECRET"],
 };

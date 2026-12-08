@@ -8,12 +8,15 @@ import { openPr } from "../src/pass";
 import { hub } from "../src/hub/api";
 import { join as redeem, linkHuman, newAgent, ownerToken } from "../src/hub/auth";
 import type { GithubApp } from "../src/forges/github/app";
+import { readBlockers } from "../src/hub/intake";
+import type { Route } from "../src/hub/outbox";
 import { claim, propose, release } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
-import { APP_REFRESH_MS, worker } from "../src/node/worker";
+import { NODE_DB } from "../src/node/client";
+import { APP_REFRESH_MS } from "../src/node/claim-files";
+import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -35,16 +38,17 @@ const fakeGithub = (life = 60 * 60_000) => {
   return { calls, fetch, mints: () => calls.filter((c) => c.path.endsWith("/access_tokens")).length };
 };
 
-const setup = (app?: Omit<GithubApp, "id" | "key">) => {
+const setup = (app?: Omit<GithubApp, "id" | "key">, remote = false) => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   linkHuman(db, T0, "nejc", "github", "42", "owner");
-  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, undefined, app && { id: 123, key: privateKey, ...app });
+  const route: Route = (s, id) => (s === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1() } : undefined);
+  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route, app && { id: 123, key: privateKey, ...app }, undefined, remote);
   const { agentId, token } = redeem(db, T0, newAgent(db, T0, "box"));
   const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const mint = (h: { attempt_id: number; fence: number }) =>
     api.fetch(new Request(`http://hub/v1/tasks/T-${task.id}/github-token`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(h) })).then(async (r) => ({ status: r.status, body: (await r.json()) as any }));
-  return { db, api, agentId, token, task, mint };
+  return { db, api, agentId, token, task, mint, route };
 };
 
 test("the hub mints a token per claim for the claim's repo alone, push and PR rights only, with the task's human as co-author", async () => {
@@ -100,17 +104,17 @@ test("a developer session's claim gets no App token, before GitHub is asked", as
 const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
 
 const node = (app?: Omit<GithubApp, "id" | "key">, name = "a") => {
-  const h = setup(app);
+  const h = setup(app, true);
   const ws = join(root, name);
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), h.token);
-  const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+  const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const live = { wins: [] as string[] };
   const f = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   f.io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
-  const w = worker({ ...cfg, node: cfg.node! }, f.io, openNodeDb(join(ws, NODE_DB)));
+  const w = worker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
   const dir = join(ws, "acme", "web");
-  return { ...h, ...f, w, live, dir, file: appTokenFile(dir, "gh-1"), run: () => pass(cfg, f.io, () => fakeTracker({ ready: [t1()] }).tr, "/tender", undefined, w) };
+  return { ...h, ...f, w, live, dir, file: appTokenFile(dir, "gh-1"), run: async () => (await readBlockers(h.db, Date.now, h.route, () => {}), pass(cfg, f.io, w, tenderFixture())) };
 };
 
 test("on a fresh workspace a worker's first start writes its claim's App token beside the clone (mode 600) and a co-author hook into it", async () => {
@@ -141,14 +145,13 @@ test("a live session's App token is minted again before it expires, and not whil
   expect(readFileSync(late.file, "utf8")).toBe("ghs_2");
 });
 
-test("with no App the session keeps the shared gh login: no token file and no co-author hook", async () => {
+test("a remote hub with no App refuses a runner's claim of a GitHub repo's task, each pass, with no attempt and no fence", async () => {
   const n = node();
-  mkdirSync(n.dir, { recursive: true });
-  writeFileSync(n.file, "ghs_stale");
   await n.run();
-  expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
-  expect(existsSync(n.file)).toBe(false);
-  expect(existsSync(join(n.dir, "gh-1", ".git", "hooks", "prepare-commit-msg"))).toBe(false);
+  await n.run();
+  expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(0);
+  expect(n.logs.filter((l) => /not claimed: .*has no GitHub App/.test(l))).toHaveLength(2);
+  expect(n.db.query("SELECT state, attempt_id, fence FROM tasks WHERE id = 1").get()).toEqual({ state: "open", attempt_id: null, fence: 0 });
 });
 
 const prIo = () => {
@@ -201,4 +204,23 @@ test("the capture reads the file the worker writes, under the GH_CONFIG_DIR the 
   expect(run().stdout.toString()).toBe("ghs_9");
   writeFileSync(file, "");
   expect(run().exitCode).not.toBe(0);
+});
+
+test("a GitHub token minted while its claimant's token is revoked is not returned", async () => {
+  const gh = fakeGithub();
+  let h: ReturnType<typeof setup>;
+  h = setup({ fetch: (r) => (h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = ?", [T0, h.agentId]), gh.fetch(r)) });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id);
+  const got = await h.mint({ attempt_id: c.attemptId, fence: c.fence });
+  expect([got.status, got.body.error, got.body.token]).toEqual([401, "token_revoked", undefined]);
+  expect(gh.mints()).toBe(1);
+});
+
+test("a GitHub token minted while its attempt lost its standing is not returned", async () => {
+  const gh = fakeGithub();
+  let h: ReturnType<typeof setup>;
+  h = setup({ fetch: (r) => (h.db.run("UPDATE tasks SET fence = fence + 1 WHERE id = ?", [h.task.id]), gh.fetch(r)) });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id);
+  const got = await h.mint({ attempt_id: c.attemptId, fence: c.fence });
+  expect([got.status, got.body.error, got.body.token]).toEqual([409, "fence_stale", undefined]);
 });

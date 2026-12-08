@@ -259,6 +259,4 @@ test("live layout: the panel prefers the space below the tree, small screens hin
   for (const width of [40, 100]) for (const line of treeScreen(model({ rs: [row({ phases })] }), width, 80, P, { sel: 0, detail: false }).lines) expect(text(line)[0]).toBe(" ");
   const mono = treeScreen(model(), 120, 24, palette({ NO_COLOR: "1" }), { sel: 0, detail: false }).lines.flat();
   expect(mono.find((s) => s.t === "┬")?.b).toBe(true);
-  const ready = treeScreen(model({ rs: [row({ ready: true })] }), 120, 24, P, { sel: 0, detail: false }).lines.flat();
-  expect(ready.find((s) => s.t === "#4 ready")?.fg).toBe(P.ok);
 });

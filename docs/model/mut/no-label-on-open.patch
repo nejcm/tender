@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.209627958 +0800
+@@ -161,7 +161,7 @@
+ \* `tender runner open`: only with a park target from the hub does the node label the ticket, write the marker and stop the session.
+ TakesOver(n) ==
+   /\ handoff = "none" /\ row[n] \in {"held", "reviewing"} /\ Accepts(n)
+-  /\ handoff' = n /\ hfence' = fence /\ sess' = [sess EXCEPT ![n] = "none"] /\ needsHuman' = TRUE /\ cleared' = FALSE
++  /\ handoff' = n /\ hfence' = fence /\ sess' = [sess EXCEPT ![n] = "none"] /\ needsHuman' = needsHuman /\ cleared' = FALSE
+   /\ UNCHANGED <<hub, q, qfence, row, nfence, key, doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs>>
+ 
+ \* `tender runner resume` keeps the label: a holder reopens past a start's check, the reviewed attempt only drops its hand-off; else the marker stays.

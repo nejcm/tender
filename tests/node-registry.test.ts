@@ -7,21 +7,21 @@ import { hub } from "../src/hub/api";
 import { OBSERVED_MS } from "../src/hub/areas";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
 import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
 const NOW = 1_000_000;
 const T0 = Date.UTC(2026, 10, 1);
 const SID = "0b9c1d6e-4f3a-4e2b-9a51-7d2c8e6f1a30";
-const db = () => openNodeDb(join(root, NODE_DB));
+const db = () => nodeStore(join(root, NODE_DB));
 const self = sessionProcess(process.pid)!;
 const event = (hook_event_name: string, o: object = {}) => ({ session_id: SID, cwd: "/w/web", hook_event_name, permission_mode: "bypassPermissions", ...o });
 const repoOf = (cwd: string) => (cwd === "/w/web" ? "acme/web" : undefined);
@@ -122,8 +122,8 @@ test("tender hook creates a missing workspace root", () => {
   writeFileSync(cfg, JSON.stringify(raw({ workspaceRoot: join(root, "new") })));
   const r = tender(["hook", "codex", "--config", cfg], Buffer.from(JSON.stringify(event("SessionStart"))));
   expect(r.exitCode).toBe(0);
-  expect(sessions(openNodeDb(join(root, "new", NODE_DB)))).toHaveLength(1);
-});
+  expect(sessions(nodeStore(join(root, "new", NODE_DB)))).toHaveLength(1);
+}, CLI_TIMEOUT);
 
 test("tender hook, run by a CLI through the printed command, registers the CLI's process and is reaped after it exits", () => {
   const cfg = join(root, "tender.json");
@@ -156,7 +156,7 @@ test("tender hook, run by a CLI through the printed command, registers the CLI's
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr.toString()).toStartWith("tender hook: ");
   expect(tender(["hook", "gemini", "--config", cfg]).exitCode).toBe(2);
-});
+}, CLI_TIMEOUT);
 
 test("codex-hooks.sh with the printed node hook adds it at session start and end and at each turn boundary", () => {
   const cfg = join(root, "tender.json");
@@ -171,7 +171,7 @@ test("codex-hooks.sh with the printed node hook adds it at session start and end
   expect(hooks.PostToolUse).toHaveLength(1);
   expect(Bun.spawnSync(["bash", join(TENDER_DIR, "scripts/codex-hooks.sh"), file]).exitCode).toBe(0);
   expect(readFileSync(file, "utf8")).not.toContain("hook codex");
-});
+}, CLI_TIMEOUT);
 
 test("a registered interactive session's uncommitted changes refuse an overlapping cloud claim until the node stops reporting them", async () => {
   let clock = T0;
@@ -182,7 +182,7 @@ test("a registered interactive session's uncommitted changes refuse an overlappi
   for (const title of ["api", "web"]) propose(hubDb, T0, 1, { repo: "acme/web", title });
   const api = hub(hubDb, () => clock);
   writeFileSync(join(root, "token"), laptop);
-  const cfg = config({ node: { hub: "http://hub", token: `file:${join(root, "token")}` } });
+  const cfg = config({ runner: { hub: "http://hub", token: `file:${join(root, "token")}` } });
   const project = join(root, "web");
   mkdirSync(join(project, "src", "api"), { recursive: true });
   writeFileSync(join(project, "src", "api", "x.ts"), "a\n");
@@ -211,11 +211,11 @@ test("a registered interactive session's uncommitted changes refuse an overlappi
 });
 
 test("observed paths: a held worker clone is read under the tender-check profile on nono lanes, plain on others; over the cap a session reports directories, then the repo", async () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }], ...BARE });
   const d = db();
   for (const [repo, ticket] of [["acme/web", "gh-1"], ["acme/api", "gh-2"], ["acme/web", "gh-3"]]) {
     mkdirSync(join(root, repo!, ticket!, ".git"), { recursive: true });
-    d.run("INSERT INTO attempts VALUES (?, ?, ?, 1, 1, ?)", [repo!, ticket!, "T-1", ticket === "gh-3" ? "ended" : "held"]);
+    d.run("INSERT INTO attempts VALUES (?, ?, ?, 1, 1, ?, NULL, NULL)", [repo!, ticket!, "T-1", ticket === "gh-3" ? "ended" : "held"]);
   }
   register(d, NOW, { cli: "codex", id: "big", address: null, repo: "acme/web", mode: null, cwd: "/w/big" });
   register(d, NOW, { cli: "codex", id: "huge", address: null, repo: "acme/web", mode: null, cwd: "/w/huge" });
@@ -291,7 +291,7 @@ test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX
   expect(installHooks(file, "c")).toBe(true);
   expect(installHooks(file, "c")).toBe(false);
   const cfgFile = join(root, "tender.json");
-  writeFileSync(cfgFile, JSON.stringify(raw({ node: { hub: "http://h:1", token: `file:${join(root, "t")}` } })));
+  writeFileSync(cfgFile, JSON.stringify(raw({ runner: { hub: "http://h:1", token: `file:${join(root, "t")}` } })));
   const env = { ...process.env, HOME: root, CLAUDE_CONFIG_DIR: join(root, "cc"), CODEX_HOME: join(root, "cx") };
   const run = (cli: string) => Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "hook", "install", cli, "--config", cfgFile], { env, stdout: "pipe", stderr: "pipe" });
   for (const [cli, out] of [["claude", join(root, "cc", "settings.json")], ["codex", join(root, "cx", "hooks.json")]] as const) {
@@ -305,13 +305,13 @@ test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX
   const bad = run("claude");
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr.toString()).toStartWith(`skip ${join(root, "cc", "settings.json")}: `);
-});
+}, CLI_TIMEOUT);
 
 test("the node's observed report asks the hub to drop sessions outside its token's repos", async () => {
   const bodies: unknown[] = [];
   const fetch = (async (r: Request) => (bodies.push(await r.json()), Response.json({ ok: true }))) as typeof globalThis.fetch;
   writeFileSync(join(root, "t"), "tdr_x");
-  const cfg = config({ node: { hub: "http://h:1", token: `file:${join(root, "t")}` } });
+  const cfg = config({ runner: { hub: "http://h:1", token: `file:${join(root, "t")}` } });
   await reportObserved(cfg as Config & { node: NonNullable<Config["node"]> }, { ...fakeIo().io, fetch }, db());
   expect(bodies).toEqual([{ sessions: [], partial: true }]);
 });

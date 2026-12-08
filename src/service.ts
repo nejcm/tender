@@ -10,9 +10,10 @@ export const JOBS: Record<string, { description: string; schedule: Schedule; hin
     description: "tender: start agent sessions for ready tickets",
     schedule: { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 },
     hint: "systemctl --user status tender-run; sessions: tmux attach -t tender",
+    args: ["runner", "run"],
   },
   intake: {
-    description: "tender: run the intake rules enabled for this host",
+    description: "tender: schedule the hub's intake rules and file their results",
     schedule: { kind: "interval", minutes: 15 },
     hint: "systemctl --user list-timers tender-intake; logs: journalctl --user -u tender-intake",
   },
@@ -54,7 +55,8 @@ export function serviceJob(name: string, tender: [string, ...string[]], config: 
     cwd,
     env: { PATH: capturePath(tools) },
     schedule: spec.schedule,
-    ...(name === "run" && { leaveChildrenOnStop: true }),
+    // On Linux tmux and each agent run in their own scopes, so a restart may kill everything left in the unit's cgroup, intake commands included.
+    ...(name === "run" && mac && { leaveChildrenOnStop: true }),
   };
 }
 

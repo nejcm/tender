@@ -3,12 +3,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { basename, dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
-import { handoff, labelHandoff, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
-import { relaunch, resume, scopeUnit } from "../src/session/launcher";
+import { handoff, nodePark, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
+import { intakeRoot, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
-import { pass } from "../src/pass";
-import { claudeFile, config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, web, windowsOut, withOdd, worktree } from "./helpers";
+import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -128,7 +127,7 @@ test("a handed-off ticket is parked: no ended-without-PR comment or stall check;
   worktree("gh-3");
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(3)], done: ["gh-2"] });
   const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[1] === "pr" ? { out: a.includes("agent/gh-3") ? '[{"url":"https://pr/3","state":"OPEN"}]' : "[]" } : undefined));
-  await pass(config(), io, () => tr, "/tender");
+  await pass(config(), io, () => tr, tenderFixture());
   expect(calls).toEqual(["review gh-3 PR: https://pr/3"]);
   expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(false);
   expect(cmds).toContain(`rm -rf --one-file-system -- ${root}/acme/web/gh-2`);
@@ -138,12 +137,32 @@ test("a handed-off ticket is parked: no ended-without-PR comment or stall check;
 test("resume refuses a ticket not handed off, ended meanwhile, still windowed or in a repo not in tender.json", async () => {
   clone();
   const target = { key: "acme/web", id: "gh-1" };
-  await expect(resume(config(), tmux([]).io, target, "/tender")).rejects.toThrow("not handed off");
+  await expect(resume(config(), tmux([]).io, target, tenderFixture())).rejects.toThrow("not handed off");
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
-  await expect(resume(config(), tmux().io, target, "/tender")).rejects.toThrow("already has a tmux window");
+  await expect(resume(config(), tmux().io, target, tenderFixture())).rejects.toThrow("already has a tmux window");
   writeFileSync(join(root, "acme/web/gh-1.ended"), "");
-  await expect(resume(config(), tmux([]).io, target, "/tender")).rejects.toThrow("ended");
-  await expect(resume(config(), tmux([]).io, { key: "acme/api", id: "gh-1" }, "/tender")).rejects.toThrow("not in tender.json");
+  await expect(resume(config(), tmux([]).io, target, tenderFixture())).rejects.toThrow("ended");
+  await expect(resume(config(), tmux([]).io, { key: "acme/api", id: "gh-1" }, tenderFixture())).rejects.toThrow("not in tender.json");
+});
+
+test("resume takes a free session slot: with A handed off and B running at maxConcurrent 1, in this repo or one since dropped from repos, or an intake run in flight, it mints nothing and opens no window", async () => {
+  clone();
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
+  for (const b of ["acme/web/gh-2", "acme/gone/gh-9"]) {
+    const { io, cmds } = tmux([b, "bash"]);
+    let calls = 0;
+    const held = async (open: () => Promise<unknown>) => (calls++, await open(), true);
+    await expect(resume(config({ runner: { maxConcurrent: 1 } }), io, { key: "acme/web", id: "gh-1" }, tenderFixture(), held, async () => calls++)).rejects.toThrow("no free session slot");
+    expect(calls).toBe(0);
+    expect(cmds.some((c) => c.startsWith("tmux new-window"))).toBe(false);
+    expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(true);
+  }
+  mkdirSync(join(intakeRoot(config()), "T-7.3"), { recursive: true });
+  await expect(resume(config({ runner: { maxConcurrent: 1 } }), tmux(["bash"]).io, { key: "acme/web", id: "gh-1" }, tenderFixture())).rejects.toThrow("no free session slot");
+  rmSync(intakeRoot(config()), { recursive: true });
+  writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "Original task\n");
+  await resume(config({ runner: { maxConcurrent: 1 } }), tmux(["bash"]).io, { key: "acme/web", id: "gh-1" }, tenderFixture());
+  expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
 });
 
 test("resume starts a new window in the same clone with a continue note before the original prompt, claims nothing and clears the hand-off", async () => {
@@ -153,7 +172,7 @@ test("resume starts a new window in the same clone with a continue note before t
   for (let i = 0; i < 2; i++) {
     writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
     const { io, cmds } = tmux([]);
-    await resume(config(), io, { key: "acme/web", id: "gh-1" }, "/tender");
+    await resume(config(), io, { key: "acme/web", id: "gh-1" }, tenderFixture());
     expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/web/gh-1 ${root}/acme/web/gh-1.sh`);
     expect(cmds.some((c) => c.includes(" clone "))).toBe(false);
     expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
@@ -164,48 +183,21 @@ test("resume starts a new window in the same clone with a continue note before t
   expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
   rmSync(promptFile);
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
-  await expect(resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, "/tender")).rejects.toThrow("ENOENT");
+  await expect(resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture())).rejects.toThrow("ENOENT");
   expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(true);
 });
 
-test("relaunch starts a new window in the same clone with the feedback and one relaunch note in place of a continue note, claims nothing and keeps the run files", async () => {
-  clone();
-  const run = join(wt(), ".tender/run");
-  mkdirSync(run, { recursive: true });
-  writeFileSync(join(run, "history.md"), "earlier");
-  const promptFile = join(root, "acme/web/gh-1.prompt.md");
-  writeFileSync(promptFile, "Original task\n");
-  writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
-  await resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, "/tender");
-  for (const batch of ["one", "two"]) {
-    const { io, cmds } = tmux([]);
-    await relaunch(config(), io, (await loadSession(io, web(config())))!, "gh-1", "/tender", batch);
-    expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/web/gh-1 ${root}/acme/web/gh-1.sh`);
-    expect(cmds.some((c) => c.includes(" clone "))).toBe(false);
-    expect(readFileSync(join(run, "feedback.md"), "utf8")).toBe(batch);
-  }
-  const prompt = readFileSync(promptFile, "utf8");
-  expect(prompt.startsWith("Your earlier session on ticket gh-1 ended while its PR had feedback waiting.")).toBe(true);
-  expect(prompt.match(/feedback waiting/g)).toHaveLength(1);
-  expect(prompt).not.toContain("taking ticket gh-1 back");
-  expect(prompt.endsWith("\n\nOriginal task\n")).toBe(true);
-  expect(readFileSync(join(run, "history.md"), "utf8")).toBe("earlier");
-  expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
-});
-
-test("a handed-off ticket listed Ready is not started again, and its pending claim is still retried", async () => {
+test("a handed-off ticket listed Ready is not started again", async () => {
   clone();
   mkdirSync(join(root, "src-web"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
-  writeFileSync(join(root, "acme/web/gh-1.claim"), "x");
   writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "Original task\n");
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
   const { io, cmds } = tmux([]);
-  await pass(config(), io, () => tr, "/tender");
-  expect(calls).toEqual(["claim gh-1"]);
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(calls).toEqual([]);
   expect(cmds.some((c) => c.includes("new-window"))).toBe(false);
   expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toBe("Original task\n");
-  expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
 });
 
 async function holdPass() {
@@ -236,7 +228,7 @@ test("resume waits for a running poll's lock, so a pass never sees its window li
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
   const release = await holdPass();
   const { io, cmds } = tmux([]);
-  const resuming = resume(config(), io, { key: "acme/web", id: "gh-1" }, "/tender");
+  const resuming = resume(config(), io, { key: "acme/web", id: "gh-1" }, tenderFixture());
   await Bun.sleep(300);
   expect(cmds).toEqual([]);
   await release();
@@ -249,20 +241,20 @@ test("resume tells an old-protocol prompt to open its PR through the PR file and
   clone();
   writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "3. `gh pr create --repo acme/web`\n");
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
-  await resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, "/tender");
+  await resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture());
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
   expect(prompt).toContain("`gh api 'repos/acme/web/pulls?head=acme:agent/gh-1&state=all'`");
   expect(prompt).toContain("Open the PR by writing `.tender/run/pr.md`");
   expect(prompt).not.toContain("{{");
 });
 
-test("open labels a registered tracker's ticket the hub names by its ref, through that tracker's source", async () => {
-  const { tr, calls } = fakeTracker({});
-  await withOdd(async () => {
-    const c = config({ sources: [src(), src({ name: "odd", tracker: "odd", space: "S" })] });
-    const { io } = fakeIo();
-    await labelHandoff(c, io, async () => ({ system: "odd", external_id: "ODD-7", label: "hold" }))("acme/web", "odd-7");
-    expect(calls).toEqual(["park odd-7"]);
-    await expect(labelHandoff(c, io, async () => ({ system: "odd", external_id: "acme/web#7", label: "hold" }))("acme/web", "odd-7")).rejects.toThrow("no configured source here for odd:acme/web#7");
-  }, tr);
+test("open parks the ticket through the hub outbox, which labels it on the tracker", async () => {
+  clone();
+  const f = fakeTracker({ inProgress: [ticket(1)] });
+  const { io } = tmux();
+  await pass(config(), io, () => f.tr, tenderFixture());
+  await handoff(config(), io, "gh-1", "t3", stores(), undefined, nodePark(f.worker(config(), io)));
+  expect(f.calls).toEqual([]);
+  await pass(config(), tmux([]).io, () => f.tr, tenderFixture());
+  expect(f.calls).toEqual(["park gh-1"]);
 });

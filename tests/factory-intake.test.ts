@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../intake/factory";
-import { parseCollect, parseRecheck } from "../src/intake";
+import { parseCollect, parseRecheck } from "../src/intake-protocol";
 
 const SCRIPT = join(import.meta.dir, "../intake/factory.ts");
 // Wednesday of ISO week 48.

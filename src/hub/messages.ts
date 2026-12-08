@@ -2,16 +2,20 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { append } from "../db";
 import { type Caller, HubError, Limited } from "./auth";
-import { held, type Hold, type Task } from "./tasks";
+import { mirror } from "./outbox";
+import { accepted, type Hold, standing, type Task } from "./tasks";
 
 export const MESSAGE_KINDS = ["question", "finding", "handoff", "status"] as const;
-export const ARTIFACT_KINDS = ["plan", "finding", "contract"] as const;
+export const ARTIFACT_KINDS = ["plan", "finding", "contract", "phases", "result", "verdict", "notes"] as const;
 /** The default `hub.limits.hopLimit`: the most replies a chain of `reply_to` may hold. */
 export const HOP_LIMIT = 4;
 export const MESSAGES_PER_HOUR = 30;
 export const MAX_MESSAGE = 8000;
 export const MAX_ARTIFACT = 16_000;
+export const MAX_PHASES_ARTIFACT = 64 * 1024;
 export const MAX_ARTIFACTS = 100;
+/** SQL: the tasks that need task `?1`. */
+export const NEEDING = "SELECT task_id FROM task_needs WHERE needs_task_id = ? ORDER BY task_id";
 export const MENTIONS = ["holder", "owner"] as const;
 
 const HOUR = 3_600_000;
@@ -51,8 +55,8 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   const me = db.query<{ name: string; owner: string | null }, [number]>("SELECT i.name, o.name AS owner FROM identities i LEFT JOIN identities o ON o.id = i.owner_id WHERE i.id = ?").get(c.identityId)!;
   const from = me.owner ? `${me.name} via ${me.owner}` : me.name;
   const id = Number(db.run("INSERT INTO messages (task_id, reply_to, author_id, kind, body, trust, payload_hash, hops, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [task.id, p.replyTo ?? null, c.identityId, p.kind, p.body, trust, hash, hops, at]).lastInsertRowid);
-  // A finding also reaches the sessions on the tasks that need this one.
-  const needing = p.kind === "finding" ? db.query<{ task_id: number }, [number]>("SELECT task_id FROM task_needs WHERE needs_task_id = ? ORDER BY task_id").all(task.id).map((r) => `T-${r.task_id}`) : [];
+  // A finding also reaches the sessions on the tasks that need this one, unless a session token posted it.
+  const needing = p.kind === "finding" && !c.bound ? db.query<{ task_id: number }, [number]>(NEEDING).all(task.id).map((r) => `T-${r.task_id}`) : [];
   const said = { message_id: id, kind: p.kind, body: p.body, trust, from, reply_to: p.replyTo ?? null, hops };
   append(db, { at, actorId: c.identityId, kind: "task.message", subjectType: "task", subjectId: task.id, payload: { ...said, mentions: roles, to: [`T-${task.id}`, ...needing] } });
   for (const who of new Set(to)) {
@@ -62,12 +66,17 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   return { message_id: id, trust };
 }
 
-/** Attaches the holder's typed artifact to its task, up to `MAX_ARTIFACTS` a task. */
-export function attach(db: Database, at: number, actor: number, h: Hold & { kind: (typeof ARTIFACT_KINDS)[number]; body: object }) {
-  held(db, at, actor, h);
+/** Attaches the holder's typed artifact to its task, up to `MAX_ARTIFACTS` a task (`notes` replace the task's earlier ones; equal to the latest, nothing is stored), and queues what it mirrors on the task's ticket (`mirror`). */
+export function attach(db: Database, at: number, actor: number, h: Hold & { kind: (typeof ARTIFACT_KINDS)[number]; body: Record<string, unknown> }) {
+  const s = standing(db, at, actor, h);
+  accepted(s, actor, h, (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
+  const last = h.kind === "notes" ? db.query<{ id: number; body: string }, [number]>("SELECT id, body FROM artifacts WHERE task_id = ? AND kind = 'notes' ORDER BY id DESC LIMIT 1").get(h.taskId) : null;
+  if (last?.body === JSON.stringify(h.body)) return { artifact_id: last.id };
+  if (last) db.run("DELETE FROM artifacts WHERE task_id = ? AND kind = 'notes'", [h.taskId]);
   if (db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM artifacts WHERE task_id = ?").get(h.taskId)!.n >= MAX_ARTIFACTS) throw new HubError("bad_request", 400, `T-${h.taskId} holds at most ${MAX_ARTIFACTS} artifacts`);
   const id = Number(db.run("INSERT INTO artifacts (task_id, kind, body, author_id, attempt_id, fence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [h.taskId, h.kind, JSON.stringify(h.body), actor, h.attemptId, h.fence, at]).lastInsertRowid);
   append(db, { at, actorId: actor, kind: "task.artifact", subjectType: "task", subjectId: h.taskId, payload: { artifact_id: id, kind: h.kind, attempt_id: h.attemptId, fence: h.fence } });
+  mirror(db, at, actor, h);
   return { artifact_id: id };
 }
 

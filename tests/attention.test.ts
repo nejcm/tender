@@ -1,14 +1,12 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { notifying } from "../src/notify";
-import { pass } from "../src/pass";
 import { card, detail, palette, sortRows } from "../src/ui/dash-view";
 import { label, rows, table } from "../src/ui/status";
 import { ticketTree, treeLive } from "../src/ui/tree";
-import type { Worker } from "../src/node/worker";
 import type { EventKind } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, root, statusRow, ticket, useTempRoot, windowsOut, worktree } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, noPr, root, statusRow, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -70,8 +68,8 @@ test("question: one event per posted round, carrying the round and never the que
   io.event = (kind, _r, _t, data, once) => void events.push({ kind, data, once });
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1/.tender/run/question.md"), "Secret DB password?");
-  await pass(config(), io, () => f.tr, "/tender");
-  await pass(config(), io, () => f.tr, "/tender");
+  await pass(config(), io, () => f.tr, tenderFixture());
+  await pass(config(), io, () => f.tr, tenderFixture());
   const q = events.filter((e) => e.kind === "question");
   const { postedAt } = JSON.parse(readFileSync(join(root, "acme/web/gh-1.question"), "utf8"));
   expect(q).toEqual([{ kind: "question", data: { round: postedAt }, once: String(postedAt) }]);
@@ -83,8 +81,9 @@ const parkedPass = (labels: string[]) => {
   worktree("gh-1");
   const t = { ...ticket(1), labels };
   const f = fakeTracker({ inProgress: [t] });
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  return { t, f, run: () => pass(config(), io, () => f.tr, "/tender") };
+  // A live window: one gone would end the session and requeue its task once unlabelled.
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  return { t, f, run: () => pass(config(), io, () => f.tr, tenderFixture()) };
 };
 
 test("parked: a poll that sees needs-human writes <ID>.parked with the newest park sidecar's reason, keeps since, and removes it with the label", async () => {
@@ -101,14 +100,7 @@ test("parked: a poll that sees needs-human writes <ID>.parked with the newest pa
 
   const old = new Date(Date.now() - 3_600_000);
   utimesSync(join(root, "acme/web/gh-1.stall"), old, old);
-  writeFileSync(join(root, "acme/web/gh-1.feedback"), JSON.stringify({ seenAt: 0, rounds: 3, capped: true }));
   d.t.labels = ["Needs-Human"];
-  await d.run();
-  expect(JSON.parse(readFileSync(parkedFile(), "utf8")).reason).toBe("feedback rounds");
-  d.t.labels = [];
-  await d.run();
-  writeFileSync(join(root, "acme/web/gh-1.feedback"), JSON.stringify({ seenAt: 0, rounds: 0 }));
-  d.t.labels = ["needs-human"];
   await d.run();
   expect(JSON.parse(readFileSync(parkedFile(), "utf8")).reason).toBe("stall");
 });
@@ -116,68 +108,24 @@ test("parked: a poll that sees needs-human writes <ID>.parked with the newest pa
 test("parked: a labelled ticket with no clone on this host gets no <ID>.parked", async () => {
   const f = fakeTracker({ inProgress: [{ ...ticket(1), labels: ["needs-human"] }] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  await pass(config(), io, () => f.tr, "/tender");
+  await pass(config(), io, () => f.tr, tenderFixture());
   expect(existsSync(parkedFile())).toBe(false);
 });
 
-test("parked: a reassigned or canceled ticket loses <ID>.parked, even with <ID>.ended already there", async () => {
+test("parked: a canceled ticket loses <ID>.parked, even with <ID>.ended already there", async () => {
   worktree("gh-1");
   const t = { ...ticket(1), labels: ["needs-human"] };
   const s: { inProgress: typeof t[]; canceled: string[] } = { inProgress: [t], canceled: [] };
   const f = fakeTracker(s);
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  const run = () => pass(config(), io, () => f.tr, "/tender");
+  const run = () => pass(config(), io, () => f.tr, tenderFixture());
   await run();
   expect(existsSync(parkedFile())).toBe(true);
-  t.otherAssignee = "someone";
-  await run();
-  expect(existsSync(parkedFile())).toBe(false);
-
-  writeFileSync(parkedFile(), JSON.stringify({ reason: "label", since: 1 }));
-  expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(true);
+  writeFileSync(join(root, "acme/web/gh-1.ended"), "");
   s.inProgress = [];
   s.canceled = ["gh-1"];
   await run();
   expect(existsSync(parkedFile())).toBe(false);
-});
-
-test("parked: a canceled ticket a stale listing still shows in progress, or a node claim that ended, gets no <ID>.parked", async () => {
-  worktree("gh-1");
-  const t = { ...ticket(1), labels: ["needs-human"] };
-  const f = fakeTracker({ inProgress: [t], inReview: [{ ...t, id: "gh-2" }], canceled: ["gh-1"] });
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  writeFileSync(parkedFile(), JSON.stringify({ reason: "label", since: 1 }));
-  await pass(config(), io, () => f.tr, "/tender");
-  expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(true);
-  expect(existsSync(parkedFile())).toBe(false);
-
-  const g = fakeTracker({ inProgress: [t], inReview: [{ ...t, id: "gh-2" }] });
-  worktree("gh-2");
-  for (const id of ["gh-1", "gh-2"]) writeFileSync(join(root, `acme/web/${id}.parked`), JSON.stringify({ reason: "label", since: 1 }));
-  rmSync(join(root, "acme/web/gh-1.ended"));
-  const w = { check: async () => undefined, mine: () => false } as unknown as Worker;
-  await pass(config(), io, () => g.tr, "/tender", undefined, w);
-  expect(existsSync(parkedFile())).toBe(false);
-  expect(existsSync(join(root, "acme/web/gh-2.parked"))).toBe(false);
-});
-
-test("parked: an open ticket in neither listing keeps <ID>.parked while a fresh read finds needs-human, and loses it once not", async () => {
-  worktree("gh-1");
-  const s = { inProgress: [{ ...ticket(1), labels: ["needs-human"] }] };
-  const f = fakeTracker(s);
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  const run = () => pass(config(), io, () => f.tr, "/tender");
-  await run();
-  expect(existsSync(parkedFile())).toBe(true);
-  s.inProgress = [];
-  const refs: string[] = [];
-  f.tr.parked = async (t) => (refs.push(t.ref), true);
-  await run();
-  expect(existsSync(parkedFile())).toBe(true);
-  f.tr.parked = async (t) => (refs.push(t.ref), false);
-  await run();
-  expect(existsSync(parkedFile())).toBe(false);
-  expect(refs).toEqual(["1", "1"]);
 });
 
 test("parked: a listing that shows needs-human gets no fresh read, so a lagging one keeps <ID>.parked and its since until it catches up", async () => {
@@ -185,12 +133,17 @@ test("parked: a listing that shows needs-human gets no fresh read, so a lagging 
   let reads = 0;
   await d.run();
   const first = readFileSync(parkedFile(), "utf8");
-  d.f.tr.parked = async () => (reads++, false);
+  d.f.wire.cut = (r, send) => {
+    const u = new URL(r.url);
+    if (r.method === "GET" && u.pathname === "/v1/tasks/T-1" && !u.search) reads++;
+    return send();
+  };
   for (let i = 0; i < 3; i++) {
     await d.run();
     expect(readFileSync(parkedFile(), "utf8")).toBe(first);
   }
-  expect(reads).toBe(0);
+  // Each pass's one read is cleanup's closed(); a fresh parked() read would be a second.
+  expect(reads).toBe(3);
   d.t.labels = [];
   await d.run();
   expect(existsSync(parkedFile())).toBe(false);

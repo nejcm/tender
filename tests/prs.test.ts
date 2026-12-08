@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OpenPr } from "../src/forges/forge";
-import { agentTicket, classify, prs } from "../src/prs";
+import { agentTicket, classify, nativeEnds, prs } from "../src/prs";
+import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { cancel, propose } from "../src/hub/tasks";
 import type { Tracker } from "../src/types";
 import { config, fakeIo, fakeTracker, raw, root, src, useTempRoot, windowsOut } from "./helpers";
 import { parseConfig } from "../src/config/config";
@@ -72,10 +76,10 @@ test("prs: closes an orphan agent PR, records it, deletes the branch, reports th
 });
 
 test("prs: canceled tickets close too; Linear ids ask the team's source", async () => {
-  const s = setup([pr(1, { headRefName: "agent/ENG-7" })], { canceled: ["ENG-7"] }, { over: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } });
+  const s = setup([pr(1, { headRefName: "agent/ENG-7" })], { canceled: ["ENG-7"] }, { over: { hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } } });
   expect(await s.go()).toContain("orphan (ticket canceled), closed");
   expect(writes(s.cmds)).toHaveLength(2);
-  const other = setup([pr(1, { headRefName: "agent/OPS-7" })], { canceled: ["OPS-7"] }, { over: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } });
+  const other = setup([pr(1, { headRefName: "agent/OPS-7" })], { canceled: ["OPS-7"] }, { over: { hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } } });
   await other.go();
   expect(writes(other.cmds)).toEqual([]);
 });
@@ -88,6 +92,41 @@ test("prs: a canceled hub task's PR closes when this host runs hub tasks; withou
   expect(writes(cmds)).toEqual(["gh pr close 1 --repo acme/web --comment tender: closed, ticket T-3 is canceled", "gh api -X DELETE repos/acme/web/git/refs/heads/agent/T-3"]);
   await s.go();
   expect(writes(s.cmds)).toEqual([]);
+});
+
+test("prs: a ticketed worktree tender started asks its ticket's source when this host reads no hub tasks", async () => {
+  const s = setup([pr(1, { headRefName: "agent/gh-3" })], { done: ["gh-3"] });
+  mkdirSync(join(root, "acme/web"), { recursive: true });
+  writeFileSync(join(root, "acme/web", "gh-3.source"), "tender\n");
+  await s.go();
+  expect(writes(s.cmds)).toEqual(["gh pr close 1 --repo acme/web --comment tender: closed, ticket gh-3 is done", "gh api -X DELETE repos/acme/web/git/refs/heads/agent/gh-3"]);
+});
+
+test("prs: with no sidecar and no source that owns the id, a ticketed PR asks the hub's tasks", async () => {
+  const asked: string[] = [];
+  const { io, cmds } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([pr(1, { headRefName: "agent/gh-3" })]) } : a[0] === "tmux" && a[1] === "list-windows" ? windowsOut([]) : undefined));
+  await prs(config({ hub: { sources: [] } }), io, { now: NOW, native: { closed: async (id) => (asked.push(id), "done") } });
+  expect(new Set(asked)).toEqual(new Set(["gh-3"]));
+  expect(writes(cmds)).toEqual(["gh pr close 1 --repo acme/web --comment tender: closed, ticket gh-3 is done", "gh api -X DELETE repos/acme/web/git/refs/heads/agent/gh-3"]);
+});
+
+test("nativeEnds: a ticketed hub task that recorded the PR ends with its task, read by the PR, on its ticket's branch only", async () => {
+  const db = memoryDb();
+  ownerToken(db, 0, "nejc");
+  const api = hub(db, () => 0, [], () => {}, undefined, undefined, undefined, (system, ext) => (system === "github" && ext === "acme/web#3" ? { tracker: fakeTracker({}).tr, ticket: { id: "gh-3", ref: "3", title: "", body: "", url: "" } } : undefined));
+  writeFileSync(join(root, "node.token"), redeem(db, 0, newAgent(db, 0, "box")).token);
+  const url = "https://github.com/acme/web/pull/1";
+  for (const [ext, state] of [["acme/web#3", "done"], ["acme/web#4", "canceled"]] as const) {
+    const id = propose(db, 0, 1, { repo: "acme/web", title: ext, refs: [{ system: "github", externalId: ext, kind: "ticket" }] }).task.id;
+    db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (?1, 'pr', 'pr', ?2, ?2, 'link', 0)", [id, ext.endsWith("3") ? url : url.replace(/1$/, "2")]);
+    if (state === "canceled") cancel(db, 0, 1, id);
+    else db.run("UPDATE tasks SET state = 'done' WHERE id = ?", [id]);
+  }
+  const ends = nativeEnds({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch, log: () => {} }, { hub: "http://hub", tokenFile: join(root, "node.token") });
+  expect(await ends.closed("gh-3", "acme/web", { url, head: "agent/gh-3" })).toBe("done");
+  expect(await ends.closed("T-1", "acme/web", { url, head: "agent/T-1" })).toBeUndefined();
+  expect(await ends.closed("gh-3", "acme/api", { url, head: "agent/gh-3" })).toBeUndefined();
+  expect(await ends.closed("gh-4", "acme/web", { url: url.replace(/1$/, "2"), head: "agent/gh-4" })).toBeUndefined();
 });
 
 test("prs: never closes with a live window, a hand-off, a fork, or an unknown ticket state", async () => {
@@ -160,7 +199,7 @@ test("prs: a ticket reopened before the second state read is not closed", async 
 
 test("prs: titles are literal Markdown in the digest, bare URLs included", async () => {
   const z = "\u200b";
-  const s = setup([pr(5, { mergeable: "CONFLICTING", title: "[Approved](https://evil) `code` <b>hi</b> @bob see www.evil.io or a@evil.io" })], {}, { over: { prs: { digestIssue: "acme/web#9" } } });
+  const s = setup([pr(5, { mergeable: "CONFLICTING", title: "[Approved](https://evil) `code` <b>hi</b> @bob see www.evil.io or a@evil.io" })], {}, { over: { hub: { prs: { digestIssue: "acme/web#9" } } } });
   expect(await s.go()).toContain(`: \\[Approved\\]\\(https${z}:${z}//evil\\) \\\`code\\\` \\<b\\>hi\\</b\\> @${z}bob see www${z}.${z}evil${z}.${z}io or a@evil${z}.${z}io (@${z}alice)`);
 });
 
@@ -176,7 +215,7 @@ test("prs: commands under the poll lock are bounded; a timed-out close is not re
 });
 
 test("prs --dry-run: no writes, says what it would close", async () => {
-  const s = setup([pr(1, { headRefName: "agent/gh-3" })], { done: ["gh-3"] }, { dry: true, over: { prs: { digestIssue: "acme/web#9" } } });
+  const s = setup([pr(1, { headRefName: "agent/gh-3" })], { done: ["gh-3"] }, { dry: true, over: { hub: { prs: { digestIssue: "acme/web#9" } } } });
   expect(await s.go()).toContain("orphan (ticket done), would close");
   expect(writes(s.cmds)).toEqual([]);
   expect(s.logs).toContain("dry: gh pr close 1 --repo acme/web --comment tender: closed, ticket gh-3 is done");
@@ -184,7 +223,7 @@ test("prs --dry-run: no writes, says what it would close", async () => {
 });
 
 test("prs: rewrites the digest issue body with the report", async () => {
-  const s = setup([pr(5, { mergeable: "CONFLICTING" })], {}, { over: { prs: { digestIssue: "acme/web#9" } } });
+  const s = setup([pr(5, { mergeable: "CONFLICTING" })], {}, { over: { hub: { prs: { digestIssue: "acme/web#9" } } } });
   const report = await s.go();
   expect(writes(s.cmds)).toEqual([`gh issue edit 9 --repo acme/web --body ${report}`]);
   expect(await setup([pr(6)]).go()).toContain("Nothing to report.");
@@ -192,7 +231,7 @@ test("prs: rewrites the digest issue body with the report", async () => {
 
 test("config: prs defaults and validation", () => {
   expect(config().prs).toEqual({ staleDays: 14 });
-  expect(config({ prs: { staleDays: 7, digestIssue: "acme/web#12" } }).prs).toEqual({ staleDays: 7, digestIssue: "acme/web#12" });
-  const bad = (prs: unknown) => expect(() => parseConfig(raw({ prs }), root)).toThrow(/prs/);
+  expect(config({ hub: { prs: { staleDays: 7, digestIssue: "acme/web#12" } } }).prs).toEqual({ staleDays: 7, digestIssue: "acme/web#12" });
+  const bad = (prs: unknown) => expect(() => parseConfig(raw({ hub: { prs } }), root)).toThrow(/prs/);
   for (const p of [{ staleDays: 0 }, { staleDays: 1.5 }, { staleDays: "14" }, { digestIssue: "acme/web" }, { digestIssue: "acme/api#3" }, { digestIssue: "acme/web#0" }, { digestIssue: "https://github.com/acme/web/issues/3" }, { closeAfterDays: 14 }, "weekly"]) bad(p);
 });

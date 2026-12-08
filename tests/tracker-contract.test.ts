@@ -10,7 +10,7 @@ import { github } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
 import { clickup, type ClickUpSource } from "../src/trackers/clickup";
 import { plane, type PlaneSource } from "../src/trackers/plane";
-import { LINEAR_CHANGED, LINEAR_COMMENTS, LINEAR_ISSUES, linear } from "../src/trackers/linear";
+import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
 import { clickupWorld, config, CU_LIST, CU_SPACE, CU_TEAM, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, src, two, useTempRoot } from "./helpers";
@@ -42,35 +42,31 @@ type World = {
   writes: () => number;
 };
 
+const firstReady = async (w: World) => (await w.tr.changes!()).tickets.find((t) => t.state === "ready")!;
+
 function trackerContract(name: string, make: () => World) {
-  test(`${name}: listReady names each ticket by a unique external id that stays the same`, async () => {
+  test(`${name}: changes names each ready ticket by a unique external id that stays the same, under refs the hub routes back`, async () => {
     const w = make();
-    const first = await w.tr.listReady();
-    expect(first.length).toBeGreaterThan(0);
-    const ids = first.map((t) => t.externalId);
+    const first = await w.tr.changes!();
+    const ready = first.tickets.filter((t) => t.state === "ready");
+    expect(ready.length).toBeGreaterThan(0);
+    const ids = ready.map((t) => t.externalId);
     expect(ids.every((x) => typeof x === "string" && x.length > 0)).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
-    expect((await w.tr.listReady()).map((t) => t.externalId)).toEqual(ids);
-    if (!w.system) return;
-    const routed = refRouter(w.cfg ?? two(), fakeIo().io)(w.system, ids[0]!)?.ticket;
-    expect(routed?.id).toBe(first[0]!.id);
-    expect([undefined, first[0]!.repo]).toContain(routed?.repo);
-  });
-
-  test(`${name}: changes calls ready what listReady lists, under refs the hub routes back`, async () => {
-    const w = make();
-    if (!w.tr.changes) return;
-    const first = await w.tr.changes();
-    expect(first.tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual((await w.tr.listReady()).map((t) => t.externalId!));
-    const route = refRouter(w.cfg ?? two(), fakeIo().io);
-    for (const t of first.tickets) expect(route(w.system!, t.externalId)?.ticket.externalId).toBe(t.externalId);
+    expect((await w.tr.changes!()).tickets.filter((t) => t.state === "ready").map((t) => t.externalId)).toEqual(ids);
     expect(first.cursor).not.toBe("");
-    expect(typeof (await w.tr.changes(first.cursor)).cursor).toBe("string");
+    expect(typeof (await w.tr.changes!(first.cursor)).cursor).toBe("string");
+    if (!w.system) return;
+    const route = refRouter(w.cfg ?? two(), fakeIo().io);
+    for (const t of first.tickets) expect(route(w.system, t.externalId)?.ticket.externalId).toBe(t.externalId);
+    const routed = route(w.system, ids[0]!)?.ticket;
+    expect(routed?.id).toBe(ready[0]!.id);
+    expect([undefined, ready[0]!.repo]).toContain(routed?.repo);
   });
 
   test(`${name}: closed tells done, canceled and open apart`, async () => {
     const w = make();
-    const open = (await w.tr.listReady())[0]!;
+    const open = await firstReady(w);
     expect(await w.tr.closed(...w.done)).toBe("done");
     expect(await w.tr.closed(...w.canceled)).toBe("canceled");
     expect(await w.tr.closed(open.id, open.repo!)).toBeUndefined();
@@ -78,7 +74,7 @@ function trackerContract(name: string, make: () => World) {
 
   test(`${name}: a hub-marked comment comes back with its marker`, async () => {
     const w = make();
-    const t = (await w.tr.listReady())[0]!;
+    const t = await firstReady(w);
     await w.tr.comment(t, `hello\n\n${hubMarker(1, "k-1")}`);
     const back = await w.tr.comments(t, 0);
     expect(back.filter((c) => fromHub(c.body)).map((c) => c.body.split("\n").at(-1))).toEqual([hubMarker(1, "k-1")]);
@@ -87,7 +83,7 @@ function trackerContract(name: string, make: () => World) {
 
   test(`${name}: park and toReview send nothing when go throws, and run go right before their write`, async () => {
     const w = make();
-    const t = (await w.tr.listReady())[0]!;
+    const t = await firstReady(w);
     const start = w.writes();
     const stop = () => {
       throw new Error("stop");
@@ -107,7 +103,7 @@ function trackerContract(name: string, make: () => World) {
 
   test(`${name}: park waits for an async go, sending nothing while it is pending or when it rejects`, async () => {
     const w = make();
-    const t = (await w.tr.listReady())[0]!;
+    const t = await firstReady(w);
     const start = w.writes();
     await expect(w.tr.park(t, async () => Promise.reject(new Error("stale")))).rejects.toThrow("stale");
     expect(w.writes()).toBe(start);
@@ -123,7 +119,7 @@ function trackerContract(name: string, make: () => World) {
 
   test(`${name}: linkPr and verifyWebhook hold their contract where present`, async () => {
     const w = make();
-    const t = (await w.tr.listReady())[0]!;
+    const t = await firstReady(w);
     if (w.tr.linkPr) {
       await w.tr.linkPr(t, "https://github.com/acme/web/pull/5");
       await w.tr.linkPr(t, "https://github.com/acme/web/pull/5");
@@ -147,11 +143,12 @@ function trackerContract(name: string, make: () => World) {
 
 const fakeTicket = (n: number): Ticket => ({ id: `gh-${n}`, ref: String(n), externalId: `acme/web#${n}`, title: `Fix ${n}`, body: "", url: `https://x/${n}`, repo: "acme/web" });
 trackerContract("fakeTracker", () => {
-  const { tr, calls } = fakeTracker({ ready: [fakeTicket(12), fakeTicket(15)], done: ["gh-13"], canceled: ["gh-14"], comments: {} });
-  return { tr, done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], writes: () => calls.length };
+  const { tr, calls, ready } = fakeTracker({ ready: [fakeTicket(12), fakeTicket(15)], done: ["gh-13"], canceled: ["gh-14"], comments: {} });
+  const changes = async () => ({ tickets: ready().map((t) => ({ ...t, externalId: t.id, state: "ready" as const })), comments: [], cursor: "c" });
+  return { tr: { ...tr, changes }, done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], writes: () => calls.length };
 });
 
-// Shaped like `gh issue list --json ...` and `gh issue view --json ...` output.
+// Shaped like `gh issue view --json ...` output; the `gh api --paginate` answer maps it to the REST shape.
 const GH_ISSUES = [
   { number: 12, title: "Fix login", body: "It breaks.", url: "https://github.com/acme/web/issues/12", labels: [{ id: "LA_1", name: "agent", description: "", color: "ededed" }], assignees: [], issueType: null },
   { number: 15, title: "Fix logout", body: "", url: "https://github.com/acme/web/issues/15", labels: [{ id: "LA_1", name: "agent", description: "", color: "ededed" }], assignees: [{ id: "U_1", login: "tender-bot", name: "" }], issueType: { name: "Bug" } },
@@ -161,7 +158,6 @@ trackerContract("github", () => {
   const comments: object[] = [];
   const { io, cmds } = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
-    if (a[1] === "issue" && a[2] === "list") return { out: JSON.stringify(GH_ISSUES) };
     if (a[1] === "api" && a[2] === "--paginate" && a[3]!.includes("/comments?")) return { out: "" };
     if (a[1] === "api" && a[2] === "--paginate") return { out: GH_ISSUES.map((i) => JSON.stringify({ number: i.number, title: i.title, body: i.body, html_url: i.url, state: "open", updated_at: "2026-11-28T10:00:00Z", labels: i.labels.map((x) => x.name), assignees: i.assignees.map((x) => x.login) })).join("\n") };
     if (a[1] === "issue" && a[2] === "comment") {
@@ -171,7 +167,7 @@ trackerContract("github", () => {
     if (a[1] === "issue" && a[2] === "view" && a.at(-1) === "comments") return { out: JSON.stringify({ comments }) };
     if (a[1] === "issue" && a[2] === "view") return { out: JSON.stringify(GH_STATES[a[3]!]) };
   });
-  return { tr: github(gh(), "box", io, true, ["acme/web"]), done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], system: "github", sign: (b, s = ENV.GITHUB_WEBHOOK_SECRET) => ({ "x-hub-signature-256": `sha256=${hmac(s, b)}` }), writes: () => cmds.filter((c) => /^gh (issue (edit|comment|close|reopen)|label create)/.test(c)).length };
+  return { tr: github(gh(), io, ["acme/web"]), done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], system: "github", sign: (b, s = ENV.GITHUB_WEBHOOK_SECRET) => ({ "x-hub-signature-256": `sha256=${hmac(s, b)}` }), writes: () => cmds.filter((c) => /^gh (issue (edit|comment|close|reopen)|label create)/.test(c)).length };
 });
 
 // Shaped like Linear GraphQL answers.
@@ -186,7 +182,7 @@ trackerContract("linear", () => {
     const { query, variables } = JSON.parse(init.body);
     if (query.trimStart().startsWith("mutation")) writes++;
     const data = (d: object) => Response.json({ data: d });
-    if (query === LINEAR_ISSUES || query === LINEAR_CHANGED) return data({ issues: { nodes: [LIN_NODE(12), LIN_NODE(15)], pageInfo: { hasNextPage: false, endCursor: null } } });
+    if (query === LINEAR_CHANGED) return data({ issues: { nodes: [LIN_NODE(12), LIN_NODE(15)], pageInfo: { hasNextPage: false, endCursor: null } } });
     if (query === LINEAR_COMMENTS) return data({ comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } });
     if (query.includes("commentCreate")) {
       comments.push({ id: `cm-${comments.length + 1}`, body: variables.i.body, createdAt: "2026-11-28T10:00:00.000Z", user: { email: "bot@acme.test" } });
@@ -202,13 +198,13 @@ trackerContract("linear", () => {
     return Response.json({ errors: [{ message: `unexpected query ${query.slice(0, 60)}` }] });
   }) as any;
   const l = lin(two(), 1);
-  return { tr: linear(l, "box", io, true), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "linear", sign: (b, s = ENV.LINEAR_WEBHOOK_SECRET) => ({ "linear-signature": hmac(s, b) }), writes: () => writes };
+  return { tr: linear(l, io), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "linear", sign: (b, s = ENV.LINEAR_WEBHOOK_SECRET) => ({ "linear-signature": hmac(s, b) }), writes: () => writes };
 });
 
 // Shaped like Jira Cloud REST v2 answers.
 const JIRA_ISSUE = (n: number) => ({ id: String(10000 + n), key: `ENG-${n}`, fields: { summary: `Fix ${n}`, description: "repo: acme/web", labels: ["agent"], status: { name: "To Do", statusCategory: { key: "new" } }, assignee: null, priority: { name: "High" }, updated: `2026-11-28T10:0${n % 10}:00.000+0000` } });
 const JIRA_STATUS: Record<string, object> = { "ENG-12": { name: "To Do", statusCategory: { key: "new" } }, "ENG-15": { name: "To Do", statusCategory: { key: "new" } }, "ENG-13": { name: "Done", statusCategory: { key: "done" } }, "ENG-14": { name: "Won't Do", statusCategory: { key: "done" } } };
-const jiraConfig = () => config({ sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] });
+const jiraConfig = () => config({ hub: { sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] } });
 trackerContract("jira", () => {
   const comments: object[] = [];
   const links = new Map<string, object>();
@@ -234,7 +230,7 @@ trackerContract("jira", () => {
     return Response.json({ errorMessages: [`unexpected ${init.method} ${path}`] }, { status: 400 });
   }) as any;
   const c = jiraConfig();
-  return { tr: jira(c.sources[0] as JiraSource, "box", io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "jira", cfg: c, writes: () => writes };
+  return { tr: jira(c.sources[0] as JiraSource, io, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "jira", cfg: c, writes: () => writes };
 });
 
 test("refRouter maps allowlisted GitHub refs, configured Linear teams and configured Jira projects only", () => {
@@ -251,18 +247,18 @@ test("refRouter maps allowlisted GitHub refs, configured Linear teams and config
 
 type Half = { system: string; s: Source; externalId: string; id: string; url: string; repo: string; label: string; foreign: string };
 
-const planeConfig = () => config({ sources: [src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "ENG" })] });
+const planeConfig = () => config({ hub: { sources: [src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "ENG" })] } });
 trackerContract("plane", () => {
   const w = planeWorld([{ seq: 12 }, { seq: 15 }, { seq: 13, state: "Done" }, { seq: 14, state: "Cancelled" }]);
   const c = planeConfig();
-  return { tr: plane(c.sources[0] as PlaneSource, "box", w.io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "plane", cfg: c, sign: (b, s = ENV.PLANE_WEBHOOK_SECRET) => ({ "x-plane-signature": hmac(s, b) }), writes: w.writes };
+  return { tr: plane(c.sources[0] as PlaneSource, w.io, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "plane", cfg: c, sign: (b, s = ENV.PLANE_WEBHOOK_SECRET) => ({ "x-plane-signature": hmac(s, b) }), writes: w.writes };
 });
 
-const clickupConfig = () => config({ sources: [src({ name: "clickup", tracker: "clickup", team: CU_TEAM, space: CU_SPACE, lists: [CU_LIST], prefix: "ENG", canceled: ["canceled"], prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" })] });
+const clickupConfig = () => config({ hub: { sources: [src({ name: "clickup", tracker: "clickup", team: CU_TEAM, space: CU_SPACE, lists: [CU_LIST], prefix: "ENG", canceled: ["canceled"], prField: "0f6a5b7c-1d2e-4f3a-8b9c-0d1e2f3a4b5c" })] } });
 trackerContract("clickup", () => {
   const w = clickupWorld([{ n: 12 }, { n: 15 }, { n: 13, status: "complete" }, { n: 14, status: "canceled" }]);
   const c = clickupConfig();
-  return { tr: clickup(c.sources[0] as ClickUpSource, "box", w.io, true, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "clickup", cfg: c, sign: (b, s = ENV.CLICKUP_WEBHOOK_SECRET) => ({ "x-signature": hmac(s, b) }), writes: w.writes };
+  return { tr: clickup(c.sources[0] as ClickUpSource, w.io, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "clickup", cfg: c, sign: (b, s = ENV.CLICKUP_WEBHOOK_SECRET) => ({ "x-signature": hmac(s, b) }), writes: w.writes };
 });
 
 function adapterContract(name: string, make: () => Half) {
@@ -310,7 +306,7 @@ describe("files example plugin, loaded from beside a --config file", () => {
     mkdirSync(tickets());
     for (const [n, st] of [[12, "todo"], [15, "todo"], [13, "done"], [14, "canceled"]] as const) put(n, st);
     copyFileSync(join(import.meta.dir, "../docs/examples/trackers/files.ts"), join(root, "cfg/trackers/files.ts"));
-    writeFileSync(join(root, "cfg/tender.json"), JSON.stringify(raw({ sources: [{ name: "local", tracker: "files" }] })));
+    writeFileSync(join(root, "cfg/tender.json"), JSON.stringify(raw({ hub: { sources: [{ name: "local", tracker: "files" }] } })));
     prev = process.env.FILES_TRACKER_DIR;
     process.env.FILES_TRACKER_DIR = tickets();
     cfg = await loadConfig(join(root, "cfg/tender.json"), true);
@@ -324,7 +320,7 @@ describe("files example plugin, loaded from beside a --config file", () => {
     const snap = () => readdirSync(tickets()).sort().map((f) => readFileSync(join(tickets(), f), "utf8")).join("\n");
     let last = snap();
     let writes = 0;
-    const tr = makeTracker(cfg.sources[0]!, "box", fakeIo().io, true, ["acme/web"]);
+    const tr = makeTracker(cfg.sources[0]!, fakeIo().io, ["acme/web"]);
     return { tr, done: ["file-13", "acme/web"], canceled: ["file-14", "acme/web"], system: "files", cfg, writes: () => (snap() === last ? writes : ((last = snap()), ++writes)) };
   });
   adapterContract("files", () => ({ system: "files", s: cfg.sources[0]!, externalId: "file-12", id: "file-12", url: `file://${tickets()}/12.json`, repo: "acme/web", label: "file-12", foreign: "acme/web#12" }));

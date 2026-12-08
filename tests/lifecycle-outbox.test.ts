@@ -5,7 +5,8 @@ import { memoryDb, openDb } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
 import { drain, trackerWrite } from "../src/hub/outbox";
 import { plan } from "../src/hub/planner";
-import { claim, exited, follow, LEASE, PLANNER, propose, report, sweep } from "../src/hub/tasks";
+import { claim, exited, follow, LEASE, propose, report, sweep } from "../src/hub/tasks";
+import { PLANNER } from "../src/protocol";
 import { jira } from "../src/trackers/jira";
 import { linear } from "../src/trackers/linear";
 import type { JiraSource } from "../src/types";
@@ -56,6 +57,20 @@ test("a park or to_review queued before its attempt exited is not sent", async (
   expect([f.calls, outcomes(db)]).toEqual([[], ["park:superseded", "to_review:superseded"]]);
 });
 
+test("a park or claim queued before its lease ran out still goes while the orphan may be revived; once requeued it is superseded", async () => {
+  for (const requeued of [false, true]) {
+    const { db, f } = hubOnly();
+    const c = claim(db, T0, 1, 1);
+    const h = { taskId: 1, attemptId: c.attemptId, fence: c.fence };
+    trackerWrite(db, T0, 1, { ...h, op: "park" });
+    trackerWrite(db, T0, 1, { ...h, op: "claim" });
+    sweep(db, T0 + LEASE);
+    if (requeued) sweep(db, T0 + 4 * LEASE);
+    await drain(db, () => T0 + 4 * LEASE, () => ({ tracker: f.tr, ticket: t1() }), () => {});
+    expect([db.query<{ requeue_ok: number }, []>("SELECT requeue_ok FROM tasks WHERE state = 'orphaned'").get()!.requeue_ok, outcomes(db)]).toEqual(requeued ? [1, ["park:superseded", "claim:superseded"]] : [0, ["park:null", "claim:null"]]);
+  }
+});
+
 test("a park and to_review queued before the same attempt reported its PR are still sent", async () => {
   const { db, f, flush } = hubOnly();
   const c = claim(db, T0, 1, 1);
@@ -87,11 +102,11 @@ test("jira's status comment is not sent when the write was superseded, even with
   const env = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
   Object.assign(process.env, { JIRA_EMAIL: "bot@acme.test", JIRA_API_TOKEN: "jt" });
   try {
-    const s = config({ sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] }).sources[0] as JiraSource;
+    const s = config({ hub: { sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] } }).sources[0] as JiraSource;
     const go = () => {
       throw new Error("superseded");
     };
-    await expect(jira(s, "box", io, true).toReview({ ...t1(), id: "ENG-1", ref: "ENG-1" }, "pr", go)).rejects.toThrow("superseded");
+    await expect(jira(s, io).toReview({ ...t1(), id: "ENG-1", ref: "ENG-1" }, "pr", go)).rejects.toThrow("superseded");
   } finally {
     for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }
@@ -153,7 +168,7 @@ test("a Linear park whose attempt is replaced during its label lookup sends no m
     if (q.includes("labels")) return Response.json({ data: { issue: { labels: { nodes: [] } } } });
     return Response.json({ data: { issueAddLabel: { success: true } } });
   }) as any;
-  const tr = linear(lin(config({ sources: [src({ tracker: "linear", team: "ENG" })] })), "box", io, true);
+  const tr = linear(lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })), io);
   await withLinearKey(() => drain(db, () => T0, () => ({ tracker: tr, ticket: { ...t1(), ref: "u-1" } }), () => {}));
   expect(sent).not.toContain("mutation");
   expect(outcomes(db)).toEqual(["park:superseded"]);

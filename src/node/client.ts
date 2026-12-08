@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { HUB_BUSY_MS, openDb, type Schema } from "../db";
-import { ID_GAP } from "../hub/backup";
-import type { FeedEvent } from "../hub/feed";
+import { type FeedEvent, ID_GAP } from "../protocol";
 import type { Config, EventKind, Io } from "../types";
 import { call, FEED_WAIT, token } from "./cli";
 
@@ -9,16 +8,18 @@ type Node = NonNullable<Config["node"]>;
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
 export const NODE_DB = "node.db";
+/** The URL a local hub answers on, in-process only. */
+export const LOCAL_HUB = "http://tender.local";
 const NODE_SCHEMA: Schema = {
   name: "node store",
   id: 0x746e6f64,
-  version: 1,
+  version: 4,
   sql: [
     "CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL); CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
     "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, busy INTEGER NOT NULL DEFAULT 0, task TEXT, cwd TEXT, attempt_id INTEGER, fence INTEGER, ticket TEXT, branch TEXT, share TEXT, link TEXT, head TEXT, PRIMARY KEY (cli, id))",
     "CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq); CREATE TABLE held (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL)",
-    "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), PRIMARY KEY (repo, ticket)); CREATE TABLE claim_keys (repo TEXT NOT NULL, ticket TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, ticket))",
-    "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL, attempt_id INTEGER); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq)",
+    "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), lease_until INTEGER, through INTEGER, PRIMARY KEY (repo, ticket))",
+    "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL, attempt_id INTEGER, event INTEGER); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq); CREATE UNIQUE INDEX ticket_inbox_event ON ticket_inbox (repo, ticket, event)",
   ],
 };
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
@@ -104,13 +105,13 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
 }
 
 /** The `Io.event` of a host with a hub: each event goes to the hub, with the task this node holds for its ticket; a failed send is logged, never thrown. */
-export function forward(io: Pick<Io, "fetch">, node: Node, file: string, log: (m: string) => void) {
+export function forward(io: Pick<Io, "fetch">, node: Node, file: string | Database, log: (m: string) => void) {
   let db: Database | undefined;
   const send = async (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => {
-    db ??= openNodeDb(file);
+    db ??= typeof file === "string" ? openNodeDb(file) : file;
     const a = db.query<{ task: string; attempt_id: number; fence: number }, [string, string]>("SELECT task, attempt_id, fence FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket);
-    // The attempt binds a feedback round, the one event intake reads from a node.
-    const hold = a && kind === "feedback-round" ? { attempt_id: a.attempt_id, fence: a.fence } : {};
+    // A stall binds to its attempt, which the hub counts it against alone.
+    const hold = a && kind === "stall" ? { attempt_id: a.attempt_id } : {};
     await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task: a?.task, ...hold }, undefined, AbortSignal.timeout(DEAD_MS));
   };
   return (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => send(kind, repo, ticket, data, once).catch((e) => log(`event ${kind} ${repo}/${ticket} not sent: ${(e as Error).message}`));

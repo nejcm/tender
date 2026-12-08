@@ -4,11 +4,13 @@ import { observe } from "../src/hub/areas";
 import { ask } from "../src/hub/asks";
 import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken } from "../src/hub/auth";
-import { trackerWrite } from "../src/hub/outbox";
+import { notifyOwners, trackerWrite } from "../src/hub/outbox";
 import { report } from "../src/hub/presence";
 import { status } from "../src/hub/status";
 import { claim, propose } from "../src/hub/tasks";
-import { palette } from "../src/ui/dash-view";
+import { LOCAL_HUB } from "../src/node/client";
+import type { AuthState } from "../src/protocol";
+import { header, palette } from "../src/ui/dash-view";
 import { teamPane } from "../src/ui/dash";
 import { hubChip, hubLines, hubStatus, team, teamLines, teamScreen } from "../src/ui/hub";
 import { root, useTempRoot } from "./helpers";
@@ -38,13 +40,16 @@ function hubWithWork() {
   return { db, owner, ownerId, agent, agentId };
 }
 
-test("status: the owner's nodes, active areas, open asks and unsent outbox, cut to the caller's repos", () => {
+test("status: every node in the caller's repos, active areas, open asks and unsent outbox, cut to the caller's repos", () => {
   const h = hubWithWork();
+  join(h.db, T0, newAgent(h.db, T0, "webonly", "other", { repos: ["acme/web"] }));
   const all = { repos: ["*"], actions: ["*"] };
   const s = status(h.db, T0 + MIN, { identityId: h.ownerId, scopes: all }, new Set([h.agentId]));
   expect(s.nodes).toEqual([
-    { name: "claude", last_seen_at: T0, sessions: 1, following: true },
-    { name: "spare", last_seen_at: null, sessions: 0, following: false },
+    { name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 1, following: true },
+    { name: "spare", owner: "nejc", pool: null, last_seen_at: null, sessions: 0, following: false },
+    { name: "theirs", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false },
+    { name: "webonly", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false },
   ]);
   expect(s.areas).toEqual([
     { repo: "acme/web", task: "T-1", holder: "claude", paths: ["src/**"], mode: "exclusive", source: "declared", expires_at: null },
@@ -53,10 +58,47 @@ test("status: the owner's nodes, active areas, open asks and unsent outbox, cut 
   ]);
   expect(s.asks).toEqual([{ id: 1, task: "T-1", kind: "question", from: "claude", question: expect.stringMatching(/^Which way\? x/), created_at: T0 + MIN }]);
   expect(s.asks[0]!.question).toHaveLength(200);
-  expect(s.outbox).toBe(1);
+  expect(s.outbox).toBe(2);
 
   const later = status(h.db, T0 + 10 * MIN, { identityId: h.agentId, scopes: { repos: ["acme/api"], actions: ["*"] } }, new Set());
-  expect(later).toEqual({ nodes: [{ name: "claude", last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
+  expect(later).toEqual({ nodes: [{ name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 0, following: false }, { name: "theirs", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
+});
+
+test("a node's session count holds only the sessions presence shows the caller", () => {
+  const h = hubWithWork();
+  const peer = join(h.db, T0, newAgent(h.db, T0, "peer", "other")).agentId;
+  report(h.db, T0, peer, [{ ref: "claude:web", state: "working", taskId: 1 }, { ref: "claude:api", state: "working", taskId: 2 }]);
+  const narrow = status(h.db, T0 + MIN, { identityId: h.agentId, scopes: { repos: ["acme/web"], actions: ["*"] } }, new Set());
+  expect(narrow.nodes.find((n) => n.name === "peer")!.sessions).toBe(1);
+});
+
+test("a local hub read in-process shows following as unknown, and the narrow header keeps the node count and asks", async () => {
+  const h = hubWithWork();
+  const api = hub(h.db, () => T0 + MIN);
+  const node = { hub: LOCAL_HUB, tokenFile: `${root}/owner.token` };
+  await Bun.write(node.tokenFile, `${h.owner}\n`);
+  const io = { fetch: ((r: Request) => api.fetch(r)) as typeof fetch };
+  expect(((await hubStatus(io, node)) as { nodes: { following: boolean | null }[] }).nodes.map((n) => n.following)).toEqual([false, false, false]);
+  const s = await hubStatus(io, node, true);
+  if ("error" in s) throw new Error(s.error);
+  expect(s.nodes.map((n) => n.following)).toEqual([null, null, null]);
+  expect(hubLines(node.hub, s, T0 + MIN).slice(0, 2)).toEqual(["hub http://tender.local  3 nodes  3 areas  1 open ask  outbox 2", "node claude via nejc  1 session  seen 1m ago"]);
+  const P = palette({ NO_COLOR: "1" });
+  expect(hubChip(s, P).map((x) => x.t)[0]).toBe(" ⇄ 3 nodes · 3 areas · outbox 2 ");
+  const top = header([], "box", "12:00:00", 2, 80, P, undefined, hubChip(s, P), hubChip(s, P, true)).map((x) => x.t).join("");
+  expect(Bun.stringWidth(top)).toBe(80);
+  expect(top).toContain(" ⇄ 3  1 ask ");
+  const limited = header([], "box", "12:00:00", 2, 80, P, "maxInReview reached, no new starts: 1/1 on this host", hubChip(s, P), hubChip(s, P, true)).map((x) => x.t).join("");
+  expect(Bun.stringWidth(limited)).toBe(80);
+  expect(limited).toContain(" ⇄ 3  1 ask  maxInReview reached");
+
+  const empty = memoryDb();
+  const bareNode = { hub: LOCAL_HUB, tokenFile: `${root}/bare.token` };
+  await Bun.write(bareNode.tokenFile, `${ownerToken(empty, T0, "nejc")}\n`);
+  const bare = await hubStatus({ fetch: ((r: Request) => hub(empty, () => T0).fetch(r)) as typeof fetch }, bareNode, true);
+  if ("error" in bare) throw new Error(bare.error);
+  expect(hubLines(bareNode.hub, bare)[0]).toBe("hub http://tender.local  0 nodes  0 areas  0 open asks  outbox 0");
+  expect(hubChip(bare, P)[0]!.t).toBe(" ⇄ 0 nodes · 0 areas · outbox 0 ");
 });
 
 test("status and the dashboard read it over GET /v1/status; an unreachable hub is one line, not a failure", async () => {
@@ -65,21 +107,22 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
   await Bun.write(node.tokenFile, `${h.owner}\n`);
   const s = await hubStatus({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node);
-  expect(s).toMatchObject({ nodes: [{ name: "claude", following: false }, { name: "spare" }], outbox: 1 });
+  expect(s).toMatchObject({ nodes: [{ name: "claude", following: false }, { name: "spare" }, { name: "theirs" }], outbox: 2 });
   expect(hubLines(node.hub, s, T0 + 2 * MIN)).toEqual([
-    "hub http://hub.test  2 nodes, 0 following  3 areas  1 open ask  outbox 1",
-    "node claude  not following  1 session  seen 2m ago",
-    "node spare  not following  0 sessions  seen never",
+    "hub http://hub.test  3 nodes, 0 following  3 areas  1 open ask  outbox 2",
+    "node claude via nejc  not following  1 session  seen 2m ago",
+    "node spare via nejc  not following  0 sessions  seen never",
+    "node theirs via other  not following  0 sessions  seen 2m ago",
     "area acme/web  T-1  claude  declared exclusive  src/**",
     "area acme/api  T-2  claude  declared shared  lib/**",
     "area acme/web  -  claude  observed exclusive  /docs/a.md",
     expect.stringMatching(/^ask 1  T-1  question  from claude  Which way\? x x/),
   ]);
-  expect(hubChip(s, { mono: true }).map((x) => x.t)).toEqual([" ⇄ 0/2 nodes · 3 areas · outbox 1 ", " 1 ask "]);
+  expect(hubChip(s, { mono: true }).map((x) => x.t)).toEqual([" ⇄ 0/3 nodes · 3 areas · outbox 2 ", " 1 ask "]);
 
   const stop = new AbortController();
   const poll = api.fetch(new Request(`http://hub.test/v1/feed?wait=30&after=${h.db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id}`, { headers: { authorization: `Bearer ${h.agent}` }, signal: stop.signal }));
-  expect(((await hubStatus({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node)) as { nodes: { following: boolean }[] }).nodes.map((n) => n.following)).toEqual([true, false]);
+  expect(((await hubStatus({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node)) as { nodes: { following: boolean }[] }).nodes.map((n) => n.following)).toEqual([true, false, false]);
   stop.abort();
   await poll;
 
@@ -120,6 +163,20 @@ test("team lists another owner's in-scope session and a worker's claim on its ta
   const down = await team({ fetch: (async () => Promise.reject(new Error("connection refused"))) as unknown as typeof fetch }, node);
   expect(down).toEqual({ error: "connection refused" });
   expect(teamLines(down)).toEqual(["connection refused"]);
+
+  await Bun.write(node.tokenFile, `${nejc}\n`);
+  const s = await hubStatus(io, node);
+  const lines = hubLines(node.hub, s, T0 + 2 * MIN, await team(io, node));
+  expect(lines.filter((l) => /^(node|session|claim|runner) /.test(l))).toEqual([
+    "node claude via nejc  not following  1 session  seen 2m ago",
+    "node claude via other  not following  1 session  seen 2m ago",
+    "node worker via nejc  not following  0 sessions  seen 2m ago",
+    "session claude via other  working  acme/web  T-1  fix-login  seen 2m ago",
+    "session claude via nejc  idle  -  -  -  seen 2m ago",
+    ...claims,
+  ]);
+  expect(hubLines(node.hub, s, T0, down).at(-1)).toBe("team connection refused");
+  expect(teamLines({ sessions: [], claims: [], more: false, instances: [{ name: "vps", owner: "nejc", pool: null, last_seen_at: T0 }] }, T0)).toEqual(["node vps via nejc  seen 0s ago"]);
 });
 
 test("team pages through every held claim and says when sessions were left out", async () => {
@@ -266,4 +323,69 @@ test("a failed presence read stops paging claims", async () => {
   release();
   await Bun.sleep(5);
   expect(seen.sort()).toEqual(["/v1/presence", "/v1/tasks?held=1"]);
+});
+
+test("a runner's auth report shows per agent in status; a broken agent and a known expiry within 14 days alert its owner once each, also across a restart; an unknown expiry never alerts", async () => {
+  const h = hubWithWork();
+  const DAY = 86_400_000;
+  let clock = T0;
+  const renew = (api: ReturnType<typeof hub>, auth: object) => api.fetch(new Request("http://hub.test/v1/renew", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ holds: [], auth }) }));
+  const alerts = () => h.db.query<{ kind: string; data: string }, []>("SELECT kind, data FROM events WHERE kind LIKE 'alert.auth_%' ORDER BY id").all().map((e) => ({ kind: e.kind, ...JSON.parse(e.data) }));
+  const far: Record<string, AuthState> = { claude: { source: "token", status: "expiry", expires_at: T0 + 16 * DAY }, codex: { source: "login", status: "ok" } };
+  const api = hub(h.db, () => clock);
+  for (const day of [0, 0.9, 1.8]) {
+    clock = T0 + day * DAY;
+    expect((await renew(api, far)).status).toBe(200);
+  }
+  expect(alerts()).toEqual([]);
+  const broken: Record<string, AuthState> = { claude: { source: "token", status: "broken", reason: "/home/r/.claude-tender/oauth-token expired" }, codex: { source: "login", status: "ok" } };
+  clock = T0 + 2 * DAY;
+  await renew(api, far);
+  await renew(api, broken);
+  await renew(api, broken);
+  // A restarted hub on the same store, and the runner's first report after its own restart.
+  const again = hub(h.db, () => (clock += MIN));
+  await renew(again, broken);
+  await renew(again, far);
+  expect(alerts()).toEqual([
+    { kind: "alert.auth_expiry", runner: "claude", agent: "claude", source: "token", expires_at: T0 + 16 * DAY },
+    { kind: "alert.auth_broken", runner: "claude", agent: "claude", source: "token", reason: "/home/r/.claude-tender/oauth-token expired" },
+  ]);
+  await renew(again, broken);
+  expect(alerts()).toHaveLength(3);
+  expect(notifyOwners(h.db, clock)).toBe(0);
+  const all = { repos: ["*"], actions: ["*"] };
+  const mine = status(h.db, clock, { identityId: h.ownerId, scopes: all }, new Set());
+  expect(mine.nodes[0]!.auth).toEqual(broken);
+  const theirs = status(h.db, clock, { identityId: authenticate(h.db, T0, ownerToken(h.db, T0, "third")).identityId, scopes: all }, new Set());
+  expect(theirs.nodes.find((n) => n.name === "claude")!.auth).toEqual({ claude: { source: "token", status: "broken" }, codex: { source: "login", status: "ok" } });
+  expect(mine.nodes.find((n) => n.name === "spare")!.auth).toBeUndefined();
+  expect(hubLines("http://tender.local", { ...mine, nodes: [{ ...mine.nodes[0]!, auth: far }] }, clock)[1]).toEndWith("  auth claude expires 2026-11-17, codex ok");
+  expect(hubLines("http://tender.local", mine, clock)[1]).toEndWith("  auth claude broken (/home/r/.claude-tender/oauth-token expired), codex ok");
+  for (const bad of [{ claude: { source: "token", status: "expiry" } }, { claude: { source: "token", status: "gone" } }, { Claude: { source: "token", status: "ok" } }, []])
+    expect((await renew(again, bad)).status).toBe(400);
+});
+
+test("a runner's partial auth report after its restart keeps the agents it leaves out, so a broken agent alerts once", async () => {
+  const h = hubWithWork();
+  let clock = T0;
+  const api = hub(h.db, () => (clock += MIN));
+  const renew = (auth: object) => api.fetch(new Request("http://hub.test/v1/renew", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ holds: [], auth }) }));
+  const broken: Record<string, AuthState> = { claude: { source: "token", status: "broken", reason: "no token" } };
+  for (const auth of [broken, {}, broken, {}, broken]) expect((await renew(auth)).status).toBe(200);
+  expect(h.db.query("SELECT 1 FROM events WHERE kind = 'alert.auth_broken'").all()).toHaveLength(1);
+  expect(status(h.db, clock, { identityId: h.ownerId, scopes: { repos: ["*"], actions: ["*"] } }, new Set()).nodes[0]!.auth).toEqual(broken);
+});
+
+test("a runner's merged auth report holds at most 8 agents: one past that replaces the last, and its leases still renew", async () => {
+  const h = hubWithWork();
+  const api = hub(h.db, () => T0);
+  const renew = (auth: object) => api.fetch(new Request("http://hub.test/v1/renew", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ holds: [], auth }) }));
+  const agents = (from: number, n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`a${from + i}`, { source: "token", status: "ok" }]));
+  expect((await renew(agents(0, 6))).status).toBe(200);
+  expect((await renew(agents(6, 2))).status).toBe(200);
+  expect(Object.keys(JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE auth IS NOT NULL").get()!.auth))).toHaveLength(8);
+  expect((await renew(agents(8, 1))).status).toBe(200);
+  expect(Object.keys(JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE auth IS NOT NULL").get()!.auth))).toEqual(["a8"]);
+  expect((await renew(agents(0, 9))).status).toBe(400);
 });

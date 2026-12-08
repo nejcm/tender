@@ -5,38 +5,46 @@ import type { Config, EventKind, Io } from "./types";
 
 export const DB_FILE = "tender.db";
 
-/** The store's tables, created whole in an empty file; any change bumps `version` and adds an `upgrade` step from the old one, else a store at another version must be deleted. */
+const CLAIMABLE_ROW = (t: string) => `(${t}.state = 'open' OR (${t}.state = 'orphaned' AND ${t}.requeue_ok))`;
+// A task with a ticket that comes back to claimable, whichever path moved it, waits for a new blocker read.
+const UNREAD_TRIGGER = `CREATE TRIGGER tasks_unread AFTER UPDATE OF state, requeue_ok ON tasks WHEN ${CLAIMABLE_ROW("NEW")} AND NOT ${CLAIMABLE_ROW("OLD")} AND NEW.feedback IS NULL AND EXISTS (SELECT 1 FROM external_refs WHERE task_id = NEW.id AND kind = 'ticket') BEGIN UPDATE tasks SET blocked = 'blockers not read yet', blocked_at = NULL WHERE id = NEW.id; END`;
+// A failed or canceled task's round is over, so it no longer holds a review slot or reopens as a round; only a review, never a round, goes done.
+const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('failed', 'canceled') AND NEW.feedback IS NOT NULL BEGIN UPDATE tasks SET feedback = NULL WHERE id = NEW.id; END";
+
+/** The store's tables, created whole in an empty file; any change bumps `version`, and a store at another version must be deleted. */
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 3,
-  upgrade: { 2: "ALTER TABLE presence ADD COLUMN verified INTEGER NOT NULL DEFAULT 0" },
+  version: 19,
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
-    "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT)",
-    "CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('human', 'agent', 'node', 'adapter')), name TEXT NOT NULL, owner_id INTEGER, created_at INTEGER NOT NULL, disabled_at INTEGER, last_seen_at INTEGER, CHECK (kind <> 'agent' OR owner_id IS NOT NULL)); CREATE UNIQUE INDEX identities_name ON identities (kind, ifnull(owner_id, 0), name)",
-    "CREATE TABLE tokens (id INTEGER PRIMARY KEY, identity_id INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, session_key TEXT, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, idle_expires_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER); CREATE INDEX tokens_identity ON tokens (identity_id)",
+    "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT, task_id INTEGER, state TEXT, pending_state TEXT, filed INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('human', 'agent', 'node', 'adapter')), name TEXT NOT NULL, owner_id INTEGER, created_at INTEGER NOT NULL, disabled_at INTEGER, last_seen_at INTEGER, pool_id INTEGER, auth TEXT, CHECK (kind <> 'agent' OR owner_id IS NOT NULL)); CREATE UNIQUE INDEX identities_name ON identities (kind, ifnull(owner_id, 0), ifnull(pool_id, 0), name); CREATE INDEX identities_pool ON identities (pool_id) WHERE pool_id IS NOT NULL",
+    "CREATE TABLE pools (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner_id INTEGER NOT NULL, secret_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, max_instances INTEGER NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER); CREATE UNIQUE INDEX pools_name ON pools (name) WHERE revoked_at IS NULL",
+    "CREATE TABLE tokens (id INTEGER PRIMARY KEY, identity_id INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, session_key TEXT, attempt_id INTEGER, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, idle_expires_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER); CREATE INDEX tokens_identity ON tokens (identity_id); CREATE INDEX tokens_attempt ON tokens (attempt_id) WHERE attempt_id IS NOT NULL",
     "CREATE TABLE join_codes (code_hash TEXT PRIMARY KEY, agent_id INTEGER NOT NULL, created_by INTEGER NOT NULL, force INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, used_at INTEGER, scopes TEXT)",
     "CREATE TABLE external_identities (identity_id INTEGER NOT NULL, tracker TEXT NOT NULL, external_user_id TEXT NOT NULL, trust TEXT NOT NULL CHECK (trust IN ('owner', 'allowlisted', 'other')), PRIMARY KEY (tracker, external_user_id))",
     "CREATE TABLE repos (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, default_branch TEXT, tracker_id TEXT, config_ref TEXT)",
-    "CREATE TABLE tasks (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'claimed', 'working', 'in_review', 'verifying', 'done', 'blocked', 'failed', 'canceled', 'orphaned')), parent_id INTEGER, dedupe_key TEXT, reserved_for INTEGER, claimed_by INTEGER, attempt_id INTEGER, fence INTEGER NOT NULL DEFAULT 0, lease_expires_at INTEGER, requeue_ok INTEGER NOT NULL DEFAULT 0, handoff_state TEXT, created_by INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, paths TEXT, paused INTEGER NOT NULL DEFAULT 0, merging TEXT, UNIQUE (repo_id, dedupe_key)); CREATE INDEX tasks_state ON tasks (state, lease_expires_at); CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL",
+    "CREATE TABLE tasks (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'claimed', 'working', 'in_review', 'verifying', 'done', 'blocked', 'failed', 'canceled', 'orphaned')), parent_id INTEGER, dedupe_key TEXT, reserved_for INTEGER, claimed_by INTEGER, attempt_id INTEGER, fence INTEGER NOT NULL DEFAULT 0, lease_expires_at INTEGER, requeue_ok INTEGER NOT NULL DEFAULT 0, handoff_state TEXT, created_by INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, paths TEXT, paused INTEGER NOT NULL DEFAULT 0, merging TEXT, labels TEXT, priority INTEGER, blocked TEXT, blocked_at INTEGER, feedback TEXT, feedback_cursor TEXT, UNIQUE (repo_id, dedupe_key)); CREATE INDEX tasks_state ON tasks (state, lease_expires_at); CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL",
     "CREATE TABLE task_needs (task_id INTEGER NOT NULL, needs_task_id INTEGER NOT NULL, PRIMARY KEY (task_id, needs_task_id)); CREATE INDEX task_needs_needed ON task_needs (needs_task_id, task_id)",
     "CREATE TABLE external_refs (task_id INTEGER NOT NULL, system TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('ticket', 'error', 'pr', 'other')), external_id TEXT NOT NULL, url TEXT, role TEXT NOT NULL CHECK (role IN ('origin', 'mirror', 'link')), linked_at INTEGER NOT NULL, UNIQUE (system, external_id)); CREATE INDEX external_refs_task ON external_refs (task_id)",
-    "CREATE TABLE attempts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, fence INTEGER NOT NULL, node_id INTEGER, agent_id INTEGER NOT NULL, cli TEXT, model TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, end_reason TEXT CHECK (end_reason IN ('completed', 'failed', 'timed_out', 'stalled', 'canceled', 'lease_lost', 'orphaned', 'released')), tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL, session INTEGER); CREATE INDEX attempts_task ON attempts (task_id)",
+    UNREAD_TRIGGER,
+    ROUND_TRIGGER,
+    "CREATE TABLE attempts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, fence INTEGER NOT NULL, node_id INTEGER, agent_id INTEGER NOT NULL, token_id INTEGER, cli TEXT, model TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, end_reason TEXT CHECK (end_reason IN ('completed', 'failed', 'timed_out', 'stalled', 'canceled', 'never_started', 'session_dead', 'lease_lost', 'released', 'given_back')), tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL, session INTEGER); CREATE INDEX attempts_task ON attempts (task_id)",
     "CREATE TABLE read_positions (identity_id INTEGER NOT NULL, scope TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY (identity_id, scope))",
     "CREATE TABLE idempotency (identity_id INTEGER NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (identity_id, key)); CREATE INDEX idempotency_created ON idempotency (created_at)",
     "CREATE TABLE tracker_cursors (adapter_id TEXT PRIMARY KEY, cursor TEXT NOT NULL, updated_at INTEGER NOT NULL)",
-    "CREATE TABLE outbox (id INTEGER PRIMARY KEY, adapter_id TEXT NOT NULL, task_id INTEGER NOT NULL, op TEXT NOT NULL, payload TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, requested_by INTEGER, attempts INTEGER NOT NULL DEFAULT 0, next_try_at INTEGER NOT NULL, created_at INTEGER NOT NULL, done_at INTEGER, error TEXT, attempt_id INTEGER, fence INTEGER, outcome TEXT); CREATE INDEX outbox_due ON outbox (next_try_at) WHERE done_at IS NULL",
+    "CREATE TABLE outbox (id INTEGER PRIMARY KEY, adapter_id TEXT NOT NULL, task_id INTEGER NOT NULL, op TEXT NOT NULL, payload TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, requested_by INTEGER, attempts INTEGER NOT NULL DEFAULT 0, next_try_at INTEGER NOT NULL, created_at INTEGER NOT NULL, done_at INTEGER, error TEXT, attempt_id INTEGER, fence INTEGER, outcome TEXT, result TEXT, maybe_try INTEGER); CREATE INDEX outbox_due ON outbox (next_try_at) WHERE done_at IS NULL; CREATE INDEX outbox_task ON outbox (task_id)",
     "CREATE TABLE areas (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, holder_type TEXT NOT NULL CHECK (holder_type IN ('attempt', 'session')), holder_id INTEGER NOT NULL, task_id INTEGER, paths TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('exclusive', 'shared')), source TEXT NOT NULL CHECK (source IN ('declared', 'observed')), fence INTEGER, expires_at INTEGER, released_at INTEGER, session_ref TEXT, observed_task INTEGER, truncated INTEGER, observed_attempt INTEGER); CREATE INDEX areas_active ON areas (repo_id) WHERE released_at IS NULL; CREATE INDEX areas_task ON areas (task_id)",
     "CREATE TABLE messages (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, reply_to INTEGER, author_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('question', 'finding', 'handoff', 'status', 'system', 'tracker')), body TEXT NOT NULL, trust TEXT NOT NULL CHECK (trust IN ('owner', 'allowlisted-human', 'local-agent', 'cloud-agent', 'external')), payload_hash TEXT NOT NULL, hops INTEGER NOT NULL, created_at INTEGER NOT NULL, UNIQUE (task_id, payload_hash)); CREATE INDEX messages_author ON messages (task_id, author_id, created_at); CREATE TABLE mentions (message_id INTEGER NOT NULL, identity_id INTEGER NOT NULL, PRIMARY KEY (message_id, identity_id))",
-    "CREATE TABLE artifacts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('plan', 'finding', 'contract', 'result', 'verdict')), body TEXT NOT NULL, author_id INTEGER NOT NULL, attempt_id INTEGER, fence INTEGER, created_at INTEGER NOT NULL); CREATE INDEX artifacts_task ON artifacts (task_id)",
+    "CREATE TABLE artifacts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('plan', 'finding', 'contract', 'phases', 'result', 'verdict', 'notes')), body TEXT NOT NULL, author_id INTEGER NOT NULL, attempt_id INTEGER, fence INTEGER, created_at INTEGER NOT NULL); CREATE INDEX artifacts_task ON artifacts (task_id)",
     "CREATE TABLE presence (identity_id INTEGER NOT NULL, session_ref TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('working', 'idle')), last_seen_at INTEGER NOT NULL, task_id INTEGER, branch TEXT, repo TEXT, attempt_id INTEGER, verified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (identity_id, session_ref))",
-    "CREATE TABLE asks (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('question', 'hold')), from_id INTEGER NOT NULL, to_owner_id INTEGER NOT NULL, attempt_id INTEGER, session TEXT, question TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'dismissed')), from_state TEXT, answer TEXT, answered_by INTEGER, answered_at INTEGER, created_at INTEGER NOT NULL); CREATE INDEX asks_task ON asks (task_id, state); CREATE INDEX asks_owner ON asks (to_owner_id, state)",
+    "CREATE TABLE asks (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('question', 'hold')), from_id INTEGER NOT NULL, to_owner_id INTEGER NOT NULL, attempt_id INTEGER, session TEXT, question TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'dismissed')), from_state TEXT, answer TEXT, answered_by INTEGER, answered_at INTEGER, answer_ref TEXT, created_at INTEGER NOT NULL); CREATE INDEX asks_task ON asks (task_id, state); CREATE INDEX asks_owner ON asks (to_owner_id, state)",
     "CREATE TABLE prs (url TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT, state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')), draft INTEGER NOT NULL DEFAULT 0, on_base INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL); CREATE INDEX prs_branch ON prs (branch)",
   ],
 };
 /** A kind of tender database: `id` is its SQLite `application_id`, `version` its `user_version`. */
-export type Schema = { name: string; id: number; version: number; sql: string[]; upgrade?: Record<number, string> };
+export type Schema = { name: string; id: number; version: number; sql: string[] };
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
 const BUSY_MS = 250;
@@ -76,13 +84,8 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
   const db = new Database(file, { create: true });
   try {
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
-    // A file this tender did not make, or cannot upgrade, is refused before WAL mode rewrites its header.
+    // A file this tender did not make, or at another version, is refused before WAL mode rewrites its header.
     const hint = "; delete it and its -wal and -shm to start fresh";
-    if (retryBusy(() => upgradable(db, schema))) {
-      db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
-      db.transaction(() => upgrade(db, schema)).immediate();
-      db.run(`PRAGMA busy_timeout = ${busyMs}`);
-    }
     const ours = retryBusy(() => isStore(db, schema, file, hint));
     retryBusy(() => walMode(db));
     if (ours) return db;
@@ -94,21 +97,6 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
   } catch (e) {
     db.close();
     throw e;
-  }
-}
-
-const stamp = (db: Database) => db.query<{ id: number; version: number }, []>("SELECT (SELECT application_id FROM temp.pragma_application_id()) AS id, (SELECT user_version FROM temp.pragma_user_version()) AS version").get()!;
-/** Whether `db` is a `schema` store at an older version that `upgrade` can bring to the current one. */
-export const upgradable = (db: Database, schema: Schema = SCHEMA) => {
-  const { id, version } = stamp(db);
-  return id === schema.id && version !== schema.version && schema.upgrade?.[version] !== undefined;
-};
-
-/** Runs `schema`'s upgrade steps on an older store, inside the caller's transaction, which rereads the stamp so a second process does not repeat a step; a store at the current version is left as is. */
-export function upgrade(db: Database, schema: Schema = SCHEMA) {
-  for (let { id, version } = stamp(db); id === schema.id && schema.upgrade?.[version] !== undefined; version++) {
-    db.run(schema.upgrade[version]!);
-    db.run(`PRAGMA user_version = ${version + 1}`);
   }
 }
 
@@ -126,7 +114,7 @@ export const openHubDb = (file: string) => openDb(file, HUB_BUSY_MS);
 /** Runs the synchronous `fn` in one `BEGIN IMMEDIATE` transaction: its writes all commit, or none do when it throws. */
 export const tx = <T>(db: Database, fn: () => T): T => db.transaction(fn).immediate();
 
-export type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };
+type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };
 
 /** Appends a hub event inside a `tx` and returns its id, the feed cursor; unlike `recorder` it throws on any failure, including a second event with the same `kind` and `once`. */
 export function append(db: Database, e: HubEvent) {
@@ -142,9 +130,9 @@ export function memoryDb() {
   return db;
 }
 
-/** Frees a `once` key a hub token's event holds, so the local writer about to use it records its own, authoritative, event; for a writer the hub bound to an attempt (`bound`), only an unbound event's key. */
-export const releaseOnce = (db: Database, kind: string, repo: string, ticket: string, once: string, bound = false) =>
-  void db.run(`UPDATE events SET once = NULL WHERE kind = ? AND repo = ? AND ticket = ? AND once = ? AND actor_id IS NOT NULL${bound ? " AND subject_type IS NOT 'attempt'" : ""}`, [kind, repo, ticket, once]);
+/** Frees a `once` key a hub token's event holds, so the local writer about to use it records its own, authoritative, event. */
+export const releaseOnce = (db: Database, kind: string, repo: string, ticket: string, once: string) =>
+  void db.run("UPDATE events SET once = NULL WHERE kind = ? AND repo = ? AND ticket = ? AND once = ? AND actor_id IS NOT NULL", [kind, repo, ticket, once]);
 
 /** An `Io.event` that appends to `file`, opened on first use; a failed write is logged, never thrown. An event with `once` is kept only the first time. */
 export function recorder(file: string, host: string, log: (m: string) => void): NonNullable<Io["event"]> {

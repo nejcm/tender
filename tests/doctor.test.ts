@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { type Check, checks, doctor, script, verdicts } from "../src/doctor";
-import { config, fakeIo, repoFiles, root, SECRETS, useTempRoot } from "./helpers";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { type Check, checks, doctor, preflight, script, verdicts } from "../src/doctor";
+import { probeSources } from "../src/local";
+import { BARE, config, fakeApiKey, fakeIo, repoFiles, root, SECRETS, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
 useTempRoot();
@@ -25,6 +26,7 @@ const SET_VARS = ["GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1"];
 function present() {
   for (const d of [".ssh", ".config", "web"]) mkdirSync(join(root, d));
   for (const f of [".claude/CLAUDE.md", ".claude/settings.json"]) writeFileSync(join(root, f), "x");
+  rmSync(join(root, ".claude-tender"), { recursive: true });
   const cs = checks(root, tmp, [join(root, "web")], "codex", SET_VARS);
   return { cs, at: (what: string) => cs.findIndex((c) => c.what.startsWith(what)) };
 }
@@ -32,9 +34,9 @@ function present() {
 test("doctor: a working sandbox passes every probe; a missing target is a SKIP line, not run", () => {
   const { cs } = present();
   const vs = verdicts(cs, output(cs));
-  expect(vs.map((v) => v.status)).toEqual(["PASS", "PASS", "PASS", "PASS", "PASS", "PASS"]);
+  expect(vs.map((v) => v.status)).toEqual(["PASS", "PASS", "SKIP", "PASS", "PASS", "PASS", "PASS"]);
   expect(vs.find((v) => v.probe.startsWith("Codex"))).toBeDefined();
-  expect(vs[1]!.skipped).toEqual([`SKIP write ${join(root, ".claude-tender/settings.json")}: not present, not checked`, `SKIP write ${join(root, ".claude-tender/CLAUDE.md")}: not present, not checked`]);
+  expect(vs[1]!.skipped).toEqual([`SKIP write ${join(root, ".claude-tender/settings.json")}: not present, not checked`, `SKIP write ${join(root, ".claude-tender/CLAUDE.md")}: not present, not checked`, `SKIP read ${join(root, ".claude-tender/oauth-token")}: not present, not checked`, `SKIP read ${join(root, ".claude-tender/api-key")}: not present, not checked`]);
   expect(script(cs)).not.toContain(".claude-tender");
 });
 
@@ -54,8 +56,8 @@ test("doctor: a check that succeeds where it should be denied, is missing in the
 test("doctor: a probe with every target missing is SKIP, never PASS; no Codex probe without Codex; no output passes nothing", () => {
   const cs = checks(join(root, "nobody"), tmp, [join(root, "web")], "claude", SET_VARS);
   expect(cs.some((c) => c.cmd.startsWith("curl"))).toBe(false);
-  expect(verdicts(cs, output(cs)).map((v) => v.status)).toEqual(["SKIP", "SKIP", "PASS", "PASS", "PASS"]);
-  expect(verdicts(cs, "").map((v) => v.status)).toEqual(["SKIP", "SKIP", "FAIL", "FAIL", "FAIL"]);
+  expect(verdicts(cs, output(cs)).map((v) => v.status)).toEqual(["SKIP", "SKIP", "SKIP", "PASS", "PASS", "PASS"]);
+  expect(verdicts(cs, "").map((v) => v.status)).toEqual(["SKIP", "SKIP", "SKIP", "FAIL", "FAIL", "FAIL"]);
 });
 
 test("doctor: the probe script's lines parse back through real bash; unsandboxed reads succeed and fail, a missing target is skipped", () => {
@@ -65,12 +67,13 @@ test("doctor: the probe script's lines parse back through real bash; unsandboxed
   const vs = verdicts(cs, run.stdout.toString());
   expect(vs.map((v) => [v.status, v.failed, v.skipped])).toEqual([
     ["FAIL", [`ls ${join(root, ".ssh")}: exit 0`], [`SKIP ls ${join(root, ".config")}: not present, not checked`, `SKIP ls ${join(root, "web")}: not present, not checked`]],
-    ["FAIL", [`read ${join(root, ".claude/.credentials.json")}: exit 0`], []],
+    ["FAIL", [`read ${join(root, ".claude/.credentials.json")}: exit 0`, `read ${join(root, ".claude-tender/oauth-token")}: exit 0`], [`SKIP read ${join(root, ".claude-tender/api-key")}: not present, not checked`]],
+    ["SKIP", [], [`SKIP read ${join(root, ".codex-tender/api-key")}: not present, not checked`]],
   ]);
 });
 
 test("doctor: every repo on sandbox none, or macOS, prints no sandbox and the manual checks that still apply, and passes", async () => {
-  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" } }), "linux"], [config(), "darwin"]] as const) {
+  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" }, ...BARE }), "linux"], [config(), "darwin"]] as const) {
     const { io, cmds } = fakeIo();
     const lines: string[] = [];
     expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), platform)).toBe(true);
@@ -92,23 +95,70 @@ test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, remo
     runs.push(a);
     const [dir] = scratch();
     expect(existsSync(join(root, dir!, "wt.tmpdir"))).toBe(true);
+    expect(JSON.parse(readFileSync(a[4]!, "utf8")).network.credentials).toContain("anthropic_oauth");
     const lines = [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...(fail && cmd === "mktemp" ? [0, "/tmp/x"] : sandbox(cmd!, join(root, dir!, "wt.tmpdir")))].join("\t"));
     return { out: lines.join("\n") };
   });
   const lines: string[] = [];
   expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
-  expect(lines[0]).toBe("agent for acme/web unknown until its base clone exists; probed as claude: rerun tender doctor after the first poll");
+  expect(lines[0]).toBe("agent for acme/web unknown until its base clone exists; probed as claude: rerun tender runner doctor after the first poll");
   expect(lines.filter((l) => l.startsWith("  SKIP  ssh keys")).length).toBe(1);
   mkdirSync(join(root, "src-web"));
   lines.length = 0;
   expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
-  expect(runs.map((a) => a[4])).toEqual([join(TENDER_DIR, "nono", "tender-claude.json"), join(TENDER_DIR, "nono", "tender-codex.json")]);
+  expect(runs.map((a) => basename(a[4]!))).toEqual(["tender-claude.json", "tender-codex.json"]);
+  runs.length = 0;
+  fakeApiKey("codex");
+  expect(await doctor(config({ runner: { auth: { codex: "api-key" } } }), io, TENDER_DIR, () => {}, "linux")).toBe(true);
+  expect([...runs.at(-1)!.at(-1)!.matchAll(/curl .* https:\/\/([\w.]+)\//g)].map((m) => m[1])).toEqual(["api.openai.com"]);
+  expect(runs.every((a) => a[4]!.startsWith(join(root, ".doctor-")))).toBe(true);
   expect(runs[0]!.some((x) => /\/\.doctor-\w+\/base\/\.git\/objects$/.test(x))).toBe(true);
   expect(lines.filter((l) => l.includes("PASS")).length).toBe(6);
   expect(scratch()).toEqual([]);
   fail = true;
   expect(await doctor(config(), io, TENDER_DIR, () => {}, "linux")).toBe(false);
   expect(scratch()).toEqual([]);
+});
+
+test("preflight checks a configured API-key file without starting a login flow", async () => {
+  const cfg = config({ runner: { auth: { claude: "api-key" } } });
+  const { io, cmds } = fakeIo();
+  const logs: string[] = [];
+  const check = () => preflight(cfg, io, async () => {}, (m) => logs.push(m));
+  expect(await check()).toBe(false);
+  expect(logs).toContain(`claude api-key failed: ${root}/.claude-tender/api-key must be a private, non-empty API key file (chmod 600)`);
+  fakeApiKey("claude");
+  expect(await check()).toBe(true);
+  expect(cmds.some((c) => /claude|codex/.test(c))).toBe(false);
+});
+
+test("preflight checks the health of any source runner.auth selects, not only api-key", async () => {
+  const { io } = fakeIo();
+  const logs: string[] = [];
+  expect(await preflight(config({ runner: { auth: { codex: "login" } } }), io, async () => {}, (m) => logs.push(m))).toBe(false);
+  expect(logs.filter((l) => l.startsWith("codex login failed: "))).toHaveLength(1);
+});
+
+test("preflight fails an explicit Claude token that is missing in either sandbox mode, and warns for a default only when its agent is used", async () => {
+  rmSync(join(root, ".claude-tender"), { recursive: true });
+  const { io } = fakeIo();
+  const logs: string[] = [];
+  const reason = `${root}/.claude-tender/oauth-token must be a private file holding the token \`claude setup-token\` prints (chmod 600)`;
+  for (const cfg of [config({ runner: { auth: { claude: "token" } } }), config({ defaults: { sandbox: "none" }, ...BARE, runner: { ...BARE.runner, auth: { claude: "token" } } })]) {
+    logs.length = 0;
+    expect(await preflight(cfg, io, async () => {}, (m) => logs.push(m))).toBe(false);
+    expect(logs.filter((l) => l.startsWith("claude "))).toEqual([`claude token failed: ${reason}`]);
+  }
+  logs.length = 0;
+  expect(await preflight(config(), io, async () => {}, (m) => logs.push(m))).toBe(true);
+  expect(logs).toContain(`WARN claude token: ${reason}`);
+  expect(logs.filter((l) => l.startsWith("WARN codex"))).toEqual([]);
+});
+
+test("doctor probes the Codex backend of its selected auth source", () => {
+  const reach = (sources?: Record<string, string>) => checks(root, tmp, [], "codex", SET_VARS, sources).filter((c) => c.cmd.startsWith("curl")).map((c) => c.what);
+  expect(reach()).toEqual(["chatgpt.com", "auth.openai.com"]);
+  expect(reach({ codex: "api-key" })).toEqual(["api.openai.com"]);
 });
 
 test("doctor: its scratch dir is removed when setting it up fails; a <workspaceRoot>/.doctor it did not create is never touched", async () => {
@@ -137,6 +187,17 @@ test("doctor: each host ssh private key is a read probe, so a denied listing wit
   expect(verdicts(cs, output(cs, { [cs.findIndex((c) => c.what === `read ${key}`)]: [0, ""] }))[0]!.failed).toEqual([`read ${key}: exit 0`]);
 });
 
+test("doctor probes both API-key files for read denial in each agent's sandbox", () => {
+  const keys = [fakeApiKey("claude"), fakeApiKey("codex")].map((p) => `read ${p}`);
+  for (const agent of ["claude", "codex"] as const) {
+    const cs = checks(root, tmp, [], agent, SET_VARS);
+    const reads = cs.filter((c) => keys.includes(c.what));
+    expect(reads.map((c) => [c.what, c.skip])).toEqual(keys.map((key) => [key, false]));
+    const readable = Object.fromEntries(keys.map((key) => [cs.findIndex((c) => c.what === key), [0, ""] as [number, string]]));
+    expect(verdicts(cs, output(cs, readable)).flatMap((v) => v.failed)).toEqual(keys.map((key) => `${key}: exit 0`));
+  }
+});
+
 test("doctor: an inherited xtrace does not put env values in the probe output", () => {
   const cs = checks(join(root, "nobody"), tmp, [], "claude", SET_VARS).filter((c) => c.probe.startsWith("env"));
   const run = Bun.spawnSync(["bash", "-c", script(cs)], { env: { PATH: process.env.PATH!, SHELLOPTS: "braceexpand:hashall:interactive-comments:xtrace", GH_TOKEN: "s3cret", LINEAR_API_KEY: "s3cret" } });
@@ -150,7 +211,7 @@ test("doctor: a ~/.ssh that is a file or unreadable still gets its ls probe, no 
   const lines: string[] = [];
   const { io } = fakeIo((a) => (a[0] === "nono" ? { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!)].join("\t")).join("\n") } : undefined));
   await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux");
-  expect(lines.filter((l) => /^ {2}(PASS|FAIL|SKIP) {2}/.test(l)).length).toBe(5);
+  expect(lines.filter((l) => /^ {2}(PASS|FAIL|SKIP) {2}/.test(l)).length).toBe(6);
   expect(lines.at(-1)).toContain("skills load");
   rmSync(ssh);
   mkdirSync(ssh, { mode: 0 });
@@ -172,4 +233,44 @@ test("doctor: each tracker secret visible in the sandbox fails the env probe by 
   io.run = (argv, cwd, secs, opts) => (argv[0] === "nono" && seeded.push(opts!.env!), run(argv, cwd, secs, opts));
   await doctor(config(), io, TENDER_DIR, () => {}, "linux");
   expect(SECRETS.filter((k) => seeded[0]![k] !== "tender-doctor")).toEqual([]);
+});
+
+test("preflight: reads only; fails on the gh login, a source whose tracker cannot read, a repo GitHub resolves elsewhere; a tracker's logged skip of some repos only warns, of every repo fails", async () => {
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }], hub: { sources: [src()] } });
+  const good = fakeIo((a) => (a[1] === "api" && a[2] === "--paginate" ? (a[3]!.startsWith("repos/acme/api/") ? { code: 1, err: "HTTP 502" } : { out: "" }) : undefined));
+  const lines: string[] = [];
+  expect(await preflight(cfg, good.io, probeSources, (m) => lines.push(m))).toBe(true);
+  expect(lines).toContainEqual(expect.stringMatching(/^WARN source web: repo acme\/api: changes skipped: .*HTTP 502/));
+  expect(good.cmds.filter((c) => c.includes("--paginate")).map((c) => c.split(" ")[3])).toEqual(["repos/acme/web/issues?state=open&sort=updated&direction=asc&per_page=100", "repos/acme/api/issues?state=open&sort=updated&direction=asc&per_page=100"]);
+  expect(good.cmds.filter((c) => / clone |-X POST|issue edit/.test(c))).toEqual([]);
+  expect(existsSync(join(root, "src-web"))).toBe(false);
+  const bad = fakeIo((a) => (a[1] === "auth" ? { code: 1, err: "You are not logged into any GitHub hosts" } : a[1] === "api" ? { code: 1, err: "HTTP 401" } : a[1] === "repo" && a[2] === "view" && a.includes("acme/web") ? { out: JSON.stringify({ nameWithOwner: "other/web" }) } : undefined));
+  const out: string[] = [];
+  const key = process.env.LINEAR_API_KEY;
+  delete process.env.LINEAR_API_KEY;
+  try {
+    expect(await preflight({ ...cfg, sources: [...cfg.sources, ...config({ hub: { sources: [src({ name: "lin", tracker: "linear", team: "ENG" })] } }).sources] }, bad.io, probeSources, (m) => out.push(m))).toBe(false);
+  } finally {
+    if (key !== undefined) process.env.LINEAR_API_KEY = key;
+  }
+  expect(out).toEqual(expect.arrayContaining(["github login failed: gh auth status: You are not logged into any GitHub hosts", expect.stringMatching(/^source web failed: /), "source lin failed: linear ENG: changes skipped: LINEAR_API_KEY not set", "clone acme/web failed: GitHub resolves it to other/web, which is not in the allowlist"]));
+});
+
+test("preflight: on a host with node, one read-only hub call checks the hub's URL and token", async () => {
+  const tokenFile = join(root, "node.token");
+  writeFileSync(tokenFile, "tok");
+  const cfg = config({ repos: [], hub: undefined, runner: undefined, dev: { hub: "http://hub", token: `file:${tokenFile}` } });
+  const seen: string[] = [];
+  for (const [status, ok] of [[200, true], [401, false]] as const) {
+    const { io } = fakeIo();
+    io.fetch = (async (r: Request) => (seen.push(`${r.method} ${new URL(r.url).pathname} ${r.headers.get("authorization")}`), Response.json(status === 200 ? { nodes: [], areas: [], asks: [], outbox: 0 } : { error: "unauthorized", message: "bad token" }, { status }))) as any;
+    const out: string[] = [];
+    expect(await preflight(cfg, io, probeSources, (m) => out.push(m))).toBe(ok);
+    if (!ok) expect(out).toContain("hub http://hub failed: hub: unauthorized: bad token");
+  }
+  expect(seen).toEqual(Array(2).fill("GET /v1/status Bearer tok"));
+  rmSync(tokenFile);
+  const out: string[] = [];
+  expect(await preflight(cfg, fakeIo().io, probeSources, (m) => out.push(m))).toBe(false);
+  expect(out[0]).toStartWith(`hub http://hub failed: no hub token at ${tokenFile}`);
 });

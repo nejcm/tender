@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
 import { join as path } from "node:path";
-import { memoryDb } from "../src/db";
+import { memoryDb, openDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
-import { callerTrust, HOP_LIMIT, MAX_ARTIFACTS, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
+import { artifacts, callerTrust, HOP_LIMIT, MAX_ARTIFACTS, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
+import { MAX_NOTES_ARTIFACT } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { deliverEvent, policy } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -22,7 +23,7 @@ const setup = (hopLimit?: number) => {
   const owner = ownerToken(db, T0, "nejc");
   const worker = join(db, T0, newAgent(db, T0, "worker")).token;
   const peer = join(db, T0, newAgent(db, T0, "peer")).token;
-  const laptop = join(db, T0, newAgent(db, T0, "laptop", "nejc", false, true)).token;
+  const laptop = join(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true })).token;
   const stranger = ownerToken(db, T0, "eve");
   const other = join(db, T0, newAgent(db, T0, "other", "eve")).token;
   const api = hub(db, () => clock, [], () => {}, undefined, hopLimit);
@@ -164,7 +165,7 @@ test("a finding on a task reaches the session holding a task that needs it; othe
   propose(h.db, T0, 1, { repo: "acme/web", title: "Unrelated" });
   await h.say(h.worker, { kind: "finding", body: "the /v2 route returns 204 now" });
   await h.say(h.worker, { kind: "status", body: "halfway" });
-  const node = openNodeDb(path(root, NODE_DB));
+  const node = nodeStore(path(root, NODE_DB));
   for (const [id, task] of [["dependent", "T-2"], ["unrelated", "T-3"], ["own", "T-1"]]) {
     register(node, T0, { cli: "claude", id: id!, address: null, repo: "acme/web", mode: "default" });
     node.run("UPDATE sessions SET task = ? WHERE id = ?", [task!, id!]);
@@ -182,8 +183,8 @@ test("the holder attaches typed artifacts under its fence; the task shows them",
   const plan = { steps: ["split the route", "add the test"] };
   expect((await h.call(h.worker, "/v1/tasks/T-1/artifacts", { attempt_id, fence, kind: "plan", body: plan })).body).toEqual({ artifact_id: 1 });
   for (const [token, body, error] of [
-    [h.peer, { attempt_id, fence, kind: "finding", body: {} }, "forbidden"],
-    [h.worker, { attempt_id, fence: fence + 1, kind: "finding", body: {} }, "fence_stale"],
+    [h.peer, { attempt_id, fence, kind: "finding", body: { title: "t" } }, "forbidden"],
+    [h.worker, { attempt_id, fence: fence + 1, kind: "finding", body: { title: "t" } }, "fence_stale"],
     [h.worker, { attempt_id, fence, kind: "verdict", body: {} }, "bad_request"],
     [h.worker, { attempt_id, fence, kind: "finding", body: "text" }, "bad_request"],
     [h.worker, { attempt_id, fence, kind: "finding", body: { x: "y".repeat(16_000) } }, "bad_request"],
@@ -196,9 +197,58 @@ test("the holder attaches typed artifacts under its fence; the task shows them",
   expect((await h.call(h.worker, "/v1/tasks/T-1/artifacts", { attempt_id, fence, kind: "plan", body: plan })).body).toMatchObject({ error: "bad_request", message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts` });
 });
 
+test("run notes: one handoff of up to 64 KiB of JSON, only the latest kept, a repeat not stored again, a stale fence refused, counted toward the task's artifacts", async () => {
+  const file = path(root, "hub.db");
+  const db = openDb(file);
+  ownerToken(db, T0, "nejc");
+  const worker = join(db, T0, newAgent(db, T0, "worker")).token;
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix the api" });
+  const api = hub(db, () => T0, [], () => {});
+  let n = 0;
+  const call = async (url: string, body?: object) => (await api.fetch(new Request(`http://hub${url}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${worker}`, ...(body && { "idempotency-key": `k${++n}` }) }, body: body && JSON.stringify(body) }))).json() as Promise<Record<string, any>>;
+  const { attempt_id, fence } = await call("/v1/tasks/T-1/claim", {});
+  const notes = (body: object, f = fence) => call("/v1/tasks/T-1/artifacts", { attempt_id, fence: f, kind: "notes", body });
+  const pad = (len: number) => ({ handoff: "h".repeat(len - JSON.stringify({ handoff: "" }).length) });
+  expect(JSON.stringify(pad(MAX_NOTES_ARTIFACT)).length).toBe(MAX_NOTES_ARTIFACT);
+  expect(await notes(pad(MAX_NOTES_ARTIFACT + 1))).toMatchObject({ error: "bad_request" });
+  expect(await notes({ handoff: "s", extra: "x" })).toMatchObject({ error: "bad_request", message: "a notes body has no extra" });
+  for (const bad of [{ handoff: 1 }, { handoff: " " }, {}]) expect(await notes(bad)).toMatchObject({ error: "bad_request" });
+  const kept = () => artifacts(db, 1).filter((a) => a.kind === "notes").map((a) => [a.id, a.body]);
+  const first = await notes({ handoff: "first" });
+  expect(kept()).toEqual([[first.artifact_id, { handoff: "first" }]]);
+  expect(await notes({ handoff: "first" }, fence + 1)).toMatchObject({ error: "fence_stale" });
+  expect(await notes(pad(MAX_NOTES_ARTIFACT), fence + 1)).toMatchObject({ error: "fence_stale" });
+  const big = await notes(pad(MAX_NOTES_ARTIFACT));
+  expect(await notes(pad(MAX_NOTES_ARTIFACT))).toEqual(big);
+  expect(kept()).toEqual([[big.artifact_id, pad(MAX_NOTES_ARTIFACT)]]);
+  for (let i = 1; i < MAX_ARTIFACTS; i++) db.run("INSERT INTO artifacts (task_id, kind, body, author_id, created_at) VALUES (1, 'plan', '{}', 1, ?)", [T0]);
+  const third = await notes({ handoff: "third" });
+  expect(kept()).toEqual([[third.artifact_id, { handoff: "third" }]]);
+  db.run("DELETE FROM artifacts WHERE kind = 'notes'");
+  db.run("INSERT INTO artifacts (task_id, kind, body, author_id, created_at) VALUES (1, 'plan', '{}', 1, ?)", [T0]);
+  expect(await notes({ handoff: "full" })).toMatchObject({ error: "bad_request", message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts` });
+  db.close();
+});
+
+test("run notes survive a reopen of the store", async () => {
+  const file = path(root, "hub2.db");
+  const db = openDb(file);
+  ownerToken(db, T0, "nejc");
+  const worker = join(db, T0, newAgent(db, T0, "worker")).token;
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix the api" });
+  const api = hub(db, () => T0, [], () => {});
+  const call = async (url: string, body: object, key: string) => (await api.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${worker}`, "idempotency-key": key }, body: JSON.stringify(body) }))).json() as Promise<Record<string, any>>;
+  const { attempt_id, fence } = await call("/v1/tasks/T-1/claim", {}, "c");
+  for (const [k, handoff] of [["a", "first"], ["b", "second"]]) await call("/v1/tasks/T-1/artifacts", { attempt_id, fence, kind: "notes", body: { handoff } }, k!);
+  db.close();
+  const again = openDb(file);
+  expect(artifacts(again, 1).map((a) => [a.kind, a.body])).toEqual([["notes", { handoff: "second" }]]);
+  again.close();
+});
+
 test("an interactive agent is local only on its owner's tasks; another owner's is a cloud agent, so a bypass session holds its message", async () => {
   const h = setup();
-  const eveLaptop = join(h.db, T0, newAgent(h.db, T0, "eve-laptop", "eve", false, true)).token;
+  const eveLaptop = join(h.db, T0, newAgent(h.db, T0, "eve-laptop", "eve", { interactive: true })).token;
   const caller = (token: string) => h.who(token);
   expect(callerTrust(caller(h.laptop), 1)).toBe("local-agent");
   expect(callerTrust(caller(eveLaptop), 1)).toBe("cloud-agent");
@@ -215,7 +265,7 @@ test("an interactive agent is local only on its owner's tasks; another owner's i
 test("a local-agent message reaches its own task's bypass session at once, not held", async () => {
   const h = setup();
   await h.say(h.laptop, { kind: "finding", body: "x" });
-  const node = openNodeDb(path(root, NODE_DB));
+  const node = nodeStore(path(root, NODE_DB));
   register(node, T0, { cli: "claude", id: "bob", address: null, repo: "acme/web", mode: "bypassPermissions" });
   node.run("UPDATE sessions SET task = 'T-1' WHERE id = 'bob'");
   const held: string[] = [];
@@ -229,7 +279,7 @@ test("a finding routed to another owner's dependent task loses its origin's loca
   const eve = h.who(h.stranger).identityId;
   propose(h.db, T0, eve, { repo: "acme/web", title: "Eve's use of the api", needs: [1] });
   await h.say(h.laptop, { kind: "finding", body: "the /v2 route returns 204 now" });
-  const node = openNodeDb(path(root, NODE_DB));
+  const node = nodeStore(path(root, NODE_DB));
   for (const [id, task] of [["eve", "T-2"], ["own", "T-1"]]) {
     register(node, T0, { cli: "claude", id: id!, address: null, repo: "acme/web", mode: "bypassPermissions" });
     node.run("UPDATE sessions SET task = ? WHERE id = ?", [task!, id!]);

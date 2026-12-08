@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.247221650 +0800
+@@ -294,7 +294,7 @@
+ 
+ \* prFeedback: feedback on a worker's PR in review, with no label or queued park, reopens it for any node; a session's PR gets none.
+ GateOpensRound ==
+-  /\ st = "in_review" /\ holder \in Nodes /\ ~Parked /\ ~prMerged
++  /\ st = "in_review" /\ holder \in Nodes /\ ~prMerged
+   /\ st' = "open" /\ holder' = "none" /\ round' = TRUE /\ roundBy' = holder /\ roundFence' = fence /\ roundOverHold' = (roundOverHold \/ (hfence = fence /\ ~cleared) \/ (q = "park" /\ qfence = fence))
+   /\ UNCHANGED <<fence, lease, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence>>
+ 

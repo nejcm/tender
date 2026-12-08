@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { ownerToken } from "../src/hub/auth";
-import { type FeedEvent, position } from "../src/hub/feed";
+import { position } from "../src/hub/feed";
+import type { FeedEvent } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
-import { cursor, DEAD_MS, follow, NODE_DB, openNodeDb, type Sleep } from "../src/node/client";
-import { root, useTempRoot } from "./helpers";
+import { cursor, DEAD_MS, follow, NODE_DB, type Sleep } from "../src/node/client";
+import { root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -52,7 +53,7 @@ const setup = () => {
   };
   const run = (deliver: (e: FeedEvent, stop: () => void) => unknown) => {
     const stop = new AbortController();
-    const nodeDb = openNodeDb(s.file);
+    const nodeDb = nodeStore(s.file);
     return follow(io, node, nodeDb, (e) => deliver(e, () => stop.abort()), stop.signal, wait).finally(() => nodeDb.close());
   };
   return { s, run };
@@ -87,7 +88,7 @@ test("after the hub is gone for 10 simulated minutes the node resumes from its c
     { mode: "up", path: "/v1/ack", body: { event_id: before } },
     { mode: "up", path: `/v1/feed?wait=25&after=${before}`, body: undefined },
   ]);
-  const nodeDb = openNodeDb(s.file);
+  const nodeDb = nodeStore(s.file);
   expect(cursor(nodeDb)).toBe(last);
   nodeDb.close();
 });
@@ -101,7 +102,7 @@ test("an event whose delivery fails is not acked and is retried, in order", asyn
   let fails = 0;
   await run((e, stop) => {
     if (e.id === two && fails++ < 2) {
-      const nodeDb = openNodeDb(s.file);
+      const nodeDb = nodeStore(s.file);
       const saved = cursor(nodeDb);
       nodeDb.close();
       expect(saved).toBe(one);
@@ -138,7 +139,7 @@ test("a restarted node reads its cursor from node.db, not the hub's read positio
 test("a cursor a restored hub never gave out is cleared once and the feed resumes from the hub's read position", async () => {
   const { s, run } = setup();
   s.task("One");
-  const nodeDb = openNodeDb(s.file);
+  const nodeDb = nodeStore(s.file);
   nodeDb.run("INSERT INTO feed_cursor VALUES (1, 999)");
   nodeDb.close();
   const got: number[] = [];

@@ -1,19 +1,59 @@
 import type { Row } from "../src/ui/status";
 import { afterEach, beforeEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import type { Database } from "bun:sqlite";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_TOKEN, claudeDir } from "../src/agents/claude";
-import { CREDENTIALS } from "../src/agents/claude/auth";
+import { claudeDir } from "../src/agents/claude";
+import { CLAUDE_TOKEN, CREDENTIALS } from "../src/agents/claude/auth";
+import type { AgentName } from "../src/agents";
 import { parseConfig } from "../src/config/config";
-import { canonCache, labelCache } from "../src/forges/github";
+import { canonCache, labelCache, lookupFailed } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
-import { INTAKE, PHASES, type Config, type FullTracker, type GitHubSource, type Io, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
+import { INTAKE, PHASES, type AutoMerge, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type IntakeRule, type Session, type Source, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel } from "../src/util";
+import { repoDir } from "../src/config/config";
+import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
+import { hub } from "../src/hub/api";
+import { gate } from "../src/hub/gate";
+import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { apply, readBlockers } from "../src/hub/intake";
+import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
+import { claim, claimNext, exited, findTask, propose, report } from "../src/hub/tasks";
+import { intake, intakeState, reportResult } from "../src/hub/intake-rules";
+import { parseJudgeResult, parseResult } from "../src/intake-protocol";
+import { INTAKE_KIND } from "../src/protocol";
+import { runTask } from "../src/session/intake";
+import { judgeRule } from "../src/judge";
+import { guardrails } from "../src/guardrail";
+import { LOCAL_HUB } from "../src/node/client";
+import type { GithubApp } from "../src/forges/github/app";
+import { forward, openNodeDb } from "../src/node/client";
+import { type Worker, worker } from "../src/node/worker";
+import { call } from "../src/node/cli";
+import type { Grant } from "../src/node/tender";
+import { pass, worktreeIds } from "../src/pass";
+import type { liveStates } from "../src/session/question";
 
 export let root: string;
+export const FAKE_API_KEY = "sk-test-host-credential-only";
+export const CLI_TIMEOUT = 30_000;
+export function fakeApiKey(agent: AgentName) {
+  const dir = join(root, `.${agent}-tender`);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "api-key");
+  writeFileSync(path, FAKE_API_KEY, { mode: 0o600 });
+  return path;
+}
+
+export function tenderFixture() {
+  const dir = join(root, ".fixture-tender");
+  if (!existsSync(dir)) cpSync(join(TENDER_DIR, "nono"), join(dir, "nono"), { recursive: true });
+  return dir;
+}
 /** What the fake git serves as `.tender/<name>` at `origin/<base>`; reset per test. */
 export let repoFiles: Record<string, string> = {};
 export let baseSha = "a".repeat(40);
@@ -27,47 +67,72 @@ export function session(dir: string, o: object) {
   writeFileSync(join(dir, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, procStart, kind: "interactive", startedAt: 1, ...o }));
 }
 
+export const refusal = (f: () => unknown) => {
+  try {
+    f();
+  } catch (e) {
+    if (e instanceof HubError) return `${e.status} ${e.code}`;
+    throw e;
+  }
+  return "accepted";
+};
+export const plan = (db: Database, sql: string) => db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join("\n");
+export const greenCheck = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
+
+// Node stores the hub fakes open, closed after each test so their fds never pile up until a GC.
+const closers: (() => void)[] = [];
+
+/** A node store at `file`, closed after the test. */
+export const nodeStore = (file: string) => {
+  const d = openNodeDb(file);
+  closers.push(() => d.close());
+  return d;
+};
+
 export function useTempRoot() {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "tender-test-"));
     mkdirSync(join(root, ".claude-tender"));
-    writeFileSync(join(root, CLAUDE_TOKEN), "tok");
+    writeFileSync(join(root, CLAUDE_TOKEN), "tok", { mode: 0o600 });
     mkdirSync(join(root, ".claude"));
     writeFileSync(join(root, CREDENTIALS), JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3_600_000, refreshTokenExpiresAt: Date.now() + 7 * 86_400_000, scopes: ["user:inference"] } }));
     canonCache.clear();
+    lookupFailed.clear();
     labelCache.clear();
     configCache.clear();
     hatchCache.clear();
     repoFiles = {};
     baseSha = "a".repeat(40);
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  afterEach(() => {
+    for (const close of closers.splice(0)) close();
+    rmSync(root, { recursive: true, force: true });
+  });
 }
 
 export const gh = (c: Config = config()) => c.sources[0] as GitHubSource;
 export const lin = (c: Config, i = 0) => c.sources[i] as LinearSource;
 export const src = (over: object = {}) => ({ name: "web", tracker: "github", ...over });
-export const raw = (over: object = {}) => ({
-  host: "box",
-  workspaceRoot: root,
-  defaults: { sandbox: "nono" },
-  repos: [{ name: "acme/web", path: join(root, "src-web") }],
-  sources: [src()],
-  ...over,
-});
+/** `runner.hub` and `runner.token`: a runner of a remote hub. */
+export const NODE = { hub: "http://hub", token: "file:node.token" };
+/** What `sandbox: "none"` needs: a remote hub, no `hub` section and one session at a time. */
+export const BARE = { hub: undefined, runner: { ...NODE, maxConcurrent: 1 } };
+/** A solo host; a `hub` or `runner` in `over` merges into its section, `undefined` drops it. */
+export const raw = (over: Record<string, any> = {}) => {
+  const r: Record<string, any> = { host: "box", workspaceRoot: root, defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [src()] }, runner: {} };
+  for (const [k, v] of Object.entries(over)) r[k] = (k === "hub" || k === "runner") && v?.constructor === Object ? { ...r[k], ...v } : v;
+  return r;
+};
 export const config = (over: object = {}): Config => parseConfig(raw(over), TENDER_DIR);
 export const web = (c: Config) => c.repos["acme/web"]!;
 export const ticket = (n: number, repo = "acme/web"): Ticket => ({ id: `gh-${n}`, ref: String(n), title: `Fix thing ${n}`, body: "body; rm -rf ~ $(whoami)", url: `https://x/${n}`, repo });
 
-export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; globalIds?: boolean; readyToMerge?: boolean; markers?: Record<string, string>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]> }) {
+export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; readyToMerge?: boolean; markers?: Record<string, string>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]> }) {
   const calls: string[] = [];
   const subs: { ref: string; title: string; body?: string }[] = [];
   const asked: string[] = [];
-  const tr: FullTracker = {
-    globalIds: s.globalIds ?? false,
-    restartHint: () => "remove the in-progress label",
+  const tr: FullTracker & HubTracker = {
     describe: () => "fake",
-    listReady: async () => s.ready ?? [],
     listInProgress: async () => s.inProgress ?? [],
     listInReview: async () => s.inReview ?? [],
     closed: async (id, repo) => {
@@ -94,13 +159,15 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     },
     parked: async (t) => [...(s.inProgress ?? []), ...(s.inReview ?? [])].some((x) => x.id === t.id && hasLabel(x.labels, "needs-human")),
     comment: async (t, b) => {
+      // A real adapter adds the prefix itself.
+      if (b.startsWith("tender: ")) throw new Error(`comment already prefixed: ${b}`);
       calls.push(`comment ${t.id} ${b}`);
       if (s.comments) (s.comments[t.id] ??= []).push({ id: `c-${calls.length}`, body: b, createdAt: new Date().toISOString(), author: "tender" });
     },
     comments: async (t) => s.comments?.[t.id] ?? [],
     ownComments: (t, since) => tr.comments(t, since),
-    createPhase: async (t, title, body) => (calls.push(`create ${t.id} ${title}`), subs.push({ ref: `sub-${calls.length}`, title, body }), `sub-${calls.length}`),
-    createTicket: async (t, title, body) => (calls.push(`file ${t.id} ${title} | ${body}`), `https://x/acme/web/issues/${calls.length}`),
+    createPhase: async (t, title, body, go) => (go?.(), calls.push(`create ${t.id} ${title}`), subs.push({ ref: `sub-${calls.length}`, title, body }), `sub-${calls.length}`),
+    createTicket: async (t, title, body, go) => (go?.(), calls.push(`file ${t.id} ${title} | ${body}`), `https://x/acme/web/issues/${calls.length}`),
     fileTicket: async (target, title, body, labels) => (calls.push(`intake ${target.repo} ${title} [${labels}] | ${body}`), `https://github.com/${target.repo}/issues/${100 + calls.length}`),
     findMarker: async (_target, m) => s.markers?.[m],
     reopen: async (t) => void calls.push(`reopen ${t.id}`),
@@ -115,7 +182,7 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     listPhases: async () => subs.map((x) => ({ body: "", ...x })),
     setPhase: async (_t, ref, st) => void calls.push(`set ${ref} ${st}`),
   };
-  return { tr, calls, subs, asked };
+  return { tr, calls, subs, asked, ready: () => s.ready ?? [] };
 }
 
 const OPTIONAL: string[] = [...PHASES, ...INTAKE, "ownComments", "createTicket", "blockers", "toReadyToMerge", "linkPr"];
@@ -157,7 +224,7 @@ export async function withOdd<T>(f: () => T | Promise<T>, tr?: Tracker): Promise
   }
 }
 
-export function fakeIo(respond: (argv: string[]) => { code?: number; out?: string; err?: string } | undefined = () => undefined, dry = false) {
+export function fakeIo(respond: (argv: string[], opts?: Parameters<Io["run"]>[3]) => { code?: number; out?: string; err?: string } | undefined = () => undefined, dry = false) {
   const cmds: string[] = [];
   const logs: string[] = [];
   const io: Io = {
@@ -165,12 +232,12 @@ export function fakeIo(respond: (argv: string[]) => { code?: number; out?: strin
     home: root,
     fetch: (() => Promise.reject(new Error("no network"))) as any,
     log: (m) => logs.push(m),
-    run: async (full) => {
+    run: async (full, _cwd, _secs, opts) => {
       if (full[0] === "git" && full.slice(0, GIT.length).join("\0") !== GIT.join("\0")) throw new Error(`git without the GIT prefix: ${full.join(" ")}`);
       const argv = full[0] === "git" ? ["git", ...full.slice(GIT.length)] : full;
       cmds.push(argv.join(" "));
       const r =
-        respond(argv) ??
+        respond(argv, opts) ??
         (argv[1] === "repo" && argv[2] === "view" ? { out: JSON.stringify({ nameWithOwner: argv[3], defaultBranchRef: { name: "main" } }) } : gitTree(argv) ?? (argv[5] === "--git-common-dir" ? { out: join(realpathSync(argv[2]!), ".git") + "\n" } : argv[4] === "get-url" ? { out: "https://github.com/acme/web.git\n" } : {}));
       if (argv[1] === "repo" && argv[2] === "clone" && !r.code) mkdirSync(argv[4]!, { recursive: true });
       if (argv[0] === "git" && argv[5] === "clone" && !r.code) mkdirSync(join(argv.at(-1)!, ".git"), { recursive: true });
@@ -200,7 +267,7 @@ export async function withLinearKey<T>(fn: () => Promise<T>) {
   }
 }
 
-export const worktree = (id: string, source = "web", repo = "acme/web") => {
+export const worktree = (id: string, source = "tender", repo = "acme/web") => {
   mkdirSync(join(root, repo, id), { recursive: true });
   if (!existsSync(join(root, repo, id, ".git"))) mkdirSync(join(root, repo, id, ".git"));
   writeFileSync(join(root, repo, `${id}.source`), source);
@@ -224,7 +291,7 @@ export const windowsOut = (names: string[], at = Math.floor(Date.now() / 1000)) 
 export const noPr = (argv: string[]) => (argv[1] === "pr" ? { out: "[]" } : undefined);
 
 export const two = (over: object = {}) =>
-  config({ maxConcurrent: 4, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), ...over }], sources: [src({ name: "gh" }), src({ name: "lin", tracker: "linear", team: "ENG" })] });
+  config({ runner: { maxConcurrent: 4 }, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), ...over }], hub: { sources: [src({ name: "gh" }), src({ name: "lin", tracker: "linear", team: "ENG" })] } });
 
 export const statusRow = (over: Partial<Row> = {}): Row => ({
   id: "PER-1",
@@ -241,7 +308,6 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   phases: { done: 1, total: 3, items: [{ key: "a", title: "Do a", status: "done" }, { key: "b", title: "Do b", status: "in-progress" }, { key: "c", title: "Do c", status: "todo" }] },
   pr: "https://github.com/acme/web/pull/4",
   merge: null,
-  ready: false,
   parked: null,
   transcript: null,
   window: "@1",
@@ -325,7 +391,8 @@ export function planeWorld(items: PlaneItem[], notes: Record<number, PlaneNote[]
     }
     const byKey = /^workspaces\/acme\/work-items\/ENG-(\d+)\/$/.exec(path)?.[1];
     const [, pid, id, rest = ""] = /^workspaces\/acme\/projects\/([\w-]+)\/work-items\/([\w-]+)\/(.*)$/.exec(path) ?? [];
-    const i = items.find((x) => (byKey ? x.seq === Number(byKey) : planeUuid(x.seq) === id && (x.project ?? PLANE_PID) === pid));
+    const seq = byKey ?? (id && /^00000000-0000-4000-8000-(\d{12})$/.exec(id)?.[1]);
+    const i = seq ? items.find((x) => x.seq === Number(seq) && (byKey || (x.project ?? PLANE_PID) === pid)) : undefined;
     if (!byKey && !id) return Response.json({ error: "Page not found." }, { status: 404 });
     if (!i || i.state === "archived") return notFound();
     if (rest === "" && init.method === "GET") return Response.json(bean(i, expand));
@@ -454,4 +521,227 @@ export function clickupWorld(tasks: ClickUpTask[], notes: Record<number, ClickUp
     return Response.json({ err: `unexpected ${init.method} ${path}` }, { status: 400 });
   }) as any;
   return { io, logs, reqs, state, fields, id: cuId, writes: () => reqs.filter((r) => r.method !== "GET").length };
+}
+
+/** A local hub over `f`'s tickets, as a solo host runs: each listed ticket (and each worktree on disk) a task routed to `f.tr`, set to the state its listing names and held by this host's node; `run` passes as that node, then sends the hub's queued tracker writes to `f.tr` (calls without their hub marker); `wire.cut`, when set, takes every node request to the hub. */
+export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") {
+  const db = memoryDb();
+  closers.push(() => db.close());
+  ownerToken(db, Date.now(), "nejc");
+  const known = new Map<string, Ticket>();
+  const extOf = (t: Ticket) => t.externalId ?? `${t.repo ?? "acme/web"}#${t.ref}`;
+  const route: Route = (system, ext) => (system === "github" && known.has(ext) ? { tracker: f.tr, ticket: known.get(ext)!, label } : undefined);
+  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route);
+  const workers = new Map<string, { w: Worker; event: NonNullable<Io["event"]> }>();
+  const wire: { cut?: (r: Request, send: () => Promise<Response>) => Promise<Response> } = {};
+  const hubFetch = ((r: Request) => (wire.cut ? wire.cut(r, () => api.fetch(r)) : api.fetch(r))) as typeof fetch;
+  const node = (cfg: Config, io: Io) => {
+    let n = workers.get(cfg.workspaceRoot);
+    if (n) return n;
+    mkdirSync(cfg.workspaceRoot, { recursive: true });
+    const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token"), local: true as const };
+    writeFileSync(self.tokenFile, redeem(db, Date.now(), newAgent(db, Date.now(), cfg.host, "nejc", { force: true })).token);
+    const dir = mkdtempSync(join(tmpdir(), "node-"));
+    const ndb = nodeStore(join(dir, "node.db"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    n = { w: worker({ ...cfg, node: self }, { ...io, fetch: hubFetch }, ndb), event: forward({ fetch: hubFetch }, self, ndb, io.log) };
+    workers.set(cfg.workspaceRoot, n);
+    return n;
+  };
+  const taskOf = (ext: string) => findTask(db, `github:${ext}`);
+  const proposed = (t: Ticket) => {
+    known.set(extOf(t), t);
+    return taskOf(extOf(t)) ?? propose(db, Date.now(), 1, { repo: t.repo ?? "acme/web", title: t.title, body: t.body, refs: [{ system: "github", externalId: extOf(t), kind: "ticket", url: t.url }], labels: [], priority: t.priority }).task;
+  };
+  // An attempt of another host's before this one, which posted `bodies` on the ticket through the hub, then exited.
+  const earlier = async (t: Ticket, bodies: string[] = []) => {
+    const task = proposed(t);
+    const { agentId } = redeem(db, Date.now(), newAgent(db, Date.now(), "other-host"));
+    const h = { taskId: task.id, ...claim(db, Date.now(), agentId, task.id) };
+    report(db, Date.now(), agentId, { ...h, outcome: "working" });
+    tx(db, () => bodies.forEach((body, i) => enqueue(db, Date.now(), agentId, task.id, { op: "comment", body }, `earlier:${task.id}:${i}`, h)));
+    exited(db, Date.now(), agentId, h);
+    await drain(db, Date.now, route, () => {});
+  };
+  const close = async (t: Ticket, ext: string) => {
+    const end = await f.tr.closed(t.id, t.repo ?? "acme/web");
+    const task = taskOf(ext);
+    if (!end || !task) return;
+    if (end !== "deleted") return void db.run("UPDATE tasks SET state = ? WHERE id = ?", [end === "done" ? "done" : "canceled", task.id]);
+    db.run("PRAGMA foreign_keys = OFF");
+    for (const table of ["external_refs", "tasks"]) db.run(`DELETE FROM ${table} WHERE ${table === "tasks" ? "id" : "task_id"} = ?`, [task.id]);
+    db.run("PRAGMA foreign_keys = ON");
+  };
+  // A worktree the tracker no longer lists is held by this node only once its ticket is closed, and closed at once: the hub caps a node's open claims.
+  const sync = async (cfg: Config, w: Worker) => {
+    const [ready, prog, rev] = [f.ready(), await f.tr.listInProgress(), await f.tr.listInReview()];
+    const listed = [...ready, ...prog, ...rev];
+    const onDisk = Object.values(cfg.repos).flatMap((r) => worktreeIds(repoDir(cfg, r.key)).flatMap((id) => (/^gh-\d+$/.test(id) && !listed.some((t) => t.id === id && (t.repo ?? "acme/web") === r.key) ? [{ ...ticket(Number(id.slice(3)), r.key), id }] : [])));
+    for (const t of [...listed, ...onDisk]) {
+      const ext = extOf(t);
+      const unlisted = onDisk.includes(t);
+      if (unlisted && (taskOf(ext) || !(await f.tr.closed(t.id, t.repo!)))) continue;
+      const fresh = !taskOf(ext);
+      const task = proposed(t);
+      if (fresh) {
+        if (unlisted || prog.includes(t) || rev.includes(t)) {
+          await claimFor(w, { fetch: hubFetch }, { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") }, `T-${task.id}`, t.repo ?? "acme/web", t.id);
+          w.started(t.repo ?? "acme/web", t.id);
+          const held = db.query<{ attempt_id: number; fence: number; agent_id: number }, [number]>("SELECT t.attempt_id, t.fence, a.agent_id FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?").get(task.id)!;
+          report(db, Date.now(), held.agent_id, { taskId: task.id, attemptId: held.attempt_id, fence: held.fence, outcome: "working" });
+        }
+        if (rev.includes(t)) {
+          await w.report(t.repo ?? "acme/web", t.id, `https://github.com/${t.repo ?? "acme/web"}/pull/${t.ref}`);
+          // The tracker already lists it in review: the report's move landed before the test.
+          const before = f.calls.length;
+          await drain(db, Date.now, route, () => {});
+          f.calls.splice(before);
+        }
+      }
+      if (unlisted) await close(t, ext);
+    }
+    await readBlockers(db, Date.now, route, () => {});
+    // The hub's intake reads ticket comments; one the tracker fails to read waits for the next sync.
+    // As GitHub's intake, which never reads back tender's own comments, those its login posted, and gives each author's user id.
+    const comments = (await Promise.all([...known].map(([ext, t]) => f.tr.comments(t, 0).then((cs) => cs.flatMap((c) => (/^\s*tender: /.test(c.body) && c.author === "tender" ? [] : [{ authorId: c.author && `id:${c.author}`, ...c, externalId: ext }])), () => [])))).flat();
+    db.transaction(() => apply(db, Date.now(), { adapter: "fake", system: "github", authors: (repo) => cfg.repos[repo]?.feedbackAuthors ?? [] }, { tickets: listed.map((t) => ({ ...t, externalId: extOf(t), state: "open" as const })), comments }, () => {}))();
+    for (const [ext, t] of known) await close(t, ext);
+  };
+
+  const run = async (cfg: Config, io: Io, tenderDir = tenderFixture(), state?: ReturnType<typeof liveStates>) => {
+    const { w, event } = node(cfg, io);
+    await sync(cfg, w);
+    await pass(cfg, { ...io, event: io.event ?? event }, w, tenderDir, state);
+    notifyOwners(db, Date.now());
+    await drain(db, Date.now, route, () => {});
+    f.calls.splice(0, f.calls.length, ...f.calls.map((c) => c.replace(/\n\ntender-hub: T-\d+ \S+$/, "")));
+  };
+  return { ...f, db, api, run, taskOf, wire, earlier, worker: (cfg: Config, io: Io) => node(cfg, io).w };
+}
+
+/** Claims hub task `task` as `node` and records it in `w` as ticket `id` of `repo`, as a pull's grant is; the grant, or the hub's refusal thrown. */
+export async function claimFor(w: Worker, io: Pick<Io, "fetch">, node: { hub: string; tokenFile: string }, task: string, repo: string, id: string) {
+  const g = { ...(await call(io, node, "POST", `/v1/tasks/${task}/claim`)), at: Date.now() } as Grant;
+  await w.hold(repo, id, g);
+  return g;
+}
+
+const hubs = new WeakMap<Tracker, ReturnType<typeof onHub>>();
+/** `fakeTracker` on its own hub, which `hubPass` finds by its `tr`. */
+export const hubTracker = (s: Parameters<typeof fakeTracker>[0]) => {
+  const h = onHub(fakeTracker(s));
+  hubs.set(h.tr, h);
+  return h;
+};
+/** One pass as the node of the hub `mk`'s tracker came from. */
+export const hubPass = (cfg: Config, io: Io, mk: () => Tracker, dir?: string, state?: ReturnType<typeof liveStates>) => hubs.get(mk())!.run(cfg, io, dir, state);
+
+let appKey: string | undefined;
+/** A GitHub App installed on every repo of a fake GitHub, minting `ghs_test` for an hour. */
+export const fakeApp = (): GithubApp => ({
+  id: 1,
+  key: (appKey ??= generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey),
+  fetch: async (r) => {
+    const path = new URL(r.url).pathname;
+    if (path.endsWith("/installation")) return Response.json({ id: 1 });
+    if (path.endsWith("/access_tokens")) return Response.json({ token: "ghs_test", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  },
+});
+
+/** A poster of phases artifacts for `t` of a real adapter's `tr`, each mirrored through one hub's outbox as a runner's reports are. */
+export function hubMirror(tr: Tracker, t: Ticket, system: string, externalId: string) {
+  const db = memoryDb();
+  ownerToken(db, 0, "nejc");
+  const { agentId } = redeem(db, 0, newAgent(db, 0, "claude"));
+  const { task } = propose(db, 0, agentId, { repo: t.repo!, title: t.title, refs: [{ system, externalId, kind: "ticket" }] });
+  const c = claim(db, 0, agentId, task.id);
+  const route: Route = (s, id) => (s === system && id === externalId ? { tracker: tr, ticket: t } : undefined);
+  return async (body: Record<string, unknown>) => {
+    tx(db, () => mirror(db, 0, agentId, { taskId: task.id, attemptId: c.attemptId, fence: c.fence, kind: "phases", body }));
+    await drain(db, () => 0, route, () => {});
+  };
+}
+
+/** A runner's half of intake in one process: claims each open intake task in the hub's store, runs its rule and reports the result. */
+export async function runIntakeTasks(cfg: Config, io: Io, at: number) {
+  if (io.dry || !existsSync(hubFile(cfg))) return;
+  const db = openHubDb(hubFile(cfg));
+  try {
+    await runAsks(cfg, io, db, at);
+  } finally {
+    db.close();
+  }
+}
+
+/** Runs every claimable intake-kind task in `db` as a runner would and reports it; `call` stands in for the judge agent. */
+export async function runAsks(cfg: Config, io: Io, db: Database, at: number, call?: Parameters<typeof runTask>[5]) {
+  const node = db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'node' AND name = 'intake-runner'").get()?.id ?? createIdentity(db, at, "node", "intake-runner");
+  for (let c; (c = claimNext(db, at, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) {
+    const out = await runTask(cfg, io, TENDER_DIR, { id: `T-${c.task.id}`, body: c.task.body }, intakeState(db, c.task.id), call);
+    const h = { taskId: c.task.id, attemptId: c.attemptId, fence: c.fence };
+    reportResult(db, at, node, "verdict" in out ? { ...h, verdict: parseJudgeResult(out.verdict) } : { ...h, result: parseResult(out.result) });
+  }
+}
+
+/** One intake round at `o.now`: the hub schedules, a runner runs the due tasks, then the hub's next pass files their results. */
+export async function intakeCycle(cfg: Config, io: Io, o: Parameters<typeof intake>[2] & { now: number }) {
+  await intake(cfg, io, o);
+  await runIntakeTasks(cfg, io, o.now);
+  await intake(cfg, io, { ...o, only: undefined });
+}
+
+/** One judge round at `now`: the hub asks, a runner answers through `call`, and the hub's next pass files the verdicts. */
+export async function judgeCycle(cfg: Config, io: Io, db: Database, a: [string, Session, IntakeRule, Source, Tracker, { left: number }], call: Parameters<typeof runTask>[5], now = Date.now()) {
+  const [id, r, rule, s, tr, budget] = a;
+  await judgeRule(cfg, io, db, id, r, rule, s, tr, budget, now);
+  await runAsks(cfg, io, db, now, call);
+  await judgeRule(cfg, io, db, id, r, rule, s, tr, { left: 0 }, now + 1);
+}
+
+let clock = Date.now();
+/** One guardrail round: the hub asks, a runner answers through `call`, and the hub's next pass files the proposals. */
+export async function guardrailCycle(cfg: Config, io: Io, db: Database, budget: { left: number }, tracker: (s: Source) => Tracker, call: Parameters<typeof runTask>[5]) {
+  await guardrails(cfg, io, db, budget, tracker, (clock += 60_000));
+  await runAsks(cfg, io, db, clock, call);
+  await guardrails(cfg, io, db, { left: 0 }, tracker, (clock += 1));
+}
+
+const GATE_PR = "https://github.com/acme/web/pull/7";
+/** A `gh pr view` answer for PR 7 on acme/web, open, clean and green, with `over` on top. */
+export const prView = (over: object = {}) => ({
+  number: 7, url: GATE_PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a", headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1,
+  statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], labels: [], reviewDecision: "", mergeStateStatus: "CLEAN", reviews: [], comments: [], ...over,
+});
+/** Hub task T-1 (ticket gh-1) in review on PR 7, claimed and reported by runner identity `runner`; `round()` runs one gate round at `clock.now` and delivers its ticket writes into `calls`. */
+export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicket?: boolean; autoMerge?: AutoMerge } = {}) {
+  const db = memoryDb();
+  closers.push(() => db.close());
+  const clock = { now: Date.now() };
+  ownerToken(db, clock.now, "nejc");
+  const runner = redeem(db, clock.now, newAgent(db, clock.now, "host-a")).agentId;
+  propose(db, clock.now, 1, { repo: "acme/web", title: "Fix thing 1", refs: o.noTicket ? [] : [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
+  const c = claim(db, clock.now, runner, 1);
+  report(db, clock.now, runner, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: GATE_PR });
+  const gh = { pr: prView(), lines: [] as object[], log: "" };
+  const t = { ...ticket(1), externalId: "acme/web#1" };
+  const views: Record<string, { open?: boolean }> = {};
+  const f = fakeTracker({ inReview: [t], readyToMerge: o.readyToMerge, views });
+  const { io, cmds, logs } = fakeIo((a) =>
+    a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.pr) }
+    : a[1] === "api" && a[2]?.includes("/comments") ? { out: JSON.stringify(gh.lines) }
+    : a[0] === "sh" ? { out: gh.log }
+    : a[1] === "api" ? { out: "[]" } : undefined);
+  const events: string[] = [];
+  io.event = (kind, repo, ticket) => void events.push(`${kind} ${repo} ${ticket}`);
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: o.autoMerge ?? "off", feedbackAuthors: ["op"], ...(o.maxRounds && { feedback: { maxRounds: o.maxRounds } }) }] });
+  const route: Route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: f.tr, ticket: t } : undefined);
+  const round = async () => {
+    const steps = await gate(db, () => clock.now, cfg, io, route);
+    await drain(db, () => clock.now, route, () => {});
+    f.calls.splice(0, f.calls.length, ...f.calls.map((x) => x.replace(/\n\ntender-hub: T-\d+ \S+$/, "")));
+    return steps;
+  };
+  const task = () => db.query<{ state: string; feedback: string | null; attempt_id: number; fence: number; claimed_by: number | null }, []>("SELECT state, feedback, attempt_id, fence, claimed_by FROM tasks WHERE id = 1").get()!;
+  return { db, gh, f, t, views, cmds, logs, events, clock, runner, round, task, url: GATE_PR };
 }

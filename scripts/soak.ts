@@ -2,7 +2,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { call } from "../src/node/cli";
+import { call, renewed } from "../src/node/cli";
 
 const ROOT = join(import.meta.dir, "..");
 const BIN = join(ROOT, "dist", "tender");
@@ -85,7 +85,7 @@ try {
   writeFileSync(join(dir, "bin", "gh"), `#!/bin/sh\n[ "$1" = repo ] && echo '{"nameWithOwner":"soak/app"}'\nexit 0\n`);
   chmodSync(join(dir, "bin", "gh"), 0o755);
   const env = { ...process.env, HOME: dir, PATH: `${join(dir, "bin")}:${process.env.PATH}` };
-  writeFileSync(cfg, JSON.stringify({ host: "soak", workspaceRoot: join(dir, "ws"), defaults: { sandbox: "none" }, repos: [{ name: "soak/app", path: join(dir, "app") }], sources: [{ name: "gh", tracker: "github" }], hub: { listen: `127.0.0.1:${port}`, db: join(dir, "hub.db") }, node: { hub, token: `file:${nodeToken}` } }));
+  writeFileSync(cfg, JSON.stringify({ host: "soak", workspaceRoot: join(dir, "ws"), defaults: { sandbox: "nono" }, repos: [{ name: "soak/app", path: join(dir, "app") }], hub: { listen: `127.0.0.1:${port}`, db: join(dir, "hub.db"), sources: [{ name: "gh", tracker: "github" }] }, dev: { hub, token: `file:${nodeToken}` } }));
   const tender = (...args: string[]) => {
     const r = Bun.spawnSync([BIN, ...args, "--config", cfg], { env });
     if (r.exitCode !== 0) throw new Error(`tender ${args.join(" ")}: ${r.stderr.toString().trim()}`);
@@ -123,7 +123,7 @@ try {
         const { task } = await api("POST", "/v1/tasks/propose", { repo: "soak/app", title: `soak ${i}` });
         const at = `/v1/tasks/${task.id}`;
         const { attempt_id, fence } = await api("POST", `${at}/claim`, {});
-        await api("POST", `${at}/renew`, { attempt_id, fence });
+        renewed((await api("POST", "/v1/renew", { holds: [{ task: task.id, attempt_id, fence }] })).leases[0]);
         await api("POST", `${at}/messages`, { kind: "status", body: `cycle ${i}` });
         await api("POST", `${at}/report`, { outcome: "failed", attempt_id, fence });
         load.cycles++;

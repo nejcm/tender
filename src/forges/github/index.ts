@@ -8,15 +8,18 @@ import { agentBranch, GIT, Kept, mtime, put, quote, read, signed, SLOW_SECS, val
 
 const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
-export const canonCache = new Map<string, { name: string; branch?: string; at: number }>();
+export const canonCache = new Map<string, { name?: string; branch?: string; at: number }>();
 const CANON_TTL_MS = 5 * 60_000;
+// A failed lookup is kept a minute, so a forge outage costs each pull one bounded call per repo at most.
+const CANON_FAIL_MS = 60_000;
+const CANON_SECS = 20;
 
 // GitHub serves a renamed/transferred repo under its old name, so the allowlist is checked against the name it resolves to.
 export async function canonical(io: Io, key: string, fresh = false): Promise<string | undefined> {
   const hit = canonCache.get(key);
-  if (!fresh && hit && Date.now() - hit.at < CANON_TTL_MS) return hit.name;
+  if (!fresh && hit && Date.now() - hit.at < (hit.name ? CANON_TTL_MS : CANON_FAIL_MS)) return hit.name;
   try {
-    const v = JSON.parse(await read(io, ["gh", "repo", "view", key, "--json", "nameWithOwner,defaultBranchRef"]));
+    const v = JSON.parse(await read(io, ["gh", "repo", "view", key, "--json", "nameWithOwner,defaultBranchRef"], undefined, CANON_SECS));
     const name = v.nameWithOwner;
     if (typeof name !== "string") throw new Error("no nameWithOwner");
     const branch = v.defaultBranchRef?.name;
@@ -24,6 +27,7 @@ export async function canonical(io: Io, key: string, fresh = false): Promise<str
     if (!sameRepo(name, key)) io.log(`repo ${key}: GitHub resolves it to ${JSON.stringify(name.slice(0, 100))}, skipped`);
     return name;
   } catch (e) {
+    canonCache.set(key, { at: Date.now() });
     io.log(`repo ${key}: lookup failed, skipped: ${(e as Error).message}`);
   }
 }
@@ -177,7 +181,17 @@ const clone = (io: Io, repo: string, dest: string) => write(io, ["gh", "repo", "
 
 // gh exits if it cannot read its config dir; <ID>.gh is never created, so gh runs on defaults plus nono's GH_TOKEN.
 // nono's capture reads the App token at `${GH_CONFIG_DIR}token` (`appTokenFile`): keep the two in step.
-const sessionEnv = (wt: string) => `GH_CONFIG_DIR=${quote(wt)}.gh`;
+const INSTEAD_OF = ["git@github.com:", "ssh://git@github.com/"];
+// A none lane's git reads the claim's App token file at each use, so a refreshed one is picked up; the empty helper drops the host's own.
+function sessionEnv(wt: string, nono: boolean): Record<string, string> {
+  if (nono) return { GH_CONFIG_DIR: `${wt}.gh` };
+  const file = `${wt}.ghtoken`;
+  if (!existsSync(file)) return {};
+  if (!readFileSync(file, "utf8")) throw new Error("the hub refused this claim a GitHub token");
+  const helper = `!f() { test "$1" = get && printf 'username=x-access-token\\npassword=%s\\n' "$(cat ${quote(file)})"; }; f`;
+  const entries = [["credential.https://github.com.helper", ""], ["credential.https://github.com.helper", helper], ...INSTEAD_OF.map((v) => ["url.https://github.com/.insteadOf", v])];
+  return { GIT_CONFIG_COUNT: String(entries.length), ...Object.fromEntries(entries.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])) };
+}
 
 const parsePr = (url: string) => {
   const [, repo, n] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url) ?? [];
@@ -186,7 +200,7 @@ const parsePr = (url: string) => {
 
 // A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
 const OVERLAP = 60_000;
-export const FIELDS = "{number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}";
+export const FIELDS = "{number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name}";
 // A PR in the issues listing is only its number and state; an open one is read in full by `pull`.
 const ISSUE = `.[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else ${FIELDS} end`;
 const PULL = "{number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}";
@@ -195,12 +209,22 @@ const gone = (e: unknown) => /\(HTTP 404\)\s*$/m.test((e as Error).message);
 const jsonLines = (out: string): any[] => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
+// A feed polls every POLL_MS, so a repo's failed lookup or issues page is logged once, then not again until one succeeds.
+export const lookupFailed = new Set<string>();
+
 /** Lists each of `repos`' issues (PRs included) since its place in `cursor`, open ones on the first poll, and hands them to `each` with `from` and `page` for its own listings; `each` returns the stamp the repo's place moves to. Returns the next cursor. */
 export async function pollIssues(io: Io, repos: string[], cursor: string | undefined, at: number, each: (repo: string, issues: any[], from: string | undefined, page: (path: string, jq: string) => Promise<any[]>) => Promise<string | undefined>) {
   const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
   const start = iso(at);
+  const quiet = (key: string, m: string) => {
+    if (!lookupFailed.has(key)) io.log(m);
+    lookupFailed.add(key);
+  };
   for (const repo of repos) {
-    const name = await canonical(io, repo);
+    const said: string[] = [];
+    const name = await canonical({ ...io, log: (m) => void said.push(m) }, repo);
+    if (name) lookupFailed.delete(`lookup ${repo}`);
+    for (const m of said) name ? io.log(m) : quiet(`lookup ${repo}`, m);
     if (!name || !sameRepo(name, repo)) continue;
     const from = since[repo] && iso(Date.parse(since[repo]) - OVERLAP);
     const page = (path: string, jq: string) => read(io, ["gh", "api", "--paginate", `repos/${repo}/${path}&sort=updated&direction=asc&per_page=100`, "--jq", jq]).then(jsonLines);
@@ -209,11 +233,13 @@ export async function pollIssues(io: Io, repos: string[], cursor: string | undef
       if (last && !(since[repo]! >= last)) since[repo] = last;
       // An empty first poll starts the window now, so a PR linked by webhook meanwhile is seen when it closes.
       else if (!last && !from) since[repo] = start;
+      lookupFailed.delete(`changes ${repo}`);
     } catch (e) {
-      io.log(`repo ${repo}: changes skipped: ${(e as Error).message}`);
+      quiet(`changes ${repo}`, `repo ${repo}: changes skipped: ${(e as Error).message}`);
     }
   }
-  return JSON.stringify(since);
+  // No cursor when a first poll read no repo at all, as other trackers answer a failed read.
+  return !cursor && repos.length && !Object.keys(since).length ? "" : JSON.stringify(since);
 }
 
 /** The PR feed; `rows` and `delivered` also serve a GitHub tracker that lists the same issues for its tickets. */
@@ -302,6 +328,7 @@ export const githubForge: Forge = {
   baseFailures,
   merge,
   mergeCmd: "gh pr merge",
+  loggedIn: async (io) => void (await read(io, ["gh", "auth", "status"])),
   queueNoDelete: QUEUE_NO_DELETE,
   listOpenPrs,
   listPrsSince,

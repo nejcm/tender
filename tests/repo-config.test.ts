@@ -4,13 +4,17 @@ import { join } from "node:path";
 import { cloneAll } from "../src/session/launcher";
 import type { Pr } from "../src/forges/forge";
 import { mergeDecision } from "../src/review/merge";
-import { pass } from "../src/pass";
 import { checkProfile } from "../src/config/config";
 import { defaultProfile, loadProfile, typeFor } from "../src/config/profile";
 import { combine, configCache, dirEntries, type Entry, gitEntries, loadSession, parseRepoConfig, promptFor, repoConfig } from "../src/config/repo-config";
 import { GIT, TENDER_DIR } from "../src/util";
+import { memoryDb } from "../src/db";
+import { ownerToken } from "../src/hub/auth";
+import { gate } from "../src/hub/gate";
+import { claim, propose, report } from "../src/hub/tasks";
+import type { Io, Tracker } from "../src/types";
 import { check, parseArgs } from "../tender";
-import { config, fakeIo, fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -296,29 +300,25 @@ test("an invalid repo config starts nothing: logged once and commented once per 
   const { tr, calls } = fakeTracker({ ready: [ticket(1), ticket(2)] });
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
   const c = config();
-  await pass(c, io, () => tr, "/tender");
-  await pass(c, io, () => tr, "/tender");
-  const invalid = (sha: string) => `[web] acme/web: .tender/ on main at ${sha.slice(0, 12)} is invalid, so no tickets start:\n  agent: "claude" | "codex" or { name, model, effort }`;
+  await pass(c, io, () => tr, tenderFixture());
+  await pass(c, io, () => tr, tenderFixture());
+  const invalid = (sha: string) => `[tender] acme/web: .tender/ on main at ${sha.slice(0, 12)} is invalid, so no tickets start:\n  agent: "claude" | "codex" or { name, model, effort }`;
   expect(logs.filter((l) => l.includes("is invalid"))).toEqual([invalid("a".repeat(40))]);
   expect(calls).toEqual([`comment gh-1 not started: acme/web's .tender/ at ${"a".repeat(12)} is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`]);
   expect(cmds.some((x) => / clone -q | new-window /.test(x))).toBe(false);
   setBaseSha("c".repeat(40));
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
   expect(logs.filter((l) => l.includes("is invalid"))).toHaveLength(2);
   expect(calls).toHaveLength(2);
   configCache.clear();
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
   expect(calls).toHaveLength(2);
   setBaseSha("f".repeat(40));
-  tr.comment = async () => Promise.reject(new Error("rate limited"));
-  await pass(c, io, () => tr, "/tender");
-  expect(logs.some((l) => l.includes("rate limited"))).toBe(true);
-  tr.comment = async (t, b) => void calls.push(`comment ${t.id} ${b}`);
-  await pass(c, io, () => tr, "/tender");
+  await pass(c, io, () => tr, tenderFixture());
   expect(calls.at(-1)).toBe(`comment gh-1 not started: acme/web's .tender/ at ${"f".repeat(12)} is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
   repoFiles["config.yaml"] = "agent: claude\n";
   setBaseSha("d".repeat(40));
-  await pass(c, fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a))).io, () => tr, "/tender");
+  await pass(c, fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a))).io, () => tr, tenderFixture());
   expect(calls.at(-1)).toBe("claim gh-2");
 });
 
@@ -332,7 +332,7 @@ test("a start uses the type the base branch's types pick from the host's profile
   const start = async (t: ReturnType<typeof ticket>) => {
     const { tr } = fakeTracker({ ready: [t] });
     const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
-    await pass(config({ profile: dir }), io, () => tr, "/tender");
+    await pass(config({ defaults: { sandbox: "nono", profile: dir } }), io, () => tr, tenderFixture());
     return readFileSync(join(root, `acme/web/${t.id}.prompt.md`), "utf8");
   };
   const prompt = await start({ ...ticket(1), labels: ["Bug"] });
@@ -346,7 +346,7 @@ test("a start uses the type the base branch's types pick from the host's profile
 test("the type is recorded before the tmux window opens, so a failed window still leaves it", async () => {
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[1] === "new-window" ? { code: 1, err: "no server" } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
-  await pass(config(), io, () => tr, "/tender");
+  await pass(config(), io, () => tr, tenderFixture());
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.type"), "utf8")).name).toBe("default");
 });
 
@@ -379,43 +379,57 @@ test("cloneAll clones every allowlisted repo that still resolves to itself; one 
   expect(logs.some((l) => l.includes('repo acme/moved: GitHub resolves it to "evil/moved", skipped'))).toBe(true);
 });
 
-test("in review: each pass fetches the base once, so a policy tightened there holds back a PR already in review", async () => {
-  const pr = { state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [], labels: [], number: 7, url: "https://github.com/acme/web/pull/7", headRefOid: "a".repeat(40) };
+// Tasks in review on a hub, each with PR `pull/<n>`, gated against `tr`.
+const reviewing = (tr: Tracker, n: number[]) => {
+  const db = memoryDb();
+  ownerToken(db, 0, "nejc");
+  for (const i of n) {
+    propose(db, 0, 1, { repo: "acme/web", title: `Fix thing ${i}`, refs: [{ system: "github", externalId: `acme/web#${i}`, kind: "ticket" }] });
+    const c = claim(db, 0, 1, i);
+    report(db, 0, 1, { taskId: i, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: `https://github.com/acme/web/pull/${i}` });
+  }
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "intelligent" }] });
+  return (io: Io) => gate(db, Date.now, cfg, io, (system, id) => (system === "github" && n.some((i) => id === `acme/web#${i}`) ? { tracker: tr, ticket: { ...ticket(Number(id.split("#")[1])), labels: [] } } : undefined));
+};
+
+test("in review: each gate round fetches the base once, so a policy tightened there holds back a PR already in review", async () => {
+  const pr = (n: number) => ({ state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefName: `agent/gh-${n}`, mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [], labels: [], number: n, url: `https://github.com/acme/web/pull/${n}`, baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40) });
   const files = [{ filename: "src/billing/pay.ts", status: "modified", additions: 1, deletions: 0 }];
   const run = async () => {
-    const { tr, calls } = fakeTracker({ inReview: [ticket(1), ticket(2)] });
+    const { tr, calls } = fakeTracker({});
     const { io, cmds } = fakeIo((a) =>
-      a[1] === "pr" && a[2] === "list" ? { out: '[{"url":"https://github.com/acme/web/pull/7","state":"OPEN"}]' }
-      : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(a.at(-1) === "state" ? { state: "MERGED" } : pr) }
-      : a[1] === "api" ? { out: files.map((f) => JSON.stringify(f)).join("\n") } : undefined);
-    await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "intelligent" }] }), io, () => tr, "/tender");
-    return { calls, fetches: cmds.filter((x) => x.endsWith(" fetch origin main")).length };
+      a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(pr(Number(a[3]!.split("/").at(-1)))) }
+      : a[1] === "api" && a[2] === "--paginate" ? { out: files.map((f) => JSON.stringify(f)).join("\n") }
+      : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined);
+    await reviewing(tr, [1, 2])(io);
+    return { calls, cmds, fetches: cmds.filter((x) => x.endsWith(" fetch origin main")).length };
   };
   repoFiles["config.yaml"] = "autoMerge: intelligent\n";
   const before = await run();
   expect(before.fetches).toBe(1);
-  expect(before.calls).toContain("done gh-1");
+  expect(before.cmds.some((x) => x.startsWith("gh pr merge 1 "))).toBe(true);
   repoFiles["config.yaml"] = 'autoMerge: intelligent\ncriticalPaths: ["src/billing/**"]\n';
   setBaseSha("b".repeat(40));
   const after = await run();
   expect(after.fetches).toBe(1);
-  expect(after.calls).toEqual(["gh-1", "gh-2"].map((id) => `comment ${id} not auto-merged: touches critical path src/billing/pay.ts`));
+  expect(after.cmds.some((x) => x.startsWith("gh pr merge"))).toBe(false);
+  expect(after.calls.map((x) => x.replace(/\n\ntender-hub: .*$/s, ""))).toEqual(["gh-1", "gh-2"].map((id) => `comment ${id} not auto-merged: touches critical path src/billing/pay.ts`));
 });
 
-test("in review with an invalid .tender/ or a failed fetch: no merge or comment, but a PR merged by hand still moves the ticket", async () => {
-  const merged = { state: "MERGED", isCrossRepository: false, baseRefName: "main", number: 7, url: "https://github.com/acme/web/pull/7", headRefOid: "a".repeat(40) };
+test("in review with an invalid .tender/ or a failed fetch: the gate merges nothing and comments nothing", async () => {
+  const open = { state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1, statusCheckRollup: [], labels: [], number: 1, url: "https://github.com/acme/web/pull/1", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40) };
   for (const failFetch of [false, true]) {
     configCache.clear();
     repoFiles["config.yaml"] = failFetch ? "autoMerge: intelligent\n" : "agent: gpt\n";
-    const { tr, calls } = fakeTracker({ inReview: [ticket(1)] });
+    const { tr, calls } = fakeTracker({});
     const { io, cmds, logs } = fakeIo((a) =>
       failFetch && a.includes("fetch") ? { code: 1, err: "network down" }
-      : a[1] === "pr" && a[2] === "list" ? { out: '[{"url":"https://github.com/acme/web/pull/7","state":"MERGED"}]' }
-      : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(merged) } : undefined);
-    await pass(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "intelligent" }] }), io, () => tr, "/tender");
-    expect(calls).toEqual(["done gh-1"]);
+      : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(open) }
+      : a[1] === "api" ? { out: "[]" } : undefined);
+    await reviewing(tr, [1])(io);
+    expect(calls).toEqual([]);
     expect(cmds.some((x) => x.startsWith("gh pr merge"))).toBe(false);
-    if (failFetch) expect(logs.some((l) => l.includes("merge gh-1 failed"))).toBe(true);
+    expect(logs.some((l) => l.includes(failFetch ? ".tender/ unavailable" : "is invalid"))).toBe(true);
   }
 });
 
@@ -438,7 +452,7 @@ test("tender check validates a working tree's .tender/ against a profile and pri
   writeFileSync(join(dir, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
   expect(check(root, (s) => out.push(s), (s) => out.push(s), loadProfile(dir))).toBe(false);
   expect(out[2]).toBe(`${join(root, ".tender")}: invalid:\n  types[0] (ui).instructions: "instructions/docs.md" is not a .md file in the profile ${dir}`);
-  const cfg = config({ profile: dir, repos: [{ name: "acme/web", path: join(root, "src-web"), profile: TENDER_DIR + "/profile" }, { name: "acme/api", path: join(root, "src-api") }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), profile: TENDER_DIR + "/profile" }, { name: "acme/api", path: join(root, "src-api") }], defaults: { sandbox: "nono", profile: dir } });
   const origin = (url: string) => Bun.spawnSync(["sh", "-c", `rm -rf .git && git init -q && git remote add origin ${url}`], { cwd: root });
   origin("git@github.com:ACME/web.git");
   expect(checkProfile(cfg, root).dir).toBe(join(TENDER_DIR, "profile"));

@@ -1,0 +1,145 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nolabs-ai/nono/main/crates/nono-cli/data/nono-profile.schema.json",
+  "meta": {
+    "name": "tender-push",
+    "version": "0.1.0",
+    "description": "tender: a session clone's WIP push from the host, with only github.com and the claim's git credential"
+  },
+  "extends": "default",
+  "groups": {
+    "include": [
+      "git_config"
+    ],
+    "exclude": [
+      "system_write_linux",
+      "system_read_linux_core"
+    ]
+  },
+  "linux": {
+    "af_unix_mediation": "pathname"
+  },
+  "workdir": {
+    "access": "none"
+  },
+  "filesystem": {
+    "write": [
+      "/dev/null"
+    ],
+    "read": [
+      "/bin",
+      "/sbin",
+      "/usr/bin",
+      "/usr/sbin",
+      "/usr/local/bin",
+      "/lib",
+      "/lib64",
+      "/lib/x86_64-linux-gnu",
+      "/lib/aarch64-linux-gnu",
+      "/usr/lib",
+      "/usr/lib64",
+      "/usr/lib/x86_64-linux-gnu",
+      "/usr/lib/aarch64-linux-gnu",
+      "/usr/local/lib",
+      "/usr/local/lib64",
+      "/etc/resolv.conf",
+      "/run/systemd/resolve",
+      "/etc/hosts",
+      "/etc/nsswitch.conf",
+      "/etc/gai.conf",
+      "/etc/group",
+      "/etc/ssl",
+      "/etc/pki",
+      "/etc/ca-certificates",
+      "/var/lib/ca-certificates",
+      "/etc/crypto-policies",
+      "/etc/fonts",
+      "/etc/ld.so.cache",
+      "/etc/ld.so.conf",
+      "/etc/ld.so.conf.d",
+      "/etc/localtime",
+      "/etc/timezone",
+      "/etc/locale.conf",
+      "/etc/locale.gen",
+      "/etc/alternatives",
+      "/etc/os-release",
+      "/etc/passwd",
+      "/etc/services",
+      "/etc/mime.types",
+      "/etc/manpath.config",
+      "/etc/man_db.conf",
+      "/var/cache/man",
+      "/run/systemd/userdb",
+      "/usr/share",
+      "/usr/share/locale",
+      "/usr/share/locale-langpack",
+      "/usr/share/zoneinfo",
+      "/usr/share/terminfo",
+      "/usr/share/ca-certificates",
+      "/lib/terminfo",
+      "/etc/terminfo",
+      "/dev/null",
+      "/dev/zero",
+      "/dev/random",
+      "/dev/urandom",
+      "/dev/full",
+      "/dev/console",
+      "/dev/stdin",
+      "/dev/stdout",
+      "/dev/stderr",
+      "/dev/fd",
+      "/proc/self",
+      "/proc/cpuinfo",
+      "/proc/meminfo",
+      "/proc/stat",
+      "/proc/loadavg",
+      "/proc/version",
+      "/proc/filesystems"
+    ]
+  },
+  "environment": {
+    "set_vars": {
+      "GIT_CONFIG_COUNT": "3",
+      "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
+      "GIT_CONFIG_VALUE_0": "!f() { echo username=x-access-token; echo \"password=$GITHUB_GIT_TOKEN\"; }; f",
+      "GIT_CONFIG_KEY_1": "url.https://github.com/.insteadOf",
+      "GIT_CONFIG_VALUE_1": "git@github.com:",
+      "GIT_CONFIG_KEY_2": "url.https://github.com/.insteadOf",
+      "GIT_CONFIG_VALUE_2": "ssh://git@github.com/"
+    },
+    "allow_vars": [
+      "PATH",
+      "HOME",
+      "LANG",
+      "LC_*",
+      "TZ",
+      "GH_CONFIG_DIR"
+    ]
+  },
+  "network": {
+    "allow_domain": [
+      "github.com"
+    ],
+    "credentials": [
+      "github_git"
+    ],
+    "custom_credentials": {
+      "github_git": {
+        "upstream": "https://github.com",
+        "credential_key": "cmd://github_git",
+        "env_var": "GITHUB_GIT_TOKEN",
+        "inject_mode": "basic_auth"
+      }
+    }
+  },
+  "credential_capture": {
+    "github_git": {
+      "command": [
+        "/bin/sh",
+        "-c",
+        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\"); else t=$(gh auth token); fi && [ -n \"$t\" ] && printf 'x-access-token:%s' \"$t\""
+      ],
+      "timeout_secs": 5,
+      "cache_ttl_secs": 900
+    }
+  }
+}

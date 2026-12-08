@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.256347183 +0800
+@@ -170,7 +170,7 @@
+   /\ \/ /\ row[n] = "held" /\ Holds(n)
+         /\ handoff' = "none" /\ sess' = [sess EXCEPT ![n] = "running"] /\ startedAfterCancel' = (startedAfterCancel \/ humanCanceled)
+         /\ UNCHANGED <<doneBy, staleHit, mergedOver, humanCanceled, twiceBlocked, intent, reqs, cleared>>
+-     \/ /\ st \in Reviewing /\ holder = n /\ nfence[n] = fence
++     \/ /\ TRUE
+         /\ handoff' = "none"
+         /\ UNCHANGED <<sess, ghosts>>
+   /\ UNCHANGED <<hub, trk, row, nfence, key, hfence>>

@@ -1,102 +1,81 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { Io, Run } from "../../types";
-import { cached, findBun, findExe, nonEmpty, real, TENDER_DIR, writableBy } from "../../util";
+import { apiKey, storeSecret } from "../api-key";
+import type { AuthSource } from "../agent";
+import { save } from "../../util";
 
-/** The host login tender keeps fresh, relative to home. */
+/** The person's own host login, which sessions must never read, relative to home. */
 export const CREDENTIALS = ".claude/.credentials.json";
-const WINDOW_MS = 300_000;
-const DAY_MS = 86_400_000;
+export const CLAUDE_TOKEN = ".claude-tender/oauth-token";
+/** When `tender auth claude` stored the token, and its sha256. */
+export const CLAUDE_MINTED = `${CLAUDE_TOKEN}.minted`;
+const YEAR = 365 * 86_400_000;
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-const CAPTURE_JS =
-  'try{const f=require("node:fs"),d=process.env.HOME+"/.claude/",w=Date.now()+3000;while(f.existsSync(d+".oauth_refresh.lock")&&Date.now()<w)Bun.sleepSync(50);const c=JSON.parse(f.readFileSync(d+".credentials.json","utf8"));const o=c!==null&&typeof c==="object"&&!Array.isArray(c)&&Object.hasOwn(c,"claudeAiOauth")?c.claudeAiOauth:null;const t=o?.accessToken,e=o?.expiresAt;if(typeof t==="string"&&/^[A-Za-z0-9._-]+$/.test(t)&&Number.isSafeInteger(e)&&e>Date.now()+30000){process.stdout.write(t);process.exit(0)}}catch{}process.exit(1)';
-/** nono's capture for the anthropic_oauth route, exactly as in the profiles; -p skips bash env imports, the lock wait a rotation in flight. */
-export const CAPTURE_COMMAND = ["/bin/sh", "-p", "-c", 'cd / && exec /usr/bin/env -i HOME="$HOME" "$TENDER_BUN" --no-env-file -e "$1"', "sh", CAPTURE_JS];
-
-export const findClaude = (run: Run, writable: string[], which?: (cmd: string) => string | null) => findExe("claude", run, writable, which);
-
-export interface Login {
-  expiresAt?: number;
-  refreshTokenExpiresAt?: number;
-  scopes: unknown[];
-  refreshToken: boolean;
-}
-
-const int = (v: unknown) => (Number.isSafeInteger(v) ? (v as number) : undefined);
-
-/** Expiry and scope metadata of the host login, never its tokens; undefined if the file is missing. */
-export function readLogin(home: string): Login | undefined {
-  const file = join(home, CREDENTIALS);
-  let c: any;
+// The recorded mint date of the token in the file, if any; a token saved by hand has none.
+function minted(home: string, token?: string) {
   try {
-    c = JSON.parse(readFileSync(file, "utf8"));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
-    // A parse error can quote the file, tokens included.
-    throw new Error(`${file} is unreadable or not JSON`);
+    token ??= readFileSync(join(home, CLAUDE_TOKEN), "utf8").trim();
+    const m = JSON.parse(readFileSync(join(home, CLAUDE_MINTED), "utf8"));
+    const at = Date.parse(m.minted);
+    return m.sha256 === sha(token) && Number.isFinite(at) ? at : undefined;
+  } catch {
+    return undefined;
   }
-  const o = c?.claudeAiOauth;
-  return { expiresAt: int(o?.expiresAt), refreshTokenExpiresAt: int(o?.refreshTokenExpiresAt), scopes: Array.isArray(o?.scopes) ? o.scopes : [], refreshToken: nonEmpty(o?.refreshToken) };
 }
 
-/** Claude refreshes only inside its own 5-minute window. */
-export const needsRefresh = (expiresAt: number, now: number) => expiresAt - now < WINDOW_MS;
-
-/** Throws for a login sessions cannot use; returns a warning for one that may soon need `claude auth login`. */
-export function checkLogin(l: Login | undefined, now: number): string | undefined {
-  const fix = "run `claude auth login`";
-  if (!l) throw new Error(`~/${CREDENTIALS} is missing: ${fix}`);
-  if (!l.refreshToken) throw new Error(`the Claude login has no refresh token: ${fix}`);
-  if (!l.scopes.includes("user:inference")) throw new Error(`the Claude login lacks the user:inference scope: ${fix}`);
-  if (l.expiresAt === undefined) throw new Error(`the Claude login has no valid expiresAt: ${fix}`);
-  if (l.refreshTokenExpiresAt === undefined) return `the Claude login's time limit is unknown; if sessions start failing, ${fix}`;
-  const left = l.refreshTokenExpiresAt - now;
-  if (left <= 0) throw new Error(`the Claude login reached its time limit: ${fix}`);
-  if (left < 3 * DAY_MS) return `the Claude login ends in ${Math.floor(left / 3_600_000)}h: ${fix} before then`;
+function envMinted(date: string | undefined, now: number) {
+  if (!date) return undefined;
+  const at = Date.parse(`${date}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(at) || new Date(at).toISOString().slice(0, 10) !== date || at > now) throw new Error("CLAUDE_CODE_OAUTH_TOKEN_MINTED must be the token's mint date as YYYY-MM-DD, not in the future");
+  return at;
 }
 
-const REFRESH = ["-p", "/cost", "--safe-mode", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"];
+const PROJECT = { hasTrustDialogAccepted: true, hasClaudeMdExternalIncludesApproved: false, hasClaudeMdExternalIncludesWarningShown: true };
+export const claudeConfig = (root: string) => JSON.stringify({ hasCompletedOnboarding: true, projects: { [root]: PROJECT } }, null, 2);
 
-/** A single-flight check that runs Claude's own refresh of the host login inside its window, with a clean env. */
-export function refresher(claude: () => Promise<string>, home: string, log: (msg: string) => void, now = Date.now) {
-  let inFlight: Promise<void> | undefined;
-  let ended = false;
-  const check = async () => {
-    const l = readLogin(home);
-    const before = l?.expiresAt;
-    if (before === undefined || !needsRefresh(before, now())) return;
-    const over = l!.refreshTokenExpiresAt !== undefined && l!.refreshTokenExpiresAt <= now();
-    if (over && !ended) log("claude login reached its time limit, not refreshing: run `claude auth login`");
-    if ((ended = over)) return;
-    // timeout kills the whole child group and still fires if tender dies.
-    const argv = ["/usr/bin/timeout", "-k", "5", "60", await claude(), ...REFRESH];
-    const code = await Bun.spawn(argv, { cwd: TENDER_DIR, env: { HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin" }, stdio: ["ignore", "ignore", "ignore"] }).exited;
-    const after = readLogin(home)?.expiresAt ?? 0;
-    log(`claude login refresh ${after > before ? "ok" : code === 0 ? "unchanged" : "failed"}, exit ${code}`);
-  };
-  return () => (inFlight ??= check()
-    .catch((e) => log(`claude login refresh failed: ${e.message}`))
-    .finally(() => (inFlight = undefined)));
-}
+const viaNono = apiKey("anthropic_oauth", CLAUDE_TOKEN, { upstream: "https://api.anthropic.com", env_var: "CLAUDE_CODE_OAUTH_TOKEN", credential_format: "Bearer {}" });
 
-/** Startup check for nono lanes: throws for an unsafe host, only logs login problems; unless dry, runs one refresh check and returns it for a timer. */
-export async function hostLogin(io: Io, writable: string[], now = Date.now, find = findClaude) {
-  // The refresh runs with tender's dir as cwd, and Claude reads that dir's settings and git config.
-  if (writableBy([TENDER_DIR, real(TENDER_DIR)], writable)) throw new Error(`tender's dir ${TENDER_DIR} is under a path sessions can write`);
-  findBun(writable);
-  let login: Login | undefined;
-  try {
-    login = readLogin(io.home);
-    const warn = checkLogin(login, now());
-    if (warn) io.log(warn);
-  } catch (e) {
-    io.log((e as Error).message);
-  }
-  if (io.dry) return void io.log("dry: refresh the claude login when it expires within 5 minutes");
-  const claude = cached(() => find(io.run, writable));
-  // Without a login, Codex-only hosts may have no claude at all; the refresher resolves it once a login appears.
-  if (login) await claude();
-  const check = refresher(claude, io.home, io.log, now);
-  await check();
-  return check;
-}
+// A setup token cannot be inspected; it lasts a year from its mint date.
+const health: AuthSource["health"] = (io, _nono, now = Date.now()) => {
+  const path = join(io.home, CLAUDE_TOKEN);
+  if (viaNono.health(io, true).status !== "ok") return { status: "broken", reason: `${path} must be a private file holding the token \`claude setup-token\` prints (chmod 600)` };
+  const at = minted(io.home);
+  if (at === undefined) return { status: "ok" };
+  if (at + YEAR > now) return { status: "expiry", expiresAt: at + YEAR };
+  return { status: "broken", reason: `${path} expired on ${new Date(at + YEAR).toISOString().slice(0, 10)}: run \`tender auth claude\`` };
+};
+
+/** A `claude setup-token` token: nono's proxy injects it, and only an unsandboxed session's script reads it. */
+export const claudeToken: AuthSource = {
+  secretEnv: ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_MINTED", "ANTHROPIC_AUTH_TOKEN"],
+  store: async (io, flow, now = Date.now()) => {
+    const fromEnv = flow.env.CLAUDE_CODE_OAUTH_TOKEN;
+    let token = fromEnv;
+    if (!token) {
+      if (flow.tty && (await flow.exec(["claude", "setup-token"]))) throw new Error("`claude setup-token` failed");
+      token = await flow.paste("token: ");
+    }
+    token = token.trim();
+    // An env token's age is unknown unless the pod says when it was minted; never today.
+    const at = fromEnv ? (envMinted(flow.env.CLAUDE_CODE_OAUTH_TOKEN_MINTED, now) ?? minted(io.home, token)) : (minted(io.home, token) ?? now);
+    const path = storeSecret(io, CLAUDE_TOKEN, token);
+    if (at === undefined) {
+      rmSync(join(io.home, CLAUDE_MINTED), { force: true });
+      return `${path}, expiry unknown (set CLAUDE_CODE_OAUTH_TOKEN_MINTED to its mint date)`;
+    }
+    save(join(io.home, CLAUDE_MINTED), JSON.stringify({ minted: new Date(at).toISOString(), sha256: sha(token) }));
+    return `${path}, expires ${new Date(at + YEAR).toISOString().slice(0, 10)}`;
+  },
+  health,
+  resolve: async (io, target) => {
+    const state = health(io, target.nono);
+    if (state.status === "broken") {
+      if (target.purpose === "primary" || target.purpose === "judge") throw new Error(state.reason);
+      return {};
+    }
+    if (target.nono) return viaNono.resolve(io, target);
+    return target.purpose === "primary" ? { shellEnv: `CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/${CLAUDE_TOKEN}")" || exit 1\nexport CLAUDE_CODE_OAUTH_TOKEN\n` } : {};
+  },
+};

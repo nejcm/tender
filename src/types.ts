@@ -68,7 +68,7 @@ export interface RepoConfig {
   feedbackRounds?: number;
   /** The `scopes:` key: named areas, each a list of globs, that a claim may declare by name. */
   areas?: Record<string, string[]>;
-  /** Unset: `ticket-branch`; a developer's `node.share` or `tender share`/`private` wins over it. */
+  /** Unset: `ticket-branch`; a developer's `dev.share` or `tender share`/`private` wins over it. */
   share?: Share;
 }
 
@@ -111,30 +111,30 @@ export type Check = (ok: unknown, msg: string) => unknown;
 
 export interface Config {
   host: string;
-  defaultHost: boolean;
   pollIntervalMs: number;
   workspaceRoot: string;
   reposRoot: string;
   tmuxSession: string;
   maxConcurrent: number;
   maxInReview?: number;
-  stallMinutes: number;
-  /** The top-level `profile`, or tender's `profile/`. */
+  /** `defaults.profile`, or tender's `profile/`. */
   profile: Profile;
   repos: Record<string, Repo>;
   sources: Source[];
-  /** Rules as `owner/name:rule`; only `host` runs them. */
-  intake?: { enabled: string[]; host: string };
-  /** Scores shadow intake tickets during `tender intake`; off when unset. `guardrails` also proposes guardrail tickets from merged PRs' feedback. */
+  /** Rules as `owner/name:rule`, which the hub schedules. */
+  intake?: { enabled: string[] };
+  /** Scores shadow intake tickets; off when unset. `guardrails` also proposes guardrail tickets from merged PRs' feedback. */
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
   prs: { staleDays: number; digestIssue?: string };
-  /** Set on the hub host: `tender hub serve` listens on `hostname:port`, keeps the hub in `db`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
-  hub?: { hostname: string; port: number; db: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
-  /** Set where the CLI talks to a hub over HTTP: its base URL and the file that holds this machine's token; `run` then starts a session only under a hub lease. */
-  /** `share`: this machine's sharing rule per repo, over the repo's own. */
-  /** `trackerWrites: "hub"`: this worker host sends its tracker writes through the hub's outbox, so its tracker keys may be read-only. */
-  node?: { hub: string; tokenFile: string; share?: Record<string, Share>; trackerWrites?: "hub" };
+  /** The `hub` section, which `hub serve` and a runner's in-process hub use: `hub serve` listens on `hostname:port`, keeps the hub in `db`, runs the merge gate every `gateMs`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
+  hub?: { hostname: string; port: number; db: string; gateMs: number; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
+  /** The config has a `runner` section, so `run`, `open` and `resume` work here. */
+  runner?: true;
+  agentAuth?: Partial<Record<AgentName, string>>;
+  /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`): its base URL and the file that holds this machine's token. */
+  /** `share`: this machine's sharing rule per repo (`dev.share`), over the repo's own; `local`: the in-process hub `localHub` wired, never set by config. */
+  node?: { hub: string; tokenFile: string; share?: Record<string, Share>; local?: true };
   /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
   notify?: string[];
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
@@ -147,7 +147,7 @@ export interface Ticket {
   title: string;
   body: string;
   url: string;
-  /** The id hub refs use, set by every adapter's listings, e.g. GitHub `owner/name#<n>`. */
+  /** The id hub refs use, e.g. GitHub `owner/name#<n>`; set on the tickets intake reads. */
   externalId?: string;
   labels?: string[];
   /** Repo-native trackers: the allowlisted repo it was listed from. Others: the untrusted resolved string, if any. */
@@ -156,8 +156,14 @@ export interface Ticket {
   priority?: number;
   /** Who it is assigned to when that is not the tender user; unset when unassigned or assigned to it. */
   otherAssignee?: string;
-  /** Listed by listInReview from the Ready to merge status. */
+  /** The hub holds the task Ready to merge (`ready_head`); `toReview` moves the ticket back from that status. */
   readyToMerge?: boolean;
+  /** An earlier attempt claimed its hub task. */
+  attempted?: boolean;
+  /** Its hub task is a PR feedback round, so its PR exists and a new one is never opened. */
+  round?: boolean;
+  /** A hub task's ticket: its tracker, whether the hub mirrors phases to it and files findings on it, and the PR body line that closes it on merge. */
+  hub?: { system: string; phases: boolean; filing: boolean; closes?: string };
 }
 
 export interface TicketComment {
@@ -167,6 +173,12 @@ export interface TicketComment {
   author?: string;
   /** The author's immutable tracker user id; trust is looked up by it, never by `author`. */
   authorId?: string;
+  /** The hub's trust in its author (`owner`, `allowlisted`, `other`), or `hub` for a comment the hub posted, as its comments route marks it. */
+  trust?: string;
+  /** The hub event that took it in, which orders a hub task's comments. */
+  seq?: number;
+  /** The hub took it as the answer to the task's open question. */
+  answer?: boolean;
 }
 
 /** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
@@ -174,29 +186,19 @@ export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "clo
 export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[] };
 
 export interface Tracker {
-  /** Ticket ids are unique across the whole tracker, not per repo, so one ticket may name any repo. */
-  globalIds: boolean;
-  /** How a human requeues a ticket whose session ended, e.g. "remove the in-progress label". */
-  restartHint(): string;
   /** One-line summary for `tender status`. */
   describe(): string;
-  listReady(): Promise<Ticket[]>;
-  listInProgress(): Promise<Ticket[]>;
-  /** In Review and Ready to merge tickets; with `complete`, a listing that failed, filled its page or could not route a ticket throws instead of being skipped. */
-  listInReview(complete?: boolean): Promise<Ticket[]>;
   /** Done or deleted (cleanup), canceled (stop, keep data) or still open. */
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
-  /** The "picked up" write-back after a session starts, naming host `by` (default this one); on a node host the hub lease, not this, is the claim. */
+  /** The "picked up" write-back after a session starts, naming host `by` when given; the hub lease, not this, is the claim. */
   claim(t: Ticket, by?: string): Promise<void>;
   /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort; `go`, when given, runs right before the move is sent and throws to stop it. */
   toReview(t: Ticket, note: string, go?: () => void): Promise<void>;
-  /** Unset when the tracker has no Ready to merge status; `note` is best-effort, as for toReview. */
-  toReadyToMerge?(t: Ticket, note: string): Promise<void>;
+  /** Unset when the tracker has no Ready to merge status; `note` and `go` as for toReview. */
+  toReadyToMerge?(t: Ticket, note: string, go?: () => void): Promise<void>;
   done(t: Ticket): Promise<void>;
   /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it; `go` as for toReview. */
   park(t: Ticket, go?: () => void | Promise<void>, label?: string): Promise<void>;
-  /** Set when writes are queued on the hub, which posts only state changes: a caller skips a comment that is not one. */
-  outbox?: true;
   /** Whether the ticket has the needs-human label now, read fresh rather than from a listing. */
   parked(t: Ticket): Promise<boolean>;
   comment(t: Ticket, body: string): Promise<void>;
@@ -204,10 +206,10 @@ export interface Tracker {
   comments(t: Ticket, since: number): Promise<TicketComment[]>;
   /** `comments`, only those tender's own tracker user wrote. */
   ownComments?(t: Ticket, since: number): Promise<TicketComment[]>;
-  /** Creates a sub-ticket of `parent` with no labels; returns its ref ("" in dry-run). */
-  createPhase?(parent: Ticket, title: string, body: string): Promise<string>;
-  /** Creates a standalone ticket with no labels in `from`'s repo or team; returns its URL ("" in dry-run). */
-  createTicket?(from: Ticket, title: string, body: string): Promise<string>;
+  /** Creates a sub-ticket of `parent` with no labels; returns its ref ("" in dry-run). `go`, when given, runs after the adapter's own reads, right before the create is sent. */
+  createPhase?(parent: Ticket, title: string, body: string, go?: () => void): Promise<string>;
+  /** Creates a standalone ticket with no labels in `from`'s repo or team; returns its URL ("" in dry-run); `go` as for createPhase. */
+  createTicket?(from: Ticket, title: string, body: string, go?: () => void): Promise<string>;
   /** Creates a ticket for a repo, where its target `config` says when set; returns its URL ("" in dry-run). */
   fileTicket?(target: Target, title: string, body: string, labels: string[]): Promise<string>;
   /** The URL of a ticket in any state whose body contains `marker`, if any. */
@@ -231,6 +233,15 @@ export interface Tracker {
   webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }
 
+/** A tracker as a runner sees it: the hub, never the runner, moves a ticket to review. */
+export type RunnerTracker = Omit<Tracker, "toReview">;
+/** The hub's tasks as the runner's pass lists them (`tenderTracker`); tracker adapters list nothing, the hub reads them through `changes` and `webhook`. */
+export type HubTracker = RunnerTracker & {
+  listInProgress(): Promise<Ticket[]>;
+  /** In Review and Ready to merge tasks. */
+  listInReview(): Promise<Ticket[]>;
+};
+
 /** Optional capability groups: a tracker has all of a group's members or none. */
 export const PHASES = ["createPhase", "listPhases", "setPhase"] as const;
 export const INTAKE = ["fileTicket", "findMarker", "reopen", "addLabels"] as const;
@@ -242,7 +253,7 @@ export type FullTracker = With<(typeof PHASES)[number] | (typeof INTAKE)[number]
 export type Target = { repo: string; config?: unknown };
 
 /** `env` replaces the inherited environment; output past `max` bytes on either stream kills the command. */
-export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number }) => Promise<{ code: number; out: string; err: string }>;
+export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number; signal?: AbortSignal }) => Promise<{ code: number; out: string; err: string }>;
 
 export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail", "question"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];

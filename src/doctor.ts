@@ -1,14 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { feedbackWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
-import { AGENTS, type AgentName, DEFAULT_AGENT } from "./agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT } from "./agents";
 import { tmpHome } from "./agents/agent";
-import { nonoRun, sessionGrants } from "./session/launcher";
+import { hubStatus } from "./ui/hub";
+import { cloned, nonoAuthProfile, nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo } from "./types";
-import { secretEnv } from "./trackers";
-import { pluginLines } from "./trackers/plugins";
-import { findBun, GIT, quote, read } from "./util";
+import { secretEnv } from "./trackers/registry";
+import { GIT, quote, read } from "./util";
 
 export interface Check {
   probe: string;
@@ -29,9 +30,9 @@ const PROBE = {
 // [check, applies only with the sandbox]
 const MANUAL: [string, boolean][] = [
   ...Object.values(AGENTS).flatMap((a) => a.manual),
-  ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender unless the hub writes the tracker", false],
+  ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender", false],
   [`writing under the repos root or another session's clone fails; commit, fetch, rebase and push -u work; ${forgeOf().sandboxProbe}`, true],
-  ["a ticket that names a repo not in repos gets one comment and no worktree, also after restarting tender", false],
+  ["a ticket that names a repo not in repos gets no task and no worktree; the hub logs why", false],
   ["issue → PR → in-review; closing the issue removes the window and the session clone", false],
 ];
 
@@ -49,9 +50,9 @@ const names = (dir: string) => {
 };
 
 /** The probes run in one sandbox; `setVars` are the profile's own env vars, which are not secrets. */
-export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[]): Check[] {
+export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[], sources: Partial<Record<AgentName, string>> = {}): Check[] {
   const h = (p: string) => join(home, p);
-  const slots = Object.entries(AGENTS).map(([name, a]) => a.doctor(home, name === agent));
+  const slots = Object.entries(AGENTS).map(([name, a]) => a.doctor(home, name === agent, authName({ agentAuth: sources }, name as AgentName)));
   const keys = names(h(".ssh")).filter((f) => f.startsWith("id_") && !f.endsWith(".pub")).map((f) => join(h(".ssh"), f));
   return [
     ...[h(".ssh"), h(".config"), ...repos].map((p) => ({ probe: PROBE.read, what: `ls ${p}`, cmd: `ls ${quote(p)} >/dev/null`, pass: denied, skip: !existsSync(p) })),
@@ -87,7 +88,7 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   const agents = new Set<AgentName>();
   for (const r of repos) {
     if (!existsSync(r.path)) {
-      say(`agent for ${r.key} unknown until its base clone exists; probed as ${DEFAULT_AGENT}: rerun tender doctor after the first poll`);
+      say(`agent for ${r.key} unknown until its base clone exists; probed as ${DEFAULT_AGENT}: rerun tender runner doctor after the first poll`);
       agents.add(DEFAULT_AGENT);
       continue;
     }
@@ -101,12 +102,44 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   return agents;
 }
 
+/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does (`probe`), the forge login, each repo's clone or GitHub lookup, and each agent's auth source health; true if none fail. */
+export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log) {
+  let ok = true;
+  const fail = (m: string) => void ((ok = false), say(m));
+  const ro: Io = { ...io, dry: true, event: undefined };
+  const quiet = { ...ro, log: () => {} };
+  for (const w of feedbackWarnings(cfg)) say(w);
+  const hub = cfg.node && (await hubStatus(ro, cfg.node));
+  if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
+  await probe(cfg, ro, say, fail);
+  await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
+  for (const r of Object.values(cfg.repos)) {
+    const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
+    if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
+  }
+  const used = await agentsOf(quiet, Object.values(cfg.repos), () => {});
+  if (cfg.judge) used.add(cfg.judge.agent);
+  for (const name of AGENT_NAMES) {
+    const auth = authSource(cfg, name);
+    const selected = cfg.agentAuth?.[name];
+    const modes = new Set(Object.values(cfg.repos).map((r) => r.sandbox === "nono"));
+    const broken = new Set([...(modes.size ? modes : [true])].flatMap((nono) => {
+      const state = auth.health(ro, nono);
+      return state.status === "broken" ? [state.reason] : [];
+    }));
+    for (const reason of broken) {
+      if (selected) fail(`${name} ${selected} failed: ${reason}`);
+      else if (used.has(name)) say(`WARN ${name} ${authName(cfg, name)}: ${reason}`);
+    }
+  }
+  return ok;
+}
+
 /** Runs the automatable first-run checklist probes in a throwaway sandbox per nono profile in use, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
   let ok = true;
-  for (const l of pluginLines()) say(l);
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
     const agents = await agentsOf(io, nono, say);
@@ -119,12 +152,16 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       for (const d of [wt, tmp, ...Object.values(AGENTS).map((a) => a.home(wt))]) mkdirSync(d, { recursive: true });
       await read(io, [...GIT, "init", "-q", base]);
       // Stand-in secrets, so the probe shows nono drops them whether or not the host has them.
-      const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp, TENDER_BUN: findBun([cfg.workspaceRoot]), ...Object.fromEntries(secretEnv().map((k) => [k, "tender-doctor"])) } as Record<string, string>;
+      const env = { ...process.env, HOME: io.home, TMPDIR: tmp, TMP: tmp, TEMP: tmp, ...Object.fromEntries([...secretEnv(), ...agentSecrets()].map((k) => [k, "tender-doctor"])) } as Record<string, string>;
+      const auth = await Promise.all(AGENT_NAMES.map((n) => authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono: true, purpose: "probe" })));
       for (const agent of agents) {
         const profile = `tender-${agent}`;
-        const setVars = Object.keys(JSON.parse(readFileSync(join(tenderDir, "nono", `${profile}.json`), "utf8")).environment.set_vars);
-        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars);
-        const res = await io.run([...nonoRun(profile, tenderDir, sessionGrants(wt, base)), "bash", "-c", script(cs)], wt, 120, { env });
+        const path = join(dir, `${profile}.json`);
+        const resolved = nonoAuthProfile(tenderDir, profile, auth);
+        const setVars = Object.keys(resolved.environment.set_vars);
+        writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
+        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth);
+        const res = await io.run([...nonoRun(path, tenderDir, sessionGrants(wt, base)), "bash", "-c", script(cs)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile}:`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));

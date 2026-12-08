@@ -1,7 +1,7 @@
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import type { Config, Io, Run, Ticket, TicketComment, Tracker, With } from "./types";
+import type { Config, Io, Run, TicketComment, Tracker, With } from "./types";
 
 export const COMPILED = import.meta.dir.startsWith("/$bunfs/");
 // A compiled binary lives in <checkout>/dist and reads profile/, prompts/ and nono/ from that checkout.
@@ -41,6 +41,8 @@ export async function step(io: Io, what: string, fn: () => Promise<unknown>) {
 
 export const validBranch = (b: string) => /^[\w.][\w./-]*$/.test(b) && !b.includes("..");
 
+/** `s` escaped for a double-quoted attribute of a frame tag. */
+export const attr = (s: string) => s.replace(/[&"<]/g, (m) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;" })[m]!);
 /** One single-quoted shell word. */
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
@@ -77,6 +79,14 @@ export const strip = (s: string) =>
     .replace(new RegExp(`[\\p{Cc}${BIDI}]`, "gu"), " ");
 
 export const clean = (s: string, max = 200) => strip(s).replace(/\s+/g, " ").trim().slice(0, max);
+/** Untrusted text with `tender-hub`, `tender-intake` and `tender-guardrail` broken, so it cannot plant one of tender's markers. */
+export const defang = (s: string) => s.replace(/tender-(hub|intake|guardrail)/gi, "tender_$1");
+
+/** Untrusted multi-line text: each line stripped, cut to its last `max` code points; undefined when nothing is left. */
+export function excerpt(text: string | undefined, max = 1500) {
+  const cps = [...(text ?? "").split("\n").map((l) => strip(l).trimEnd()).join("\n").replace(/^\s*\n/, "").trimEnd()];
+  return cps.length ? (cps.length > max ? "…" : "") + cps.slice(-max).join("") : undefined;
+}
 
 // Clone, the fetch before a start and checkout scale with repo size; everything else gets the runner's 60s default.
 export const SLOW_SECS = 900;
@@ -91,6 +101,19 @@ export async function write(io: Io, argv: string[], cwd?: string, secs?: number,
   io.log(`${io.dry ? "dry: " : ""}${argv.join(" ")}`);
   return io.dry ? "" : read(io, argv, cwd, secs, opts);
 }
+
+/** Writes `text` to `file` (mode 600) through a fresh temp file and a rename, making missing parents (mode 700). */
+export const save = (file: string, text: string) => {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  try {
+    writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+};
 
 export function put(io: Io, path: string, data: string, mode = 0o644) {
   io.log(`${io.dry ? "dry: " : ""}write ${path}`);
@@ -148,12 +171,6 @@ export function remove(io: Io, path: string) {
 
 /** Labels compare case-insensitively, as GitHub resolves them. */
 export const hasLabel = (labels: string[] | undefined, name: string) => !!labels?.some((x) => x.toLowerCase() === name.toLowerCase());
-
-// Ours if labelled host:<host>, or (defaultHost) if no host: label at all. Case-insensitive like GitHub's label filter.
-export const ours = (t: Ticket, host: string, defaultHost: boolean) => {
-  const hosts = (t.labels ?? []).map((x) => x.toLowerCase()).filter((x) => x.startsWith("host:"));
-  return hosts.includes(`host:${host.toLowerCase()}`) || (defaultHost && !hosts.length);
-};
 
 export function readRun(wt: string, file: string, max: number) {
   try {
@@ -218,7 +235,6 @@ export const labelPriority = (labels: string[]) => {
   const ranks = labels.map((x) => PRIORITIES.indexOf(/^priority:(\w+)$/i.exec(x)?.[1]?.toLowerCase() ?? "") + 1).filter((r) => r > 0);
   return ranks.length ? Math.min(...ranks) : undefined;
 };
-export const byPriority = (a: Ticket, b: Ticket) => (a.priority ?? 5) - (b.priority ?? 5);
 
 /** Sessions run in systemd scopes on Linux only; elsewhere the tmux window is the only handle. */
 export const SYSTEMD = process.platform === "linux";
@@ -244,9 +260,3 @@ export async function findExe(name: string, run: Run, writable: string[], which:
 
 // A compiled tender is not bun: it rejects `--no-env-file -e`.
 export const findBun = (writable: string[]) => hostExe("bun", COMPILED ? Bun.which("bun") : process.execPath, writable);
-
-/** Caches `find`, resolving again once the path is gone (an agent CLI upgrade removes the old version dir). */
-export function cached(find: () => Promise<string>) {
-  let path: string | undefined;
-  return async () => (path && existsSync(path) ? path : (path = await find()));
-}

@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { parseCollect, parseRecheck } from "../src/intake";
+import { parseCollect, parseRecheck } from "../src/intake-protocol";
 
 const SCRIPT = join(import.meta.dir, "../intake/sentry.ts");
 const DONE = "2026-01-10T00:00:00Z";

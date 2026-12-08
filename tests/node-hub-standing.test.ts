@@ -5,15 +5,14 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { propose } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
-import type { Ticket } from "../src/types";
-import { config, fakeIo, root, ticket, useTempRoot, windowsOut } from "./helpers";
+import { config, fakeIo, root, ticket, useTempRoot, windowsOut, nodeStore, claimFor } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
-const t1 = { ...ticket(1), externalId: "acme/web#1" } as Ticket & { repo: string };
+const t1 = { ...ticket(1), repo: "acme/web", externalId: "T-1" };
 
 // A real hub whose fenced task answers have their `standing` replaced by `rewrite`.
 function setup(rewrite: (standing: unknown) => unknown) {
@@ -24,7 +23,7 @@ function setup(rewrite: (standing: unknown) => unknown) {
   const ws = join(root, "vps");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "vps")).token);
-  const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+  const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const f = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : undefined));
   const seen: unknown[] = [];
   f.io.fetch = (async (r: Request) => {
@@ -35,28 +34,28 @@ function setup(rewrite: (standing: unknown) => unknown) {
     const standing = rewrite(body.standing);
     return Response.json(standing === undefined ? { ...body, standing: undefined } : { ...body, standing }, { status: res.status });
   }) as typeof fetch;
-  const w = worker({ ...cfg, node: cfg.node! }, f.io, openNodeDb(join(ws, NODE_DB)));
-  return { db, owner, api, w, f, seen };
+  const w = worker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
+  return { db, owner, api, w, f, seen, cfg };
 }
 
 test("the hub's fenced task answer says how the asking attempt stands", async () => {
-  const { w, seen } = setup((s) => s);
-  expect(await w.lease("github", t1)).toBeTruthy();
-  expect(await w.check("github", t1)).toBe("mine");
+  const { w, seen, f, cfg } = setup((s) => s);
+  await claimFor(w, f.io, cfg.node!, "T-1", "acme/web", "gh-1");
+  expect(await w.check(t1)).toBe("mine");
   expect(seen).toEqual([{ as: "holder", mine: true, live: true }]);
 });
 
-test("a reported attempt stands in review on its work", async () => {
-  const { w, seen } = setup((s) => s);
-  expect(await w.lease("github", t1)).toBeTruthy();
+test("a reported attempt stands in review on its work, which the node no longer holds", async () => {
+  const { w, seen, f, cfg } = setup((s) => s);
+  await claimFor(w, f.io, cfg.node!, "T-1", "acme/web", "gh-1");
   expect(await w.report("acme/web", "gh-1", "https://github.com/acme/web/pull/7")).toBe(true);
-  expect(await w.check("github", t1)).toBe("mine");
+  expect(await w.check(t1)).toBeUndefined();
   expect(seen).toEqual([{ as: "review", of: "work", mine: true }]);
 });
 
 test("a node follows the hub's standing over the task's state", async () => {
-  const { w, f } = setup(() => ({ as: "stale", mine: true }));
-  expect(await w.lease("github", t1)).toBeTruthy();
-  expect(await w.check("github", t1)).toBeUndefined();
+  const { w, f, cfg } = setup(() => ({ as: "stale", mine: true }));
+  await claimFor(w, f.io, cfg.node!, "T-1", "acme/web", "gh-1");
+  expect(await w.check(t1)).toBeUndefined();
   expect(f.logs.some((l) => l.includes("stopped acme/web/gh-1"))).toBe(true);
 });

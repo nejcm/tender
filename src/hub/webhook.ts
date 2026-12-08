@@ -19,11 +19,12 @@ export async function webhook(db: Database, now: () => number, ws: Watch[], req:
     const once = `${w.adapter}:${hook.delivery}`;
     const n = await serial(w, async () => {
       if (delivered(db, once)) return;
+      const readAt = now();
       const seen = await hook.changes();
       return tx(db, () => {
         if (delivered(db, once)) return;
         const at = now();
-        const n = apply(db, at, w, seen, log);
+        const n = apply(db, at, w, seen, log, readAt);
         append(db, { at, actorId: null, kind: "hook.delivered", subjectType: "identity", subjectId: adapterIdentity(db, at, w.adapter), payload: { delivery: hook.delivery, changed: n }, once });
         return n;
       });

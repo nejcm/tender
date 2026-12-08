@@ -18,7 +18,7 @@ A PR is an orphan when all of these hold:
 
 - its head branch is `agent/<ID>`, tender's branch for ticket `<ID>`;
 - it is from the same repo, not a fork;
-- the ticket is done, canceled or deleted, read from its tracker in this run (the same `closed` check as cleanup). The tracker is the source named in `<ID>.source` when that sidecar is still there; otherwise every GitHub source for `gh-<n>` ids, or every Linear source whose `team` is the id's prefix. A hub task with no ticket (`T-<n>`) is read from the hub on a host that [runs those tasks](config.md#sources): a worker host with its node token, or a host on its [local hub](config.md#local-hub) with the owner token. It counts as canceled only when the hub has that task in the PR's repo, with no ticket, `canceled` or `failed`, and recorded that PR (reported by an attempt or linked); after a lost or recreated hub store a new task can reuse an old number and with it the old task's `agent/T-<n>` PR (see the [known limit](config.md#cli)), so close leftover `agent/T-*` PRs first; an unknown id (404), another repo's task, a task that never recorded the PR or any other state leaves the PR open. These reads do not refresh the token's heartbeat or idle window, so a dead worker's tasks still requeue on time. With no token, one the hub refuses, a hub it cannot reach in 10 seconds or a gateway error (502, 503, 504), or a local hub store that cannot open, hub tasks' PRs are left open for that run, logged once, and the rest of the sweep goes on. All of them must say done, canceled or deleted; an open state, no matching source or a tracker error leaves the PR open.
+- the ticket is done, canceled or deleted, read in this run. The source is the one named in `<ID>.source` when that sidecar is still there (a runner's worktree names `tender`; on a host that reads no hub tasks that falls back to the configured sources below); otherwise every GitHub source for `gh-<n>` ids, or every Linear source whose `team` is the id's prefix, and on a host that runs hub tasks, the hub's tasks when no configured source owns the id (a worker with `sources: []`). A hub task is read from the hub on a host that [runs hub tasks](config.md#sources): a worker host with its node token, or a host on its [local hub](config.md#local-hub) with the owner token. It is found by the PR it recorded (reported by an attempt or linked), `GET /v1/tasks/pr:<PR key>?presence=0`, ticketed or not, and counts only when it is in the PR's repo and the PR's branch is `agent/<the task's ticket id>` (`agent/T-<n>` for a task with no ticket): `canceled` or `failed` reads as canceled, and `done` as done for a ticketed task. After a lost or recreated hub store a new task can reuse an old number and with it the old task's `agent/T-<n>` PR (see the [known limit](config.md#cli)), so close leftover `agent/T-*` PRs first; a PR no task recorded (404), another repo's task, another branch or any other state leaves the PR open. These reads do not refresh the token's heartbeat or idle window, so a dead worker's tasks still requeue on time. With no token, one the hub refuses, a hub it cannot reach in 10 seconds or a gateway error (502, 503, 504), or a local hub store that cannot open, hub tasks' PRs are left open for that run, logged once, and the rest of the sweep goes on. A configured source is read from its tracker (the same `closed` check as cleanup). All of them must say done, canceled or deleted; an open state, no matching source or a tracker error leaves the PR open.
 
 An orphan is still not closed while:
 
@@ -44,14 +44,14 @@ Every other PR, human or agent, is only reported, with one or more classes:
 
 Agent PRs also show `ticket <ID> state unknown` when the tracker lookup failed, and orphans show what happened to them. PRs with nothing to report are left out. Titles are cut to 120 characters, their Markdown and HTML characters escaped and bare URLs, `www.` names and emails broken with zero-width spaces around `:` and `.` so GitHub does not autolink them, and `@mentions` broken so the digest pings no one.
 
-The report is printed to stdout (the journal under the timer). With `prs.digestIssue` set, that issue's body is replaced with it on each run (cut at 30,000 characters).
+The report is printed to stdout (the journal under the timer). With `hub.prs.digestIssue` set, that issue's body is replaced with it on each run (cut at 30,000 characters).
 
-`--dry-run` reads GitHub and the trackers (on a worker host the hub too; on a local hub it opens no store, so hub tasks' PRs are not checked) but closes, deletes, records and rewrites nothing; the report says `would close` and the log lists each command it skipped.
+`--dry-run` reads GitHub and the trackers (on a worker host the hub too; on a local hub it opens no store, so hub tasks' PRs are not checked, and a ticketed clone's PR is checked through the configured source that owns its id) but closes, deletes, records and rewrites nothing; the report says `would close` and the log lists each command it skipped.
 
 ## Config
 
 ```json
-"prs": { "staleDays": 14, "digestIssue": "acme/web#42" }
+"hub": { "prs": { "staleDays": 14, "digestIssue": "acme/web#42" } }
 ```
 
 See [Config reference](config.md#prs). Without `prs`, `tender prs` runs with the defaults and no digest.

@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.219166055 +0800
+@@ -50,7 +50,7 @@
+ Accepts(n) == Holds(n) \/ (st \in Reviewing /\ holder = n /\ nfence[n] = fence)
+ Claimable == st = "open" \/ (st = "orphaned" /\ requeueOk)
+ \* parkQueued(): an undelivered park of the current attempt holds the gate as the label does.
+-Parked == needsHuman \/ (q = "park" /\ qfence = fence)
++Parked == needsHuman
+ Ours == st \in {"canceled", "blocked"} /\ lastBy = "tracker"
+ \* tasks.ts pinBlocked: blocked by PinUnmergeable on the current attempt.
+ PinBlocked == st = "blocked" /\ lastBy = "hub" /\ pinFence = fence

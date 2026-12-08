@@ -7,30 +7,29 @@ import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/a
 import { feed } from "../src/hub/feed";
 import { gate } from "../src/hub/gate";
 import { adapterIdentity } from "../src/hub/intake";
-import { fromHub } from "../src/hub/outbox";
+import { drain, fromHub, trackerWrite } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
 import { cancel, claim, findTask, follow, linkRef, park, propose, report, unpark } from "../src/hub/tasks";
 import { task } from "../src/node/cli";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const PR = "https://github.com/acme/web/pull/7";
-const ok = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
 const red = { __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" };
-const facts = (over: object = {}) => ({ number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [ok], labels: [], ...over });
+const facts = (over: object = {}) => ({ number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [], ...over });
 // The hub marker on a gate comment, so intake never reads it back as a human's.
 const MARK = "\n\ntender-hub: T-1 gate:1";
 const t1 = (labels: string[] = []): Ticket => ({ ...ticket(1), externalId: "acme/web#1", labels });
 const assessment = JSON.stringify({ confidence: "high", critical: false, reviewed: true, reviewer: "gpt-5", reason: "small fix, tests pass" });
 
 // A task in review on PR 7, reported with `merge`, and a hub gate whose `gh` serves `pr` (MERGED once `gh pr merge` ran, unless `refuse`).
-const setup = (autoMerge = "all", merge?: string, labels: string[] = [], area?: Area) => {
+const setup = (autoMerge = "all", merge?: string, labels: string[] = [], area?: Area, repo: object = {}) => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
@@ -43,15 +42,21 @@ const setup = (autoMerge = "all", merge?: string, labels: string[] = [], area?: 
     : a[1] === "pr" && a[2] === "merge" ? (gh.refuse ? { code: 1, err: "GraphQL: merge refused" } : void (gh.merged = true))
     : a[1] === "api" && a[2] === "--paginate" ? { out: gh.files.map((x) => JSON.stringify(x)).join("\n") }
     : a[1] === "api" && a[2] === "graphql" ? { out: JSON.stringify(gh.base) }
+    : a[1] === "api" && a[2]!.includes("/comments") ? { out: "[]" }
     : a[0] === "bash" && a[2]!.includes("patch-id") ? { out: gh.pid && `${gh.pid} ${"0".repeat(40)}\n` }
     : a.includes("fetch") && gh.noFetch ? { code: 1, err: "cannot lock ref" }
     : undefined);
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge, ...repo }] });
   const route = (system: string, externalId: string) => (system === "github" && externalId === "acme/web#1" ? { tracker: f.tr, ticket: t1() } : undefined);
   const round = (r = route) => gate(db, () => T0, cfg, io, r);
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
   const steps = () => db.query<{ kind: string; data: string }, []>("SELECT kind, data FROM events WHERE kind IN ('task.verifying', 'task.done', 'task.bounced') ORDER BY id").all().map((e) => [e.kind, JSON.parse(e.data).reason]);
-  return { db, gh, f, cmds, logs, round, state, steps, merges: () => cmds.filter((x) => x.startsWith("gh pr merge")) };
+  // The feedback round a red check opens, reported back in review.
+  const rereport = () => {
+    const g = claim(db, T0, 1, 1);
+    report(db, T0, 1, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: PR, merge });
+  };
+  return { db, gh, f, io, cmds, logs, round, state, steps, rereport, merges: () => cmds.filter((x) => x.startsWith("gh pr merge")) };
 };
 
 test("green checks and a passing merge decision move a task in_review → verifying → done, through the one tracker done", async () => {
@@ -63,6 +68,12 @@ test("green checks and a passing merge decision move a task in_review → verify
   expect(h.f.calls).toEqual([`comment gh-1 auto-merged ${PR}: autoMerge all${MARK}`, "done gh-1"]);
   expect(await h.round()).toBe(0);
   expect(h.f.calls).toHaveLength(2);
+});
+
+test("a gate round stopped before its next task merges nothing", async () => {
+  const h = setup();
+  expect(await gate(h.db, () => T0, config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] }), h.io, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: h.f.tr, ticket: t1() } : undefined), () => true)).toBe(0);
+  expect([h.state(), h.merges()]).toEqual(["in_review", []]);
 });
 
 test("a task with no ticket is judged on its own agent/T-<n> branch and reaches done with no tracker write", async () => {
@@ -112,10 +123,12 @@ test("task new --ticket ties the task to its issue, which the gate comments on a
   }
 });
 
-test("a failing decision keeps the task in review and bounces it once per head with a reason its session receives", async () => {
+test("a failing decision bounces the task once per head with a reason its session receives, and its red check opens a feedback round", async () => {
   const h = setup();
-  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
-  expect(await h.round()).toBe(1);
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
+  expect(await h.round()).toBe(2);
+  expect(h.state()).toBe("open");
+  h.rereport();
   await h.round();
   expect(h.state()).toBe("in_review");
   expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"]]);
@@ -123,7 +136,7 @@ test("a failing decision keeps the task in review and bounces it once per head w
   expect(h.merges()).toEqual([]);
 
   const agent = authenticate(h.db, T0, redeem(h.db, T0, newAgent(h.db, T0, "worker")).token);
-  const node = openNodeDb(join(root, NODE_DB));
+  const node = nodeStore(join(root, NODE_DB));
   register(node, T0, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" });
   node.run("UPDATE sessions SET task = 'T-1'");
   for (const e of feed(h.db, agent, 0).events) await deliverEvent(node, {}, e, () => {});
@@ -133,16 +146,16 @@ test("a failing decision keeps the task in review and bounces it once per head w
 test("a check red on both the PR and its base branch's head is held as base noise, never bounced; once green on the base it counts", async () => {
   const h = setup();
   const lint = { __typename: "StatusContext", context: "ci/lint", state: "FAILURE" };
-  h.gh.pr = facts({ statusCheckRollup: [{ ...ok, name: "build" }, { ...red, name: "test" }, lint] });
-  h.gh.base = [{ ...ok, name: "build" }, { ...red, name: "test" }, lint];
+  h.gh.pr = facts({ statusCheckRollup: [{ ...greenCheck, name: "build" }, { ...red, name: "test" }, lint] });
+  h.gh.base = [{ ...greenCheck, name: "build" }, { ...red, name: "test" }, lint];
   expect(await h.round()).toBe(0);
   await h.round();
   expect([h.state(), h.steps(), h.merges()]).toEqual(["in_review", [], []]);
   expect(h.f.calls).toEqual([`comment gh-1 not auto-merged: base noise: test, ci/lint also failed on main${MARK}`]);
   expect(h.cmds.find((c) => c.startsWith("gh api graphql"))).toContain("-f b=refs/heads/main");
-  h.gh.base = [{ ...ok, name: "test" }, lint];
+  h.gh.base = [{ ...greenCheck, name: "test" }, lint];
   await h.round();
-  expect([h.state(), h.steps()]).toEqual(["in_review", [["task.bounced", "1 check(s) failed"]]]);
+  expect([h.state(), h.steps()]).toEqual(["open", [["task.bounced", "1 check(s) failed"]]]);
 });
 
 test("base noise holds a medium change on a protected branch whose only check is that noise", async () => {
@@ -157,10 +170,11 @@ test("base noise holds a medium change on a protected branch whose only check is
 
 test("a rebase that keeps the PR's patch-id keeps its decision; a changed patch-id decides again", async () => {
   const h = setup();
-  const rebased = (head: string) => facts({ statusCheckRollup: [ok, red], headRefOid: head.repeat(40), baseRefOid: "e".repeat(40) });
+  const rebased = (head: string) => facts({ statusCheckRollup: [greenCheck, red], headRefOid: head.repeat(40), baseRefOid: "e".repeat(40) });
   h.gh.pid = "p1";
-  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
   await h.round();
+  h.rereport();
   h.gh.pr = rebased("b");
   await h.round();
   await h.round();
@@ -168,10 +182,11 @@ test("a rebase that keeps the PR's patch-id keeps its decision; a changed patch-
   expect(h.f.calls).toEqual([`comment gh-1 not auto-merged: 1 check(s) failed${MARK}`]);
   h.gh.pid = "p2";
   h.gh.pr = rebased("c");
+  h.rereport();
   await h.round();
   expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"], ["task.bounced", "1 check(s) failed"]]);
   expect(h.f.calls).toHaveLength(2);
-  expect(h.db.query("SELECT subject_id, json_extract(data, '$.task') AS task, json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'alert.gate_failed'").all()).toEqual([{ subject_id: 1, task: "T-1", reason: "1 check(s) failed" }]);
+  expect(h.db.query("SELECT subject_id, json_extract(data, '$.task') AS task, json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'alert.gate_failed'").all()).toEqual(Array(2).fill({ subject_id: 1, task: "T-1", reason: "1 check(s) failed" }));
   const ranges = h.cmds.filter((c) => c.includes("patch-id")).map((c) => c.split(" ").find((w) => w.includes("/compare/")));
   expect(ranges).toEqual([`repos/acme/web/compare/${"f".repeat(40)}...${"a".repeat(40)}`, ...["b", "c"].map((x) => `repos/acme/web/compare/${"e".repeat(40)}...${x.repeat(40)}`)]);
 });
@@ -214,6 +229,21 @@ test("a PR merged by hand closes the task even with auto-merge off; a parked or 
   const opted = setup("all", undefined, ["no-automerge"]);
   await opted.round();
   expect([opted.state(), opted.steps(), opted.merges()]).toEqual(["in_review", [["task.bounced", "labelled no-automerge"]], []]);
+});
+
+test("a PR merged by hand from Ready to merge reaches done through the hub, parked or not", async () => {
+  for (const labels of [[], ["needs-human"]]) {
+    const h = setup("off", undefined, labels);
+    h.f.tr.toReadyToMerge = async (t) => void h.f.calls.push(`ready ${t.id}`);
+    const { attempt_id, fence } = h.db.query<{ attempt_id: number; fence: number }, []>("SELECT attempt_id, fence FROM tasks WHERE id = 1").get()!;
+    trackerWrite(h.db, T0, 1, { taskId: 1, attemptId: attempt_id, fence, op: "to_ready", note: `ready to merge: ${PR}`, head: "a" });
+    await drain(h.db, () => T0, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: h.f.tr, ticket: t1(labels) } : undefined), () => {});
+    await h.round();
+    expect([h.state(), h.f.calls]).toEqual(["in_review", ["ready gh-1"]]);
+    h.gh.merged = true;
+    await h.round();
+    expect([h.state(), h.f.calls, h.merges()]).toEqual(["done", ["ready gh-1", "done gh-1"], []]);
+  }
 });
 
 test("the gate judges only the PR the attempt reported, on its ticket's own branch in its repo, merged after the attempt started", async () => {
@@ -307,7 +337,7 @@ test("a verifying task stays verifying while its checks are pending or its .tend
   const h = setup();
   h.gh.refuse = true;
   await h.round();
-  h.gh.pr = facts({ statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] });
+  h.gh.pr = facts({ statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] });
   await h.round();
   h.gh.noFetch = true;
   h.gh.pr = facts();
@@ -318,7 +348,7 @@ test("a verifying task stays verifying while its checks are pending or its .tend
 
 test("a refusal bounces once even when its tracker comment fails and is retried, and never moves a task claimed again mid-round", async () => {
   const h = setup();
-  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
   const comment = h.f.tr.comment;
   h.f.tr.comment = async () => Promise.reject(new Error("tracker down"));
   await h.round();
@@ -362,7 +392,7 @@ test("a PR touching another task's active exclusive area is bounced, even while 
   claim(h.db, T0, 1, other, false, { paths: ["src/**"], mode: "exclusive" });
   const shared = propose(h.db, T0, 1, { repo: "acme/web", title: "Read src" }).task.id;
   claim(h.db, T0, 1, shared, false, { paths: ["src/a.ts"], mode: "shared" });
-  h.gh.pr = facts({ statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] });
+  h.gh.pr = facts({ statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] });
   h.gh.files = [file("src/a.ts"), file("README.md")];
   await h.round();
   const why = `inside T-${other}'s area: src/a.ts`;
@@ -430,7 +460,7 @@ test("two PRs in review that change a path in common get one needs link, older P
 });
 
 test("a needs link alone counts as a step, and only the attempt's own open PR orders another", async () => {
-  const pending = { statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] };
+  const pending = { statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] };
   const both = ["src/a.ts"];
   const waiting = pair({ 7: both, 8: both }, { 7: pending, 8: pending });
   expect(await waiting.round()).toBe(1);
@@ -486,14 +516,75 @@ test("Tracker.done has one call site outside the adapters: the gate's", () => {
   const top = join(import.meta.dir, "..");
   const files = ["tender.ts", ...readdirSync(join(top, "src"), { recursive: true, encoding: "utf8" }).map((f) => join("src", f))].filter((f) => f.endsWith(".ts") && !f.startsWith("src/trackers/"));
   const sites = files.flatMap((f) => [...readFileSync(join(top, f), "utf8").matchAll(/[\w.]+\.done\(/g)].map((m) => `${relative(".", f)}: ${m[0]}`));
-  // The others are a feed waiter and intake's pending set, not trackers.
-  expect(sites.sort()).toEqual(["src/hub/api.ts: w.done(", "src/hub/api.ts: w.done(", "src/hub/gate.ts: tr.done(", "src/intake.ts: box.done("]);
+  // The others are a feed waiter, not a tracker.
+  expect(sites.sort()).toEqual(["src/hub/api.ts: w.done(", "src/hub/api.ts: w.done(", "src/hub/gate.ts: tr.done("]);
 });
 
 test("a gate comment carries the hub marker, so intake never reads it back as a tracker comment", async () => {
   const h = setup();
-  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
   await h.round();
   const body = h.f.calls[0]!.slice("comment gh-1 ".length);
   expect(fromHub(body)).toBe(true);
+});
+
+test("a task whose ticket route throws is skipped with a log and keeps its ref; the round judges the other tasks", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 2", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  const c = claim(h.db, T0, 1, 2);
+  report(h.db, T0, 1, { taskId: 2, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/8" });
+  const route = (system: string, externalId: string) => {
+    if (externalId === "acme/web#2") throw new Error("plugin ticket() failed");
+    return system === "github" && externalId === "acme/web#1" ? { tracker: h.f.tr, ticket: t1() } : undefined;
+  };
+  expect(await h.round(route)).toBe(2);
+  expect([h.state(), findTask(h.db, "T-2")!.state]).toEqual(["done", "in_review"]);
+  expect(h.logs).toContain("gate T-2: skipped, its ticket github:acme/web#2 failed to route: plugin ticket() failed");
+  expect(h.db.query("SELECT system, external_id FROM external_refs WHERE task_id = 2 AND kind = 'ticket'").all()).toEqual([{ system: "github", external_id: "acme/web#2" }]);
+});
+
+// A tracker with a Ready to merge status; the gate's moves wait in the outbox.
+const readyMoves = (h: ReturnType<typeof setup>) => void ((h.f.tr as { toReadyToMerge?: unknown }).toReadyToMerge = async () => {});
+const queued = (h: ReturnType<typeof setup>) => h.db.query<{ op: string }, []>("SELECT op FROM outbox WHERE op IN ('to_ready', 'to_review')").all().map((r) => r.op);
+
+test("Ready to merge: a check held as base noise is still red, so the PR is not promoted", async () => {
+  const h = setup();
+  readyMoves(h);
+  h.gh.pr = facts({ statusCheckRollup: [{ ...red, name: "test" }] });
+  h.gh.base = [{ ...red, name: "test" }];
+  await h.round();
+  expect(queued(h)).toEqual([]);
+});
+
+test("Ready to merge: review required holds nothing back when trust turns auto-merge off for every changed file", async () => {
+  repoFiles["config.yaml"] = 'trust:\n  - { paths: ["src/**"], autoMerge: off }\n';
+  const h = setup();
+  readyMoves(h);
+  h.gh.pr = facts({ reviewDecision: "REVIEW_REQUIRED" });
+  await h.round();
+  expect(queued(h)).toEqual(["to_ready"]);
+});
+
+test("auto-merge waits for allowlisted feedback on a green PR, debouncing or not, and opens a round instead", async () => {
+  const comment = (ago: number) => facts({ comments: [{ id: "c1", author: { login: "op" }, body: "rename foo", createdAt: new Date(T0 - ago).toISOString() }], reviews: [] });
+  const h = setup("all", undefined, [], undefined, { feedbackAuthors: ["op"] });
+  h.gh.pr = comment(30_000);
+  await h.round();
+  expect([h.state(), h.merges(), h.logs.filter((l) => l.includes("failed"))]).toEqual(["in_review", [], []]);
+  h.gh.pr = comment(600_000);
+  const events: string[] = [];
+  h.io.event = (kind) => void events.push(kind);
+  expect(await h.round()).toBe(1);
+  expect([h.state(), h.merges(), events.filter((k) => k === "feedback-round")]).toEqual(["open", [], ["feedback-round"]]);
+});
+
+test("a verifying task is not merged again over new feedback: it goes back to review, and the next round opens a round", async () => {
+  const comment = facts({ comments: [{ id: "c1", author: { login: "op" }, body: "rename foo", createdAt: new Date(T0 - 600_000).toISOString() }], reviews: [] });
+  const h = setup("all", undefined, [], undefined, { feedbackAuthors: ["op"] });
+  h.db.run("UPDATE tasks SET state = 'verifying'");
+  h.gh.pr = comment;
+  await h.round();
+  expect([h.state(), h.merges()]).toEqual(["in_review", []]);
+  await h.round();
+  expect([h.state(), h.merges()]).toEqual(["open", []]);
 });

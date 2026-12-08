@@ -12,14 +12,14 @@ import type { Route } from "../src/hub/outbox";
 import { report } from "../src/hub/presence";
 import { status } from "../src/hub/status";
 import { claim, findTask, propose, release } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { tend } from "../src/node/link";
 import { observe as nodeObserve, reportObserved } from "../src/node/observe";
 import { hook, pull, register, reportPresence, ticketInbox } from "../src/node/registry";
 import { hubLines } from "../src/ui/hub";
 import { spawnRun } from "../tender";
-import { config, fakeIo, root, useTempRoot } from "./helpers";
+import { BARE, config, fakeIo, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -33,8 +33,8 @@ function hubOf() {
   ownerToken(db, T0, "alice");
   ownerToken(db, T0, "bob");
   const tokens = {
-    a: redeem(db, T0, newAgent(db, T0, "alice-laptop", "alice", false, true)).token,
-    b: redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", false, true)).token,
+    a: redeem(db, T0, newAgent(db, T0, "alice-laptop", "alice", { interactive: true })).token,
+    b: redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", { interactive: true })).token,
     w: redeem(db, T0, newAgent(db, T0, "bob-cloud", "bob")).token,
   };
   const task = (title: string, who = "alice") => propose(db, T0, id(db, who), { repo: "acme/web", title }).task.id;
@@ -47,7 +47,7 @@ function hubOf() {
   const node = (who: keyof typeof tokens) => {
     if (!nodes.has(who)) {
       mkdirSync(join(root, who), { recursive: true });
-      nodes.set(who, openNodeDb(join(root, who, NODE_DB)));
+      nodes.set(who, nodeStore(join(root, who, NODE_DB)));
     }
     return nodes.get(who)!;
   };
@@ -150,7 +150,7 @@ test("a declared worker area matches by its globs, ** included, and reaches the 
   ]);
 
   const held = claim(h.db, T0, cloud, everything, false, { paths: ["**"], mode: "shared" }) as { attemptId: number };
-  h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held')", [`T-${everything}`, held.attemptId]);
+  h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL, NULL)", [`T-${everything}`, held.attemptId]);
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${mine}`, paths: ["src/auth/login.ts", "src/README.md"] }]);
   expect(h.notices().slice(2).map((n) => [n.task, n.session, n.files])).toEqual([
     [`T-${mine}`, "claude:s1", "2"],
@@ -214,10 +214,10 @@ test("a task outside the entry's repo is dropped", async () => {
 });
 
 test("the node reports each shared session's ref and task, a held worker clone's task, and nothing of a private session", async () => {
-  const d = openNodeDb(join(root, NODE_DB));
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] });
+  const d = nodeStore(join(root, NODE_DB));
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], ...BARE });
   mkdirSync(join(root, "acme/web", "gh-1", ".git"), { recursive: true });
-  d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-7', 1, 1, 'held')");
+  d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-7', 1, 1, 'held', NULL, NULL)");
   for (const sid of ["s1", "s2", "big"]) register(d, T0, { cli: "claude", id: sid, address: null, repo: "acme/web", mode: null, cwd: `/w/${sid}` });
   d.run("UPDATE sessions SET task = 'T-3' WHERE id = 's1'");
   d.run("UPDATE sessions SET share = 'private' WHERE id = 's2'");
@@ -329,7 +329,7 @@ test("a node re-joined with narrower repos no longer reads overlap events of a r
   const overlapsSeen = (token: string) => feed(h.db, authenticate(h.db, T0, token), 0).events.filter((e) => e.kind === "task.overlap").length;
   expect(overlapsSeen(h.tokens.a)).toBe(1);
   propose(h.db, T0, id(h.db, "alice"), { repo: "acme/api", title: "elsewhere" });
-  const narrow = redeem(h.db, T0, newAgent(h.db, T0, "alice-laptop", "alice", true, true, ["acme/api"])).token;
+  const narrow = redeem(h.db, T0, newAgent(h.db, T0, "alice-laptop", "alice", { force: true, interactive: true, repos: ["acme/api"] })).token;
   expect(overlapsSeen(narrow)).toBe(0);
 });
 
@@ -369,7 +369,7 @@ test("an owner's release of a held overlap is scoped to the repo too", async () 
   const t1 = h.task("login");
   const { ask_id } = hold(h.db, T0, id(h.db, "alice-laptop"), t1, "claude:s1", `<hub-message from="bob-laptop via bob" trust="cloud-agent" task="T-${t1}" kind="overlap">x</hub-message>`);
   propose(h.db, T0, id(h.db, "alice"), { repo: "acme/api", title: "elsewhere" });
-  const narrow = redeem(h.db, T0, newAgent(h.db, T0, "alice-laptop", "alice", true, true, ["acme/api"])).token;
+  const narrow = redeem(h.db, T0, newAgent(h.db, T0, "alice-laptop", "alice", { force: true, interactive: true, repos: ["acme/api"] })).token;
   answer(h.db, T0, id(h.db, "alice"), ask_id);
   expect(h.db.query("SELECT repo FROM events WHERE kind = 'hold.released'").get()).toEqual({ repo: "acme/web" });
   expect(feed(h.db, authenticate(h.db, T0, narrow), 0).events.filter((e) => e.kind === "hold.released")).toEqual([]);
@@ -470,7 +470,7 @@ test("a same-host reclaim neither overlaps on its previous attempt's paths nor d
   const first = claim(h.db, T0, cloud, t2) as { attemptId: number; fence: number };
   const report = (attempt: number, path: string) => h.send("w", [{ repo: "acme/web", task: `T-${t2}`, attempt, paths: [path] }]);
   const alice = () => h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${t1}`, paths: ["src/auth/a.ts"] }]);
-  h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held')", [`T-${t2}`, first.attemptId]);
+  h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL, NULL)", [`T-${t2}`, first.attemptId]);
   await report(first.attemptId, "src/auth/a.ts");
   await alice();
   expect(h.notices().map((n) => [n.subject, n.attempt])).toEqual([
@@ -480,7 +480,7 @@ test("a same-host reclaim neither overlaps on its previous attempt's paths nor d
 
   release(h.db, T0, cloud, { taskId: t2, attemptId: first.attemptId, fence: first.fence, reason: "retry" });
   const second = claim(h.db, T0, cloud, t2) as { attemptId: number };
-  h.node("w").run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held')", [`T-${t2}`, second.attemptId]);
+  h.node("w").run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held', NULL, NULL)", [`T-${t2}`, second.attemptId]);
   // The node's claim row moved on before it read the feed: attempt 1's notice is not attempt 2's.
   expect((await h.inboxes("w")).tickets).toEqual([]);
   await alice();
@@ -499,9 +499,9 @@ test("a session that moves to another task while its paths are read reports them
   ownerToken(db, T0, "bob");
   ownerToken(db, T0, "eve");
   const eve = id(db, "eve");
-  const laptop = redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", false, true)).token;
-  const other = redeem(db, T0, newAgent(db, T0, "eve-laptop", "eve", false, true)).token;
-  const eng: Route = (system, ref) => (system === "linear" && ref.startsWith("ENG-") ? ({} as ReturnType<Route>) : undefined);
+  const laptop = redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", { interactive: true })).token;
+  const other = redeem(db, T0, newAgent(db, T0, "eve-laptop", "eve", { interactive: true })).token;
+  const eng: Route = (system, ref) => (system === "linear" && ref.startsWith("ENG-") ? ({ tracker: {} } as ReturnType<Route>) : undefined);
   const api = hub(db, () => clock, [], () => {}, undefined, undefined, undefined, eng);
   const t1 = propose(db, T0, eve, { repo: "acme/web", title: "login" }).task.id;
   for (const n of [1, 2]) propose(db, T0, eve, { repo: "acme/web", title: `ticket ${n}`, refs: [{ system: "linear", externalId: `ENG-${n}`, kind: "ticket" }], reservedFor: eve });
@@ -516,7 +516,7 @@ test("a session that moves to another task while its paths are read reports them
   writeFileSync(join(project, "src", "auth", "a.ts"), "b\n");
   writeFileSync(join(root, "token"), laptop);
   const node = { hub: "http://hub", tokenFile: join(root, "token") };
-  const d = openNodeDb(join(root, NODE_DB));
+  const d = nodeStore(join(root, NODE_DB));
   register(d, T0, { cli: "claude", id: "s", address: null, repo: "acme/web", mode: "default", cwd: project });
   // The next `git status` waits until the test lets it finish.
   let pause: { reached: () => void; go: Promise<void> } | undefined;
@@ -570,7 +570,7 @@ test("an overlap notice queued for a worker's attempt is not read by its next at
   const cloud = id(h.db, "bob-cloud");
   const first = claim(h.db, T0, cloud, t2) as { attemptId: number; fence: number };
   const w = h.node("w");
-  w.run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held')", [`T-${t2}`, first.attemptId]);
+  w.run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL, NULL)", [`T-${t2}`, first.attemptId]);
   await h.send("w", [{ repo: "acme/web", task: `T-${t2}`, attempt: first.attemptId, paths: ["src/auth/a.ts"] }]);
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${t1}`, paths: ["src/auth/a.ts"] }]);
   for (const e of feed(h.db, authenticate(h.db, T0, h.tokens.w), 0).events) await deliverEvent(w, {}, e, () => {});
@@ -579,6 +579,6 @@ test("an overlap notice queued for a worker's attempt is not read by its next at
 
   release(h.db, T0, cloud, { taskId: t2, attemptId: first.attemptId, fence: first.fence, reason: "retry" });
   const second = claim(h.db, T0, cloud, t2) as { attemptId: number };
-  w.run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held')", [`T-${t2}`, second.attemptId]);
+  w.run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held', NULL, NULL)", [`T-${t2}`, second.attemptId]);
   expect(inbox.list()).toEqual([]);
 });

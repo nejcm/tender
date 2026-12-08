@@ -5,9 +5,13 @@ import { userKey } from "../trackers";
 
 export type Kind = "human" | "agent" | "node" | "adapter";
 export type Trust = "owner" | "allowlisted" | "other";
-/** `claim: "reserved"`: the token claims only tasks reserved for its owner (an interactive node). */
-export type Scopes = { repos: string[]; actions: string[]; claim?: "reserved" };
-export type Caller = { tokenId: number; identityId: number; kind: Kind; ownerId: number | null; scopes: Scopes; sessionKey: string | null };
+/** `claim: "reserved"`: the token claims only tasks reserved for its owner (an interactive node); `kinds` and `labels`: only tasks of one of those kinds, carrying one of those labels. */
+export type Scopes = { repos: string[]; actions: string[]; claim?: "reserved"; kinds?: string[]; labels?: string[] };
+/** How a join code's token is scoped: `force` replaces a live session, `interactive` claims only reserved tasks, the rest narrow `Scopes`. */
+export type Grant = { force?: boolean; interactive?: boolean; repos?: string[]; kinds?: string[]; labels?: string[] };
+/** A session token's claim: the one (task, attempt, fence) it acts for. */
+export type Bound = { taskId: number; attemptId: number; fence: number };
+export type Caller = { tokenId: number; identityId: number; kind: Kind; ownerId: number | null; scopes: Scopes; sessionKey: string | null; bound: Bound | null };
 
 /** A refused hub request: `code` for clients, `status` for the HTTP answer. */
 export class HubError extends Error {
@@ -35,29 +39,29 @@ const DAY = 24 * HOUR;
 export const OWNER_LIFE = { idle: 90 * DAY, ttl: 365 * DAY };
 export const SESSION_LIFE = { idle: DAY, ttl: 30 * DAY };
 export const JOIN_TTL = HOUR;
-const ALL: Scopes = { repos: ["*"], actions: ["*"] };
+export const ALL: Scopes = { repos: ["*"], actions: ["*"] };
 export const NAME = /^[A-Za-z0-9][\w.-]{0,63}$/;
 const LIVE = "identity_id = ?1 AND session_key IS NOT NULL AND revoked_at IS NULL AND idle_expires_at > ?2 AND expires_at > ?2";
 
 // Secrets are 120+ random bits, so a plain sha256 is enough to keep them out of the db.
-const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
-const identity = (db: Database, id: number) => db.query<{ kind: Kind; owner_id: number | null }, [number]>("SELECT kind, owner_id FROM identities WHERE id = ?").get(id);
+export const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
+const identity = (db: Database, id: number) => db.query<{ kind: Kind; owner_id: number | null; pool_id: number | null }, [number]>("SELECT kind, owner_id, pool_id FROM identities WHERE id = ?").get(id);
 const named = (db: Database, kind: Kind, name: string, ownerId: number | null) =>
-  db.query<{ id: number }, [string, number, string]>("SELECT id FROM identities WHERE kind = ? AND ifnull(owner_id, 0) = ? AND name = ?").get(kind, ownerId ?? 0, name)?.id;
+  db.query<{ id: number }, [string, number, string]>("SELECT id FROM identities WHERE kind = ? AND ifnull(owner_id, 0) = ? AND name = ? AND pool_id IS NULL").get(kind, ownerId ?? 0, name)?.id;
 
-function issue(db: Database, at: number, identityId: number, life: { idle: number; ttl: number }, sessionKey: string | null = null, scopes: Scopes = ALL) {
+export function issue(db: Database, at: number, identityId: number, life: { idle: number; ttl: number }, sessionKey: string | null = null, scopes: Scopes = ALL, attemptId: number | null = null) {
   const token = `tdr_${randomBytes(32).toString("base64url")}`;
-  const row = db.run("INSERT INTO tokens (identity_id, hash, scopes, session_key, created_at, last_used_at, idle_expires_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [identityId, hash(token), JSON.stringify(scopes), sessionKey, at, at, at + life.idle, at + life.ttl]);
+  const row = db.run("INSERT INTO tokens (identity_id, hash, scopes, session_key, attempt_id, created_at, last_used_at, idle_expires_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [identityId, hash(token), JSON.stringify(scopes), sessionKey, attemptId, at, at, at + life.idle, at + life.ttl]);
   return { id: Number(row.lastInsertRowid), token };
 }
 
 /** Adds an identity; an agent's `ownerId` must be a human. */
-export function createIdentity(db: Database, at: number, kind: Kind, name: string, ownerId: number | null = null) {
+export function createIdentity(db: Database, at: number, kind: Kind, name: string, ownerId: number | null = null, poolId: number | null = null) {
   if (!NAME.test(name)) throw new HubError("bad_name", 400, `${JSON.stringify(name)}: a name is 1-64 letters, digits, '_', '.' or '-'`);
   return tx(db, () => {
     if (ownerId !== null && identity(db, ownerId)?.kind !== "human") throw new HubError("bad_owner", 400, `owner ${ownerId} is not a human`);
-    const id = Number(db.run("INSERT INTO identities (kind, name, owner_id, created_at) VALUES (?, ?, ?, ?)", [kind, name, ownerId, at]).lastInsertRowid);
-    append(db, { at, actorId: ownerId, kind: "identity.created", subjectType: "identity", subjectId: id, payload: { kind, name, owner_id: ownerId } });
+    const id = Number(db.run("INSERT INTO identities (kind, name, owner_id, pool_id, created_at) VALUES (?, ?, ?, ?, ?)", [kind, name, ownerId, poolId, at]).lastInsertRowid);
+    append(db, { at, actorId: ownerId, kind: "identity.created", subjectType: "identity", subjectId: id, payload: { kind, name, owner_id: ownerId, ...(poolId !== null && { pool_id: poolId }) } });
     return id;
   });
 }
@@ -72,26 +76,38 @@ export function ownerToken(db: Database, at: number, name: string) {
   });
 }
 
-/** A single-use join code for agent `agentId`, minted by its owner; with `force` it replaces a live session, with `interactive` its token claims only reserved tasks, and `repos` limits the token to those repos. */
-export function mintJoinCode(db: Database, at: number, by: number, agentId: number, force = false, interactive = false, repos?: string[]) {
+/** `ALL` narrowed by `g`; null when `g` narrows nothing. */
+export const narrowed = ({ interactive, repos, kinds, labels }: Grant): Scopes | null =>
+  repos || interactive || kinds || labels ? { ...ALL, ...(repos && { repos }), ...(interactive && { claim: "reserved" as const }), ...(kinds && { kinds }), ...(labels && { labels }) } : null;
+
+/** A single-use join code for agent `agentId`, minted by its owner, its token scoped by `g`. */
+export function mintJoinCode(db: Database, at: number, by: number, agentId: number, g: Grant = {}) {
+  const { force = false, interactive = false, repos, kinds, labels } = g;
+  const scopes = narrowed(g);
   return tx(db, () => {
     const agent = identity(db, agentId);
     if (agent?.kind !== "agent" || agent.owner_id !== by) throw new HubError("forbidden", 403, `only the owner of agent ${agentId} can mint its join code`);
+    if (agent.pool_id !== null) throw new HubError("forbidden", 403, `agent ${agentId} is a pool instance; it enrolls with its pool's secret`);
     const code = `tdj_${randomBytes(15).toString("base64url")}`;
-    db.run("INSERT INTO join_codes (code_hash, agent_id, created_by, force, expires_at, scopes) VALUES (?, ?, ?, ?, ?, ?)", [hash(code), agentId, by, force ? 1 : 0, at + JOIN_TTL, interactive || repos ? JSON.stringify({ ...ALL, ...(repos && { repos }), ...(interactive && { claim: "reserved" }) }) : null]);
-    append(db, { at, actorId: by, kind: "join_code.created", subjectType: "identity", subjectId: agentId, payload: { force, interactive, ...(repos && { repos }), expires_at: at + JOIN_TTL } });
+    db.run("INSERT INTO join_codes (code_hash, agent_id, created_by, force, expires_at, scopes) VALUES (?, ?, ?, ?, ?, ?)", [hash(code), agentId, by, force ? 1 : 0, at + JOIN_TTL, scopes && JSON.stringify(scopes)]);
+    append(db, { at, actorId: by, kind: "join_code.created", subjectType: "identity", subjectId: agentId, payload: { force, interactive, ...(repos && { repos }), ...(kinds && { kinds }), ...(labels && { labels }), expires_at: at + JOIN_TTL } });
     return code;
   });
 }
 
+/** The human `owner`, or the only human when `owner` is undefined. */
+export function ownerNamed(db: Database, owner?: string) {
+  const humans = db.query<{ id: number; name: string }, []>("SELECT id, name FROM identities WHERE kind = 'human'").all();
+  const match = owner === undefined ? humans : humans.filter((h) => h.name === owner);
+  if (match.length !== 1) throw new HubError("bad_owner", 400, owner !== undefined ? `no owner named ${owner}` : humans.length ? "more than one owner; pass --owner <name>" : "no owner yet; run `tender hub owner-token <name>` first");
+  return match[0]!.id;
+}
+
 /** Local bootstrap on the hub host: a join code for agent `name` of `owner` (default: the only human), created if missing. */
-export function newAgent(db: Database, at: number, name: string, owner?: string, force = false, interactive = false, repos?: string[]) {
+export function newAgent(db: Database, at: number, name: string, owner?: string, g: Grant = {}) {
   return tx(db, () => {
-    const humans = db.query<{ id: number; name: string }, []>("SELECT id, name FROM identities WHERE kind = 'human'").all();
-    const match = owner === undefined ? humans : humans.filter((h) => h.name === owner);
-    if (match.length !== 1) throw new HubError("bad_owner", 400, owner !== undefined ? `no owner named ${owner}` : humans.length ? "more than one owner; pass --owner <name>" : "no owner yet; run `tender hub owner-token <name>` first");
-    const ownerId = match[0]!.id;
-    return mintJoinCode(db, at, ownerId, named(db, "agent", name, ownerId) ?? createIdentity(db, at, "agent", name, ownerId), force, interactive, repos);
+    const ownerId = ownerNamed(db, owner);
+    return mintJoinCode(db, at, ownerId, named(db, "agent", name, ownerId) ?? createIdentity(db, at, "agent", name, ownerId), g);
   });
 }
 
@@ -99,7 +115,7 @@ export function newAgent(db: Database, at: number, name: string, owner?: string,
 export function join(db: Database, at: number, code: string) {
   return tx(db, () => {
     const row = db
-      .query<{ agent_id: number; force: number; scopes: string | null }, [string, number]>("SELECT j.agent_id, j.force, j.scopes FROM join_codes j JOIN identities i ON i.id = j.agent_id WHERE j.code_hash = ? AND j.used_at IS NULL AND j.expires_at > ? AND i.disabled_at IS NULL")
+      .query<{ agent_id: number; force: number; scopes: string | null }, [string, number]>("SELECT j.agent_id, j.force, j.scopes FROM join_codes j JOIN identities i ON i.id = j.agent_id WHERE j.code_hash = ? AND j.used_at IS NULL AND j.expires_at > ? AND i.disabled_at IS NULL AND i.pool_id IS NULL")
       .get(hash(code), at);
     if (!row) throw new HubError("join_code_invalid", 401, "join code unknown, used or expired");
     const replaced = db.query<{ id: number }, [number, number]>(`SELECT id FROM tokens WHERE ${LIVE}`).all(row.agent_id, at).map((r) => r.id);
@@ -112,29 +128,39 @@ export function join(db: Database, at: number, code: string) {
   });
 }
 
+/** SQL: whether a forced join of identity `?1` replaced its token `?2`. */
+export const REPLACED = "SELECT 1 FROM events e, json_each(e.data, '$.replaced') r WHERE e.kind = 'agent.joined' AND e.subject_type = 'identity' AND e.subject_id = ? AND r.value = ?";
+
 // Lets a client tell a session replaced by a forced join (`token_replaced`) from a revoked token or identity and from an unknown or expired one.
 function refusal(db: Database, tokenHash: string) {
-  const t = db.query<{ id: number; identity_id: number; revoked_at: number | null; disabled_at: number | null }, [string]>("SELECT t.id, t.identity_id, t.revoked_at, i.disabled_at FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ?").get(tokenHash);
-  const replaced = () => db.query("SELECT 1 FROM events e, json_each(e.data, '$.replaced') r WHERE e.kind = 'agent.joined' AND e.subject_type = 'identity' AND e.subject_id = ? AND r.value = ?").get(t!.identity_id, t!.id);
+  const t = db.query<{ id: number; identity_id: number; revoked_at: number | null; disabled_at: number | null }, [string]>("SELECT t.id, t.identity_id, ifnull(t.revoked_at, p.revoked_at) AS revoked_at, i.disabled_at FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN attempts a ON a.id = t.attempt_id LEFT JOIN tokens p ON p.id = a.token_id WHERE t.hash = ?").get(tokenHash);
+  const replaced = () => db.query(REPLACED).get(t!.identity_id, t!.id);
   if (t?.revoked_at != null && replaced()) return new HubError("token_replaced", 401, "token replaced by a newer session of its agent");
   if (t && (t.revoked_at !== null || t.disabled_at !== null)) return new HubError("token_revoked", 401, "token or its identity revoked");
   return new HubError("token_invalid", 401, "token unknown or expired");
 }
 
-/** The caller behind bearer `token`, refused once it is unknown, revoked, replaced, idle too long, past its absolute expiry or its identity disabled; each use restarts the idle window, except a `touch` of false. */
-export function authenticate(db: Database, at: number, token: string, touch?: ((c: Caller) => void) | false): Caller {
-  const row = db
-    .query<{ id: number; identity_id: number; kind: Kind; owner_id: number | null; scopes: string; session_key: string | null }, [string, number]>(
-      "SELECT t.id, t.identity_id, i.kind, i.owner_id, t.scopes, t.session_key FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ?1 AND t.revoked_at IS NULL AND t.idle_expires_at > ?2 AND t.expires_at > ?2 AND i.disabled_at IS NULL",
-    )
-    .get(hash(token), at);
+/** The caller behind bearer `token` at `clock`'s time, refused once it is unknown, revoked, replaced, idle too long, past its absolute expiry or its identity disabled; each use restarts the idle window, except a `touch` of false. */
+export function authenticate(db: Database, clock: number | (() => number), token: string, touch?: ((c: Caller, at: number) => void) | false): Caller {
+  const time = typeof clock === "number" ? () => clock : clock;
+  let at = time();
+  const live = () =>
+    db
+      .query<{ id: number; identity_id: number; kind: Kind; owner_id: number | null; scopes: string; session_key: string | null; attempt_id: number | null; task_id: number; fence: number }, [string, number]>(
+        "SELECT t.id, t.identity_id, i.kind, i.owner_id, t.scopes, t.session_key, t.attempt_id, a.task_id, a.fence FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN attempts a ON a.id = t.attempt_id LEFT JOIN tokens p ON p.id = a.token_id WHERE t.hash = ?1 AND t.revoked_at IS NULL AND t.idle_expires_at > ?2 AND t.expires_at > ?2 AND i.disabled_at IS NULL AND (t.attempt_id IS NULL OR (a.id IS NOT NULL AND a.ended_at IS NULL AND p.revoked_at IS NULL AND p.idle_expires_at > ?2 AND p.expires_at > ?2))",
+      )
+      .get(hash(token), at);
+  const row = live();
   if (!row) throw refusal(db, hash(token));
-  const caller: Caller = { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key };
+  const caller: Caller = { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key, bound: row.attempt_id === null ? null : { taskId: row.task_id, attemptId: row.attempt_id, fence: row.fence } };
   // Only a known token takes the write lock, and its writes commit as one; a slow request never moves the idle window back.
   if (touch !== false)
     tx(db, () => {
+      // Read again under the write lock: the wait for it may outlast the token's idle window, and another process (a `pool revoke`) may have revoked it.
+      at = Math.max(at, time());
+      if (!live()) throw refusal(db, hash(token));
       db.run("UPDATE tokens SET idle_expires_at = ?1 + idle_expires_at - last_used_at, last_used_at = ?1 WHERE id = ?2 AND last_used_at < ?1", [at, row.id]);
-      touch?.(caller);
+      touch?.(caller, at);
     });
   return caller;
 }

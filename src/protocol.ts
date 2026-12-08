@@ -1,0 +1,49 @@
+export const STATES = ["open", "claimed", "working", "in_review", "verifying", "done", "blocked", "failed", "canceled", "orphaned"] as const;
+export type State = (typeof STATES)[number];
+export const CLOSED: State[] = ["done", "failed", "canceled"];
+/** The kind of a planner task: it ends by proposing child tasks (see `plan`), never a PR. */
+export const PLANNER = "plan";
+/** The kind of the hub's runner-only work: a scheduled intake rule run (an `IntakeRun` body, reporting an `IntakeResult`) or a judge or guardrail call (a `JudgeRun` body, reporting a `JudgeResult`), never a PR. Only a runner that opts in to intake claims it. */
+export const INTAKE_KIND = "intake";
+/** An intake task's body: the rule `owner/name:rule`, the keys whose Done tickets the script rechecks, each with its `TENDER_DONE_AT`, and whether it was scheduled as `private`. */
+export type IntakeRun = { rule: string; rechecks: { key: string; done_at: string }[]; private?: true };
+/** A judge or guardrail task's body, also of kind `intake`: the prompt the hub built, the reply it `ask`s for and the agent and model to ask; `candidates` are the hub's own, read back when it files the verdict. */
+export type JudgeRun = { ask: "verdict" | "proposal"; agent: string; model: string; prompt: string; candidates?: { ref: string; url: string }[] };
+/** A judge task's `verdict` artifact: the agent's raw `reply`, which the hub parses, or `error` (`timeout` when the agent ran out of time). */
+export type JudgeResult = { reply: unknown } | { error: string; timeout?: true };
+/** A finding as the rule's script printed it. */
+export type Finding = { key: string; title: string; body: string; facts: Record<string, string | number>; fixes?: string };
+/** An intake run's `result` artifact: `findings` from collect with the rule's next `state` (base64), or `error` when the run failed (`timeout` when a script ran out of time); with findings, one answer per asked recheck. */
+export type IntakeResult = ({ findings: Finding[]; state?: string } | { error: string; timeout?: true }) & { rechecks: ({ key: string; state: "gone" | "still"; detail: string } | { key: string; error: string })[] };
+/** The most bytes of request body the hub accepts. */
+export const MAX_REQUEST = 1 << 20;
+/** The most characters of JSON a `notes` artifact (the agent's hand-off file) may hold. */
+export const MAX_NOTES_ARTIFACT = 64 * 1024;
+/** A hub task's id when it has no ticket. */
+export const NATIVE_ID = /^T-\d+$/;
+
+export const COMMENTS_PAGE = 500;
+/** How much lease a `holds` answer leaves a node to open its window in; the node refuses an answer slower than this. */
+export const LAUNCH_MARGIN = 60_000;
+/** A runner's lease from its claim until it reports `working`: room for a missed renewal, so a grant nobody starts still goes back soon. */
+export const START_LEASE = 210_000;
+export const MAX_AREA_PATHS = 100;
+// More events than a hub writes between two backups: ids handed out after the backup are never given out again.
+export const ID_GAP = 1_000_000_000;
+
+export type FeedEvent = { id: number; at: string; kind: string; actor_id: number | null; subject_type: string; subject_id: number; payload: unknown };
+
+/** `GET /v1/status`. */
+/** A runner's report of one agent's credential: `expires_at` (ms) only with `expiry`, `reason` only with `broken`. */
+export type AuthState = { source: string; status: "ok" | "expiry" | "broken"; expires_at?: number; reason?: string };
+/** The hub's half of an agent login it holds for its runners: whether a stored login is due a refresh, the refresh, and what a claim is served (`expires_at` in ms). */
+export type LoginBroker = { due(login: string, now: number): boolean; refresh(login: string, io: { fetch: typeof fetch }, now: number): Promise<string>; serve(login: string, now: number): { login: string; expires_at: number } };
+/** The state of an agent login the hub holds, as every `POST /v1/renew` answers it. */
+export type HubLoginState = { status: "ok" } | { status: "broken"; reason: string };
+export type HubStatus = {
+  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState> }[];
+  areas: { repo: string; task: string | null; holder: string | null; paths: string[]; mode: string; source: string; expires_at: number | null }[];
+  asks: { id: number; task: string; kind: string; from: string; question: string; created_at: number }[];
+  outbox: number;
+  overlaps?: { session: string; repo: string; task: string | null; other: string | null; by: string | null; files: string | null; dirs: string[] }[];
+};

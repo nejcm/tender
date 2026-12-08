@@ -1,22 +1,22 @@
 import { existsSync, mkdirSync, opendirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import { type Agent, argSummary, jsonl, nodeHooks, pick, textOf, tmpHome, UUID } from "../agent";
-import { checkLogin, CREDENTIALS, hostLogin, readLogin } from "./auth";
+import { type Agent, argSummary, jsonl, nodeHooks, textOf, tmpHome, UUID } from "../agent";
+import { CLAUDE_TOKEN, claudeConfig, claudeToken, CREDENTIALS } from "./auth";
+import { apiKey } from "../api-key";
 import { codexHome } from "../codex";
 import type { Deliverer } from "../../node/deliver";
 import type { Session } from "../../node/registry";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
-import { clean, findBun, inDir, quote, readIn } from "../../util";
+import { clean, inDir, quote, readIn } from "../../util";
 
 const CLAUDE = new Map<unknown, State>([["busy", "working"], ["waiting", "waiting"], ["idle", "idle"]]);
 const MAX_SESSION = 64 * 1024;
 const SOCKET_MS = 5000;
 const ABSOLUTE = /^\/.{0,4095}$/;
-
-/** A `claude setup-token` token for `sandbox: "none"` lanes, relative to home; read by the launch script on the host. nono lanes get a phantom from nono's proxy instead. */
-export const CLAUDE_TOKEN = ".claude-tender/oauth-token";
+// A setup-token has no profile scope, so Claude cannot pick a model from the plan.
+const DEFAULT_MODEL = "opus";
 
 /** The ticket's own Claude config dir, a sidecar of its worktree. */
 export const claudeHome = (wt: string) => `${wt}.claude`;
@@ -78,8 +78,13 @@ export const INBOX_HOOK = 'head -c 1048576 >/dev/null; cd "$CLAUDE_PROJECT_DIR" 
 export const INBOX_WAITER = "^[^ ]*sh -c head -c 1048576 .*inbox\\.pid";
 const SESSION_SETTINGS = JSON.stringify({ skipDangerousModePermissionPrompt: true, promptSuggestionEnabled: false, hooks: { Stop: [{ hooks: [{ type: "command", command: INBOX_HOOK, asyncRewake: true, timeout: 2147483 }] }] } });
 
+const API_KEY_FILE = ".claude-tender/api-key";
+// Claude's interactive key approval records the last 20 characters of the phantom.
+const API_KEY_SETUP = `config="$CLAUDE_CONFIG_DIR/.claude.json"
+json=$(<"$config") && printf '%s,"customApiKeyResponses":{"approved":["%s"],"rejected":[]}}\\n' "\${json%?}" "\${ANTHROPIC_API_KEY: -20}" > "$config" || exit 1`;
+
 export const claude: Agent = {
-  launch: (wt, prompt, nono, a = {}) => [`${nono ? "export" : `CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/${CLAUDE_TOKEN}")" || exit 1\nexport CLAUDE_CODE_OAUTH_TOKEN`} CLAUDE_CONFIG_DIR=${claudeHome(wt)} CODEX_HOME=${codexHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["claude", "--permission-mode", "bypassPermissions", "--settings", `'${SESSION_SETTINGS}'`, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), prompt]],
+  launch: (wt, prompt, _nono, a = {}) => [`export CLAUDE_CONFIG_DIR=${claudeHome(wt)} CODEX_HOME=${codexHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["claude", "--permission-mode", "bypassPermissions", "--settings", `'${SESSION_SETTINGS}'`, "--model", quote(a.model ?? DEFAULT_MODEL), ...(a.effort ? ["--effort", quote(a.effort)] : []), prompt]],
   store: (wt) => [claudeHome(wt), "projects"],
   transcripts: (wt) => jsonl(claudeDir(wt)),
   cwd: (o) => o?.cwd,
@@ -90,6 +95,10 @@ export const claude: Agent = {
   efforts: ["low", "medium", "high", "xhigh", "max"],
   home: claudeHome,
   envPrefixes: ["CLAUDE", "ANTHROPIC"],
+  auth: {
+    token: claudeToken,
+    "api-key": apiKey("anthropic", API_KEY_FILE, { upstream: "https://api.anthropic.com", env_var: "ANTHROPIC_API_KEY", inject_header: "x-api-key", credential_format: "{}" }, { session: API_KEY_SETUP }),
+  },
   seed: (io, wt, root, { primary, nono }) => {
     if (primary || nono) seedClaude(io, claudeHome(wt), root);
   },
@@ -108,14 +117,6 @@ export const claude: Agent = {
   say: (o) => (o?.type === "assistant" ? textOf(o.message?.content) : ""),
   transcriptId: new RegExp(`^[^/]+/(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["claude", "--resume", session] : ["claude", prompt]),
-  hostSecrets: ["CLAUDE_CODE_OAUTH_TOKEN"],
-  check: (io, nono) => {
-    const token = join(io.home, CLAUDE_TOKEN);
-    // An empty CLAUDE_CODE_OAUTH_TOKEN reads as unset, so the session would start logged out.
-    if (!nono && !(existsSync(token) && readFileSync(token, "utf8").trim())) throw new Error(`${token} is missing or empty: run \`claude setup-token\` and save the token it prints there (chmod 600)`);
-    const warn = nono ? checkLogin(readLogin(io.home), Date.now()) : undefined;
-    if (warn) io.log(warn);
-  },
   inboxWaiter: INBOX_WAITER,
   userHome: (env, home) => env.CLAUDE_CONFIG_DIR || join(home, ".claude"),
   hooks: {
@@ -127,17 +128,15 @@ export const claude: Agent = {
   deliverer: () => claudeSocket,
   judge: {
     argv: (exe, model, prompt, _dir, spec) => [exe, "-p", prompt, "--model", model, "--system-prompt", spec.system, "--tools", "", "--strict-mcp-config", "--safe-mode", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(spec.schema)],
-    env: async (cfg, _io, base, home, dir) => ({ ...base, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_TMPDIR: join(dir, "tmp"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", TENDER_BUN: findBun([cfg.workspaceRoot]) }),
+    env: (home, dir) => ({ CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_TMPDIR: join(dir, "tmp"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" }),
     reply: (out) => {
       const o = JSON.parse(out);
       if (o?.is_error) throw new Error(`claude: ${clean(String(o.result ?? o.subtype), 200)}`);
       return o?.structured_output;
     },
   },
-  doctor: (home) => ({ deny: { probe: "writes to ~/.claude* and reads of .credentials.json are denied", write: [".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map((p) => join(home, p)), read: [join(home, CREDENTIALS)] } }),
+  doctor: (home) => ({ deny: { probe: "writes to ~/.claude* and reads of Claude credential files are denied", write: [".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map((p) => join(home, p)), read: [CREDENTIALS, CLAUDE_TOKEN, API_KEY_FILE].map((p) => join(home, p)) } }),
   manual: [["your CLAUDE.md, AGENTS.md and skills load in a sandboxed session", true]],
-  // Any nono repo, whatever its agent: nono's credential capture serves every lane's Claude helper.
-  hostRefresh: (cfg, io) => (Object.values(cfg.repos).some((r) => r.sandbox === "nono") ? hostLogin(io, [cfg.workspaceRoot]) : Promise.resolve(undefined)),
 };
 
 const post = (path: string, line: string) =>
@@ -155,12 +154,6 @@ const socketLine = (s: Session, text: string) => post(s.address!, `${JSON.string
 export const claudeSocket: Deliverer = { inject: socketLine, wake: socketLine };
 
 const TEMPLATE = ["settings.json", "CLAUDE.md", "AGENTS.md", "skills", "plugins"];
-const ACCOUNT = ["hasCompletedOnboarding", "lastOnboardingVersion", "oauthAccount", "userID"];
-
-// An ancestor ~/.claude/CLAUDE.md counts as project memory once CLAUDE_CONFIG_DIR moves; its imports would block on a dialog.
-const SESSION_PROJECT = { hasTrustDialogAccepted: true, hasClaudeMdExternalIncludesApproved: false, hasClaudeMdExternalIncludesWarningShown: true };
-
-// Fresh per start, so nothing a session left there carries over. Account keys come from the host login's ~/.claude.json; trust goes on the session clone.
 export function seedClaude(io: Io, dir: string, root: string) {
   const tpl = join(io.home, ".claude-tender");
   io.log(`${io.dry ? "dry: " : ""}seed ${dir} from ${tpl}`);
@@ -168,11 +161,5 @@ export function seedClaude(io: Io, dir: string, root: string) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const f of TEMPLATE) if (existsSync(join(tpl, f))) symlinkSync(realpathSync(join(tpl, f)), join(dir, f));
-  let o: any = {};
-  try {
-    o = JSON.parse(readFileSync(join(io.home, ".claude.json"), "utf8"));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-  }
-  writeFileSync(join(dir, ".claude.json"), JSON.stringify({ ...pick(o, ACCOUNT), projects: { [root]: SESSION_PROJECT } }, null, 2), { mode: 0o600, flag: "wx" });
+  writeFileSync(join(dir, ".claude.json"), claudeConfig(root), { mode: 0o600, flag: "wx" });
 }

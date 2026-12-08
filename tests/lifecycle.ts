@@ -5,21 +5,21 @@ import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
-import type { Route } from "../src/hub/outbox";
+import { readBlockers } from "../src/hub/intake";
+import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { claim, type Pace, propose, report, sweep } from "../src/hub/tasks";
-import { NODE_DB, openNodeDb } from "../src/node/client";
+import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, root, ticket, windowsOut } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore, tenderFixture, greenCheck } from "./helpers";
 
 export const T0 = Date.UTC(2026, 10, 1);
 export const PR = "https://github.com/acme/web/pull/7";
 export const QUEUE_ERR = "X Cannot use `-d` or `--delete-branch` when merge queue enabled";
 export const NEW = "tmux new-window -d -t =tender: -n acme/web/gh-1";
 export const t1 = (labels: string[] = []): Ticket => ({ ...ticket(1), externalId: "acme/web#1", labels });
-const ok = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
-const facts = { number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [ok], labels: [] };
+const facts = { number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [] };
 
 export const stateOf = (db: Database, id = 1) => db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
 export const kinds = (db: Database) => db.query<{ kind: string }, []>("SELECT kind FROM events WHERE subject_type = 'task' AND subject_id = 1 ORDER BY id").all().map((e) => e.kind);
@@ -52,7 +52,16 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
-  const api = hub(db, () => clock, [], () => {}, undefined, undefined, pace, route);
+  const cur = { tr: undefined as Tracker | undefined };
+  const marker = /\n\ntender-hub: T-\d+ \S+$/;
+  const unmarked = (tr: Tracker) => Object.fromEntries(Object.entries(tr).map(([k, v]) => [k, typeof v === "function" ? (...a: unknown[]) => v(...a.map((x) => (typeof x === "string" ? x.replace(marker, "") : x))) : v])) as Tracker;
+  const routed: Route =
+    route ??
+    ((s, id) => {
+      const n = s === "github" && cur.tr && /^acme\/web#(\d+)$/.exec(id)?.[1];
+      return n ? { tracker: unmarked(cur.tr!), ticket: { ...ticket(Number(n)), externalId: id }, label: "needs-human" } : undefined;
+    });
+  const api = hub(db, () => clock, [], () => {}, undefined, undefined, pace, routed, fakeApp());
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const send = async (token: string, path: string, body: object = {}) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
@@ -63,7 +72,7 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
     mkdirSync(ws, { recursive: true });
     const token = redeem(db, T0, newAgent(db, T0, name)).token;
     writeFileSync(join(ws, "token"), token);
-    const cfg = config({ workspaceRoot: ws, node: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+    const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
     const live = { wins: [] as string[], pr: "", drop: "", down: false, onClone: undefined as (() => void | Promise<void>) | undefined };
     const f = fakeIo((a) => {
       if (a[1] === "list-windows") return windowsOut(live.wins);
@@ -76,18 +85,26 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
       return run0(argv, ...rest);
     };
     // `drop`: the hub handles the call and its answer is lost; `down`: the hub is unreachable.
+    const fetched: string[] = [];
     f.io.fetch = (async (r: Request) => {
       if (live.down) throw new Error("connection refused");
+      fetched.push(new URL(r.url).pathname);
       const res = await api.fetch(r);
       if (live.drop && new URL(r.url).pathname.endsWith(live.drop)) throw new Error("timeout: answer lost");
       return res;
     }) as typeof fetch;
-    const ndb = openNodeDb(join(ws, NODE_DB));
+    const ndb = nodeStore(join(ws, NODE_DB));
     const make = () => worker({ ...cfg, node: cfg.node! }, f.io, ndb);
     const n = { w: make() };
-    const run = (tr: Tracker) => pass(cfg, f.io, () => tr, "/tender", undefined, n.w);
+    const run = async (tr: Tracker) => {
+      cur.tr = tr;
+      await readBlockers(db, () => clock, routed, () => {});
+      await pass(cfg, f.io, n.w, tenderFixture());
+      notifyOwners(db, clock);
+      await drain(db, () => clock, routed, () => {});
+    };
     const rows = () => ndb.query<{ attempt_id: number; fence: number; state: string }, []>("SELECT attempt_id, fence, state FROM attempts").all();
-    return { ...f, cfg, ws, get w() { return n.w; }, restart: () => void (n.w = make()), ndb, live, run, token, rows, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
+    return { ...f, cfg, ws, get w() { return n.w; }, restart: () => void (n.w = make()), ndb, live, run, token, rows, fetched, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };
   const count = (kind: string) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(kind)!.n;
   return { db, api, owner, send, node, count, state: () => stateOf(db), step: (ms: number) => (clock += ms), now: () => clock, sweep: () => sweep(db, clock) };

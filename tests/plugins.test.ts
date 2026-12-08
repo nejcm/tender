@@ -1,30 +1,31 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createIdentity } from "../src/hub/auth";
-import { findTask, propose } from "../src/hub/tasks";
+import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { claim, findTask, propose } from "../src/hub/tasks";
+import { drain, type Op, trackerWrite } from "../src/hub/outbox";
 import { dirname, join, resolve } from "node:path";
 import { loadConfig } from "../src/config/config";
 import { parseRepoConfig } from "../src/config/repo-config";
-import { memoryDb } from "../src/db";
-import { checks } from "../src/doctor";
+import { memoryDb, tx } from "../src/db";
+import { checks, preflight } from "../src/doctor";
+import { probeSources } from "../src/local";
 import { hub } from "../src/hub/api";
 import { poll } from "../src/hub/intake";
 import { serve } from "../src/hub/serve";
 import { task } from "../src/node/cli";
-import { pass } from "../src/pass";
 import { launcher } from "../src/session/launcher";
-import { adapter, makeTracker, secretEnv, watches } from "../src/trackers";
+import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trackers";
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../tender";
-import { fakeIo, raw, root, src, useTempRoot, windowsOut } from "./helpers";
+import { CLI_TIMEOUT, fakeIo, raw, root, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
 
 const TENDER = resolve(import.meta.dir, "../tender.ts");
 const marker = () => join(root, "imported");
-const TRACKER = `{ globalIds: false, describe: () => "plug", restartHint: () => "", listReady: async () => [], listInProgress: async () => [], listInReview: async () => [], closed: async () => undefined, claim: async () => {}, toReview: async () => {}, done: async () => {}, park: async () => {}, parked: async () => false, comment: async () => {}, comments: async () => [], view: async () => ({ title: "", body: "", labels: [], open: true }) %FEED% }`;
+const TRACKER = `{ describe: () => "plug", closed: async () => undefined, claim: async () => {}, toReview: async () => {}, done: async () => {}, park: async () => {}, parked: async () => false, comment: async () => {}, comments: async () => [], view: async () => ({ title: "", body: "", labels: [], open: true }) %FEED% }`;
 // A plugin module that records its import in marker(); `over` replaces export fields, `feed` adds tracker members.
 const plugin = (system: string, over = "", feed = ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })') =>
   `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker())}, "1");\nexport default { apiVersion: 1, system: ${JSON.stringify(system)}, parse: () => ({}), make: () => (${TRACKER.replace("%FEED%", feed)}), ticket: () => undefined, ownsId: (id) => /^plug_\\d+$/.test(id), label: (t) => t.id, secretEnv: ["FIXTURE_TOKEN"]${over} };\n`;
@@ -36,12 +37,16 @@ function setup(files: Record<string, string>, sources: object[] = [{ name: "p", 
     mkdirSync(dirname(join(dir, "trackers", f)), { recursive: true });
     writeFileSync(join(dir, "trackers", f), text);
   }
-  writeFileSync(join(dir, "tender.json"), JSON.stringify(raw({ sources, ...over })));
+  writeFileSync(join(dir, "tender.json"), JSON.stringify(raw({ ...over, hub: { sources } })));
   return join(dir, "tender.json");
 }
 const refused = (path: string) => loadConfig(path, true).then(() => "loaded", (e: Error) => e.message);
+// gh and nono fail fast, so doctor never reaches the network or a real sandbox.
 const cli = (argv: string[], cwd: string) => {
-  const r = Bun.spawnSync(["bun", TENDER, ...argv], { cwd, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const b of ["gh", "nono"]) writeFileSync(join(bin, b), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const r = Bun.spawnSync(["bun", TENDER, ...argv], { cwd, env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 };
 
@@ -73,18 +78,17 @@ test("the CLI imports plugins for --config and the user config, never for a cwd 
   expect(cli(["check"], cwd).err).not.toContain("plugin plug");
   expect(existsSync(marker())).toBe(false);
 
-  const none = { repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] };
-  const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"), none);
+  const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"));
   mkdirSync(join(root, "cfg-less"));
-  const fromHome = cli(["doctor"], join(root, "cfg-less"));
+  const fromHome = cli(["runner", "doctor"], join(root, "cfg-less"));
   expect(fromHome.out).toContain(`plugin plug  ${join(realpathSync(dirname(user)), "trackers/plug.ts")}`);
 
-  const configured = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"), none);
+  const configured = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"));
   const file = join(realpathSync(join(root, "cfg/trackers")), "plug.ts");
   expect(cli(["check", "--config", configured], cwd).err).toContain(`plugin plug  ${file}`);
-  const doc = cli(["doctor", "--config", configured], cwd);
+  const doc = cli(["runner", "doctor", "--config", configured], cwd);
   expect(doc.out).toContain(`plugin plug  ${file}`);
-});
+}, CLI_TIMEOUT);
 
 test("each refusal fails config load with the file named, and the trust checks run before any import", async () => {
   const name = (f: string) => join(root, "cfg/trackers", f);
@@ -126,20 +130,21 @@ test("each refusal fails config load with the file named, and the trust checks r
 
 test("generated hooks and services keep a config found in the cwd without plugins, the user-config dir as cwd included", () => {
   const cwd = join(root, "cwd");
-  const path = setup({ "plug.ts": plugin("plug") }, [src()], cwd, { repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }] });
+  const path = setup({ "plug.ts": plugin("plug") }, [src()], cwd);
   expect(cli(["hook", "codex", "--print"], cwd).out).toContain(" --no-plugins");
   expect(cli(["hook", "codex", "--print", "--config", path], cwd).out).not.toContain("--no-plugins");
   expect(cli(["service", "run", "--print"], cwd).out).toContain('"--config" "' + path + '" "--no-plugins"');
+  expect(cli(["service", "run", "--print"], cwd).out).toContain(`"runner" "run" "--config" "${path}"`);
   expect(cli(["service", "run", "--print", "--config", path], cwd).out).not.toContain("--no-plugins");
   const script = Bun.spawnSync(["bun", resolve(import.meta.dir, "../scripts/service.ts"), "run", "--print"], { cwd, stdout: "pipe", stderr: "pipe" });
   expect(script.stdout.toString()).toContain('"--config" "tender.json" "--no-plugins"');
 
   const plugged = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"));
-  expect(cli(["doctor", "--config", plugged, "--no-plugins"], cwd).err).toContain("tracker:");
+  expect(cli(["runner", "doctor", "--config", plugged, "--no-plugins"], cwd).err).toContain("tracker:");
   const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"));
-  expect(cli(["doctor"], dirname(user)).err).toContain("tracker:");
+  expect(cli(["runner", "doctor"], dirname(user)).err).toContain("tracker:");
   expect(existsSync(marker())).toBe(false);
-});
+}, CLI_TIMEOUT);
 
 test("trust covers the whole path: ancestors, every directory down to the entry, and everything in a folder plugin", async () => {
   const shared = join(root, "shared");
@@ -173,7 +178,7 @@ test("trust covers the whole path: ancestors, every directory down to the entry,
 
 test("the tracker a plugin makes is checked at load, and a throw in its module or make names the file", async () => {
   for (const [i, [feed, why]] of ([
-    [', changes: async () => ({ tickets: [], comments: [], cursor: "c" }), listReady: undefined', "the tracker's listReady must be a function"],
+    [', changes: async () => ({ tickets: [], comments: [], cursor: "c" }), closed: undefined', "the tracker's closed must be a function"],
     [", webhook: async () => ({}), verifyWebhook: true", "the tracker's verifyWebhook must be a function"],
     [", changes: 1", "the tracker's changes must be a function"],
   ] as const).entries()) {
@@ -300,8 +305,6 @@ test("a plugin's parse and make failures name its file, whatever they throw, and
     path = setup({ "plug.ts": plugin("plug", `, make: () => { throw ${thrown}; }`) }, undefined, join(root, d));
     expect(await refused(path)).toBe(`${file(d)}: source p: ${msg}`);
   }
-  path = setup({ "plug.ts": plugin("plug", "", ", globalIds: undefined") }, undefined, join(root, "ids"));
-  expect(await refused(path)).toBe(`${file("ids")}: source p: the tracker's globalIds must be a boolean`);
   const live = TRACKER.replace("%FEED%", ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })');
   path = setup({ "plug.ts": plugin("plug", `, make: (s, ctx) => ({ ...(${live}), ...(ctx.io.dry ? {} : { webhook: async () => ({}) }) })`) }, undefined, join(root, "live"));
   const cfg = await loadConfig(path, true);
@@ -355,7 +358,74 @@ test("hub serve refuses a source whose tracker has neither changes nor webhook, 
   const run = cli(["hub", "serve", "--config", path], root);
   expect(run.code).toBe(1);
   expect(run.err).toContain(`${path}: source p: tracker plug has neither changes nor webhook`);
+}, CLI_TIMEOUT);
+
+test("a local hub refuses a source whose tracker has neither changes nor webhook, as hub serve does, before creating its store", () => {
+  const ws = join(root, "local-ws");
+  const path = setup({ "plug.ts": plugin("plug", "", "") }, undefined, undefined, { workspaceRoot: ws });
+  for (const argv of [["runner", "run"], ["task", "ls"]]) {
+    const r = cli([...argv, "--config", path], root);
+    expect([r.code, r.err.trim()]).toEqual([1, `${path}: source p: tracker plug has neither changes nor webhook, so the hub would never make a task for its tickets`]);
+  }
+  expect([existsSync(join(ws, "tender.db")), existsSync(join(ws, "owner.token"))]).toEqual([false, false]);
+}, CLI_TIMEOUT);
+
+test("a local hub, and doctor for one, refuse a webhook-only source, which it has no listener for, before creating its store", async () => {
+  const ws = join(root, "hook-ws");
+  const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
+  const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: ws });
+  const r = cli(["runner", "run", "--config", path], root);
+  expect([r.code, r.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and set runner.hub`]);
+  expect(existsSync(join(ws, "tender.db"))).toBe(false);
+  expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["h", "github.prs"]);
+  const said: string[] = [];
+  await preflight(await loadConfig(path, true), fakeIo().io, probeSources, (m) => said.push(m));
+  expect(said).toContain(`source h failed: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and set runner.hub`);
+  const t = cli(["task", "ls", "--config", path], root);
+  expect([t.code, t.err.trim()]).toEqual([1, `${path}: source h: tracker hooked takes only webhooks, and a local hub has no listener; run hub serve for it and reach it through a tender.json whose dev.hub and dev.token name it`]);
+  const watch = Bun.spawn(["bun", TENDER, "watch", "--plain", "--config", path], { cwd: root, env: { ...process.env, HOME: root }, stdout: "ignore", stderr: "pipe" });
+  try {
+    const err = await watch.stderr.getReader().read();
+    expect(new TextDecoder().decode(err.value)).toContain(`${path}: local hub not shown: source h: tracker hooked takes only webhooks`);
+    expect(existsSync(join(ws, "tender.db.admin.lock"))).toBe(true);
+    expect(Bun.spawnSync(["flock", "-n", join(ws, "tender.db.admin.lock"), "true"]).exitCode).toBe(0);
+  } finally {
+    watch.kill();
+    await watch.exited;
+  }
+}, 20_000);
+
+test("status and watch --plain still print the worktrees, naming each source by its tracker, once the local hub's tracker setup failed", async () => {
+  const live = `, make: (s, { io }) => { if (!io.dry) throw new Error("no live key"); return ${TRACKER.replace("%FEED%", ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })')}; }`;
+  const path = setup({ "keyed.ts": plugin("keyed", live) }, [{ name: "k", tracker: "keyed" }], undefined, { workspaceRoot: join(root, "keyed-ws") });
+  const r = cli(["status", "--config", path], root);
+  expect([r.code, r.err]).toEqual([0, `${path}: local hub not shown: no live key\n`]);
+  expect(r.out).toContain("source k  keyed\n");
+  const watch = Bun.spawn(["bun", TENDER, "watch", "--plain", "--config", path], { cwd: root, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "ignore" });
+  try {
+    const out = await watch.stdout.getReader().read();
+    expect(new TextDecoder().decode(out.value)).toContain("source k  keyed\n");
+  } finally {
+    watch.kill();
+    await watch.exited;
+  }
+}, 20_000);
+
+test("doctor passes a webhook-only source on a hub-only host, which hub serve listens for", async () => {
+  const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
+  const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: join(root, "hub-ws"), runner: undefined });
+  const said: string[] = [];
+  await preflight(await loadConfig(path, true), fakeIo().io, probeSources, (m) => said.push(m));
+  expect(said.filter((m) => m.includes("source h"))).toEqual([]);
 });
+
+// The config check makes the tracker once; the second make is the local hub's.
+test("a local hub whose tracker throws a non-Error at setup still exits with the config path and what it threw", () => {
+  const ws = join(root, "throw-ws");
+  const path = setup({ "plug.ts": plugin("plug", `, make: (() => { let made = 0; return () => { if (made++) throw "plain boom"; return ${TRACKER.replace("%FEED%", "")}; }; })()`) }, undefined, undefined, { workspaceRoot: ws });
+  const r = cli(["task", "ls", "--config", path], root);
+  expect([r.code, r.err.trim()]).toEqual([1, `${path}: plain boom`]);
+}, CLI_TIMEOUT);
 
 test("--ticket is checked after config load, so a key only a plugin takes is accepted", async () => {
   expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", "plug_1"])).toMatchObject({ opts: { "--ticket": "plug_1" } });
@@ -372,7 +442,7 @@ test("--ticket is checked after config load, so a key only a plugin takes is acc
   expect(sent).toEqual(["plug_1"]);
 });
 
-test("the example plugin, copied beside a --config file, takes a ticket ready → in progress → in review with no core change", async () => {
+test("the example plugin, copied beside a --config file, takes a ticket ready → in progress → in review through the hub with no core change", async () => {
   const tickets = join(root, "tickets");
   mkdirSync(tickets);
   writeFileSync(join(tickets, "7.json"), JSON.stringify({ title: "Fix it", body: "b", repo: "acme/web", status: "todo", labels: ["agent"] }));
@@ -382,21 +452,22 @@ test("the example plugin, copied beside a --config file, takes a ticket ready �
   process.env.FILES_TRACKER_DIR = tickets;
   try {
     const cfg = await loadConfig(path, true);
-    let reviewed = false;
-    const { io, cmds } = fakeIo((a) => {
-      if (a[1] === "list-windows") return windowsOut([]);
-      if (a[1] === "pr") return { out: a.includes("agent/file-7") && reviewed ? '[{"url":"https://pr/7","state":"OPEN"}]' : "[]" };
-    });
-    await pass(cfg, io, undefined, "/tender");
+    const { io } = fakeIo();
+    const db = memoryDb();
+    ownerToken(db, 0, "nejc");
+    const { agentId } = redeem(db, 0, newAgent(db, 0, "box"));
+    expect(await poll(db, () => 0, watches(cfg, io)[0]!, () => {})).toBe(1);
+    const id = findTask(db, "files:file-7")!.id;
+    const c = claim(db, 0, agentId, id);
+    const send = async (op: Op) => (tx(db, () => trackerWrite(db, 0, agentId, { taskId: id, attemptId: c.attemptId, fence: c.fence, ...op })), await drain(db, () => 0, refRouter(cfg, io), () => {}));
     const stored = () => JSON.parse(readFileSync(join(tickets, "7.json"), "utf8"));
+    await send({ op: "claim" });
     expect(stored().status).toBe("in-progress");
-    expect(cmds).toContain(`git -C ${root}/acme/web/file-7.tmp switch -q -c agent/file-7`);
-    reviewed = true;
-    await pass(cfg, io, undefined, "/tender");
+    await send({ op: "to_review", note: "PR: https://pr/7" });
     expect(stored().status).toBe("in-review");
-    expect(stored().comments.map((c: { body: string }) => c.body)).toContain("PR: https://pr/7");
+    expect(stored().comments.map((c: { body: string }) => c.body)).toEqual([expect.stringMatching(/^PR: https:\/\/pr\/7\n\ntender-hub: T-1 /)]);
     writeFileSync(join(tickets, "8.json"), JSON.stringify({ title: "By hand", body: "", repo: "acme/web", status: "todo", labels: ["agent"] }));
-    const t = makeTracker(cfg.sources[0]!, cfg.host, io, cfg.defaultHost, ["acme/web"]);
+    const t = makeTracker(cfg.sources[0]!, io, ["acme/web"]);
     expect((await t.changes!()).tickets.map((x) => x.id)).toContain("file-8");
     for (const text of ['{"title": "By ha', "null", "[]", '{"title": 1}']) {
       writeFileSync(join(tickets, "8.json"), text);
@@ -417,7 +488,7 @@ test("docs/tracker-plugins.md names every member of the published Adapter contra
   const src = readFileSync(resolve(import.meta.dir, "../src/trackers/adapter.ts"), "utf8");
   const block = src.slice(src.indexOf("export type Adapter<"));
   const keys = [...block.slice(0, block.indexOf("\n};")).matchAll(/^ {2}(\w+)\??[:(]/gm)].map((m) => m[1]!);
-  expect(keys).toEqual(expect.arrayContaining(["ownsId", "files", "repoHint", "issuePath", "secretEnv"]));
+  expect(keys).toEqual(expect.arrayContaining(["ownsId", "files", "issuePath", "secretEnv"]));
   const doc = readFileSync(resolve(import.meta.dir, "../docs/tracker-plugins.md"), "utf8");
   expect(keys.filter((k) => !doc.includes(`\`${k}`))).toEqual([]);
 });

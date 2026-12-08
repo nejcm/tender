@@ -39,7 +39,7 @@ function world() {
     const n = a[1] === "api" ? /^repos\/acme\/web\/issues\/(\d+)$/.exec(a[2]!)?.[1] : undefined;
     if (n) return issues.has(Number(n)) ? { out: `${JSON.stringify(issues.get(Number(n)))}\n` } : { code: 1, err: "gh: Not Found (HTTP 404)" };
   });
-  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), fake.io, ["acme/web"]) as Watch["tracker"], forge: true };
   const db = memoryDb();
   const api = hub(db, () => T0, [w], () => {});
   let n = 0;
@@ -89,7 +89,7 @@ test("a valid delivery creates or updates the task from a fresh read, and a repl
   const t = findTask(db, "github:acme/web#12")!;
   expect(t).toMatchObject({ title: "Fix 12", state: "open" });
   expect(db.query("SELECT role, kind FROM external_refs WHERE task_id = ?").all(t.id)).toEqual([{ role: "origin", kind: "ticket" }]);
-  expect(cmds).toContain(`gh api repos/acme/web/issues/12 --jq {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login]}`);
+  expect(cmds).toContain(`gh api repos/acme/web/issues/12 --jq {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name}`);
 
   const events = count(db, "events");
   const calls = cmds.length;
@@ -176,7 +176,7 @@ test("deliveries for one source are read and applied in turn, so an older snapsh
     if (++reads === 2) await stalled;
     return { code: 0, out: snap, err: "" };
   };
-  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), fake.io, ["acme/web"]) as Watch["tracker"], forge: true };
   const db = memoryDb();
   const api = hub(db, () => T0, [w], () => {});
   const send = (delivery: string, action: string) => {
@@ -194,12 +194,40 @@ test("deliveries for one source are read and applied in turn, so an older snapsh
   expect(findTask(db, "github:acme/web#12")!.state).toBe("canceled");
 });
 
+test("a delivery read before a park went out keeps the park's label", async () => {
+  let clock = T0;
+  let onRead = () => {};
+  const fake = fakeIo((a) => (a[1] === "api" && a[2] === "user" ? { out: "tender-bot\n" } : undefined));
+  const run = fake.io.run;
+  fake.io.run = async (argv, ...rest) => {
+    if (argv[2] !== "repos/acme/web/issues/12") return run(argv, ...rest);
+    onRead();
+    return { code: 0, out: JSON.stringify(issue(12)), err: "" };
+  };
+  const w: Watch = { adapter: "web", system: "github", tracker: github(gh(), fake.io, ["acme/web"]) as Watch["tracker"], forge: true };
+  const db = memoryDb();
+  const api = hub(db, () => clock, [w], () => {});
+  const send = (delivery: string) => {
+    const body = JSON.stringify({ action: "edited", issue: hooked(issue(12)), repository });
+    return api.fetch(new Request("http://hub/v1/hooks/github", { method: "POST", headers: { "x-github-event": "issues", "x-github-delivery": delivery, "x-hub-signature-256": sha(body) }, body }));
+  };
+  await send("d0");
+  const t = findTask(db, "github:acme/web#12")!;
+  db.run(`UPDATE tasks SET labels = '["agent","needs-human"]' WHERE id = ?`, [t.id]);
+  onRead = () => {
+    db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, next_try_at, created_at, done_at) VALUES ('web', ?, 'park', '{}', 'k', 0, 0, ?)", [t.id, T0 + 5]);
+    clock = T0 + 10;
+  };
+  await send("d1");
+  expect(findTask(db, "github:acme/web#12")!.labels).toBe('["agent","needs-human"]');
+});
+
 test("a delivery is applied for every source of the system, each with its own labels and once per delivery id", async () => {
   const fake = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
     if (a[2] === "repos/acme/web/issues/12") return { out: JSON.stringify(issue(12, { labels: ["other-ready"] })) };
   });
-  const make = (adapter: string, readyLabel: string): Watch => ({ adapter, system: "github", tracker: github({ ...gh(), readyLabel }, "box", fake.io, true, ["acme/web"]) as Watch["tracker"], forge: true });
+  const make = (adapter: string, readyLabel: string): Watch => ({ adapter, system: "github", tracker: github({ ...gh(), readyLabel }, fake.io, ["acme/web"]) as Watch["tracker"], forge: true });
   const db = memoryDb();
   const api = hub(db, () => T0, [make("web", "agent"), make("other", "other-ready")], () => {});
   const body = JSON.stringify({ action: "labeled", issue: hooked(issue(12)), repository });
@@ -243,7 +271,7 @@ test("POST /v1/hooks/linear reads the named issue fresh, adds created comments w
         reads.push(variables.id);
         return issues.has(variables.id) ? Response.json({ data: { issue: issues.get(variables.id) } }) : Response.json({ errors: [{ message: "Entity not found: Issue" }] });
       }) as any;
-      const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), "box", fake.io, true, ["acme/web"]) as Watch["tracker"] };
+      const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), fake.io, ["acme/web"]) as Watch["tracker"] };
       const db = memoryDb();
       const api = hub(db, () => T0, [w], () => {});
       linkHuman(db, T0, "nejc", "linear", "u-nejc", "owner");
@@ -282,6 +310,36 @@ test("POST /v1/hooks/linear reads the named issue fresh, adds created comments w
       const ignored = [await send({ action: "remove", type: "Issue", data: { id: "uuid-gone" } }), await send({ action: "create", type: "Project", data: { id: "p-1" } })];
       expect(ignored.map((r) => [r.status, r.body])).toEqual(Array(2).fill([200, { result: "applied", changed: 0 }]));
       expect(count(db, "tasks")).toBe(1);
+    } finally {
+      if (prev === undefined) delete process.env.LINEAR_WEBHOOK_SECRET;
+      else process.env.LINEAR_WEBHOOK_SECRET = prev;
+    }
+  }));
+
+test("POST /v1/hooks/linear while the project claims cannot be read answers 200, defers the project-routed ticket and keeps the comment", () =>
+  withLinearKey(async () => {
+    const prev = process.env.LINEAR_WEBHOOK_SECRET;
+    process.env.LINEAR_WEBHOOK_SECRET = "lin-secret";
+    try {
+      let issue: object = linIssue(12);
+      const fake = fakeIo();
+      fake.io.fetch = (async (_url: string, init: any) => Response.json({ data: JSON.parse(init.body).query.includes("viewer") ? { viewer: { id: "me" } } : { issue } })) as any;
+      const tracker = linear(lin(two(), 1), fake.io, ["acme/web"], async () => Promise.reject(new Error("invalid .tender/")));
+      const db = memoryDb();
+      const api = hub(db, () => T0, [{ adapter: "lin", system: "linear", tracker: tracker as Watch["tracker"] }], () => {});
+      let n = 0;
+      const send = async (payload: object) => {
+        const body = JSON.stringify({ webhookTimestamp: T0, organizationId: "org", ...payload });
+        const headers = { "content-type": "application/json", "linear-event": String((payload as any).type), "linear-delivery": `d-${++n}`, "linear-signature": createHmac("sha256", "lin-secret").update(body).digest("hex") };
+        const res = await api.fetch(new Request("http://hub/v1/hooks/linear", { method: "POST", headers, body }));
+        return { status: res.status, body: await res.json() };
+      };
+      expect((await send({ action: "create", type: "Issue", data: { id: "uuid-12" } })).body).toEqual({ result: "applied", changed: 1 });
+      issue = { ...linIssue(12), description: "", project: { id: "p-web", name: "Web app" } };
+      const said = { action: "create", type: "Comment", data: { id: "c-1", body: "Also the footer.", issueId: "uuid-12", userId: "u-nejc", createdAt: "2026-11-28T10:05:00.000Z" } };
+      expect(await send(said)).toEqual({ status: 200, body: { result: "applied", changed: 1 } });
+      expect(comments(db).map((c) => c.body)).toEqual(["Also the footer."]);
+      expect(findTask(db, "linear:ENG-12")!.state).toBe("open");
     } finally {
       if (prev === undefined) delete process.env.LINEAR_WEBHOOK_SECRET;
       else process.env.LINEAR_WEBHOOK_SECRET = prev;

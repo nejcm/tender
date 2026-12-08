@@ -6,29 +6,88 @@ import { authenticate, join as redeem, newAgent, ownerToken } from "./hub/auth";
 import { gate } from "./hub/gate";
 import { hubEvents } from "./hub/runs";
 import { loops } from "./hub/serve";
-import { follow, NODE_DB, openNodeDb } from "./node/client";
-import { save } from "./node/cli";
+import { follow, LOCAL_HUB, NODE_DB, openNodeDb } from "./node/client";
 import { deliverEvent } from "./node/deliver";
-import type { Config, Io } from "./types";
+import { notifying } from "./notify";
+import { invalidTracker, makeTracker, refRouter, watches } from "./trackers";
+import { sessionOf } from "./config/repo-config";
+import { cloned } from "./session/launcher";
+import type { Config, Io, Session } from "./types";
+import { save } from "./util";
 
-/** The URL a local hub answers on, in-process only. */
-export const LOCAL_HUB = "http://tender.local";
 const OWNER = "owner";
 
-/** A host with repos and neither a node nor sources runs hub tasks on its own local hub. */
-export const runsLocal = (cfg: Config) => !cfg.node && !cfg.sources.length && Object.keys(cfg.repos).length > 0;
+/** Doctor's tracker check: each source's tracker read as the hub's first poll reads it. */
+export async function probeSources(cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) {
+  for (const s of cfg.sources) {
+    try {
+      const logged: string[] = [];
+      const tr = makeTracker(s, { ...ro, log: (m) => void logged.push(m) }, Object.keys(cfg.repos));
+      const why = invalidTracker(tr);
+      if (why) throw new Error(why);
+      if (!tr.changes && !tr.webhook) throw new Error(`tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
+      if (!tr.changes && cfg.runner && runsLocal(cfg)) throw new Error(webhookOnly(s.tracker));
+      const read = await tr.changes?.(undefined, Date.now());
+      // Adapters log and return no cursor when a whole read fails, so the hub would retry it forever.
+      if (read && !read.cursor && !read.tickets.length) throw new Error(logged.pop() ?? "its first changes read failed");
+      for (const m of logged) say(`WARN source ${s.name}: ${m}`);
+    } catch (e) {
+      fail(`source ${s.name} failed: ${(e as Error).message}`);
+    }
+  }
+}
+
+/** A host with no hub URL runs hub tasks on its own local hub, which alone reads and writes its tracker sources. */
+export const runsLocal = (cfg: Config) => !cfg.node;
+
+/** Each repo's `tracker.<system>` block from its `.tender/` at its freshly fetched base commit; any repo unread fails it all. */
+export function projectTargets(cfg: Config, io: Io, system: string, sessions = new Map<string, Promise<Session | undefined>>()) {
+  // Settled before failing, so no clone outlives the map and races a start.
+  return Promise.allSettled(
+    Object.values(cfg.repos).map(async (r) => {
+      try {
+        if (!(await cloned(cfg, io, r))) return [];
+        const s = await sessionOf(io, sessions, r);
+        if (!s) throw new Error("invalid .tender/");
+        return s.tracker?.[system] === undefined ? [] : [{ repo: r.key, target: s.tracker[system] }];
+      } catch (e) {
+        io.log(`${r.key}: ${system} project map unavailable, project-routed tickets wait: ${(e as Error).message}`);
+        throw e;
+      }
+    }),
+  ).then((x) => {
+    const failed = x.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+    return x.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+  });
+}
+
+/** Each system's `projectTargets`, one read shared by the callers that ask while it runs: a listing's tickets ask at once, and parallel reads would race to clone the same repo. */
+export function projectMap(cfg: Config, io: Io) {
+  const reading = new Map<string, ReturnType<typeof projectTargets>>();
+  return (system: string) => () => reading.get(system) ?? reading.set(system, projectTargets(cfg, io, system).finally(() => reading.delete(system))).get(system)!;
+}
 
 type Policy = { areasOf?: Parameters<typeof hub>[4]; pace?: Parameters<typeof hub>[6]; app?: Parameters<typeof hub>[8] };
 
-/** The local hub over `hubFile(cfg)`, its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. */
-export function localHub(cfg: Config, log: (m: string) => void, { node = false, now = Date.now, areasOf, pace, app }: Policy & { node?: boolean; now?: () => number } = {}) {
+/** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. */
+const webhookOnly = (system: string, runner = true) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and ${runner ? "set runner.hub" : "reach it through a tender.json whose dev.hub and dev.token name it"}`;
+
+export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node = false, now = Date.now, areasOf, pace, app }: Policy & { node?: boolean; now?: () => number } = {}) {
+  let event: NonNullable<Io["event"]> = () => {};
+  const tio: Io = { ...io, event: (...a) => event(...a) };
+  const ws = watches(cfg, tio, projectMap(cfg, tio));
+  const hooked = ws.find((w) => !w.tracker.changes);
+  if (hooked) throw new Error(`source ${hooked.adapter}: ${webhookOnly(hooked.system, node)}`);
+  const tickets = refRouter(cfg, tio);
   mkdirSync(dirname(hubFile(cfg)), { recursive: true });
   const db = openHubDb(hubFile(cfg));
+  event = hubEvents(db, cfg.host, log);
   const owner = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "owner.token") };
-  const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token") };
+  const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token"), local: true as const };
   const live = (token: string | undefined) => {
     try {
-      return !!token && !!authenticate(db, now(), token);
+      return !!token && !!authenticate(db, now, token);
     } catch {
       return false;
     }
@@ -43,11 +102,17 @@ export function localHub(cfg: Config, log: (m: string) => void, { node = false, 
     save(file, `${token}\n`);
     return token;
   };
-  kept(owner.tokenFile, () => ownerToken(db, now(), OWNER));
-  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, true)).token;
-  let nodeToken = node ? kept(self.tokenFile, mintNode) : undefined;
+  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, { force: true })).token;
+  let nodeToken: string | undefined;
+  try {
+    kept(owner.tokenFile, () => ownerToken(db, now(), OWNER));
+    nodeToken = node ? kept(self.tokenFile, mintNode) : undefined;
+  } catch (e) {
+    db.close();
+    throw e;
+  }
   const old = new Set<string>();
-  const api = hub(db, now, [], log, areasOf, cfg.hub?.hopLimit, pace, undefined, app);
+  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, cfg.maxConcurrent);
   // A node token is a session token, dead after SESSION_LIFE; a long run re-mints it, and callers holding an old one (the feed) get the new one.
   const fresh = (bearer: string) => {
     if (nodeToken === undefined || (bearer !== nodeToken && !old.has(bearer))) return bearer;
@@ -66,13 +131,18 @@ export function localHub(cfg: Config, log: (m: string) => void, { node = false, 
       return api.fetch(r);
     }) as typeof fetch;
   // Gate bounces and `tender msg` reach a run session's inbox only through the feed, which `tender node` follows on a worker host.
-  const start = (io: Io) => {
-    const hio = { ...io, event: hubEvents(db, cfg.host, log) };
-    const none = () => undefined;
-    const stop = loops(db, api, log, none, [], () => gate(db, now, cfg, hio, none), cfg.pollIntervalMs, cfg.hub?.mention ?? {}, now, io);
+  const start = () => {
+    const hio = { ...io, fetch: route(io.fetch), event: notifying(hubEvents(db, cfg.host, log), cfg, log) };
+    const stop = loops(db, api, log, tickets, ws, (stopped) => gate(db, now, cfg, hio, tickets, stopped), cfg.hub?.gateMs ?? 60_000, cfg.hub?.mention ?? {}, now, hio);
+    if (!node) return stop;
     const ndb = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
-    void follow({ fetch: io.fetch, log }, self, ndb, (e) => deliverEvent(ndb, {}, e, log)).catch((e) => log(`feed stopped: ${(e as Error).message}`));
-    return stop;
+    const ended = new AbortController();
+    const fed = follow({ fetch: hio.fetch, log }, self, ndb, (e) => deliverEvent(ndb, {}, e, log), ended.signal).catch((e) => log(`feed stopped: ${(e as Error).message}`));
+    return () => {
+      stop();
+      ended.abort();
+      void fed.finally(() => ndb.close());
+    };
   };
   return { db, api, route, start, node: self, owner };
 }

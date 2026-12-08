@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DB_FILE, openDb, recorder } from "../src/db";
-import { intake } from "../src/intake";
 import { candidates, guardrailMarker, guardrailPrompt, guardrails, parseProposal, rejected } from "../src/guardrail";
+import { intake } from "../src/hub/intake-rules";
 import { register } from "../src/trackers";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, repoFiles, oddAdapter, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, guardrailCycle, repoFiles, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -44,20 +44,20 @@ function setup({ lines = [{ id: 4, body: "use the typed client", created_at: "20
   if (!dry) io.event = ev;
   const { tr, calls } = fakeTracker({ markers });
   const prompts: string[] = [];
-  const cfg = config({ sources: [src(source)], repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], intake: { enabled: [], host: "box" }, judge: { agent: "claude", model: "sonnet", maxPerRun, guardrails: on } });
-  const go = (budget = { left: maxPerRun }) =>
-    guardrails(cfg, io, db, join(root, ".intake"), TENDER_DIR, budget, () => tr, Date.now(), async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: reply() })));
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], hub: { sources: [src(source)], intake: { enabled: [] }, judge: { agent: "claude", model: "sonnet", maxPerRun, guardrails: on } } });
+  const call = async (_c: unknown, _io: unknown, _w: unknown, _t: unknown, p: string) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: reply() }));
+  const go = (budget = { left: maxPerRun }) => guardrailCycle(cfg, io, db, budget, () => tr, call);
   const decisions = () => db.query<{ ticket: string; data: string }, []>("SELECT ticket, data FROM events WHERE kind = 'guardrail' ORDER BY id").all().map((d) => ({ ticket: d.ticket, ...JSON.parse(d.data) }));
   const filed = () => calls.filter((c) => c.startsWith("intake "));
-  return { db, cfg, io, logs, cmds, calls, prompts, go, decisions, filed, ev };
+  return { db, cfg, io, logs, cmds, calls, prompts, go, decisions, filed, ev, tr };
 }
 
 test("config: judge.guardrails is opt-in and boolean", () => {
-  const intake = { enabled: [], host: "box" };
-  expect(config({ intake, judge: { agent: "claude", model: "x" } }).judge!.guardrails).toBeUndefined();
-  expect(config({ intake, judge: { agent: "claude", model: "x", guardrails: true } }).judge!.guardrails).toBe(true);
-  expect(config({ intake, judge: { agent: "claude", model: "x", guardrails: false } }).judge!.guardrails).toBeUndefined();
-  expect(() => config({ intake, judge: { agent: "claude", model: "x", guardrails: "yes" } })).toThrow("judge.guardrails: true or false");
+  const intake = { enabled: [] };
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "x" } } }).judge!.guardrails).toBeUndefined();
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "x", guardrails: true } } }).judge!.guardrails).toBe(true);
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "x", guardrails: false } } }).judge!.guardrails).toBeUndefined();
+  expect(() => config({ hub: { intake, judge: { agent: "claude", model: "x", guardrails: "yes" } } })).toThrow("judge.guardrails: true or false");
 });
 
 test("selection: merged agent PRs with a feedback round, in allowlisted repos, without a decision", () => {
@@ -163,6 +163,19 @@ test("invalid reply or failed call: logged, nothing filed or recorded, retried n
   }
 });
 
+test("a proposal whose ticket fails to file is filed next run from the same answer, never asked again", async () => {
+  const s = setup();
+  const { fileTicket } = s.tr;
+  let down = true;
+  s.tr.fileTicket = async (...a) => (down ? Promise.reject(new Error("HTTP 502")) : fileTicket(...a));
+  await s.go();
+  await guardrails(s.cfg, s.io, s.db, { left: 10 }, () => s.tr, Date.now() + 3_600_000);
+  expect(s.logs.filter((l) => l === "guardrail acme/web#1: failed, retried next run: HTTP 502")).toHaveLength(2);
+  down = false;
+  await guardrails(s.cfg, s.io, s.db, { left: 10 }, () => s.tr, Date.now() + 7_200_000);
+  expect([s.prompts.length, s.filed().length, s.db.query<{ n: number }, []>("SELECT count(*) AS n FROM tasks").get()!.n]).toEqual([1, 1, 1]);
+});
+
 test("dry run: no model call, no tracker write, nothing recorded", async () => {
   const s = setup({ dry: true });
   await s.go();
@@ -216,6 +229,21 @@ test("an unreadable mergedAt records nothing and is retried next run", async () 
   }
 });
 
+test("runs inside tender intake after the rules, only when on and no single rule is named; a runner calls the agent", async () => {
+  for (const [on, only, runs] of [[true, undefined, true], [false, undefined, false], [true, "errs", false]] as const) {
+    const s = setup({ guardrails: on });
+    rmSync(join(root, DB_FILE), { force: true });
+    const ev = recorder(join(root, DB_FILE), "box", s.io.log);
+    ev("feedback-round", "acme/web", "gh-1", { round: 1 });
+    ev("merged", "acme/web", "gh-1", { pr: PR(1) }, PR(1));
+    const now = Date.now();
+    await intake(s.cfg, s.io, { now, only, tracker: () => fakeTracker({}).tr });
+    await runIntakeTasks(s.cfg, s.io, now);
+    await intake(s.cfg, s.io, { now: now + 1, only, tracker: () => fakeTracker({}).tr });
+    expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: failed, retried next run"))).toBe(runs);
+  }
+});
+
 test("a source whose workflow label is guardrail files nothing and makes no call", async () => {
   for (const source of [{ readyLabel: "Guardrail" }, { needsHumanLabel: "guardrail" }]) {
     const s = setup({ source });
@@ -231,18 +259,6 @@ test("parseProposal and rejected", () => {
   expect(rejected(parseProposal(proposal()))).toBeUndefined();
   for (const prose of ["CLAUDE.md", ".github/copilot-instructions.md", ".cursor/rules/x.mdc", ".tender/prompts/default.md", "agents.md"]) expect(rejected(parseProposal(proposal({ body: `edit ${prose}` })))).toBe("targets a prose instruction file");
   expect(guardrailPrompt({ repo: "r", pr: "p", files: [], feedback: [] }, "N")).toEndWith(`BEGIN PULL REQUEST DATA N\n{"repo":"r","pr":"p","files":[],"feedback":[]}\nEND PULL REQUEST DATA N`);
-});
-
-test("runs inside tender intake after the rules, only when on and no single rule is named", async () => {
-  for (const [on, only, runs] of [[true, undefined, true], [false, undefined, false], [true, "errs", false]] as const) {
-    const s = setup({ guardrails: on });
-    rmSync(join(root, DB_FILE), { force: true });
-    const ev = recorder(join(root, DB_FILE), "box", s.io.log);
-    ev("feedback-round", "acme/web", "gh-1", { round: 1 });
-    ev("merged", "acme/web", "gh-1", { pr: PR(1) }, PR(1));
-    await intake(s.cfg, s.io, TENDER_DIR, { only, tracker: () => fakeTracker({}).tr });
-    expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: failed, retried next run"))).toBe(runs);
-  }
 });
 
 test("a line comment edited after the merge still counts as feedback", async () => {
@@ -269,7 +285,7 @@ test("a source whose tracker has no intake group is no filing target: no model c
   const s = setup({ source: { name: "no-file" } });
   const tr = requiredOnly(fakeTracker({}).tr);
   const prompts: string[] = [];
-  const go = () => guardrails(s.cfg, s.io, s.db, join(root, ".intake"), TENDER_DIR, { left: 10 }, () => tr, Date.now(), async (_c, _io, _w, _t, p) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: proposal() })));
+  const go = () => guardrailCycle(s.cfg, s.io, s.db, { left: 10 }, () => tr, async (_c, _io, _w, _t, p: string) => (prompts.push(p), JSON.stringify({ is_error: false, structured_output: proposal() })));
   await go();
   await go();
   expect(prompts).toEqual([]);
