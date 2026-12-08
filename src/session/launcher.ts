@@ -225,7 +225,7 @@ async function ensureClone(cfg: Config, io: Io, r: Repo) {
 }
 
 // Shares the base clone's objects (--shared): the session never writes the base, and tender never prunes it (maintenance.auto=false, gc.pruneExpire=never).
-async function cloneSession(io: Io, r: Session, wt: string, branch: string, pushed = false) {
+export async function cloneSession(io: Io, r: Session, wt: string, branch: string, pushed = false) {
   const url = (await read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"])).trim();
   const base = `refs/remotes/origin/${r.baseBranch}`;
   await write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]);

@@ -1,0 +1,123 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { dispose } from "../src/session/dispose";
+import { cloneSession } from "../src/session/launcher";
+import type { Session } from "../src/types";
+import { agentBranch, GIT, Kept } from "../src/util";
+import { config, fakeIo, root, tenderFixture, useTempRoot, web } from "./helpers";
+
+useTempRoot();
+
+const sh = (...a: string[]) => Bun.spawnSync(a, { stdout: "pipe", stderr: "pipe" });
+const git = (dir: string, ...a: string[]) => expect(sh("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a).exitCode).toBe(0);
+const real = (x: string[]) => {
+  const argv = x[0] === "nono" ? x.slice(x.indexOf("--") + 1) : x[0] === "git" ? [...GIT, "-c", "protocol.file.allow=always", ...x.slice(1)] : x;
+  const r = sh(...argv);
+  return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+};
+
+// Session clones made the launcher's way from a base clone of a local origin; `hook` sees every command first.
+async function fixture(ids: number[], hook: (x: string[]) => unknown = () => undefined) {
+  const origin = join(root, "origin.git");
+  const base = join(root, "src-web");
+  expect(sh("git", "init", "-q", "--bare", "-b", "main", origin).exitCode).toBe(0);
+  expect(sh("git", "clone", "-q", origin, base).exitCode).toBe(0);
+  git(base, "commit", "-q", "--allow-empty", "-m", "i");
+  git(base, "push", "-q", "origin", "HEAD:main");
+  const { io } = fakeIo((x) => (hook(x), real(x)));
+  const r = web(config({ repos: [{ name: "acme/web", path: base, baseBranch: "main" }] }));
+  const dir = join(root, "acme/web");
+  mkdirSync(dir, { recursive: true });
+  for (const n of ids) await cloneSession(io, r as Session, join(dir, `gh-${n}`), agentBranch(`gh-${n}`));
+  const tenderDir = tenderFixture();
+  // A failed git check keeps the clone too.
+  const outcome = (n: number) => dispose(io, r, dir, `gh-${n}`, tenderDir).then(() => "removed", (e) => (e instanceof Kept ? e.key : "git failed"));
+  const outcomes = async () => {
+    const all: string[] = [];
+    for (const n of ids) all.push(await outcome(n));
+    return all;
+  };
+  return { origin, base, wts: ids.map((n) => join(dir, `gh-${n}`)), outcomes };
+}
+
+const unpushed = (wt: string) => `${wt} has uncommitted, untracked or unpushed work; left in place`;
+
+test("keeps work the session's own config or refs would hide: untracked files, forged remote refs, a detached HEAD, other refs, replace refs, grafts, a moved core.worktree, a tree replace ref, a broken ref name, a linked worktree; fetched published branches and a merged PR's head counts as pushed", async () => {
+  const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const { origin, base, wts, outcomes } = await fixture(ids);
+  const [wt1, wt2, wt3, wt4, wt5, wt6, wt7, wt8, wt9, wt10, wt11, wt12] = wts as [string, string, string, string, string, string, string, string, string, string, string, string];
+  git(wt1, "config", "status.showUntrackedFiles", "no");
+  writeFileSync(join(wt1, "new"), "x");
+  git(wt2, "commit", "-q", "--allow-empty", "-m", "c");
+  git(wt2, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(wt2, "reset", "-q", "--hard", "HEAD^");
+  git(wt3, "commit", "-q", "--allow-empty", "-m", "c");
+  git(wt3, "switch", "-q", "--detach");
+  git(wt3, "branch", "-f", "agent/gh-3", "origin/main");
+  git(wt4, "commit", "-q", "--allow-empty", "-m", "c");
+  git(wt4, "update-ref", "refs/keep/x", "HEAD");
+  git(wt4, "reset", "-q", "--hard", "origin/main");
+  git(wt5, "commit", "-q", "--allow-empty", "-m", "c");
+  git(wt5, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-5", "HEAD:refs/pull/7/head");
+  git(origin, "update-ref", "-d", "refs/heads/agent/gh-5");
+  writeFileSync(join(root, "acme/web/gh-5.pr"), "https://github.com/acme/web/pull/7");
+  git(wt6, "commit", "-q", "--allow-empty", "-m", "c");
+  git(wt6, "-c", "protocol.file.allow=always", "push", "-q", "-u", "origin", "HEAD:refs/heads/agent/gh-6");
+  git(wt7, "commit", "-q", "--allow-empty", "-m", "c");
+  git(wt7, "replace", "--graft", "origin/main", "HEAD");
+  mkdirSync(join(wt8, "sub"));
+  git(wt8, "config", "core.worktree", join(wt8, "sub"));
+  writeFileSync(join(wt8, "new"), "x");
+  git(wt9, "commit", "-q", "--allow-empty", "-m", "c");
+  writeFileSync(join(wt9, ".git/info/grafts"), `${Bun.spawnSync(["git", "-C", wt9, "rev-parse", "origin/main"]).stdout.toString().trim()} ${Bun.spawnSync(["git", "-C", wt9, "rev-parse", "HEAD"]).stdout.toString().trim()}\n`);
+  git(base, "switch", "-q", "-c", "other");
+  git(base, "commit", "-q", "--allow-empty", "-m", "published");
+  git(base, "-c", "protocol.file.allow=always", "push", "-q", "origin", "other");
+  git(wt6, "-c", "protocol.file.allow=always", "fetch", "-q", "origin");
+  writeFileSync(join(wt10, "staged"), "x");
+  git(wt10, "add", "staged");
+  git(wt10, "replace", "HEAD^{tree}", Bun.spawnSync(["git", "-C", wt10, "write-tree"]).stdout.toString().trim());
+  git(wt11, "commit", "-q", "--allow-empty", "-m", "c");
+  writeFileSync(join(wt11, ".git/refs/heads/bad..x"), Bun.spawnSync(["git", "-C", wt11, "rev-parse", "HEAD"]).stdout.toString());
+  git(wt11, "reset", "-q", "--hard", "origin/main");
+  git(wt12, "worktree", "add", "-q", "-b", "lw", join(wt12, "lw"));
+  writeFileSync(join(wt12, ".git/info/exclude"), "lw\n");
+  writeFileSync(join(wt12, "lw/new"), "x");
+  const graft = (wt: string) => `${wt} has a graft file, commondir, linked worktree or submodule; left in place`;
+  expect(await outcomes()).toEqual([unpushed(wt1), unpushed(wt2), unpushed(wt3), unpushed(wt4), "removed", "removed", unpushed(wt7), unpushed(wt8), graft(wt9), "git failed", "git failed", graft(wt12)]);
+  expect(wts.map(existsSync)).toEqual([true, true, true, true, false, false, true, true, true, true, true, true]);
+});
+
+test("keeps a clone holding a nested repository, node_modules included, or a .git file pointer, a bare repo, or one made during the git checks, with the same key every time; a symlinked repo does not keep it", async () => {
+  const ids = [1, 2, 3, 4, 5, 6, 7];
+  const late = (x: string[]) => x.at(-1) === "verify" && x.includes(`--work-tree=${join(root, "acme/web/gh-6")}`) && !existsSync(join(root, "acme/web/gh-6/late")) && git(join(root, "acme/web/gh-6"), "init", "-q", "late");
+  const { base, wts, outcomes } = await fixture(ids, late);
+  const [wt1, , wt3, wt4, wt5, wt6, wt7] = wts as [string, string, string, string, string, string, string];
+  git(wt1, "init", "-q", "sub");
+  git(join(wt1, "sub"), "commit", "-q", "--allow-empty", "-m", "local only");
+  git(wt1, "add", "sub");
+  git(wt1, "commit", "-q", "-m", "gitlink");
+  git(wt1, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+  writeFileSync(join(wt3, ".git/info/exclude"), "node_modules\n");
+  git(wt3, "init", "-q", "node_modules/vendor");
+  git(join(wt3, "node_modules/vendor"), "commit", "-q", "--allow-empty", "-m", "local only");
+  git(base, "init", "-q", "elsewhere");
+  writeFileSync(join(wt4, ".git/info/exclude"), "link\n");
+  symlinkSync(join(base, "elsewhere"), join(wt4, "link"));
+  writeFileSync(join(wt5, ".git/info/exclude"), "project\n.store\n");
+  git(wt5, "init", "-q", "--separate-git-dir=.store", "project");
+  git(join(wt5, "project"), "commit", "-q", "--allow-empty", "-m", "local only");
+  writeFileSync(join(wt6, ".git/info/exclude"), "late\n");
+  writeFileSync(join(wt7, ".git/info/exclude"), "cache\n");
+  git(wt7, "init", "-q", "--bare", "cache/remote.git");
+  git(wt7, "commit", "-q", "--allow-empty", "-m", "local only");
+  git(wt7, "-c", "protocol.file.allow=always", "push", "-q", join(wt7, "cache/remote.git"), "HEAD:refs/heads/x");
+  git(wt7, "reset", "-q", "--hard", "origin/main");
+  const nested = (wt: string, p: string) => `${wt} may hold a nested repository: ${p}; left in place`;
+  const kept = [nested(wt1, join(wt1, "sub/.git")), "removed", nested(wt3, join(wt3, "node_modules/vendor/.git")), "removed", nested(wt5, join(wt5, "project/.git")), nested(wt6, join(wt6, "late/.git")), nested(wt7, join(wt7, "cache/remote.git"))];
+  expect(await outcomes()).toEqual(kept);
+  expect((await outcomes()).filter((o, i) => kept[i] !== "removed")).toEqual(kept.filter((o) => o !== "removed"));
+  expect(wts.map(existsSync)).toEqual([true, false, true, false, true, true, true]);
+  expect(existsSync(join(base, "elsewhere/.git"))).toBe(true);
+});
