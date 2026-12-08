@@ -22,7 +22,7 @@ export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"
 
 const PAGE = 500;
 
-const OLD_HUB = "hub: its answer lacks the sessions' more or the tasks' holder; upgrade the hub for tender team";
+const MALFORMED = "hub: malformed answer for tender team";
 
 /** `tender team`: the sessions, live pool instances and live claims in the token's repos, from `GET /v1/presence` and every page of `GET /v1/tasks?held=1`; a failure is `{error}`. */
 export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, cancel?: AbortSignal): Promise<Team | { error: string }> {
@@ -33,13 +33,13 @@ export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node
     const get = (path: string) => call(io, node, "GET", path, undefined, bearer, signal);
     const claims = async (after = "", got: Wire[] = []): Promise<Wire[]> => {
       const { tasks } = await get(`/v1/tasks?held=1${after && `&after=${after}`}`);
-      if (!Array.isArray(tasks) || tasks.some((t) => t?.holder === undefined)) throw new Error(OLD_HUB);
+      if (!Array.isArray(tasks) || tasks.some((t) => typeof t?.id !== "string" || t.holder === undefined)) throw new Error(MALFORMED);
       got.push(...tasks);
       signal.throwIfAborted();
       return tasks.length < PAGE ? got : claims(tasks.at(-1).id, got);
     };
     const [p, held] = await Promise.all([get("/v1/presence"), claims()]).finally(() => sibling.abort());
-    if (!Array.isArray(p.sessions) || typeof p.more !== "boolean") throw new Error(OLD_HUB);
+    if (!Array.isArray(p.sessions) || typeof p.more !== "boolean") throw new Error(MALFORMED);
     return { sessions: p.sessions, claims: held, more: p.more, instances: Array.isArray(p.instances) ? p.instances : [] };
   } catch (e) {
     return { error: (e as Error).message };
