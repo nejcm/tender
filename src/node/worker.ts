@@ -299,13 +299,17 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
 
   const renewLive = (wins?: Awaited<ReturnType<typeof windows>>) => (renewing ??= (wins ? Promise.resolve(wins) : windows(cfg, io)).then(renewAll).finally(() => (renewing = undefined)));
 
-  // Ends the start lease once the window is open; the tick sends it again while the hub's lease still says `claimed`.
-  const working = (r: Row, ms?: number) => {
+  // Ends the start lease once the window is open; the tick sends it again while the hub's lease still says `claimed`. Answers the error, if any.
+  const report = (r: Row, ms?: number) => {
     const sent = stamp();
     return post(at(r, "report"), { ...hold(r), outcome: "working" }, undefined, ms).then(
       (got) => void leased(r, sent, got),
-      (e) => io.log(`working ${r.task}: not reported: ${(e as Error).message}`),
+      (e: Error) => e,
     );
+  };
+  const working = async (r: Row, ms?: number) => {
+    const e = await report(r, ms);
+    if (e) io.log(`working ${r.task}: not reported: ${e.message}`);
   };
   // Opens right after the hub confirms this attempt holds the task with launch margin left; gives up the claim only on the hub's no.
   const confirmed = async (r: Row, open: () => Promise<unknown>, what: string, renewed = false): Promise<boolean> => {
@@ -348,8 +352,20 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       opening.delete(winName(r.repo, r.ticket));
     }
     // Ends by the stop deadline, so the stop timer's queued turn is never held past it.
-    await working(r, Math.max(1_000, left(now) - STOP_MS));
-    return true;
+    const ms = Math.max(1_000, left(now) - STOP_MS);
+    let e = await report(r, ms);
+    // A refusal here is a cancel during the launch, or a lease that lapsed in a slow open, which one renew tells apart.
+    if (e && refused(e)) {
+      const cur = row(r.repo, r.ticket);
+      const back = cur?.attempt_id === r.attempt_id && (await revive(cur).catch((x: Error) => ((e = x), false)));
+      if (back) e = await report(r, ms);
+    }
+    if (!e) return true;
+    if (!refused(e)) return io.log(`working ${r.task}: not reported: ${e.message}`), true;
+    // `lose` stops nothing once the token is refused; `halt` stops this session with the others.
+    if (dead) throw new Error(`${what} ${r.task}: the hub refused this node's token, so the session waits for the runner's halt`);
+    await lose(r, `no longer held after ${what}: ${e.message}`);
+    return false;
   };
   const held = (repo: string, ticket: string, open: () => Promise<unknown>) =>
     serial(async () => {
