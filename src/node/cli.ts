@@ -42,6 +42,9 @@ export const renewed = (x: Wire | undefined): Wire => {
   if (!x || x.error) throw Object.assign(new Error(`hub: ${x?.error ?? "no_lease"}: ${x?.message ?? "the renew answered nothing for this claim"}`), { code: x?.error });
   return x;
 };
+/** When a lease call was sent, by both clocks, which its answer's `requeue_ms` counts from. */
+export type Sent = { wall: number; mono: number };
+export const stamp = (): Sent => ({ wall: Date.now(), mono: performance.now() });
 
 const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
 const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });

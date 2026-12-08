@@ -10,7 +10,7 @@ import { prFeedback } from "../src/hub/feedback";
 import { deliverEvent } from "../src/node/deliver";
 import { cancel, claim, claimNext, propose } from "../src/hub/tasks";
 import { memoryDb } from "../src/db";
-import { claudeFile, config, fakeIo, fakeTracker, useTempRoot, web } from "./helpers";
+import { claudeFile, config, fakeIo, fakeTracker, ticket, useTempRoot, web } from "./helpers";
 import { NEW, nodeSetup, PR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -317,4 +317,26 @@ test("a round never runs git in the kept clone: it is replaced by a fresh clone 
   expect(cmds.filter((c) => c.includes(`-C ${wt} `))).toEqual([]);
   expect(cmds.filter((c) => c.includes("fetch -q origin +refs/heads/agent/gh-1:")).map((c) => c.includes(wt))).toEqual([false]);
   expect(cmds).toContainEqual(expect.stringContaining(`switch -q -c agent/gh-1 ${PUSHED}`));
+});
+
+test("a runner whose reported attempt another runner's round replaced marks it lost with no exit proof", async () => {
+  const { h, a, b, tr } = await inReview();
+  await openRound(h);
+  a.live.down = true;
+  await b.run(tr);
+  a.live.down = false;
+  const [fetched, logged] = [a.fetched.length, a.logs.length];
+  await a.run(tr);
+  expect([a.rows().map((r) => r.state), a.fetched.slice(fetched).filter((p) => p.endsWith("/exited")), a.logs.slice(logged).filter((l) => l.includes("no longer held"))]).toEqual([["lost"], [], []]);
+});
+
+test("a held round's PR counts once against maxInReview, so a fresh task still starts beside it", async () => {
+  const { h, a, tr } = await inReview();
+  await openRound(h);
+  await a.run(tr);
+  a.live.wins = ["acme/web/gh-1"];
+  propose(h.db, h.now(), 1, { repo: "acme/web", title: "Fix thing 2", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  a.cfg.repos["acme/web"]!.maxInReview = 2;
+  await a.run(fakeTracker({ ready: [t1(), { ...ticket(2), externalId: "acme/web#2" }] }).tr);
+  expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/gh-2"))).toHaveLength(1);
 });

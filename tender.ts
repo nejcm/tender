@@ -850,11 +850,14 @@ async function main(argv: string[]) {
         }))
       : undefined;
   };
-  const tick = () => ending ?? node.tick().catch((e) => io.log(`renew failed: ${e.message}`)).then(ended);
+  const tick = () => ending ?? node.tick().catch((e) => io.log(`tick failed: ${e.message}`)).then(ended);
+  const renew = () => ending ?? node.renew().catch((e) => io.log(`renew failed: ${e.message}`)).then(ended);
   // Checked again under the lock: a token refused while this waited for it starts no pass.
   const poll = async () => (await tick(), await passLocked(cfg, io.log, async () => (node.refusedToken() ? undefined : pass(cfg, io, node))), ended());
   // Its own timer: a pass can block for minutes, longer than a 5-minute lease.
   setInterval(tick, RENEW_MS);
+  // Apart from the tick, so its slow upkeep never holds a renew up.
+  setInterval(renew, RENEW_MS);
   for (;;) {
     await poll();
     for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; )
