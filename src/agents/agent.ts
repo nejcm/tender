@@ -105,9 +105,10 @@ export interface Agent {
   };
   /** How the node hands a message to a live session of this CLI. */
   deliverer(io: Pick<Io, "run">): Deliverer;
-  /** The judge call's argv, settings and verdict reader. */
+  /** The judge call's argv, settings and verdict reader; `off` reads, before the call, the CLI features `argv` disables. */
   judge: {
-    argv(exe: string, model: string, prompt: string, dir: string, spec: Spec): string[];
+    off?(io: Pick<Io, "run">, exe: string, env: Record<string, string>): Promise<string[]>;
+    argv(exe: string, model: string, prompt: string, dir: string, spec: Spec, off: string[]): string[];
     env(home: string, dir: string, spec: Spec): Record<string, string>;
     reply(out: string): unknown;
   };

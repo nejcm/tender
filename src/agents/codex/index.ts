@@ -74,10 +74,12 @@ export const codex: Agent = {
   },
   deliverer: (io) => codexQueue(io),
   judge: {
-    argv: (exe, model, prompt, dir) => {
-      const off = ["shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot", "apps", "plugins", "multi_agent", "image_generation", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "computer_use", "in_app_browser", "view_image", "hooks", "goals", "sleep_tool", "tool_suggest", "skill_search"];
-      return [exe, "--no-daemon", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-C", join(dir, "cwd"), "-m", model, "--output-schema", join(dir, "home", "schema.json"), "-c", 'web_search="disabled"', ...off.flatMap((f) => ["--disable", f]), "--", prompt];
+    off: async (io, exe, env) => {
+      const r = await io.run([exe, "--no-daemon", "features", "list"], undefined, QUEUE_SECS, { env });
+      if (r.code) throw new Error(`codex features list exited ${r.code}: ${clean(r.err || r.out, 300)}`);
+      return judgeOff(parseFeatures(r.out));
     },
+    argv: (exe, model, prompt, dir, _spec, off) => [exe, "--no-daemon", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-C", join(dir, "cwd"), "-m", model, "--output-schema", join(dir, "home", "schema.json"), "-c", 'web_search="disabled"', ...off.flatMap((f) => ["--disable", f]), "--", prompt],
     env: (home, _dir, spec) => {
       writeFileSync(join(home, "schema.json"), JSON.stringify(spec.schema));
       return { CODEX_HOME: home };
@@ -93,6 +95,23 @@ export const codex: Agent = {
   },
   manual: [["a Codex session is in the app history", false]],
 };
+
+// Plain transport and model features; every other enabled one is off, so a feature a new Codex adds starts disabled.
+const JUDGE_KEEP = new Set(["enable_request_compression", "unbounded_connection_retries", "system_proxy_fallback", "api_key_model_discovery", "reasoning_effort_override", "concurrent_reasoning_summaries"]);
+
+/** `codex features list` rows: name, stage (may be two words), enabled. */
+export function parseFeatures(out: string) {
+  const rows = out.split("\n").filter((l) => l.trim()).map((l) => {
+    const m = /^(\w[\w.-]*)\s+(\S.*?)\s+(true|false)\s*$/.exec(l);
+    if (!m) throw new Error(`codex features list: cannot read "${clean(l, 80)}"`);
+    return { name: m[1]!, stage: m[2]!, enabled: m[3] === "true" };
+  });
+  if (!rows.length) throw new Error("codex features list: no features");
+  return rows;
+}
+
+/** The features the judge disables: every enabled one Codex still has that is not kept. */
+export const judgeOff = (rows: ReturnType<typeof parseFeatures>) => rows.filter((r) => r.enabled && r.stage !== "removed" && !JUDGE_KEEP.has(r.name)).map((r) => r.name);
 
 /** Codex's `codex queue`; `--resume` loads an idle thread. */
 export const codexQueue = (io: Pick<Io, "run">): Deliverer => {

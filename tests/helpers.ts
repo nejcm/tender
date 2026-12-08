@@ -39,6 +39,8 @@ import { pass, worktreeIds } from "../src/pass";
 import type { liveStates } from "../src/session/question";
 
 export let root: string;
+/** `codex features list` stdout from Codex 0.174. */
+export const CODEX_FEATURES = readFileSync(join(import.meta.dir, "fixtures/codex-features-0.174.txt"), "utf8");
 export const FAKE_API_KEY = "sk-test-host-credential-only";
 export const CLI_TIMEOUT = 30_000;
 export function fakeApiKey(agent: AgentName) {
