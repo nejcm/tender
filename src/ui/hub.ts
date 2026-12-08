@@ -31,7 +31,6 @@ export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node
     const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), sibling.signal, ...(cancel ? [cancel] : [])]);
     const bearer = token(node);
     const get = (path: string) => call(io, node, "GET", path, undefined, bearer, signal);
-    // A hub from before held=1 ignores it and lists every task, so a row without `holder` refuses the answer.
     const claims = async (after = "", got: Wire[] = []): Promise<Wire[]> => {
       const { tasks } = await get(`/v1/tasks?held=1${after && `&after=${after}`}`);
       if (!Array.isArray(tasks) || tasks.some((t) => t?.holder === undefined)) throw new Error(OLD_HUB);

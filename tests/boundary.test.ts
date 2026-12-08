@@ -89,8 +89,6 @@ test("the forge never imports a tracker", () => {
   expect(files.flatMap((f) => crossings(f, readFileSync(join(ROOT, f), "utf8"), /^src\/trackers(\/|\.ts$|$)/)), REWORD).toEqual([]);
 });
 
-// src/local.ts and tender.ts wire both sides into one process; runner and developer code may read only id shapes and secret names from the registry.
-// src/intake.ts, src/judge.ts and src/guardrail.ts are the hub's halves of intake, the judge and guardrails; the runner reads their wire format from src/intake-protocol.ts.
 const HUB_SIDE = /^src\/(hub|trackers|intake|judge|guardrail)(\/|\.ts$|$)/;
 const ROLES = {
   runner: /^src\/(node\/|session\/|agents\/|(pass|doctor|notify)\.[^/]+$)/,
@@ -169,7 +167,6 @@ test("the role check refuses every spelling of a hub or tracker path but one sta
   expect(notTs([...odd, "src/node/ok.ts", "src/review/merge.mts", "src/hub/z.js"])).toEqual(odd.map((f) => `${f}: a role module must be .ts`));
 });
 
-// The hub schedules intake, the judge and guardrails and files their answers; runners spawn the scripts and the agents.
 const SPAWNS = /^src\/session\/intake\.ts$|^src\/agents\//;
 
 test("hub and shared intake modules never spawn a script or an agent", () => {

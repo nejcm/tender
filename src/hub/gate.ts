@@ -49,7 +49,6 @@ async function baseNoise(io: Io, repo: string, pr: Pr): Promise<string[]> {
   return failed.filter((n) => red.has(n));
 }
 
-// The only Tracker.done call outside the adapters: a ticket is done only through the gate.
 async function close(tr: Tracker, t: Ticket, step?: HubGate["step"]) {
   if (step && !step("verifying", "merged")) return false;
   await tr.done(t);
@@ -58,8 +57,7 @@ async function close(tr: Tracker, t: Ticket, step?: HubGate["step"]) {
 }
 
 // tender merges, pinned to the head it judged (the agent's git credential can still push to the base; see docs/auto-merge.md). "Not merged" and shadow's verdict are commented once per head SHA and reason; shadow skips a push that keeps its last verdict.
-// With `share`, the first view also fetches `share.extra` and lands in `share.pr`, so feedback need not view the PR again.
-// Returns that view unless tender merged, or tried to merge, the PR.
+// With `share`, the first view also fetches `share.extra` and lands in `share.pr`, so feedback need not view the PR again; returns that view unless tender merged, or tried to merge, the PR.
 export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked = false, share?: { extra: "talk"[]; pr?: Pr }, hub?: HubGate): Promise<Pr | undefined> {
   const dir = repoDir(cfg, r.key);
   const forge = forgeOf(r.key);

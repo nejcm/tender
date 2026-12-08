@@ -26,7 +26,6 @@ const DML = /^(?:\s+|\/\*[\s\S]*?\*\/|--[^\n]*\n)*(select|insert|update|delete|w
 const comparable = (prev: Snapshot, now: Snapshot) => prev.reset === now.reset && String(prev.users) === String(now.users);
 
 /** Queries over both thresholds in the window `prev`..`now`; none across a stats reset or a changed `--user` list, and a query whose counters went down starts over. */
-// shortcut: an entry evicted and re-created with more calls than before reads as one window of inflated delta; use PG17's per-entry stats_since if that bites.
 export function slow(prev: Snapshot, now: Snapshot, min: { calls: number; meanMs: number }): Slow[] {
   if (!comparable(prev, now)) return [];
   const out: Slow[] = [];

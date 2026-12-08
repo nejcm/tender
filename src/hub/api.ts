@@ -126,7 +126,6 @@ const trackerOp = (b: Body): Op => {
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
   return { op, url };
 };
-// `?attempt_id=&fence=`: how that attempt stands, whether it holds the task with launch margin, and its PR.
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
   if (!q.has("attempt_id")) return {};
   const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
@@ -149,7 +148,6 @@ const mergeFile = (b: Body) => {
   if (v !== undefined && v.length > MAX_MERGE_BYTES) throw bad(`merge must be at most ${MAX_MERGE_BYTES} characters`);
   return v;
 };
-// `for: "me"` names the caller's human: itself, or an agent's owner.
 const forMe = (c: Caller, v: unknown) => {
   if (v === undefined || v === null) return undefined;
   if (v !== "me") throw bad('for must be "me"');
@@ -168,7 +166,6 @@ const runSchema = (q: URLSearchParams) => {
   if (v !== null && v !== "1") throw bad("schema must be 1");
   return v === null ? {} : { schema: 1 };
 };
-// `areas` names the repo's `.tender/` scopes, `paths` adds globs; exclusive unless `mode` says shared.
 const area = (c: Ctx): Area | undefined => {
   const names = list(c.body, "areas");
   const paths = list(c.body, "paths");
@@ -255,13 +252,11 @@ const child = (v: unknown): Child => {
   if (!needs.every(Number.isSafeInteger)) throw bad("a child's needs must be indexes of earlier children");
   return { title: str(c, "title"), body: optStr(c, "body"), paths: paths as string[], needs: needs as number[] };
 };
-// A plan opens no PR: it is reported as in_review with its children.
 const planned = (b: Body): Plan => {
   if (b.outcome !== "in_review" || b.pr !== undefined || b.merge !== undefined) throw bad("a plan is reported with outcome in_review and no pr or merge");
   const p = obj(b.plan, "plan");
   return { summary: optStr(p, "summary"), children: list(p, "children").map(child) };
 };
-// Intake runs only report a result: no repo credentials, tracker writes, artifacts or links.
 const notIntake = (c: Ctx) => {
   if (c.task.kind === INTAKE_KIND) throw new HubError("forbidden", 403, `T-${c.task.id} is an intake run; it only reports its result`);
 };
@@ -422,7 +417,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
   const granted = (c: Ctx, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), ...(r.task.feedback !== null && { backlog: backlog(db, r.task.id, c.caller.scopes.repos), through: db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id }), ...(r.task.kind === INTAKE_KIND && { state: intakeState(db, r.task.id) }), taken: taken(db, c.at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
 
-  // A branch's ticket (`branchTicket`) as the ref of a task the hub has, else of a ticket one of its tracker sources routes.
   const ticketRef = (repo: string, ticket: string): Ref => {
     const refs = ticketRefs(repo, ticket, route.sources);
     if (!refs.length) throw bad("ticket must be #<n> or <KEY>-<n>");
@@ -437,7 +431,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
 
   // A cached PR is read fresh before a first link, after the presence write commits; its result is applied as a delivery would be.
-  // A failed read waits 1 minute, doubling to 1 hour, per URL.
   const failed = new Map<string, { until: number; fails: number }>();
   // Per task and URL, until when a read is skipped: once that task's read found the PR another task's, or (`sweep`) once reconciliation applied it.
   const held = new Map<string, number>();
@@ -644,7 +637,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const holds = holdsIn(c.body);
         if (c.body.auth !== undefined) reportAuth(db, c.at, c.caller.identityId, authIn(c.body.auth));
-        // One write for all of a runner's claims: each answers its lease or its own refusal.
         const leases = holds.map((h) => {
           try {
             const t = findTask(db, h.task);

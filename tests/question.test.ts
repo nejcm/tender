@@ -235,7 +235,6 @@ function deliver(opts: { agent?: string; authors?: string[]; open?: string[]; dr
   const run = () => pass(cfg, io, () => f.tr, tenderFixture(), async (_d, id) => (states.push(id), state));
   return {
     ...f, cmds, logs, reads, states, order, run, w,
-    // The owner answers the open question on the hub.
     answer: (text = "Use Postgres") => {
       const a = f.db.query<{ id: number; to_owner_id: number }, []>("SELECT id, to_owner_id FROM asks WHERE kind = 'question' AND state = 'open' ORDER BY id DESC").get()!;
       hubAnswer(f.db, Date.now(), a.to_owner_id, a.id, text);
@@ -557,7 +556,6 @@ const steerFile = () => join(root, "acme/web/gh-1.steer");
 const message = () => join(root, "acme/web/gh-1/.tender/run/message.md");
 const steer = (seq: number) => (mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true }), writeFileSync(steerFile(), JSON.stringify({ seq })));
 const seen = () => JSON.parse(readFileSync(steerFile(), "utf8")).seq;
-// The hub event that took the comment in.
 const seqOf = (d: { db: ReturnType<typeof deliver>["db"] }, id: string) => d.db.query<{ id: number }, [string]>("SELECT id FROM events WHERE kind = 'task.tracker_comment' AND json_extract(data, '$.comment_id') = ?").get(id)!.id;
 const iso = (ms: number) => new Date(ms).toISOString();
 const listed = (d: ReturnType<typeof deliver>, list: TicketComment[]) => void (d.tr.comments = async () => list);

@@ -19,7 +19,6 @@ export function notifying(event: Io["event"], cfg: Pick<Config, "host" | "notify
       const timer = setTimeout(() => {
         late = true;
         try {
-          // shortcut: a group that empties and whose id becomes a new group's before the deadline gets this kill; a group-safe kill needs pidfd_send_signal (Linux 6.9+), which Bun does not expose.
           process.kill(-p.pid, "SIGKILL");
           // The leader already exited 0, so nothing else reports the worker this kills.
           if (p.exitCode === 0) fail(`timed out after ${timeout / 1000}s`);

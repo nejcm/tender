@@ -80,7 +80,6 @@ export function attach(db: Database, at: number, actor: number, h: Hold & { kind
   return { artifact_id: id };
 }
 
-/** The task's artifacts, oldest first. */
 export const artifacts = (db: Database, taskId: number) =>
   db
     .query<{ id: number; kind: string; body: string; author_id: number; attempt_id: number; created_at: number }, [number]>("SELECT id, kind, body, author_id, attempt_id, created_at FROM artifacts WHERE task_id = ? ORDER BY id")

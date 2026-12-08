@@ -11,7 +11,6 @@ const UNREAD_TRIGGER = `CREATE TRIGGER tasks_unread AFTER UPDATE OF state, reque
 // A failed or canceled task's round is over, so it no longer holds a review slot or reopens as a round; only a review, never a round, goes done.
 const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('failed', 'canceled') AND NEW.feedback IS NOT NULL BEGIN UPDATE tasks SET feedback = NULL WHERE id = NEW.id; END";
 
-/** The store's tables, created whole in an empty file; any change bumps `version`, and a store at another version must be deleted. */
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
@@ -111,7 +110,6 @@ function create(db: Database, schema: Schema = SCHEMA, file = ":memory:", hint =
 /** `openDb` for the hub: a write waits for another process's lock instead of failing after `BUSY_MS`. */
 export const openHubDb = (file: string) => openDb(file, HUB_BUSY_MS);
 
-/** Runs the synchronous `fn` in one `BEGIN IMMEDIATE` transaction: its writes all commit, or none do when it throws. */
 export const tx = <T>(db: Database, fn: () => T): T => db.transaction(fn).immediate();
 
 type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };
@@ -161,5 +159,4 @@ export function recorder(file: string, host: string, log: (m: string) => void): 
 /** Where the hub keeps its store, and with it the event log and intake's state: `hub.db`, else `tender.db` in the workspace (single-host mode). */
 export const hubFile = (cfg: Config) => cfg.hub?.db ?? join(cfg.workspaceRoot, DB_FILE);
 
-/** The CLI's `Io.event`: none in a dry run, which writes nothing. */
 export const events = (cfg: Config, dry: boolean, log: (m: string) => void) => (dry ? undefined : recorder(hubFile(cfg), cfg.host, log));

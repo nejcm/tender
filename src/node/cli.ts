@@ -145,7 +145,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
 export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}) =>
   show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }));
 
-/** Prints task `id`'s messages, oldest first, one `[<message id>] <kind> from <who> (<trust>): <body as a JSON string>` each (`tender msg ls`). */
+/** Prints task `id`'s messages, oldest first, one `[<message id>] <kind> from <who> (<trust>)[ re <reply id>]: <body as a JSON string>` each (`tender msg ls`). */
 export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (line: string) => void = console.log) =>
   feed(io, node, 0, false, (line) => {
     const e = JSON.parse(line);

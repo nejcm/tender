@@ -160,7 +160,6 @@ test("watch picks the dashboard only on a TTY without --plain, and falls back wh
   expect(calls).toEqual(["dash", "plain", "plain", "dash", "tender: dashboard unavailable (no native lib), using plain output", "plain"]);
 });
 
-// A real tmux PTY exercises both views and restores the terminal on quit and SIGTERM.
 test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a tmux pty", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tenderd-"));
   const repo = join(import.meta.dir, "..");

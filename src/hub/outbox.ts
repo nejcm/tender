@@ -33,7 +33,6 @@ export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskI
 export const fromHub = (body: string) => body.split("\n").some((l) => /^tender-hub: T-\d+ \S+$/.test(l.trim()));
 const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_BACKOFF);
 
-/** The task's tracker ticket: its origin ref, else the first linked ticket. */
 export const ticketRef = (db: Database, taskId: number) =>
   db.query<{ system: string; external_id: string; url: string | null }, [number]>("SELECT system, external_id, url FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
 

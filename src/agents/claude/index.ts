@@ -18,7 +18,6 @@ const ABSOLUTE = /^\/.{0,4095}$/;
 // A setup-token has no profile scope, so Claude cannot pick a model from the plan.
 const DEFAULT_MODEL = "opus";
 
-/** The ticket's own Claude config dir, a sidecar of its worktree. */
 export const claudeHome = (wt: string) => `${wt}.claude`;
 /** Claude Code's project dir name for a cwd: every non-alphanumeric char becomes "-". */
 export const claudeDir = (wt: string) => join(claudeHome(wt), "projects", wt.replace(/[^A-Za-z0-9]/g, "-"));
@@ -148,7 +147,6 @@ const post = (path: string, line: string) =>
     sock.on("error", fail);
   });
 
-// shortcut: unverified line format (the docs name only the auth line); confirm against a live session in the P0b harness.
 const socketLine = (s: Session, text: string) => post(s.address!, `${JSON.stringify({ type: "message", text })}\n`);
 /** Claude Code's cross-session socket: a message mid-turn is read between tool calls, and one to an idle session starts a turn. */
 export const claudeSocket: Deliverer = { inject: socketLine, wake: socketLine };

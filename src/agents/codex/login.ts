@@ -78,7 +78,6 @@ function codexIdentity(o: any) {
   return typeof account === "string" && account && typeof user === "string" && user ? { account, user } : undefined;
 }
 
-// `dir`'s record when it is for `id`'s account and user.
 function codexRecorded(dir: string, id: { account: string; user: string }) {
   try {
     const r = JSON.parse(readFileSync(codexAccount(dir), "utf8"));
@@ -138,7 +137,6 @@ export function refreshCodexCopy(io: Io, dir: string, login: string, source?: st
       }
       // First, so a crash after the rename still finds the new token recorded; prev covers a lost rename.
       record(dir, id, next.tokens.access_token, hash, source);
-      // shortcut: a session `codex login` landing between this re-read and the rename is overwritten; Bun has no flock to take Codex's lock.
       if (read()?.tokens?.access_token !== token) {
         rmSync(tmp, { force: true });
         return "changed";
@@ -289,7 +287,6 @@ function hubParsed(login: string) {
   return o;
 }
 
-/** The hub's half of the `hub` source: the hub alone refreshes the ChatGPT login, weekly and when its access token has under a day left, and serves claims its allowlisted copy. */
 export const codexBroker: LoginBroker = {
   due: (login, now) => {
     try {
@@ -344,7 +341,6 @@ function hubCopy(dir: string) {
   }
 }
 
-/** The `hub` source: the hub holds the ChatGPT login and serves each claim its access token, which the runner copies into the session as `login` does. */
 export function codexHubSource(home: (wt: string) => string): AuthSource {
   let state: HubLoginState | undefined;
   return {

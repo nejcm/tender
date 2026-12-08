@@ -143,7 +143,6 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
     r = await send("/v1/tasks/propose", { repo, title: branch, ticket, for: "me", ...(p.paths.length && { paths: p.paths }) }, "propose");
   } catch (e) {
     if (!fatal(e)) throw e;
-    // A pending key from an older node may have been spent on another repo's proposal.
     if ((e as { code?: string }).code === "idempotency_conflict") return void (rekey(), io.log(`${who}: branch ${branch} is proposed again with a fresh key`));
     io.log(`${who}: branch ${branch} links no task: ${(e as Error).message}`);
     return record(null);

@@ -132,8 +132,7 @@ export interface Config {
   /** The config has a `runner` section, so `run`, `open` and `resume` work here. */
   runner?: true;
   agentAuth?: Partial<Record<AgentName, string>>;
-  /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`): its base URL and the file that holds this machine's token. */
-  /** `share`: this machine's sharing rule per repo (`dev.share`), over the repo's own; `local`: the in-process hub `localHub` wired, never set by config. */
+  /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`); `share` is `dev.share` per repo, over the repo's own; `local` marks the in-process `localHub`, never set by config. */
   node?: { hub: string; tokenFile: string; share?: Record<string, Share>; local?: true };
   /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
   notify?: string[];

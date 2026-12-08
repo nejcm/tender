@@ -72,6 +72,7 @@ The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender r
 - Design notes: [agent questions](docs/agent-questions.md)
 - [ADR 0001: company collaboration hub](docs/adr/0001-company-collaboration-hub.md): developers' local agents on the hub, what is shared, what was rejected, and the rollout
 - [ADR 0002: hub, runner and developer roles](docs/adr/0002-roles-split.md): pull dispatch, runner death, joining, agent logins, and the rollout
+- [ADR 0003: invariants the code relies on](docs/adr/0003-code-invariants.md): decisions moved out of code comments
 
 ## Status
 

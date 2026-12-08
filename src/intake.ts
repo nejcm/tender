@@ -61,7 +61,6 @@ export function canFile(io: Io, tr: Tracker, s: Source, feature: string): tr is 
   return false;
 }
 
-/** What `s` files a repo's intake tickets against: the repo and its `tracker` block for `s`'s tracker. */
 export const intakeTarget = (r: Session, s: Source): Target => ({ repo: r.key, config: r.tracker?.[s.tracker] });
 
 export const fixesMarker = (shortId: string) => `tender-intake-fixes: ${shortId}`;

@@ -11,7 +11,6 @@ import type { Config, Io, Source, Tracker } from "./types";
 import { agentBranch, clean, passLocked, SAFE_ID } from "./util";
 
 const DAY = 86_400_000;
-// shortcut: only the first 200 open PRs per repo are swept; page the API if a repo ever has more.
 const LIMIT = 200;
 // One argv string is capped at 128 KiB; 30k chars stay under it even at 4 bytes each.
 const MAX_DIGEST = 30_000;

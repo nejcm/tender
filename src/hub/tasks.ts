@@ -68,10 +68,8 @@ export const UNREAD = "blockers not read yet";
 export const unread = (db: Database, taskId: number, unseen = false) =>
   db.run("UPDATE tasks SET blocked = ?, blocked_at = NULL, labels = iif(?, NULL, labels) WHERE id = ? AND EXISTS (SELECT 1 FROM external_refs WHERE task_id = tasks.id AND kind = 'ticket')", [UNREAD, unseen, taskId]);
 const WORKABLE: State[] = ["open", ...HOLDING, "orphaned"];
-// An agent's report never reaches `done`: only the gate moves a task there.
 export const OUTCOMES = { working: null, in_review: "completed", failed: "failed" } as const;
 
-/** A SQL list of `states`, for `state IN …`. */
 export const inSet = (states: readonly State[]) => `(${states.map((s) => `'${s}'`).join(", ")})`;
 /** SQL: the task is open or requeued, the TS `claimable`. */
 export const CLAIMABLE = "(state = 'open' OR (state = 'orphaned' AND requeue_ok))";
@@ -92,7 +90,6 @@ export const REVOKED_SESSION_KEEP = 86_400_000;
 export const DROP_SESSION_TOKENS = "DELETE FROM tokens WHERE attempt_id IS NOT NULL AND revoked_at < ?1";
 /** SQL: dismisses attempt `?1`'s open question. */
 export const DISMISS_QUESTIONS = "UPDATE asks SET state = 'dismissed' WHERE task_id = (SELECT task_id FROM attempts WHERE id = ?1) AND attempt_id = ?1 AND kind = 'question' AND state = 'open'";
-/** Whether attempt `id` is a developer session's claim. */
 export const sessionAttempt = (db: Database, id: number | null) => db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(id) !== null;
 export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
   db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
@@ -235,7 +232,6 @@ export function reportAuth(db: Database, at: number, actor: number, auth: Record
 // Attempt `id` is a developer session's or a human's: no start lease, no retry budget, gives back as `released`.
 const FREE = (id: string) => `EXISTS (SELECT 1 FROM attempts a JOIN identities i ON i.id = a.agent_id WHERE a.id = ${id} AND (a.session = 1 OR i.kind = 'human'))`;
 const free = (db: Database, attemptId: number | null) => db.query(`SELECT 1 WHERE ${FREE("?1")}`).get(attemptId) !== null;
-// Task events of `kind` whose `field` is `value`, and the 10-minute spans they fall in, since the owner last reopened the task or the last `reset` event.
 /** SQL: task `?1`'s events of kind `?2` whose field `?3` is `?4`, and their 10-minute spans, since its owner last reopened it or its last `?5` event. */
 export const SINCE =
   "SELECT count(*) AS n, count(DISTINCT substr(at, 1, 15)) AS spread FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = ?2 AND json_extract(data, '$.' || ?3) = ?4 AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND ((kind = 'task.reopened' AND json_extract(data, '$.by') = 'owner') OR kind = ?5)), 0)";

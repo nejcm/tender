@@ -323,7 +323,6 @@ async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: 
 const rechecked = async (tr: Tracker, t: Ticket, m: string) => (await tr.comments(t, 0)).some((c) => hasMarker(c.body, m));
 
 // The marked comment is the tracker's once-ever record, so it must land before the reopen; with the db lost, its presence stops any retry.
-// shortcut: a reopen that lands but reports failure, then a human close before the next run, gets reopened again; read the issue timeline if that bites.
 async function reopenOnce(tr: With<"reopen">, t: Ticket, m: string, id: string, detail: string, to: string) {
   if (!(await rechecked(tr, t, m))) await tr.comment(t, `intake ${id} still sees this after it was done, so it is reopened without the ready label.${detail ? ` ${defang(unmention(detail, to))}` : ""}\n\n${m}`);
   await tr.reopen(t);

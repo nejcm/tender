@@ -125,7 +125,6 @@ export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: 
         }),
       ) as Record<string, HubLoginState>;
     },
-    /** Refreshes each login that is due. */
     tick: (now: number) => Promise.all(Object.keys(brokers).map((a) => current(a, now).catch((e) => log(`${a} login unreadable: ${(e as Error).message}`)))),
   };
 }
