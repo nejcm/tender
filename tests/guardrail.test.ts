@@ -14,6 +14,8 @@ const PR = (n: number) => `https://github.com/acme/web/pull/${n}`;
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
 const MERGED = ago(1);
+// The review and the line comment of `view` and `setup`; comment 3, by the operator after the merge, was never delivered.
+const DELIVERED = ["1", "4"];
 const proposal = (o: object = {}) => ({ propose: true, kind: "lint", title: "Ban floating promises", body: "Enable no-floating-promises in eslint.config.js; it flags the unawaited save the reviewer caught.", reason: "the reviewer caught an unawaited call", ...o });
 const view = (o: object = {}) => ({
   state: "MERGED",
@@ -38,7 +40,7 @@ function setup({ lines = [{ id: 4, body: "use the typed client", created_at: "20
   }, dry);
   const ev = recorder(file, "box", io.log);
   for (const n of prs) {
-    ev("feedback-round", "acme/web", `gh-${n}`, { round: 1 });
+    ev("feedback-round", "acme/web", `gh-${n}`, { pr: PR(n), task: `T-${n}`, comments: DELIVERED });
     ev("merged", "acme/web", `gh-${n}`, { pr: PR(n), auto: false }, PR(n));
   }
   if (!dry) io.event = ev;
@@ -62,13 +64,13 @@ test("config: judge.guardrails is opt-in and boolean", () => {
 
 test("selection: merged agent PRs with a feedback round, in allowlisted repos, without a decision", () => {
   const s = setup({ prs: [1, 2] });
-  s.ev("feedback-round", "acme/web", "gh-3", { round: 1 });
-  s.ev("feedback-round", "other/repo", "gh-4", { round: 1 });
+  s.ev("feedback-round", "acme/web", "gh-3", { pr: PR(3), task: "T-3", comments: DELIVERED });
+  s.ev("feedback-round", "other/repo", "gh-4", { pr: "https://github.com/other/repo/pull/4", task: "T-4", comments: DELIVERED });
   s.ev("merged", "other/repo", "gh-4", { pr: "https://github.com/other/repo/pull/4" });
   s.ev("done", "acme/web", "gh-5", { pr: PR(5) });
   s.ev("guardrail", "acme/web", "gh-2", { pr: PR(2), propose: false }, PR(2));
-  expect(candidates(s.cfg, s.db, ago(14)).map(({ deliveredAt, ...c }) => c)).toEqual([{ repo: "acme/web", ticket: "gh-1", pr: PR(1) }]);
-  s.ev("feedback-round", "acme/web", "gh-5", { round: 1 });
+  expect(candidates(s.cfg, s.db, ago(14))).toEqual([{ repo: "acme/web", ticket: "gh-1", pr: PR(1) }]);
+  s.ev("feedback-round", "acme/web", "gh-5", { pr: PR(5), task: "T-5", comments: DELIVERED });
   expect(candidates(s.cfg, s.db, ago(14)).map((c) => c.ticket)).toEqual(["gh-1", "gh-5"]);
   s.db.run("UPDATE events SET at = ? WHERE kind = 'merged' AND ticket = 'gh-1'", [ago(15)]);
   expect(candidates(s.cfg, s.db, ago(14)).map((c) => c.ticket)).toEqual(["gh-5"]);
@@ -192,9 +194,8 @@ test("window: a PR GitHub says merged over 14 days ago is recorded as skipped wi
   expect(s.decisions()).toEqual([{ ticket: "gh-1", pr: PR(1), skipped: "merged over 14 days ago" }]);
 });
 
-test("feedback: comments made after the last delivered round are left out", async () => {
-  const s = setup({ pr: () => view({ reviews: [{ id: 1, body: "late", state: "COMMENTED", submittedAt: ago(1.5), author: { login: "op" } }] }) });
-  s.db.run("UPDATE events SET at = ? WHERE kind = 'feedback-round'", [ago(2)]);
+test("feedback: an operator comment no round delivered is left out, even one made before the last round", async () => {
+  const s = setup({ pr: () => view({ reviews: [{ id: 5, body: "never delivered", state: "COMMENTED", submittedAt: "2026-02-26T00:00:00Z", author: { login: "op" } }] }) });
   s.io.run = ((run) => async (argv: string[], ...rest: any[]) => (argv[1] === "api" ? { code: 0, out: "[]", err: "" } : run(argv, ...rest)))(s.io.run);
   await s.go();
   expect(s.prompts).toEqual([]);
@@ -234,7 +235,7 @@ test("runs inside tender intake after the rules, only when on and no single rule
     const s = setup({ guardrails: on });
     rmSync(join(root, DB_FILE), { force: true });
     const ev = recorder(join(root, DB_FILE), "box", s.io.log);
-    ev("feedback-round", "acme/web", "gh-1", { round: 1 });
+    ev("feedback-round", "acme/web", "gh-1", { pr: PR(1), task: "T-1", comments: DELIVERED });
     ev("merged", "acme/web", "gh-1", { pr: PR(1) }, PR(1));
     const now = Date.now();
     await intake(s.cfg, s.io, { now, only, tracker: () => fakeTracker({}).tr });

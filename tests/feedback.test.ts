@@ -38,6 +38,7 @@ test("feedback: allowlisted comments only, debounced, then one round for the las
   expect(cursor(d)).toEqual({ seenAt: Date.parse(old), rounds: 1 });
   expect(d.db.query("SELECT kind FROM events WHERE kind = 'task.feedback'").all()).toHaveLength(1);
   expect(d.events.filter((e) => e.startsWith("feedback-round"))).toEqual(["feedback-round acme/web gh-1"]);
+  expect(d.rounds).toEqual([{ pr: d.url, task: "T-1", comments: ["9", "c1"] }]);
   reported(d);
   expect(d.task()).toMatchObject({ state: "in_review", feedback: null });
   await d.round();

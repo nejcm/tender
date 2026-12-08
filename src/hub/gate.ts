@@ -385,8 +385,9 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       // A developer's session PR is theirs to fix: no runner gets a round for it.
       const rounds = !rep.session && !rep.branch;
       let fb: Awaited<ReturnType<typeof prFeedback>> | undefined;
+      let delivered: string[] = [];
       const feedback = async (pr: Pr) =>
-        (fb ??= !rounds || pr.state !== "open" ? "clear" : await prFeedback(db, now, io, { id, slug, attempt: rep.attempt }, r, pr, { rounds: async () => (ses ?? (await load(r).catch(() => undefined)) ?? r).feedbackRounds, held, parked: () => hit.tracker.parked(t) }));
+        (fb ??= !rounds || pr.state !== "open" ? "clear" : await prFeedback(db, now, io, { id, slug, attempt: rep.attempt }, r, pr, { rounds: async () => (ses ?? (await load(r).catch(() => undefined)) ?? r).feedbackRounds, held, parked: () => hit.tracker.parked(t), delivered: (ids) => (delivered = ids) }));
       // A verifying task whose merge failed is merged again only without feedback, which sends it back to review for a round.
       const clear = async (pr: Pr) => {
         const was = stateNow();
@@ -399,7 +400,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or hit the cap already.
       const got = asks ? await feedback(pr) : fb;
-      if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}` });
+      if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });
       else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, `feedback-cap:${id}:${rep.attempt}`);
       else if (asks && pr && got && hit.tracker.toReadyToMerge && !(await hit.tracker.parked(t))) {
         const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
