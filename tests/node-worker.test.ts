@@ -464,6 +464,38 @@ test("an orphaned task's holder revives it with its next renew; once the hub req
   expect([a.hold().state, h.state(), h.count("task.requeued"), a.cmds.filter((c) => /kill-window/.test(c))]).toEqual(["lost", "orphaned", 1, ["tmux kill-window -t @0"]]);
 });
 
+test("a check whose read of an orphan is answered after the renew timer revived it keeps the claim", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  h.step(LEASE);
+  h.sweep();
+  const real = a.io.fetch;
+  let read!: () => void;
+  const reading = new Promise<void>((ok) => (read = ok));
+  let answer!: () => void;
+  const answered = new Promise<void>((ok) => (answer = ok));
+  a.io.fetch = (async (r: Request) => {
+    if (r.method !== "GET" || !new URL(r.url).pathname.endsWith("/tasks/T-1")) return real(r);
+    const got = await real(r);
+    read();
+    await answered;
+    return got;
+  }) as typeof fetch;
+  const now = Date.now();
+  try {
+    setSystemTime(now + 10 * LEASE);
+    const checked = a.w.check({ ...t1(), repo: "acme/web" });
+    await reading;
+    await a.w.renew();
+    answer();
+    expect([await checked, a.hold().state, h.state(), h.count("task.revived"), a.cmds.filter((c) => /kill-window/.test(c))]).toEqual(["mine", "held", "working", 1, []]);
+  } finally {
+    setSystemTime();
+  }
+});
+
 test("a pass that reaches the hub before the renew keeps a session whose claim lapsed: its orphan is revived, and its refused report renews the lease and goes through", async () => {
   const h = setup();
   const a = h.node("a");
@@ -677,7 +709,7 @@ test("a give-back sent again waits only its retry timeout on a hub that never an
   hang = true;
   const t0 = Date.now();
   await a.w.next({ max: 1, repos: ["acme/other"] });
-  expect(Date.now() - t0).toBeLessThan(7000);
+  expect(Date.now() - t0).toBeLessThan(2000);
 }, 10_000);
 
 test("a replayed grant whose lease lapsed is renewed while the hub has not requeued it; once requeued it is not started, with no alert", async () => {
@@ -1103,7 +1135,7 @@ test("a claim whose refused renew fails outright never frees the queue while the
 });
 
 test("a tick renews every claim in one request and sends their proofs of exit at once, briefly, so 4 claims on a hanging hub take one call's time", async () => {
-  const h = setup({ retryMs: 500 });
+  const h = setup({ retryMs: 1000 });
   await batch(h, 4);
   const a = h.node("a");
   const grants = await a.w.next({ max: 4, repos: ["acme/web"] });
@@ -1135,7 +1167,7 @@ test("a tick renews every claim in one request and sends their proofs of exit at
     setSystemTime();
   }
   expect([most, a.cmds.filter((c) => /kill-window/.test(c)).length]).toEqual([1, 4]);
-  expect(performance.now() - t0).toBeLessThan(1500);
+  expect(performance.now() - t0).toBeLessThan(3000);
 }, 30_000);
 
 test("a give-back sent again never drops a newer grant of its task", async () => {
@@ -1667,7 +1699,7 @@ test("a refused token's halt stops every session before it sends an exit proof, 
   const started = Date.now();
   expect(await a.w.halt()).toBe(true);
   expect(killsAtProof - kills0).toBe(2);
-  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(Date.now() - started).toBeLessThan(3000);
   expect(rows()).toEqual([{ ticket: "gh-1", state: "ended" }, { ticket: "gh-2", state: "lost" }]);
 }, 20_000);
 
@@ -1706,7 +1738,7 @@ test("a tick that meets a refused token goes straight to shutdown: both sessions
   for (const f of hung) f();
   expect(a.cmds.slice(before).filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
   expect(calls).toEqual(["/v1/tasks/T-2/exited"]);
-  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(Date.now() - started).toBeLessThan(3000);
 }, 20_000);
 
 // Hangs a call until its signal aborts; `aborted` counts the hung calls the worker gave up on.

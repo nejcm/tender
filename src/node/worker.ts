@@ -419,13 +419,13 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
 
   const check = async (t: Ticket & { repo: string }): Promise<"mine" | undefined> => {
     const r = row(t.repo, t.id);
-    const live = r && r.state !== "lost" ? r : undefined;
-    if (!live) return;
+    const read = r && r.state !== "lost" ? r : undefined;
+    if (!read) return;
     // Read outside the queue, so no renew waits on it; a row that changed meanwhile is checked again.
-    const got: Wire = await send("GET", fenced(live)).catch((e: Error) => (refused(e) ? e : Promise.reject(e)));
+    const got: Wire = await send("GET", fenced(read)).catch((e: Error) => (refused(e) ? e : Promise.reject(e)));
     const settled = await serial(async (): Promise<"mine" | "again" | undefined> => {
-      const now = row(t.repo, t.id);
-      if (now?.state !== live.state || now.attempt_id !== live.attempt_id) return "again";
+      const live = row(t.repo, t.id);
+      if (!live || live.state !== read.state || live.attempt_id !== read.attempt_id || live.lease_until !== read.lease_until) return "again";
       if (got instanceof Error) return void (await lose(live, `refused: ${got.message}`));
       const task = got.task;
       const s: Standing = got.standing;
@@ -452,8 +452,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (alive(live, await windows(cfg, io)) ? await revive(live) : !due(live)) return "mine";
         return void (await lose(live, `no longer held: ${task.state}, fence ${task.fence}`));
       }
-      // Another runner took its next round: no exit proof is owed.
-      if (live.state === "ended" && s.as === "stale") return void (await stopHeld(live), mark(live, "lost"));
+      // Another runner took its next round: no exit proof is owed; a failed stop is tried again at the next check.
+      if (live.state === "ended" && s.as === "stale" && task.attempt_id !== live.attempt_id)
+        return void (await stopHeld(live).then(() => mark(live, "lost"), (e: Error) => io.log(`stop ${t.repo}/${t.id} failed: ${e.message}`)));
       // An ended attempt left no session to stop.
       if (live.state === "held" || !free) await lose(live, `no longer held: ${task.state}, fence ${task.fence}`);
     });

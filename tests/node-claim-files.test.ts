@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { claimFiles } from "../src/node/claim-files";
 import type { Row } from "../src/node/worker";
 import { config, fakeIo, root, useTempRoot } from "./helpers";
@@ -17,12 +18,12 @@ const setup = (answer: (path: string) => Promise<object>) => {
     row: () => now,
     at: (r, op) => `/v1/tasks/${r.task}/${op}`,
     hold: (r) => ({ attempt_id: r.attempt_id, fence: r.fence }),
-    refused: () => false,
+    refused: () => true,
     revive: async () => false,
     due: () => false,
     unstopped: new Set(),
   });
-  return { files, end: () => (now = { ...held, state: "ended" }) };
+  return { files, end: () => (now = { ...held, state: "ended" }), next: () => (now = { ...held, attempt_id: 2 }) };
 };
 
 test("an App token minted for a held claim is saved, and one answered after the claim ended is not", async () => {
@@ -35,4 +36,15 @@ test("an App token minted for a held claim is saved, and one answered after the 
   live.files.unmint(held);
   expect(await late.files.mint(held)).toBeUndefined();
   expect([existsSync(late.files.appFile(held)) && readFileSync(late.files.appFile(held), "utf8"), late.files.minted(held)]).toEqual(["", false]);
+});
+
+test("a refusal answered after the ticket's next round took the claim leaves that round's App token", async () => {
+  const late = setup(async () => {
+    late.next();
+    throw Object.assign(new Error("not held"), { code: "not_holder" });
+  });
+  mkdirSync(dirname(late.files.appFile(held)), { recursive: true });
+  writeFileSync(late.files.appFile(held), "ghs_2");
+  expect(await late.files.mint(held)).toBeUndefined();
+  expect(readFileSync(late.files.appFile(held), "utf8")).toBe("ghs_2");
 });

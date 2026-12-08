@@ -34,18 +34,22 @@ export function claimFiles(
   // When each claim's App token expires, by this clock; unknown after a restart, so refreshed at once.
   const expiry = new Map<string, number>();
   const appFile = (r: Row) => forgeOf(r.repo).tokenFile(repoDir(cfg, r.repo), r.ticket);
+  // A refresh runs outside the queue, so its answer may land after the claim ended.
+  const gone = (r: Row) => {
+    const now = row(r.repo, r.ticket);
+    return now?.state !== r.state || now.attempt_id !== r.attempt_id;
+  };
   // A local hub with no App leaves the session on the host's gh login; a remote one fails the start. A refusal empties the file, so nono's capture fails instead.
   const mint = async (r: Row, revived = false): Promise<string | undefined> => {
     const k = winName(r.repo, r.ticket);
     try {
       const got = await post(at(r, "github-token"), hold(r));
-      // A refresh runs outside the queue, so its answer may land after the claim ended.
-      const now = row(r.repo, r.ticket);
-      if (now?.state !== r.state || now.attempt_id !== r.attempt_id) return;
+      if (gone(r)) return;
       save(appFile(r), got.token);
       expiry.set(k, Date.parse(got.expires_at));
       return got.co_author;
     } catch (e) {
+      if (gone(r)) return;
       expiry.delete(k);
       if ((e as { code?: string }).code === "not_configured" && cfg.node.local) return void rmSync(appFile(r), { force: true });
       if (!refused(e)) throw e;
