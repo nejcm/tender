@@ -1,5 +1,7 @@
+import { dlopen, FFIType, read as peek } from "bun:ffi";
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { constants as OS } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Config, Io, Run, TicketComment, Tracker, With } from "./types";
 
@@ -88,7 +90,7 @@ export function excerpt(text: string | undefined, max = 1500) {
   return cps.length ? (cps.length > max ? "…" : "") + cps.slice(-max).join("") : undefined;
 }
 
-// Clone, the fetch before a start and checkout scale with repo size; everything else gets the runner's 60s default.
+// Clone, the fetch before a start and checkout scale with repo size, the open-PR list with its count; everything else gets the runner's 60s default.
 export const SLOW_SECS = 900;
 
 export async function read(io: Io, argv: string[], cwd?: string, secs?: number, opts?: Parameters<Io["run"]>[3]) {
@@ -260,3 +262,44 @@ export async function findExe(name: string, run: Run, writable: string[], which:
 
 // A compiled tender is not bun: it rejects `--no-env-file -e`.
 export const findBun = (writable: string[]) => hostExe("bun", COMPILED ? Bun.which("bun") : process.execPath, writable);
+
+/** Linux's pidfd calls; `send` answers 0 or the errno. `grouped` turns false once the kernel lacks PIDFD_SIGNAL_PROCESS_GROUP (6.9+). */
+export type Pidfd = { open(pid: number): number; send(fd: number, sig: number): number; close(fd: number): void; grouped: boolean };
+
+let libc: Pidfd | null | undefined;
+function linuxPidfd(): Pidfd | null {
+  if (libc !== undefined || process.platform !== "linux") return (libc ??= null);
+  try {
+    const { symbols: s } = dlopen("libc.so.6", { syscall: { args: [FFIType.i64, FFIType.i64, FFIType.i64, FFIType.i64, FFIType.u32], returns: FFIType.i64 }, __errno_location: { args: [], returns: FFIType.ptr } });
+    // pidfd_open is 434 and pidfd_send_signal 424 on every architecture; 4 is PIDFD_SIGNAL_PROCESS_GROUP.
+    return (libc = { open: (pid) => Number(s.syscall(434, pid, 0, 0, 0)), send: (fd, sig) => (Number(s.syscall(424, fd, sig, 0, 4)) === 0 ? 0 : peek.i32(s.__errno_location()!, 0)), close: closeSync, grouped: true });
+  } catch {
+    return (libc = null);
+  }
+}
+
+/** Process group `pid` (its leader's pid): by pidfd where the kernel can, so a reaped leader's id reused by another group is never signaled; else `kill(-pid)`. Open it right after the spawn; `close` once done. */
+export function processGroup(pid: number, sys = linuxPidfd()) {
+  let fd = sys?.grouped ? sys.open(pid) : -1;
+  return {
+    /** The path that delivered `sig`, or undefined when the group is gone. */
+    signal(sig: number): "pidfd" | "kill" | undefined {
+      if (fd >= 0 && sys!.grouped) {
+        const e = sys!.send(fd, sig);
+        if (!e) return "pidfd";
+        if (e === OS.errno.ESRCH) return;
+        if (e === OS.errno.EINVAL || e === OS.errno.ENOSYS) sys!.grouped = false;
+      }
+      try {
+        process.kill(-pid, sig);
+        return "kill";
+      } catch {
+        return;
+      }
+    },
+    close() {
+      if (fd >= 0) sys!.close(fd);
+      fd = -1;
+    },
+  };
+}

@@ -17,7 +17,7 @@ type Row = Session & { cwd: string | null; attempt_id: number | null; fence: num
 type Hold = { attempt_id: number; fence: number };
 // A link in flight: its requests reuse `key`, so a lost answer replays rather than repeats.
 // `mine`: the attempt this session last held, so a relink to it is no news to its holder.
-type Pending = { branch: string; repo?: string; key: string; paths: string[]; mine?: number };
+type Pending = { branch: string; repo: string; key: string; paths: string[]; mine?: number };
 
 // The refusals that mean the claim is no longer this session's, as for a worker.
 const LOST = ["fence_stale", "forbidden", "not_found"];
@@ -133,7 +133,7 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
   const record = (task: string | null, hold?: Hold) =>
     db.run("UPDATE sessions SET task = ?, attempt_id = ?, fence = ?, ticket = ?, branch = ?, link = NULL WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'", [task, hold?.attempt_id ?? null, hold?.fence ?? null, task && ticket, branch, s.cli, s.id]).changes > 0;
   const prior = s.link ? (JSON.parse(s.link) as Partial<Pending>) : undefined;
-  const p: Pending = prior?.branch === branch && (prior.repo ?? repo) === repo ? (prior as Pending) : { branch, repo, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true).catch(() => [])).filter(validGlob) : [] };
+  const p: Pending = prior?.branch === branch && prior.repo === repo ? (prior as Pending) : { branch, repo, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true).catch(() => [])).filter(validGlob) : [] };
   if (!free()) return;
   if (p !== prior) db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify(p), s.cli, s.id]);
   const send = (path: string, body: object, what: string) => post(io, node, path, body, `${p.key}:${what}`);
@@ -143,7 +143,6 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
     r = await send("/v1/tasks/propose", { repo, title: branch, ticket, for: "me", ...(p.paths.length && { paths: p.paths }) }, "propose");
   } catch (e) {
     if (!fatal(e)) throw e;
-    if ((e as { code?: string }).code === "idempotency_conflict") return void (rekey(), io.log(`${who}: branch ${branch} is proposed again with a fresh key`));
     io.log(`${who}: branch ${branch} links no task: ${(e as Error).message}`);
     return record(null);
   }

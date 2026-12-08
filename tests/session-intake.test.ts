@@ -6,7 +6,7 @@ import { AGENTS } from "../src/agents";
 import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseJudgeResult, parseResult } from "../src/intake-protocol";
 import { runIntake, runJudge, runTask } from "../src/session/intake";
 import { TENDER_DIR } from "../src/util";
-import { baseSha, config, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
+import { baseSha, CODEX_FEATURES, config, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -138,6 +138,7 @@ test("judge launches with the selected API-key route and a clean environment", a
   try {
     const { io } = fakeIo((argv, opts) => {
       if (argv[0] === "mise") return { out: process.execPath };
+      if (argv.includes("features")) return { out: CODEX_FEATURES };
       if (argv[0] !== "nono") return;
       const profile = readFileSync(argv[4]!, "utf8");
       const network = JSON.parse(profile).network;

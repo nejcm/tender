@@ -26,13 +26,13 @@ const pr = (n: number, over: object = {}) => ({
 });
 const revert = (n: number, of: string) => pr(n, { headRefName: `revert-${n}`, body: `Reverts ${of}\n\nmore`, files: [{ path: "src/x.ts" }] });
 
-function setup(list: object[], seed: (ev: (kind: string, ticket: string, data?: object, at?: string, repo?: string) => void, db: ReturnType<typeof openDb>) => void = () => {}) {
+function setup(list: object[] | ((search: string) => object[]), seed: (ev: (kind: string, ticket: string, data?: object, at?: string, repo?: string) => void, db: ReturnType<typeof openDb>) => void = () => {}) {
   repoFiles["config.yaml"] = 'autoMerge: shadow\ntrust:\n  - { paths: ["docs/**"], autoMerge: intelligent }\n';
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
   const db = openDb(join(root, "tender.db"));
   seed((kind, ticket, data, at = ago(1), repo = "acme/web") => db.run("INSERT INTO events (at, host, repo, ticket, kind, data) VALUES (?, 'box', ?, ?, ?, ?)", [at, repo, ticket, kind, data ? JSON.stringify(data) : null]), db);
   db.close();
-  const { io, cmds, logs } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify(list) } : undefined));
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify(typeof list === "function" ? list(a[a.indexOf("--search") + 1]!) : list) } : undefined));
   return { cmds, logs, go: (days?: number, byType?: boolean) => stats(cfg, io, { now: NOW, days, byType }) };
 }
 
@@ -64,7 +64,7 @@ test("stats: merged, reverts, rounds and hours per trust path; only GitHub-butto
     },
   );
   const r = await s.go();
-  expect(s.cmds).toContain(`gh pr list --repo acme/web --state all --search created:>=2026-03-03 --limit ${LIMIT} --json number,url,state,headRefName,headRefOid,isCrossRepository,createdAt,mergedAt,body,files`);
+  expect(s.cmds).toContain(`gh pr list --repo acme/web --state all --search created:>=2026-03-03 sort:created-desc --limit ${LIMIT} --json number,url,state,headRefName,headRefOid,isCrossRepository,createdAt,mergedAt,body,files`);
   expect(r.repos[0]!.paths).toEqual([
     { path: "docs/**", mode: "intelligent", merged: 3, reverted: 1, rounds: 1, medianHoursToMerge: 4, shadow: { agreed: 0, total: 0 }, recommend: undefined },
     { path: "(rest)", mode: "shadow", merged: 1, reverted: 0, rounds: 0, medianHoursToMerge: 4, shadow: { agreed: 0, total: 0 }, recommend: undefined },
@@ -72,7 +72,7 @@ test("stats: merged, reverts, rounds and hours per trust path; only GitHub-butto
   ]);
 });
 
-test("stats: the window bounds PRs and events, and a full page is flagged", async () => {
+test("stats: the window bounds PRs and events, and a full page reaching past it ends the listing", async () => {
   const list = [pr(1), pr(2, { createdAt: ago(31) }), ...Array.from({ length: LIMIT - 2 }, (_, i) => pr(100 + i, { headRefName: "feat/x" }))];
   const s = setup(list, (ev) => {
     ev("feedback-round", "gh-1", {}, ago(40));
@@ -80,8 +80,25 @@ test("stats: the window bounds PRs and events, and a full page is flagged", asyn
   });
   const r = await s.go(30);
   expect(s.cmds.find((c) => c.startsWith("gh pr list"))).toContain("created:>=2026-05-02");
-  expect(r.repos[0]).toMatchObject({ truncated: true, paths: [{ path: "docs/**", merged: 1, rounds: 0, shadow: { agreed: 0, total: 0 } }] });
-  expect(statsTable(r)).toContain(`acme/web: ${LIMIT} PRs listed, the limit, so older ones may be missing`);
+  expect(s.cmds.filter((c) => c.startsWith("gh pr list"))).toHaveLength(1);
+  expect(r.repos[0]).toMatchObject({ truncated: false, paths: [{ path: "docs/**", merged: 1, rounds: 0, shadow: { agreed: 0, total: 0 } }] });
+});
+
+test("stats: a full page the window cannot step past is flagged", async () => {
+  const s = setup([pr(1), ...Array.from({ length: LIMIT - 1 }, (_, i) => pr(100 + i, { headRefName: "feat/x" }))]);
+  const r = await s.go(30);
+  expect(s.cmds.filter((c) => c.startsWith("gh pr list")).map((c) => c.split(" --search ")[1]!.split(" --limit")[0])).toEqual(["created:>=2026-05-02 sort:created-desc", `created:2026-05-02..${ago(5)} sort:created-desc`]);
+  expect(r.repos[0]).toMatchObject({ truncated: true, paths: [{ path: "docs/**", merged: 1 }] });
+  expect(statsTable(r)).toContain(`acme/web: ${LIMIT} or more PRs opened in one second, so some may be missing`);
+});
+
+test("stats: past a full page the window steps back to its oldest PR, so every PR counts once", async () => {
+  const at = (i: number) => new Date(Date.parse(ago(5)) - i * 1000).toISOString();
+  const all = Array.from({ length: LIMIT + 1 }, (_, i) => pr(i + 1, { createdAt: at(i), mergedAt: ago(5, 4) }));
+  const s = setup((search) => (search.includes("..") ? all.slice(LIMIT - 1) : all.slice(0, LIMIT)));
+  const r = await s.go();
+  expect(s.cmds.filter((c) => c.startsWith("gh pr list")).map((c) => c.split(" --search ")[1]!.split(" --limit")[0])).toEqual(["created:>=2026-03-03 sort:created-desc", `created:2026-03-03..${at(LIMIT - 1)} sort:created-desc`]);
+  expect(r.repos[0]).toMatchObject({ truncated: false, paths: [{ path: "docs/**", merged: LIMIT + 1 }] });
 });
 
 test("stats: shadow agrees when would-merge was merged at that head, or not-merge was not", async () => {

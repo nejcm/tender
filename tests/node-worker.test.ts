@@ -2602,3 +2602,71 @@ test.skipIf(process.getuid?.() === 0)("an intake root it cannot read starts noth
   }
   expect([a.starts(), a.logs.filter((l) => l.startsWith("intake: runs in flight unknown, so nothing starts this pass: EACCES")).length, b.logs.filter((l) => l.includes("EACCES"))]).toEqual([1, 2, []]);
 });
+
+const duringOpen = (a: ReturnType<ReturnType<typeof setup>["node"]>, f: () => unknown) => {
+  const run = a.io.run;
+  a.io.run = async (argv, ...rest) => {
+    if (argv[1] === "new-window") {
+      a.io.run = run;
+      const r = await run(argv, ...rest);
+      a.live.wins = ["acme/web/gh-1"];
+      await f();
+      return r;
+    }
+    return run(argv, ...rest);
+  };
+};
+const clone = (a: ReturnType<ReturnType<typeof setup>["node"]>) => existsSync(join(root, "a", "acme/web/gh-1"));
+
+test("a claim canceled while its session opens stops that session before the clone goes: no tracker claim, no start event", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const f = fakeTracker({ ready: [t1()] });
+  const events: string[] = [];
+  a.io.event = (kind) => void events.push(kind);
+  duringOpen(a, async () => expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200));
+  await a.run(f.tr);
+  expect([a.starts(), a.hold().state, h.state()]).toEqual([1, "lost", "canceled"]);
+  expect(a.cmds.filter((c) => /kill-window/.test(c))).toHaveLength(1);
+  expect(f.calls.filter((c) => c.startsWith("claim "))).toEqual([]);
+  expect(events).toEqual([]);
+  expect(clone(a)).toBe(false);
+});
+
+test("a lease that lapses while the session opens is renewed once and the session kept", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const f = fakeTracker({ ready: [t1()] });
+  // The hub's clock alone, so the runner's own deadline is not due; a sweep now would requeue a claim never reported working.
+  duringOpen(a, () => h.step(START_LEASE + 1));
+  await a.run(f.tr);
+  expect([a.hold().state, h.state(), h.count("task.working"), h.renews()]).toEqual(["held", "working", 1, 1]);
+  expect(a.cmds.filter((c) => /kill-window/.test(c))).toEqual([]);
+  expect(f.calls).toContain("claim gh-1");
+  expect(clone(a)).toBe(true);
+});
+
+test("a claim canceled while its session opens whose stop fails keeps the clone; the next tick stops it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  duringOpen(a, async () => {
+    await h.send(h.owner, "/v1/tasks/T-1/cancel");
+    a.live.kill = 1;
+  });
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.hold().state, clone(a)]).toEqual(["held", true]);
+  a.live.kill = 0;
+  await a.w.tick();
+  expect(a.hold().state).toBe("lost");
+});
+
+test("a token revoked while a session opens keeps its clone, and the runner's halt stops it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  duringOpen(a, () => h.db.run("UPDATE tokens SET revoked_at = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [T0]));
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.w.refusedToken(), a.hold().state, clone(a)]).toEqual(["token_revoked", "held", true]);
+  expect(a.cmds.filter((c) => /kill-window/.test(c))).toEqual([]);
+  expect(await a.w.halt()).toBe(true);
+  expect([a.hold().state, a.cmds.filter((c) => /kill-window/.test(c)).length]).toEqual(["lost", 1]);
+});

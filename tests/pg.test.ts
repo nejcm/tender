@@ -80,7 +80,7 @@ test("pg-slow: the delta over both thresholds, by total time; none across a rese
 });
 
 const STATE = () => join(root, "slow.state");
-function slowDb(reset: () => string, rows: () => { queryid: string | null; query: string; calls: number; total: number }[]) {
+function slowDb(reset: () => string, rows: () => { queryid: string | null; query: string; calls: number; total: number; since?: string }[]) {
   return fakeDb((text) => (text.includes("pg_extension") ? [{ schema: 'ext"s' }] : text.includes("pg_stat_statements_info") ? [{ reset: reset() }] : rows()));
 }
 
@@ -176,6 +176,32 @@ test("pg-slow: recheck judges only the window since a snapshot taken after the m
   await expect(recheck()).rejects.toThrow("pg_stat_statements was reset or --user changed");
   await expect(slowMain(["--recheck", "pg-slow:9"], { TENDER_STATE: STATE() }, db.open)).rejects.toThrow("needs TENDER_DONE_AT");
   await expect(slowMain(["--recheck", "other:9"], env("2026-01-01T00:00:00Z"), db.open)).rejects.toThrow("needs TENDER_DONE_AT");
+});
+
+test("pg-slow: an entry re-created with more calls files nothing and starts over; a new query still files; no since keeps the pair", async () => {
+  let rows: { queryid: string; query: string; calls: number; total: number; since?: string }[] = [{ queryid: "1", query: "select 1", calls: 100, total: 1000, since: "2026-01-01 00:00:00+00" }];
+  const db = slowDb(() => "r0", () => rows);
+  const env = { TENDER_STATE: STATE() };
+  writeFileSync(STATE(), "");
+  await slowMain([], env, db.open);
+  expect(JSON.parse(readFileSync(STATE(), "utf8")).q).toEqual({ "1": [100, 1000, "2026-01-01 00:00:00+00"] });
+  rows = [
+    { ...rows[0]!, calls: 300, total: 300000, since: "2026-01-02 00:00:00+00" },
+    { queryid: "2", query: "select 2", calls: 100, total: 100000, since: "2026-01-02 00:00:00+00" },
+  ];
+  expect(parseCollect(await slowMain([], env, db.open)).map((f) => f.key)).toEqual(["pg-slow:2"]);
+  rows = [{ ...rows[0]!, calls: 400, total: 400000 }];
+  expect(parseCollect(await slowMain([], env, db.open))).toMatchObject([{ key: "pg-slow:1", facts: { calls: 100 } }]);
+  rows = [{ queryid: "3", query: "select 3", calls: 100, total: 1000 }];
+  await slowMain([], env, db.open);
+  expect(JSON.parse(readFileSync(STATE(), "utf8")).q).toEqual({ "3": [100, 1000] });
+});
+
+test("pg-slow: recheck across a re-created entry is undecided", async () => {
+  const db = slowDb(() => "r0", () => [{ queryid: "9", query: "select 9", calls: 300, total: 300000, since: "2026-01-03 00:00:00+00" }]);
+  writeFileSync(STATE(), JSON.stringify(snap("2026-01-02T00:00:00Z", { "9": [100, 1000, "2026-01-01 00:00:00+00"] })));
+  const env = { TENDER_STATE: STATE(), TENDER_DONE_AT: "2026-01-01T00:00:00Z" };
+  await expect(slowMain(["--recheck", "pg-slow:9"], env, db.open)).rejects.toThrow("queryid 9 restarted its counters");
 });
 
 test("pg: TLS is required with or without the tunnel, verified only with a CA, and the tunnel keeps the real host as the TLS name", () => {

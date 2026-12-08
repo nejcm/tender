@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { openDb, recorder } from "../src/db";
 import { judgePrompt, judgeRule, parseVerdict, safeReason } from "../src/judge";
 import { agentReply, judgeArgv } from "../src/session/intake";
+import { AGENTS } from "../src/agents";
+import { judgeOff, parseFeatures } from "../src/agents/codex";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { IntakeRule, Session, Source } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, gh, lin, root, runAsks, src, useTempRoot } from "./helpers";
+import { CODEX_FEATURES, config, fakeIo, fakeTracker, gh, lin, root, runAsks, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -182,11 +184,13 @@ test("parseVerdict: strict shape, null or absent duplicateOf, unknown refs dropp
 
 test("judge argv: no tools, no MCP, no settings, schema output, the configured model; the profile reaches only the provider", () => {
   const prompt = judgePrompt({ title: "t", body: "b" }, {}, []);
-  const c = judgeArgv("claude", "/x/claude", "sonnet", prompt, "/d");
+  const c = judgeArgv("claude", "/x/claude", "sonnet", prompt, "/d", undefined, []);
   expect(c.slice(0, 3)).toEqual(["/x/claude", "-p", prompt]);
   for (const f of [["--tools", ""], ["--setting-sources", ""], ["--model", "sonnet"], ["--output-format", "json"]]) expect(c.join("\0")).toContain(f.join("\0"));
   for (const f of ["--strict-mcp-config", "--safe-mode", "--no-session-persistence", "--json-schema", "--disable-slash-commands"]) expect(c).toContain(f);
-  const x = judgeArgv("codex", "/x/codex", "gpt-5", prompt, "/d");
+  const off = judgeOff(parseFeatures(CODEX_FEATURES));
+  const x = judgeArgv("codex", "/x/codex", "gpt-5", prompt, "/d", undefined, off);
+  expect(x.flatMap((f, i) => (x[i - 1] === "--disable" ? [f] : []))).toEqual(off);
   expect(x.slice(0, 3)).toEqual(["/x/codex", "--no-daemon", "exec"]);
   expect(x.slice(-2)).toEqual(["--", prompt]);
   for (const f of [["-m", "gpt-5"], ["--sandbox", "read-only"], ["--output-schema", "/d/home/schema.json"], ["-c", 'web_search="disabled"'], ["--disable", "shell_tool"], ["--disable", "unified_exec_tty"], ["--disable", "shell_snapshot"], ["--disable", "browser_use_external"], ["--disable", "browser_use_full_cdp_access"]]) expect(x.join("\0")).toContain(f.join("\0"));
@@ -194,6 +198,23 @@ test("judge argv: no tools, no MCP, no settings, schema output, the configured m
   const p = JSON.parse(readFileSync(join(TENDER_DIR, "nono/tender-judge.json"), "utf8"));
   expect(p.network).toBeUndefined();
   expect(p.filesystem.read.some((r: string) => r.includes("$HOME"))).toBe(false);
+});
+
+test("codex judge features: every enabled feature Codex still has is disabled unless kept; a failed or unreadable list fails the call", async () => {
+  const rows = parseFeatures(CODEX_FEATURES);
+  expect(rows).toHaveLength(234);
+  expect(rows.find((r) => r.name === "instant_interrupt")).toEqual({ name: "instant_interrupt", stage: "under development", enabled: true });
+  const off = judgeOff(rows);
+  for (const f of ["shell_tool", "unified_exec_tty", "shell_snapshot", "code_mode_host", "remote_plugin", "in_app_local_automation", "guardian_approval", "multi_agent"]) expect(off).toContain(f);
+  for (const f of ["item_ids", "worktrees", "enable_request_compression", "reasoning_effort_override", "skill_search"]) expect(off).not.toContain(f);
+  expect(judgeOff(parseFeatures("brand_new_tool   beta   true\nreasoning_effort_override  stable  true\nold  stable  false\n"))).toEqual(["brand_new_tool"]);
+  for (const bad of ["", "\n", "Usage: codex features\n", "shell_tool stable yes\n"]) expect(() => parseFeatures(bad)).toThrow("codex features list");
+  const read = (r: { out?: string; code?: number; err?: string }) => AGENTS.codex.judge.off!(fakeIo(() => r).io, "/x/codex", { CODEX_HOME: "/h" });
+  const { io, cmds } = fakeIo(() => ({ out: CODEX_FEATURES, err: "WARNING: proceeding" }));
+  expect(await AGENTS.codex.judge.off!(io, "/x/codex", { CODEX_HOME: "/h" })).toEqual(off);
+  expect(cmds).toEqual(["/x/codex --no-daemon features list"]);
+  await expect(read({ code: 1, err: "unknown subcommand" })).rejects.toThrow("codex features list exited 1: unknown subcommand");
+  await expect(read({ out: "nope" })).rejects.toThrow("codex features list: cannot read");
 });
 
 test("config: host judge needs agent, model and intake; rule judge needs both floors in 0-1", () => {

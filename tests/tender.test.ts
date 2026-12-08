@@ -139,7 +139,7 @@ test("spawnRun returns at the deadline even when a TERM-ignoring grandchild hold
 
 const fds = () => readdirSync("/proc/self/fd").length;
 
-test("spawnRun gives up on output a finished command left open, and releases its pipes", async () => {
+test("spawnRun kills a finished command's group, gives up on output a child that left the group holds open, and releases its pipes", async () => {
   // Bun opens spawnSync's own event loop fds on its first call, which the pgrep below would add to the count.
   Bun.spawnSync(["true"]);
   for (const [mark, prefix] of [[`${10_000 + (process.pid % 10_000)}.5`, ""], [`${10_000 + (process.pid % 10_000)}.6`, "setsid "]]) {
@@ -148,10 +148,13 @@ test("spawnRun gives up on output a finished command left open, and releases its
     const before = fds();
     const t0 = performance.now();
     try {
-      const r = await spawnRun(["sh", "-c", `${prefix}sleep ${mark} & echo partial; exit 0`]);
+      // The group is killed once sh exits, so it waits for setsid to take its child out.
+      const left = prefix ? `until [ "$(ps -o pgid= -p $! | tr -d ' ')" = "$!" ]; do sleep 0.01; done; ` : "";
+      const r = await spawnRun(["sh", "-c", `${prefix}sleep ${mark} & echo partial; ${left}exit 0`]);
       expect(performance.now() - t0).toBeLessThan(7000);
-      expect(r).toMatchObject({ code: 1, err: `sh -c ${prefix}sleep ${mark} & echo partial; exit 0 exited 0 but left its output open` });
-      expect(Bun.spawnSync(["pgrep", "-fx", `sleep ${mark}`]).exitCode).toBe(0);
+      if (prefix) expect(r).toMatchObject({ code: 1, err: `sh -c ${prefix}sleep ${mark} & echo partial; ${left}exit 0 exited 0 but left its output open` });
+      else expect(r).toEqual({ code: 0, out: "partial\n", err: "" });
+      expect(Bun.spawnSync(["pgrep", "-fx", `sleep ${mark}`]).exitCode).toBe(prefix ? 0 : 1);
       expect(fds()).toBe(before);
     } finally {
       Bun.spawnSync(["pkill", "-fx", `sleep ${mark}`]);

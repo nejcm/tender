@@ -235,3 +235,9 @@ test("config: prs defaults and validation", () => {
   const bad = (prs: unknown) => expect(() => parseConfig(raw({ hub: { prs } }), root)).toThrow(/prs/);
   for (const p of [{ staleDays: 0 }, { staleDays: 1.5 }, { staleDays: "14" }, { digestIssue: "acme/web" }, { digestIssue: "acme/api#3" }, { digestIssue: "acme/web#0" }, { digestIssue: "https://github.com/acme/web/issues/3" }, { closeAfterDays: 14 }, "weekly"]) bad(p);
 });
+
+test("prs: lists up to 1000 open PRs per repo", async () => {
+  const s = setup([pr(6)]);
+  await s.go();
+  expect(s.cmds.find((c) => c.startsWith("gh pr list"))).toContain("--state open --limit 1000 ");
+});

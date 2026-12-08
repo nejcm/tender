@@ -11,7 +11,7 @@ import type { Config, Io, Source, Tracker } from "./types";
 import { agentBranch, clean, passLocked, SAFE_ID } from "./util";
 
 const DAY = 86_400_000;
-const LIMIT = 200;
+const LIMIT = 1000;
 // One argv string is capped at 128 KiB; 30k chars stay under it even at 4 bytes each.
 const MAX_DIGEST = 30_000;
 // Per command under the poll lock; the runner adds at most 10 s to kill and drain, so a close holds the lock under 90 s.

@@ -197,14 +197,14 @@ test("team pages through every held claim and says when sessions were left out",
   expect(teamLines(t).slice(-2)).toEqual(["claim T-501  working  acme/web  -  t501", "more sessions not shown"]);
 });
 
-test("team refuses a hub from before held=1, and teamLines keeps long owner names apart and cleans every field", async () => {
+test("team refuses a malformed hub answer, and teamLines keeps long owner names apart and cleans every field", async () => {
   const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
   await Bun.write(node.tokenFile, "t\n");
   const old = (tasks: object[], presence: object) => (async (r: Request) => Response.json(new URL(r.url).pathname === "/v1/presence" ? presence : { tasks })) as unknown as typeof fetch;
-  const upgrade = { error: expect.stringContaining("upgrade the hub") };
-  expect(await team({ fetch: old([{ id: "T-1", state: "open" }], { sessions: [], more: false }) }, node)).toEqual(upgrade);
-  expect(await team({ fetch: old([], { sessions: [] }) }, node)).toEqual(upgrade);
-  expect(await team({ fetch: old([], {}) }, node)).toEqual(upgrade);
+  const malformed = { error: "hub: malformed answer for tender team" };
+  expect(await team({ fetch: old([{ id: "T-1", state: "open" }], { sessions: [], more: false }) }, node)).toEqual(malformed);
+  expect(await team({ fetch: old([], { sessions: [] }) }, node)).toEqual(malformed);
+  expect(await team({ fetch: old([], {}) }, node)).toEqual(malformed);
 
   const a = "a".repeat(64);
   const session = (owner: string) => ({ identity: a, owner, state: "idle\x1b[2J", repo: null, task: "T-1\nx", branch: null, last_seen_at: 0 });

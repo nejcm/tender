@@ -39,6 +39,8 @@ import { pass, worktreeIds } from "../src/pass";
 import type { liveStates } from "../src/session/question";
 
 export let root: string;
+/** `codex features list` stdout from Codex 0.174. */
+export const CODEX_FEATURES = readFileSync(join(import.meta.dir, "fixtures/codex-features-0.174.txt"), "utf8");
 export const FAKE_API_KEY = "sk-test-host-credential-only";
 export const CLI_TIMEOUT = 30_000;
 export function fakeApiKey(agent: AgentName) {
@@ -54,6 +56,8 @@ export function tenderFixture() {
   if (!existsSync(dir)) cpSync(join(TENDER_DIR, "nono"), join(dir, "nono"), { recursive: true });
   return dir;
 }
+export const fakePark = (calls: string[] = []) => async (key: string, id: string) => void calls.push(`${key}/${id}`);
+export const fakeHeld = async (open: () => Promise<unknown>) => (await open(), true);
 /** What the fake git serves as `.tender/<name>` at `origin/<base>`; reset per test. */
 export let repoFiles: Record<string, string> = {};
 export let baseSha = "a".repeat(40);
@@ -733,7 +737,8 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     : a[0] === "sh" ? { out: gh.log }
     : a[1] === "api" ? { out: "[]" } : undefined);
   const events: string[] = [];
-  io.event = (kind, repo, ticket) => void events.push(`${kind} ${repo} ${ticket}`);
+  const rounds: unknown[] = [];
+  io.event = (kind, repo, ticket, data) => void (events.push(`${kind} ${repo} ${ticket}`), kind === "feedback-round" && rounds.push(data));
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: o.autoMerge ?? "off", feedbackAuthors: ["op"], ...(o.maxRounds && { feedback: { maxRounds: o.maxRounds } }) }] });
   const route: Route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: f.tr, ticket: t } : undefined);
   const round = async () => {
@@ -743,5 +748,5 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     return steps;
   };
   const task = () => db.query<{ state: string; feedback: string | null; attempt_id: number; fence: number; claimed_by: number | null }, []>("SELECT state, feedback, attempt_id, fence, claimed_by FROM tasks WHERE id = 1").get()!;
-  return { db, gh, f, t, views, cmds, logs, events, clock, runner, round, task, url: GATE_PR };
+  return { db, gh, f, t, views, cmds, logs, events, rounds, clock, runner, round, task, url: GATE_PR };
 }

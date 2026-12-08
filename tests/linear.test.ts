@@ -140,21 +140,21 @@ test("linear routing: a project two repos claim needs an explicit repo, logged o
   expect((await listed([issue("ENG-1", named("agent"), null, shared)], claims)).logs).toEqual([]);
 });
 
-test("linear routing: a renamed project keeps the repo it resolved to while that repo still claims it; a competing claim is ambiguous", async () => {
+test("linear routing: a project resolves by claim name only, so a renamed one resolves to nothing; two claims are ambiguous", async () => {
   const p = (name: string) => ({ id: "p-store", name });
   const quiet = () => {};
   expect(projectRepo([{ repo: "acme/web", project: "Storefront" }], "ENG", p("STOREFRONT"), quiet)).toBe("acme/web");
-  expect(projectRepo([{ repo: "acme/web", project: "Storefront" }], "ENG", p("Shop v2"), quiet)).toBe("acme/web");
+  expect(projectRepo([{ repo: "acme/web", project: "Storefront" }], "ENG", p("Shop v2"), quiet)).toBeUndefined();
   expect(projectRepo([{ repo: "acme/web", project: "Storefront" }], "ENG", { id: "p-never-seen", name: "Shop v2" }, quiet)).toBeUndefined();
   expect(projectRepo([{ repo: "acme/web", project: "Shop v2" }, { repo: "acme/api", project: "Storefront" }], "ENG", p("Shop v2"), quiet)).toBe("acme/web");
-  expect(projectRepo([{ repo: "acme/web", project: "Shop v2" }, { repo: "acme/api", project: "Storefront" }], "ENG", p("Shop v2"), quiet)).toBe("acme/web");
+  expect(projectRepo([{ repo: "acme/web", project: "Shop v2" }, { repo: "acme/api", project: "Shop v3" }], "ENG", p("Shop v3"), quiet)).toBe("acme/api");
   const logs: string[] = [];
-  expect(projectRepo([{ repo: "acme/web", project: "Shop v2" }, { repo: "acme/api", project: "Shop v3" }], "ENG", p("Shop v3"), (m) => logs.push(m))).toBeUndefined();
+  expect(projectRepo([{ repo: "acme/web", project: "Shop v3" }, { repo: "acme/api", project: "shop V3" }], "ENG", p("Shop v3"), (m) => logs.push(m))).toBeUndefined();
   expect(logs).toEqual(['linear project "Shop v3" is claimed by acme/web, acme/api; its tickets need a repo: label or description line']);
   const q = (name: string) => ({ id: "p-case", name });
   expect(projectRepo([{ repo: "acme/web", project: "Storefront" }], "ENG", q("Storefront"), quiet)).toBe("acme/web");
-  expect(projectRepo([{ repo: "acme/web", project: "storefront" }], "ENG", q("Shop"), quiet)).toBe("acme/web");
-  expect(projectRepo([{ repo: "acme/web", project: "STOREFRONT" }, { repo: "acme/api", project: "Shop" }], "ENG", q("Shop"), quiet)).toBeUndefined();
+  expect(projectRepo([{ repo: "acme/web", project: "storefront" }], "ENG", q("Shop"), quiet)).toBeUndefined();
+  expect(projectRepo([{ repo: "acme/web", project: "STOREFRONT" }, { repo: "acme/api", project: "Shop" }], "ENG", q("Shop"), quiet)).toBe("acme/api");
 });
 
 // The hub's watch over `c`'s Linear source, its project map read from the repos' clones as a local hub reads it.

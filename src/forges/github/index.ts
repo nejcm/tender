@@ -123,9 +123,11 @@ async function patchId(io: Io, repo: string, base: string, head: string) {
 
 async function baseFailures(io: Io, repo: string, branch: string) {
   const [owner, name] = repo.split("/");
-  const query = "query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){ref(qualifiedName:$b){target{...on Commit{statusCheckRollup{contexts(first:100){nodes{__typename ...on CheckRun{name status conclusion} ...on StatusContext{context state}}}}}}}}}";
-  const out = await read(io, ["gh", "api", "graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`, "-f", `b=refs/heads/${branch}`, "--jq", ".data.repository.ref.target.statusCheckRollup.contexts.nodes"]);
-  return new Set<string>((JSON.parse(out || "null") ?? []).filter((c: any) => checkState(c) === "failed").map(checkName));
+  const query = "query($o:String!,$n:String!,$b:String!,$endCursor:String){repository(owner:$o,name:$n){ref(qualifiedName:$b){target{...on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ...on CheckRun{name status conclusion} ...on StatusContext{context state}}}}}}}}}";
+  const out = await read(io, ["gh", "api", "graphql", "--paginate", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`, "-f", `b=refs/heads/${branch}`, "--jq", ".data.repository.ref.target.statusCheckRollup.contexts.nodes"]);
+  // One JSON array per page, `null` when the head has no rollup.
+  const checks = out.split("\n").filter(Boolean).flatMap((l) => JSON.parse(l) ?? []);
+  return new Set<string>(checks.filter((c: any) => checkState(c) === "failed").map(checkName));
 }
 
 // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge).
@@ -134,11 +136,12 @@ const QUEUE_NO_DELETE = /^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` 
 const merge = (io: Io, repo: string, n: string, head: string, del: boolean) => write(io, ["gh", "pr", "merge", n, "--repo", repo, "--squash", ...(del ? ["--delete-branch"] : []), "--match-head-commit", head]);
 
 const OPEN_FIELDS = "number,title,url,author,headRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,updatedAt";
-const list = async <T>(io: Io, argv: string[]) => (JSON.parse(await read(io, ["gh", "pr", "list", ...argv])) as any[]).map(toPr) as T[];
-const listOpenPrs = (io: Io, repo: string, limit: number) => list<OpenPr>(io, ["--repo", repo, "--state", "open", "--limit", String(limit), "--json", OPEN_FIELDS]);
+const list = async <T>(io: Io, argv: string[], secs?: number) => (JSON.parse(await read(io, ["gh", "pr", "list", ...argv], undefined, secs)) as any[]).map(toPr) as T[];
+const listOpenPrs = (io: Io, repo: string, limit: number) => list<OpenPr>(io, ["--repo", repo, "--state", "open", "--limit", String(limit), "--json", OPEN_FIELDS], SLOW_SECS);
 
 const STATS_FIELDS = "number,url,state,headRefName,headRefOid,isCrossRepository,createdAt,mergedAt,body,files";
-const listPrsSince = (io: Io, repo: string, day: string, limit: number) => list<SincePr>(io, ["--repo", repo, "--state", "all", "--search", `created:>=${day}`, "--limit", String(limit), "--json", STATS_FIELDS]);
+const listPrsSince = (io: Io, repo: string, from: string, to: string | undefined, limit: number) =>
+  list<SincePr>(io, ["--repo", repo, "--state", "all", "--search", `created:${to ? `${from}..${to}` : `>=${from}`} sort:created-desc`, "--limit", String(limit), "--json", STATS_FIELDS]);
 
 // GitHub's revert button writes this line; a hand-made revert has no such line and is not counted.
 const REVERTS = /^Reverts ([\w.-]+\/[\w.-]+)#(\d+)\b/m;

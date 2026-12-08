@@ -572,10 +572,10 @@ test("auto-merge waits for allowlisted feedback on a green PR, debouncing or not
   await h.round();
   expect([h.state(), h.merges(), h.logs.filter((l) => l.includes("failed"))]).toEqual(["in_review", [], []]);
   h.gh.pr = comment(600_000);
-  const events: string[] = [];
-  h.io.event = (kind) => void events.push(kind);
+  const events: [string, unknown][] = [];
+  h.io.event = (kind, _repo, _ticket, data) => void events.push([kind, data]);
   expect(await h.round()).toBe(1);
-  expect([h.state(), h.merges(), events.filter((k) => k === "feedback-round")]).toEqual(["open", [], ["feedback-round"]]);
+  expect([h.state(), h.merges(), events.filter(([k]) => k === "feedback-round")]).toEqual(["open", [], [["feedback-round", { pr: PR, task: "T-1", comments: ["c1"] }]]]);
 });
 
 test("a verifying task is not merged again over new feedback: it goes back to review, and the next round opens a round", async () => {

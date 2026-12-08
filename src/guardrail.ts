@@ -71,11 +71,13 @@ export function guardrailPrompt(data: { repo: string; pr: string; files: string[
   return `${INSTRUCTIONS}\n\nBEGIN PULL REQUEST DATA ${nonce}\n${JSON.stringify(data)}\nEND PULL REQUEST DATA ${nonce}`;
 }
 
-type Candidate = { repo: string; ticket: string; pr: string; deliveredAt: string };
+type Candidate = { repo: string; ticket: string; pr: string };
 
 /** SQL: per repo and ticket with a host feedback round, the PR merged or done since `?1`. */
-export const CANDIDATES = `SELECT f.repo, f.ticket, max(f.at) AS deliveredAt, (SELECT json_extract(m.data, '$.pr') FROM events m WHERE m.kind IN ('merged', 'done') AND m.repo = f.repo AND m.ticket = f.ticket AND m.actor_id IS NULL AND m.at >= ?1 AND json_extract(m.data, '$.pr') IS NOT NULL ORDER BY m.id DESC LIMIT 1) AS pr
+export const CANDIDATES = `SELECT f.repo, f.ticket, (SELECT json_extract(m.data, '$.pr') FROM events m WHERE m.kind IN ('merged', 'done') AND m.repo = f.repo AND m.ticket = f.ticket AND m.actor_id IS NULL AND m.at >= ?1 AND json_extract(m.data, '$.pr') IS NOT NULL ORDER BY m.id DESC LIMIT 1) AS pr
   FROM events f WHERE f.kind = 'feedback-round' AND f.actor_id IS NULL GROUP BY f.repo, f.ticket HAVING pr IS NOT NULL ORDER BY max(f.id)`;
+/** SQL: the comment ids the host's feedback rounds on repo `?1`'s ticket `?2` delivered for PR `?3`. */
+export const DELIVERED = "SELECT DISTINCT c.value AS id FROM events f, json_each(f.data, '$.comments') c WHERE f.kind = 'feedback-round' AND f.actor_id IS NULL AND f.repo = ? AND f.ticket = ? AND json_extract(f.data, '$.pr') = ?";
 /** SQL: the host's guardrail decision on repo `?1`'s PR `?2`. */
 export const DECIDED = "SELECT 1 AS one FROM events WHERE kind = 'guardrail' AND repo = ? AND once = ? AND actor_id IS NULL";
 
@@ -182,8 +184,9 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
       }
       const lines = await forge.lineComments(io, c.repo, n);
       const ok = byOperator(cfg.repos[c.repo]!.feedbackAuthors);
+      const delivered = new Set(db.query<{ id: string }, [string, string, string]>(DELIVERED).all(c.repo, c.ticket, c.pr).map((x) => String(x.id)));
       const feedback = prItems(pr, lines)
-        .filter((x) => ok(x) && Date.parse(x.createdAt) <= Math.min(mergedAt, Date.parse(c.deliveredAt)))
+        .filter((x) => ok(x) && delivered.has(x.id))
         .slice(0, MAX_ITEMS)
         .map((x) => ({ from: x.author!, ...(x.on && { on: x.on }), body: sanitized("", x.body).body.slice(0, MAX_BODY) }));
       if (!feedback.length) {

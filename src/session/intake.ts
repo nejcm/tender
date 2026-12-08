@@ -103,7 +103,7 @@ const scrap = (io: Io, dir: string) => {
 export const agentReply = (agent: AgentName, out: string): unknown => AGENTS[agent].judge.reply(out);
 
 // No MCP, settings, hooks, skills or session files, and tools off; the reply is schema-checked by the CLI and again by the hub.
-export const judgeArgv = (agent: AgentName, exe: string, model: string, prompt: string, dir: string, spec = SPECS.verdict) => AGENTS[agent].judge.argv(exe, model, prompt, dir, spec);
+export const judgeArgv = (agent: AgentName, exe: string, model: string, prompt: string, dir: string, spec: Spec = SPECS.verdict, off: string[]) => AGENTS[agent].judge.argv(exe, model, prompt, dir, spec, off);
 
 /** Runs the judge agent under nono in a fresh dir of its own under `root`, with no repo and only its provider's network, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec) {
@@ -117,11 +117,12 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     const auth = await authSource(cfg, agent).resolve(io, { dir: home, nono: true, purpose: "judge" });
     const profile = nonoAuthProfile(tenderDir, "tender-judge", [auth]);
     if (!Array.isArray(profile.network?.allow_domain) || !profile.network.allow_domain.length) throw new Error("judge profile requires a provider domain");
-    writeAuthFiles(auth);
     const env = { ...base, ...AGENTS[agent].judge.env(home, dir, spec) };
+    const off = (await AGENTS[agent].judge.off?.(io, exe, env)) ?? [];
+    writeAuthFiles(auth);
     writeFileSync(join(dir, "nono", "tender-judge.json"), JSON.stringify(profile));
     const box = nonoRun("tender-judge", dir, [["--allow", home], ["--allow", join(dir, "tmp")], ["--allow", join(dir, "cwd")], ["--read", dirname(exe)]]);
-    const res = await io.run([...box, ...authCommand([auth], judgeArgv(agent, exe, model, prompt, dir, spec))], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });
+    const res = await io.run([...box, ...authCommand([auth], judgeArgv(agent, exe, model, prompt, dir, spec, off))], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });
     const why = `${agent} exited ${res.code}: ${clean(res.err || res.out, 300)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;
