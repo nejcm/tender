@@ -421,6 +421,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
 | `--tool` | `runner open` | where to open the session, see [Hand-off](hand-off.md) |
 | `--exec` | `runner open` | run the command instead of printing it |
 | `--days` | `stats`, 1–3650 | how many days back to look, default `90`, see [Trust signals](stats.md) |
+| `--by` | `stats`, `type` | add a repo × [task type](stats.md) table |
 | `--owner` | `agent new`, `pool new` | the human who owns the agent or the pool's instances; needed once the hub has more than one |
 | `--force` | `agent new` | the join code replaces the agent's live session instead of being refused |
 | `--interactive` | `agent new` | the session token claims only tasks reserved for the agent's owner (a laptop's node) |

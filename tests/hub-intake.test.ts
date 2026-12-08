@@ -813,7 +813,7 @@ function linWorld(issues: LinIssue[], comments: LinComment[] = [], page = 100, c
     return Response.json({ errors: [{ message: `unexpected query ${query.slice(0, 60)}` }] });
   }) as any;
   const w: Watch = { adapter: "lin", system: "linear", tracker: linear(lin(two(), 1), fake.io, ["acme/web", "acme/api"], claims) as Watch["tracker"] };
-  return { w, filters, logs: fake.logs };
+  return { w, filters, logs: fake.logs, io: fake.io };
 }
 const logged = (logs: string[]) => (m: string) => logs.push(m);
 
@@ -994,6 +994,29 @@ test("linear: a capped listing that cannot move the cursor starts the next poll 
     expect(logs.filter((m) => m.includes("stuck"))).toEqual([`linear ENG: stuck at ${at(20)}: 10 changed issues listed, the page limit; the next poll starts at ${last}, without the overlap`]);
     await tick(db, w, 31);
     expect((filters.at(-2) as any).updatedAt).toEqual({ gt: last });
+  }));
+
+test("linear: a capped listing inside the overlap moves the cursor on even when it defers a project-routed ticket, and logs it", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    const issues = Array.from({ length: 12 }, (_, i) => linIssue(100 + i, { updatedAt: at(19.5 + i / 100), ...(i === 0 && { description: "", project: { id: "p-web", name: "Web app" } }) }));
+    const { w, logs } = linWorld(issues, [], 1, async () => Promise.reject(new Error("invalid .tender/")));
+    db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES ('lin', ?, 0)", [at(20)]);
+    await tick(db, w, 30);
+    expect(db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors").get()!.cursor).toBe(new Date(Date.parse(issues[9]!.updatedAt) + 60_000).toISOString());
+    expect(logs.filter((m) => m.includes("deferred"))).toEqual(["linear ENG: skipped past 1 deferred ticket(s): ENG-100; they are read again when they next change"]);
+  }));
+
+test("linear: a failed viewer read is tried again on the next poll", () =>
+  withLinearKey(async () => {
+    const { db } = hub();
+    const { w, io } = linWorld([linIssue(40, { assignee: "me" })]);
+    const fetch = io.fetch;
+    let down = 1;
+    io.fetch = (async (url: string, init: any) => (JSON.parse(init.body).query.includes("viewer") && down-- > 0 ? new Response("down", { status: 503 }) : fetch(url, init))) as any;
+    expect(await tick(db, w, 1)).toBe(0);
+    expect(await tick(db, w, 2)).toBe(1);
+    expect(findTask(db, "linear:ENG-40")?.state).toBe("open");
   }));
 
 test("linear: capped pages one after another inside the overlap walk forward page by page, skipping no issue", () =>

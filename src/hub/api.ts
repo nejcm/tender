@@ -470,6 +470,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const ticket = optStr(c.body, "ticket");
         const native = ticket !== undefined && /^T-\d+$/.test(ticket);
         const parent = c.caller.bound && found(`T-${c.caller.bound.taskId}`);
+        if (parent && parent.parent_id !== null) throw new HubError("scope_denied", 403, `T-${parent.id} is a child task; only a top-level task's session proposes children`);
         if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
         if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
         const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };

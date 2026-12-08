@@ -57,6 +57,21 @@ test("the hub refreshes a due login once however many ask, writes it 0600 beside
   expect(logs).toEqual(["codex login refreshed"]);
 });
 
+for (const [failing, warning] of [[1, "written, but not synced: EIO"], [2, "written, but its directory not synced: EIO"]] as const)
+  test(`a failed ${failing === 1 ? "file" : "directory"} fsync is a warning: the rotated login is stored and served`, async () => {
+    const db = join(root, "hub.db");
+    const file = loginFile(db, "codex");
+    writeFileSync(file, stored(T0 + DAY / 2), { mode: 0o600 });
+    const logs: string[] = [];
+    let syncs = 0;
+    const sync = () => {
+      if (++syncs === failing) throw new Error("EIO");
+    };
+    const served = await hubLogins(db, { codex: codexBroker }, { fetch: openai(() => T0).fetch, log: (m) => logs.push(m) }, lockFd, sync).serve("codex", T0);
+    expect([served!.expires_at, JSON.parse(readFileSync(file, "utf8")).tokens.refresh_token]).toEqual([T0 + 10 * DAY, "rt-2"]);
+    expect(logs).toEqual([`${file}: ${warning}`, "codex login refreshed"]);
+  });
+
 test("an unreadable login file is logged by tick, never thrown past it", async () => {
   const db = join(root, "hub.db");
   mkdirSync(loginFile(db, "codex"));

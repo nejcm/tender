@@ -177,6 +177,15 @@ test("maxInReview counts the node's sessions still on their way to a PR, in a pa
   expect(windows()).toEqual(["acme/web/gh-1"]);
 });
 
+test("a grant for a repo exactly at its own maxInReview is given back", async () => {
+  const h = nodeSetup();
+  const second = propose(h.db, T0, 1, { repo: "acme/web", title: "second" }).task.id;
+  const a = h.node("a");
+  a.cfg.repos["acme/web"]!.maxInReview = 1;
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  expect([a.starts(), h.db.query("SELECT state FROM tasks WHERE id = ?").get(second)]).toEqual([1, { state: "open" }]);
+});
+
 test("maxInReview does not count a claim the node released or whose session died", async () => {
   const h = nodeSetup();
   const a = h.node("a");

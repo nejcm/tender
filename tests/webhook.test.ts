@@ -315,3 +315,33 @@ test("POST /v1/hooks/linear reads the named issue fresh, adds created comments w
       else process.env.LINEAR_WEBHOOK_SECRET = prev;
     }
   }));
+
+test("POST /v1/hooks/linear while the project claims cannot be read answers 200, defers the project-routed ticket and keeps the comment", () =>
+  withLinearKey(async () => {
+    const prev = process.env.LINEAR_WEBHOOK_SECRET;
+    process.env.LINEAR_WEBHOOK_SECRET = "lin-secret";
+    try {
+      let issue: object = linIssue(12);
+      const fake = fakeIo();
+      fake.io.fetch = (async (_url: string, init: any) => Response.json({ data: JSON.parse(init.body).query.includes("viewer") ? { viewer: { id: "me" } } : { issue } })) as any;
+      const tracker = linear(lin(two(), 1), fake.io, ["acme/web"], async () => Promise.reject(new Error("invalid .tender/")));
+      const db = memoryDb();
+      const api = hub(db, () => T0, [{ adapter: "lin", system: "linear", tracker: tracker as Watch["tracker"] }], () => {});
+      let n = 0;
+      const send = async (payload: object) => {
+        const body = JSON.stringify({ webhookTimestamp: T0, organizationId: "org", ...payload });
+        const headers = { "content-type": "application/json", "linear-event": String((payload as any).type), "linear-delivery": `d-${++n}`, "linear-signature": createHmac("sha256", "lin-secret").update(body).digest("hex") };
+        const res = await api.fetch(new Request("http://hub/v1/hooks/linear", { method: "POST", headers, body }));
+        return { status: res.status, body: await res.json() };
+      };
+      expect((await send({ action: "create", type: "Issue", data: { id: "uuid-12" } })).body).toEqual({ result: "applied", changed: 1 });
+      issue = { ...linIssue(12), description: "", project: { id: "p-web", name: "Web app" } };
+      const said = { action: "create", type: "Comment", data: { id: "c-1", body: "Also the footer.", issueId: "uuid-12", userId: "u-nejc", createdAt: "2026-11-28T10:05:00.000Z" } };
+      expect(await send(said)).toEqual({ status: 200, body: { result: "applied", changed: 1 } });
+      expect(comments(db).map((c) => c.body)).toEqual(["Also the footer."]);
+      expect(findTask(db, "linear:ENG-12")!.state).toBe("open");
+    } finally {
+      if (prev === undefined) delete process.env.LINEAR_WEBHOOK_SECRET;
+      else process.env.LINEAR_WEBHOOK_SECRET = prev;
+    }
+  }));

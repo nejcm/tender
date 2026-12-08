@@ -1,4 +1,5 @@
-import { closeSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Io } from "../types";
 
@@ -21,11 +22,31 @@ const readLogin = (file: string) => {
   }
 };
 
-const writeLogin = (file: string, login: string) => {
+const writeLogin = (file: string, login: string, log: (m: string) => void = console.error, sync: (fd: number) => void = fsyncSync) => {
   const tmp = `${file}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
-  writeFileSync(tmp, login, { flag: "wx", mode: 0o600 });
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    writeFileSync(fd, login);
+    try {
+      sync(fd);
+    } catch (e) {
+      log(`${file}: written, but not synced: ${(e as Error).message}`);
+    }
+  } finally {
+    closeSync(fd);
+  }
   renameSync(tmp, file);
+  try {
+    const dir = openSync(dirname(file), "r");
+    try {
+      sync(dir);
+    } finally {
+      closeSync(dir);
+    }
+  } catch (e) {
+    log(`${file}: written, but its directory not synced: ${(e as Error).message}`);
+  }
 };
 
 /** Replaces the login `file` for `tender auth`, waiting out a refresh the hub holds its lock across; false when the lock stayed held. */
@@ -42,7 +63,7 @@ export function commitLogin(file: string, login: string, lock: Lock) {
 }
 
 /** The agent logins this hub holds beside its store `db`, refreshed by `brokers` through `io`, one refresh per agent at a time; each refresh reads, exchanges and writes under `lock`, so a rotated login is on disk before it is served and `tender auth` waits for it. */
-export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: Pick<Io, "fetch" | "log">, lock: Lock) {
+export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: Pick<Io, "fetch" | "log">, lock: Lock, sync: (fd: number) => void = fsyncSync) {
   const log = io.log;
   const busy = new Map<string, Promise<string | undefined>>();
   // A failed refresh of the same stored login waits an hour; a login stored again is tried at once.
@@ -62,7 +83,7 @@ export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: 
       if (login === undefined || !due(agent, login, now)) return login;
       try {
         const next = await brokers[agent]!.refresh(login, io, now);
-        writeLogin(file, next);
+        writeLogin(file, next, log, sync);
         failed.delete(agent);
         log(`${agent} login refreshed`);
         return next;

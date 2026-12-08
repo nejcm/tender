@@ -1213,6 +1213,7 @@ test("stall: a park the tracker refuses stays queued on the hub and is sent on i
 
 test("ended without a PR: the hand-off file is stored as notes, and the hub's comment quotes the last claude or codex message from the ticket's own dir; bare when none", async () => {
   for (const n of [1, 2, 3]) worktree(`gh-${n}`);
+  mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   const say = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } });
   claudeFile(join(root, "acme/web/gh-1"), "s.jsonl", say("Blocked: tests need a DB."));
   writeFileSync(join(root, "acme/web/gh-1.agent"), "claude");
@@ -1221,7 +1222,6 @@ test("ended without a PR: the hand-off file is stored as notes, and the hub's co
   const meta = JSON.stringify({ type: "session_meta", payload: { cwd: join(root, "acme/web/gh-2") } });
   writeFileSync(join(sd, "rollout.jsonl"), `${meta}\n${JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Need the API key." }] } })}\n`);
   writeFileSync(join(root, "acme/web/gh-2.agent"), "codex");
-  mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1/.tender/run/handoff.md"), "Needs a DB; schema in db/.\n");
   const { tr, calls, db } = fakeTracker({ inProgress: [ticket(1), ticket(2), ticket(3)] });
   await pass(config(), fakeIo(noPr).io, () => tr, tenderFixture());

@@ -711,6 +711,8 @@ test("a runner mints a session token for its live claim; it is never stored in c
   expect((await h.call(h.owner, "POST", "/v1/tasks/T-1/session-token", h.held)).body.error).toBe("forbidden");
 });
 
+const SESSION_ALLOWED = new Set(["GET /v1/tasks/:id", "POST /v1/tasks/:id/messages", "POST /v1/tasks/:id/artifacts", "GET /v1/asks", "POST /v1/tasks/propose", "GET /v1/feed"]);
+
 test("a session token reaches only its own task's allowlisted routes", async () => {
   const h = await sessionSetup();
   const code = async (method: string, url: string, body?: object) => {
@@ -745,20 +747,12 @@ test("a session token reaches only its own task's allowlisted routes", async () 
     ["GET", "/v1/asks?task=T-99"],
     ["POST", "/v1/tasks/T-1/messages?kind=status", { kind: "status", body: "x" }],
     ["POST", "/v1/tasks/propose?ticket=T-2", { repo: "acme/web", title: "Other" }],
-    ["GET", "/v1/tasks"],
-    ["POST", "/v1/tasks/T-2/claim", {}],
-    ["POST", "/v1/claim-next", {}],
-    ["POST", "/v1/renew", { holds: [{ task: "T-1", ...h.held }] }],
-    ["POST", "/v1/tasks/T-1/report", { ...h.held, outcome: "working" }],
-    ["POST", "/v1/tasks/T-1/release", { ...h.held, reason: "x" }],
-    ["POST", "/v1/tasks/T-1/github-token", h.held],
-    ["POST", "/v1/tasks/T-1/session-token", h.held],
-    ["POST", "/v1/tasks/T-1/cancel", {}],
-    ["POST", "/v1/ack", { event_id: 1 }],
-    ["GET", "/v1/status"],
-    ["POST", "/v1/presence", {}],
   ] as [string, string, object?][])
     expect(`${method} ${url} ${await code(method, url, body)}`).toBe(`${method} ${url} 403 scope_denied`);
+  for (const r of h.api.routes.filter((r) => !SESSION_ALLOWED.has(`${r.method} ${r.path}`))) {
+    const res = await h.call(h.s, r.method, r.path.replace(":id", "T-1"), SAMPLE[`${r.method} ${r.path}`]);
+    expect([r.path, res.status, res.body.message]).toEqual([r.path, 403, `a session token cannot call ${r.method} ${r.path}`]);
+  }
   expect((await h.call(undefined, "POST", "/v1/enroll", { secret: h.s, name: "x" })).status).toBe(401);
   const feed = (await h.call(h.s, "GET", "/v1/feed?after=0")).body.events as { subject_type: string; subject_id: number }[];
   expect(feed.length).toBeGreaterThan(0);
@@ -804,7 +798,7 @@ test("a session token neither beats for its runner nor shares its write bucket o
   expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 })).status).toBe(200);
 });
 
-test("a session's children take its task's kind, never a planner's, and stop at MAX_CHILDREN", async () => {
+test("a session's children take its task's kind, never a planner's, stop at MAX_CHILDREN and never come from a child's session", async () => {
   const h = await sessionSetup();
   h.db.run("UPDATE tasks SET kind = 'bug' WHERE id = 1");
   const child = await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Follow-up", paths: ["src/a.ts"] });
@@ -818,6 +812,8 @@ test("a session's children take its task's kind, never a planner's, and stop at 
   h.db.run("UPDATE tasks SET kind = 'plan' WHERE id = 1");
   h.db.run("DELETE FROM tasks WHERE parent_id = 1");
   expect((await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "sneaky" })).body.error).toBe("scope_denied");
+  h.db.run("UPDATE tasks SET kind = 'bug', parent_id = 2 WHERE id = 1");
+  expect((await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "grandchild" })).body.error).toBe("scope_denied");
 });
 
 test("a session's writes need a live hold, though its token outlives a lapsed lease", async () => {

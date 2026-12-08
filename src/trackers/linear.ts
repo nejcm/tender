@@ -113,11 +113,15 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
     return id;
   };
   let me: Promise<string> | undefined;
-  const viewer = () =>
-    (me ??= gql(`query { viewer { id } }`, {}).then((d) => {
+  const viewer = () => {
+    if (me) return me;
+    const p: Promise<string> = gql(`query { viewer { id } }`, {}).then((d) => {
       if (typeof d?.viewer?.id !== "string" || !d.viewer.id) throw new Error("linear viewer: no id");
       return d.viewer.id;
-    }));
+    });
+    p.catch(() => me === p && (me = undefined));
+    return (me = p);
+  };
   const issueComments = async (t: Ticket, since: number, author: "email" | "id"): Promise<TicketComment[]> => {
     const q = `query($id: String!, $since: DateTimeOrDuration!, $after: String) { issue(id: $id) { comments(filter: { createdAt: { gt: $since } }, first: 100, after: $after) { nodes { id body createdAt user { ${author} } } pageInfo { hasNextPage endCursor } } } }`;
     const nodes: any[] = [];
@@ -130,7 +134,7 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
     throw new Error(`linear comments: more than 2000 on ${t.id}`);
   };
   // A ready ticket naming no repo is routed by project claim, only where the repos' clones are (a local hub); undefined when the claims are unreadable.
-  const seen = async (i: any, routes: () => Promise<ProjectClaim[] | undefined> = claims): Promise<Seen | undefined> => {
+  const seen = async (i: any, routes: () => Promise<ProjectClaim[] | undefined> = () => claims().catch(() => undefined)): Promise<Seen | undefined> => {
     const t = linearTicket(i);
     if (typeof i.assignee?.id === "string" && i.assignee.id !== (await viewer())) t.otherAssignee = String(i.assignee.name || i.assignee.id);
     const ready = isOpen(i) && i.state?.name === l.todo && hasLabel(t.labels, l.readyLabel) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
@@ -304,9 +308,11 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
         // A deferred ticket holds the cursor, or on a first poll starts one at it, so the next poll lists it again; the rest replay harmlessly.
         const next = tickets.length < listed.length ? cursor || String(valid[listed.indexOf(undefined)]!.updatedAt ?? "") : last && !(cursor! >= last) ? last : cursor || start;
         // A full page inside the overlap would list the same issues forever; the next poll starts after its last issue instead.
-        if (issues.more && cursor && !(next > cursor) && tickets.length === listed.length) {
+        if (issues.more && cursor && !(next > cursor)) {
           const after = last && last > from! ? last : cursor;
           io.log(`linear ${l.team}: stuck at ${cursor}: ${issues.all.length} changed issues listed, the page limit; the next poll starts at ${after}, without the overlap`);
+          const deferred = valid.filter((_, k) => listed[k] === undefined).map((i) => i.identifier);
+          if (deferred.length) io.log(`linear ${l.team}: skipped past ${deferred.length} deferred ticket(s): ${deferred.join(", ")}; they are read again when they next change`);
           return { tickets, comments, cursor: new Date(Date.parse(after) + OVERLAP).toISOString() };
         }
         return { tickets, comments, cursor: next };

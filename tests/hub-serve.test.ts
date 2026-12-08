@@ -62,7 +62,7 @@ test("stopping hub serve answers parked long polls as on their timeout, lets a w
   await expect(fetch(`${s.url.origin}/v1/health`)).rejects.toThrow();
 });
 
-test("a loops stop resolves only once the gate round it started ends, and stopping hub serve twice stops it once", async () => {
+test("a loops or hub serve stop resolves only once the gate round it started ends, and stopping hub serve twice stops it once", async () => {
   const db = openHubDb(join(root, "tender.db"));
   let release = () => {};
   let gated = false;
@@ -72,9 +72,13 @@ test("a loops stop resolves only once the gate round it started ends, and stoppi
   await Bun.sleep(20);
   release();
   expect(await stopped).toBe(true);
-  const s = serve(memoryDb(), "127.0.0.1", 0, () => {});
+  gated = false;
+  const s = serve(memoryDb(), "127.0.0.1", 0, () => {}, () => undefined, [], gate);
   expect(s.stop()).toBe(s.stop());
-  await s.stop();
+  const served = s.stop().then(() => gated);
+  await Bun.sleep(20);
+  release();
+  expect(await served).toBe(true);
 });
 
 test("a stopped loops starts no further watch, blocker read or reconcile, and waits for a login refresh and reconcile it started", async () => {
