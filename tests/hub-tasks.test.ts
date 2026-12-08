@@ -470,7 +470,7 @@ test("claimNext tries no claim of a task its ticket blocks, one reserved for ano
   expect([tried, holds]).toEqual([["acme/web"], [clear]]);
   expect(claimNext(db, T0, agent, o)).toBeUndefined();
   expect(tried).toHaveLength(1);
-  expect(claimNext(db, T0, owner, { repos: ["*"] })!.task.state).toBe("claimed");
+  expect(claimNext(db, T0, owner, { repos: ["*"] })!.task.title).toBe("blocked 0");
 });
 
 test("claimNext with labels grants only a task carrying one of them, any case, and never one whose labels the hub has not read; kinds narrow it further", () => {

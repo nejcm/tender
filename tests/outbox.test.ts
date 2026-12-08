@@ -724,7 +724,7 @@ test("every status row of a phase whose create is uncertain ends unconfirmed by 
   expect(s.f.calls).toEqual([]);
 });
 
-test("a create first sent after five failed tries still gets its marker search, and its unconfirmed end alerts the owner again", async () => {
+test("a create first sent after five failed tries still gets its marker search for five tries from the send, and its unconfirmed end alerts the owner again", async () => {
   const s = setup();
   const post = artifactPost(s);
   let searches = 0;
@@ -738,9 +738,11 @@ test("a create first sent after five failed tries still gets its marker search, 
   for (let i = 0; i < ALERT_AFTER; i++) await drain(s.db, next(), () => undefined, () => {});
   await drain(s.db, next(), s.route, () => {});
   expect(outcomes(s.db)[0]).toMatchObject({ attempts: ALERT_AFTER + 1, done_at: null, error: "socket hang up" });
+  for (let i = 1; i < ALERT_AFTER - 1; i++) await drain(s.db, next(), s.route, () => {});
+  expect(outcomes(s.db)[0]).toMatchObject({ attempts: 2 * ALERT_AFTER - 1, done_at: null, outcome: null });
   await drain(s.db, next(), s.route, () => {});
-  expect(searches).toBe(1);
-  expect(outcomes(s.db)[0]).toMatchObject({ attempts: ALERT_AFTER + 2, outcome: "unconfirmed" });
+  expect(searches).toBe(ALERT_AFTER - 1);
+  expect(outcomes(s.db)[0]).toMatchObject({ attempts: 2 * ALERT_AFTER, outcome: "unconfirmed" });
   expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed", "task.sync_failed", "alert.sync_failed"]);
 });
 

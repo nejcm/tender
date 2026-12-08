@@ -21,7 +21,7 @@ export type Op = { op: "comment"; body: string; branch?: string } | { op: "park"
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` is the needs-human label of the source the ref routes to. */
 export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined) & { sources?: Source[] };
-type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null; result: string | null };
+type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null; result: string | null; maybe_try: number | null };
 
 // Not a ref system (those are `[a-z][a-z0-9_-]*`), so no ticket ref ever reaches the PR sender.
 export const PR_THREAD = "@pr";
@@ -179,7 +179,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     if (r.result === "") {
       const found = tr.findMarker && (await tr.findMarker({ repo: t.repo ?? repo! }, marker));
       if (found) return void keep(db, r, found);
-      // A miss may be the search lagging the create, so it is tried again until `drain` ends it unconfirmed at `ALERT_AFTER`.
+      // A miss may be the search lagging the create, so it is tried again until `drain` ends it unconfirmed `ALERT_AFTER` tries after the create.
       if (tr.findMarker) throw new Error("an earlier try may have filed it and its marker was not found");
       throw new Unconfirmed(`an earlier try may have filed it and ${r.adapter_id} cannot search for its marker`);
     }
@@ -189,7 +189,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
 }
 // `result` is "" once a create may have been sent (the adapter's `go`, after its own reads), then the ref it returned.
 const keep = (db: Database, r: Row, result: string) => {
-  db.run("UPDATE outbox SET result = ? WHERE id = ?", [result, r.id]);
+  db.run("UPDATE outbox SET result = ?1, maybe_try = iif(?1 = '' AND result IS NOT '', attempts, maybe_try) WHERE id = ?2", [result, r.id]);
   // A ref settles this try too: a later failure in it (a `setPhase`) is retried, not ended unconfirmed.
   if (result) r.result = result;
 };
@@ -318,8 +318,8 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     try {
       await send(db, now, r, route, io);
     } catch (e) {
-      // A create that may have landed before this try and still cannot be looked up by the 5th try ends there, so later writes of its phase go on.
-      if (e instanceof Unconfirmed || (!(e instanceof Superseded) && r.attempts + 1 >= ALERT_AFTER && r.result === "")) {
+      // A create that may have landed before this try and still cannot be looked up by the 5th try from the one that sent it ends there, so later writes of its phase go on.
+      if (e instanceof Unconfirmed || (!(e instanceof Superseded) && r.attempts + 1 - (r.maybe_try ?? 1) >= ALERT_AFTER - 1 && r.result === "")) {
         log(`outbox ${r.id} (T-${r.task_id} ${r.op}) unconfirmed: ${(e as Error).message}`);
         failed(db, now(), r, (e as Error).message, "unconfirmed");
         continue;
