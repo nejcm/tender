@@ -425,7 +425,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     const got: Wire = await send("GET", fenced(read)).catch((e: Error) => (refused(e) ? e : Promise.reject(e)));
     const settled = await serial(async (): Promise<"mine" | "again" | undefined> => {
       const live = row(t.repo, t.id);
-      if (!live || live.state !== read.state || live.attempt_id !== read.attempt_id || live.lease_until !== read.lease_until) return "again";
+      if (!live || live.state !== read.state || live.attempt_id !== read.attempt_id) return "again";
       if (got instanceof Error) return void (await lose(live, `refused: ${got.message}`));
       const task = got.task;
       const s: Standing = got.standing;

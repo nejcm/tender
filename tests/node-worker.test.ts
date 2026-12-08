@@ -882,6 +882,20 @@ test("a session whose working report never landed is stopped after a start lease
   }
 });
 
+test("a claim this runner released stays ended at its next check: no stop, not lost", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  a.w.started("acme/web", "gh-1");
+  const t = { ...t1(), repo: "acme/web" };
+  await a.w.check(t);
+  expect([a.hold().state, h.state()]).toEqual(["ended", "open"]);
+  const kills = a.cmds.filter((c) => /kill-window/.test(c)).length;
+  await a.w.check(t);
+  expect([a.hold().state, a.cmds.filter((c) => /kill-window/.test(c)).length]).toEqual(["ended", kills]);
+});
+
 test("a held working claim whose clone is gone is stopped with proof of exit, not left refused by release", async () => {
   const h = setup();
   const a = h.node("a");
