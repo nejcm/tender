@@ -132,7 +132,6 @@ export const counts = (rs: Row[]) => {
   return c;
 };
 
-/** Waiting first, then question, parked, working, idle, unknown, handoff, orphan, ended; by ID then repo within. */
 export const sortRows = (rs: Row[]) => [...rs].sort((a, b) => ORDER.indexOf(label(a)) - ORDER.indexOf(label(b)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) || (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0));
 
 const frac = (r: Row) => (r.phases ? `${r.phases.done}/${r.phases.total}` : "-");

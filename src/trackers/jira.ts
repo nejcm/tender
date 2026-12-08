@@ -14,7 +14,6 @@ export type JiraSource = SourceBase & {
   /** Unset: tickets stay In Review. */
   readyToMerge?: string;
   done: string[];
-  /** The issue type tender files tickets as. */
   issueType: string;
 };
 

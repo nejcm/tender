@@ -414,7 +414,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
   if (reviewing) await pull(cfg, x, worker, wins, reviewing, tenderDir);
 }
 
-// What a claim-next may grant this host: up to its free slots (an intake run in flight holds one), in the repos that resolve on their forge (cached), so an outage grants nothing to give back; sessions only in repos below their own caps, up to each capped repo's free slots. Intake work comes in every repo, unless a repo runs with no sandbox; with no room for a session, only intake work.
+// Only repos that resolve on their forge (cached), so an outage grants nothing to give back; with no room for a session, only intake work.
 async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>, worker: Worker) {
   const free = cfg.maxConcurrent - running(wins) - worker.intakeRuns();
   if (free <= 0) return;

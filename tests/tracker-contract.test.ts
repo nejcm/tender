@@ -38,7 +38,6 @@ type World = {
   // The config refs are routed through; unset: two().
   cfg?: Config;
   sign?: (body: string, secret?: string) => Record<string, string>;
-  // Ticket writes sent so far.
   writes: () => number;
 };
 

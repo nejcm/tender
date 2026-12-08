@@ -70,8 +70,7 @@ The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender r
 - [Trust signals](docs/stats.md): `tender stats`, per-path merge, revert and shadow numbers and recommendations
 - [Code layout](docs/code-layout.md)
 - Design notes: [agent questions](docs/agent-questions.md)
-- [ADR 0001: company collaboration hub](docs/adr/0001-company-collaboration-hub.md): developers' local agents on the hub, what is shared, what was rejected, and the rollout
-- [ADR 0002: hub, runner and developer roles](docs/adr/0002-roles-split.md): pull dispatch, runner death, joining, agent logins, and the rollout
+- [ADRs](docs/adr/): why tender is shaped as it is, and what was rejected: [one hub](docs/adr/0001-one-hub.md), [trackers and the gate](docs/adr/0002-trackers-and-the-gate.md), [dispatch and leases](docs/adr/0003-dispatch-and-leases.md), [runner identity](docs/adr/0004-runner-identity.md), [review rounds](docs/adr/0005-review-rounds.md), [agent logins](docs/adr/0006-agent-logins.md), [collaboration](docs/adr/0007-collaboration.md), [agent surface](docs/adr/0008-agent-surface.md), [one binary, one config](docs/adr/0009-one-binary-one-config.md)
 
 ## Status
 

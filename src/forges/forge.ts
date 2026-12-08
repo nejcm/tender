@@ -84,11 +84,8 @@ export interface Forge {
   label(io: Io, repo: string, url: string): Promise<void>;
   /** `talk` adds reviews and comments, `branch` the head branch and merge time. */
   viewPr(io: Io, repo: string, n: string, extra?: ("talk" | "branch")[]): Promise<Pr>;
-  /** The PR view with only its state. */
   prState(io: Io, repo: string, n: string): Promise<Pick<Pr, "state">>;
-  /** Who a PR belongs to: its URL, state, fork flag and head branch. */
   prOwner(io: Io, repo: string, n: string): Promise<Pick<Pr, "url" | "state" | "fork" | "head">>;
-  /** A closed PR's state, merge time, branch, files, reviews and comments. */
   prHistory(io: Io, repo: string, n: string): Promise<Pick<Pr, "state" | "mergedAt" | "head" | "fork" | "files" | "talk">>;
   prFiles(io: Io, repo: string, n: string): Promise<PrFile[]>;
   /** The `base...head` compare diff, cut at `max` + 1 bytes so an oversized one shows; a failed read under that throws. */
@@ -108,7 +105,6 @@ export interface Forge {
   listPrsSince(io: Io, repo: string, day: string, limit: number): Promise<SincePr[]>;
   mergedPrs(io: Io, repo: string, branch: string): Promise<Pick<Pr, "mergedAt">[]>;
   closePr(io: Io, repo: string, n: number, comment: string, secs: number): Promise<string>;
-  /** Comments `body` on PR `n`. */
   comment(io: Io, repo: string, n: string, body: string): Promise<string>;
   deleteBranch(io: Io, repo: string, branch: string, secs: number): Promise<string>;
   editIssueBody(io: Io, repo: string, n: string, body: string): Promise<string>;

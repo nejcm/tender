@@ -75,7 +75,6 @@ export const codex: Agent = {
   deliverer: (io) => codexQueue(io),
   judge: {
     argv: (exe, model, prompt, dir) => {
-      // shortcut: Codex has no all-tools switch; this denylist matches codex 0.169, extend it when `codex features list` grows.
       const off = ["shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot", "apps", "plugins", "multi_agent", "image_generation", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "computer_use", "in_app_browser", "view_image", "hooks", "goals", "sleep_tool", "tool_suggest", "skill_search"];
       return [exe, "--no-daemon", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-C", join(dir, "cwd"), "-m", model, "--output-schema", join(dir, "home", "schema.json"), "-c", 'web_search="disabled"', ...off.flatMap((f) => ["--disable", f]), "--", prompt];
     },

@@ -67,7 +67,6 @@ export const nodePark = (w: Pick<Worker, "track">) => (key: string, id: string) 
 /** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */
 export const shellLine = (cwd: string, argv: string[]) => `cd ${word(cwd)} && ${argv.map(word).join(" ")}`;
 
-// shortcut: `park` is optional only because tests call handoff without one; the CLI always passes it, make it required when those tests get a fake.
 /** Parks `<ID>` with `<ID>.handoff` (after `park`, when set, labels the ticket), stops its session and returns what to run to continue it in `tool` (default: the agent it ran). */
 export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor?: string, park?: (key: string, id: string) => Promise<void>) =>
   passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor, park));

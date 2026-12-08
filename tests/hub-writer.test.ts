@@ -55,7 +55,6 @@ const world = (key = (tr: Tracker) => tr) => {
   return { db, f, lists, live, node, run, ops, state, t1, drain: () => drain(db, () => T0, route, () => {}), round: () => gate(db, () => T0, config({ repos }), hubIo.io, route), poll: async () => (await poll(db, () => T0, w, () => {}), await readBlockers(db, () => T0, route, () => {})) };
 };
 
-// A claimed task on ticket acme/web#12.
 const held = () => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");

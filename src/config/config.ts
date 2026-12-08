@@ -247,7 +247,6 @@ export function parseConfig(raw: any, base: string): Config {
   });
   const names = sources.map((s) => s.name);
   check(new Set(names).size === names.length, "hub.sources: names must be unique");
-  // Hub refs and their store carry no site, so one ticket key on two sites would collide.
   for (const system of sourceSystems().filter((x) => adapter(x)!.site)) {
     const on = sources.filter((s) => s.tracker === system);
     const sites = new Set(on.map((s) => adapter(system)!.site!(s)).filter((x) => typeof x === "string").map((x) => (URL.canParse(x) ? new URL(x).origin : x)));

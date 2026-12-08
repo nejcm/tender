@@ -65,7 +65,7 @@ const opened = <T>(path: string, f: () => T): T => {
 
 const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
 
-// `hub serve`'s and a local hub's named areas, claim pacing and GitHub App (only for one that `mints`); the App's key is parsed now, so a bad one stops the start instead of failing every mint.
+// The App's key is parsed now, so a bad one stops the start instead of failing every mint.
 const hubPolicy = (cfg: Config, io: Io, mints = true) => {
   const gh = mints ? cfg.hub?.githubApp : undefined;
   const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
@@ -100,8 +100,7 @@ async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbu
 // `git rev-parse --local-env-vars` minus the config ones: inherited, they would point every git call at another repository.
 const LOCAL_GIT = new Set(["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR"]);
 
-// timeout signals its whole group and still fires if tender is killed. The drain bound covers what outlives it holding the pipes;
-// shortcut: outside intake, a grandchild ignoring TERM keeps running; with a signal its group is SIGKILLed once the command ends.
+// timeout signals its whole group and still fires if tender is killed. The drain bound covers what outlives it holding the pipes.
 export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity, signal } = {}) => {
   const start = performance.now();
   const cmd = argv.slice(0, 3).join(" ");
@@ -149,7 +148,6 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity,
   return { code, out, err: timedOut ? `${cmd} timed out after ${secs}s ${err.trim()}`.trim() : err };
 };
 
-/** Runs a handed-off session's command in its clone, without tracker secrets; resolves to its exit code. */
 export const execHandoff = (wt: string, argv: string[], env: Record<string, string | undefined> = process.env) =>
   Bun.spawn(argv, { cwd: wt, env: withoutTrackerSecrets(env), stdio: ["inherit", "inherit", "inherit"] }).exited;
 
@@ -178,7 +176,6 @@ export const hubStore = (file: string) => ({
 /** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
 export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
 
-/** `tender pool <sub>` on the hub's store: prints what to keep on stdout and returns the note for stderr. */
 function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, instance: string | undefined, owner: string | undefined, opts: Record<string, string>) {
   if (sub === "new") {
     console.log(newPool(db, at, name, owner, { max: Number(opts["--max"]), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
@@ -469,7 +466,6 @@ async function main(argv: string[]) {
   }
   if (cmd === "auth") {
     const agent = id as AgentName;
-    // A hub-only host stores the login it holds for its runners.
     const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
     const flow = {
       ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),

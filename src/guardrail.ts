@@ -183,7 +183,6 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
       const lines = await forge.lineComments(io, c.repo, n);
       const ok = byOperator(cfg.repos[c.repo]!.feedbackAuthors);
       const feedback = prItems(pr, lines)
-        // Comments by feedbackAuthors up to the last round's time, an approximation of what rounds delivered.
         .filter((x) => ok(x) && Date.parse(x.createdAt) <= Math.min(mergedAt, Date.parse(c.deliveredAt)))
         .slice(0, MAX_ITEMS)
         .map((x) => ({ from: x.author!, ...(x.on && { on: x.on }), body: sanitized("", x.body).body.slice(0, MAX_BODY) }));

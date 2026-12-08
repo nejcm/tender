@@ -28,7 +28,6 @@ export const ms = (d: string) => {
 /** The start of the `every`-long slot `at` falls in, counted from the epoch, so a 1d rule's slot starts at midnight UTC. */
 export const slotOf = (at: number, every: string) => Math.floor(at / ms(every)) * ms(every);
 
-/** The UTF-8 size of `v` as JSON. */
 export const jsonBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 
 const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -117,7 +116,6 @@ export function parseJudgeResult(v: unknown): JudgeResult {
 }
 
 export type Spec = { schema: object; system: string };
-/** The guardrail kinds a proposal may name. */
 export const GUARDRAIL_KINDS = ["lint", "type", "test", "api"] as const;
 export const MAX_TITLE = 120;
 export const MAX_PROPOSAL_BODY = 2000;

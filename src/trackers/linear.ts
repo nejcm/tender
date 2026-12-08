@@ -36,7 +36,6 @@ function parseLinearRepo(raw: unknown, at: string, check: Check) {
 }
 
 // Project id to the claim it last resolved to alone, so a project renamed in Linear keeps its repo.
-// shortcut: in memory, so a rename is forgotten on restart; persist it if that bites.
 const knownIds = new Map<string, ProjectClaim>();
 const logged = new Set<string>();
 

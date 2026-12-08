@@ -123,7 +123,6 @@ async function patchId(io: Io, repo: string, base: string, head: string) {
 
 async function baseFailures(io: Io, repo: string, branch: string) {
   const [owner, name] = repo.split("/");
-  // shortcut: the base's first 100 checks only, so a check past them counts as the PR's; page if a repo runs more.
   const query = "query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){ref(qualifiedName:$b){target{...on Commit{statusCheckRollup{contexts(first:100){nodes{__typename ...on CheckRun{name status conclusion} ...on StatusContext{context state}}}}}}}}}";
   const out = await read(io, ["gh", "api", "graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`, "-f", `b=refs/heads/${branch}`, "--jq", ".data.repository.ref.target.statusCheckRollup.contexts.nodes"]);
   return new Set<string>((JSON.parse(out || "null") ?? []).filter((c: any) => checkState(c) === "failed").map(checkName));

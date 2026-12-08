@@ -72,11 +72,9 @@ export interface Agent {
   store(wt: string): [home: string, sub: string];
   /** Transcript files that may belong to `wt`; the caller matches them on the recorded cwd. */
   transcripts(wt: string, home: string): string[];
-  /** The cwd a transcript line records, if any. */
   cwd(entry: any): unknown;
   /** Once per snapshot for the worktrees in `wts`; the lookup gives a worktree's live state. */
   live(home: string, wts: string[]): Promise<Lookup>;
-  /** Valid `effort` values. */
   efforts: string[];
   /** The session's own config dir, a sidecar of its worktree. */
   home(wt: string): string;
@@ -126,7 +124,6 @@ export const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 /** The session's TMPDIR, made fresh on the host at each start; a sidecar, so nothing in it shows in the clone. */
 export const tmpHome = (wt: string) => `${wt}.tmpdir`;
 
-/** Claude Code or Codex `hooks` settings that run the node hook `command` at each session start, end and turn boundary. */
 // Codex caps a SessionEnd hook at 3 seconds and warns at anything longer.
 export const nodeHooks = (command: string) => Object.fromEntries(["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop"].map((e) => [e, [{ hooks: [{ type: "command", command, timeout: e === "SessionEnd" ? 3 : 10 }] }]]));
 

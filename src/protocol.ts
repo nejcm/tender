@@ -33,13 +33,13 @@ export const ID_GAP = 1_000_000_000;
 
 export type FeedEvent = { id: number; at: string; kind: string; actor_id: number | null; subject_type: string; subject_id: number; payload: unknown };
 
-/** `GET /v1/status`. */
 /** A runner's report of one agent's credential: `expires_at` (ms) only with `expiry`, `reason` only with `broken`. */
 export type AuthState = { source: string; status: "ok" | "expiry" | "broken"; expires_at?: number; reason?: string };
 /** The hub's half of an agent login it holds for its runners: whether a stored login is due a refresh, the refresh, and what a claim is served (`expires_at` in ms). */
 export type LoginBroker = { due(login: string, now: number): boolean; refresh(login: string, io: { fetch: typeof fetch }, now: number): Promise<string>; serve(login: string, now: number): { login: string; expires_at: number } };
 /** The state of an agent login the hub holds, as every `POST /v1/renew` answers it. */
 export type HubLoginState = { status: "ok" } | { status: "broken"; reason: string };
+/** `GET /v1/status`. */
 export type HubStatus = {
   nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState> }[];
   areas: { repo: string; task: string | null; holder: string | null; paths: string[]; mode: string; source: string; expires_at: number | null }[];

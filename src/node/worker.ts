@@ -329,7 +329,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     }
     // A reply buffered past its lease margin may predate a reassignment, so it is not trusted.
     if (Math.max(performance.now() - sent.mono, Date.now() - sent.wall) >= LAUNCH_MARGIN) return io.log(`${what} ${r.task}: claim unconfirmed: the hub answered too late for its lease margin`), false;
-    // shortcut: a cancel landing between this answer and the window is stopped by the next renew (60 s), not before.
     if (got?.holds !== true) {
       if (!renewed && !due(r)) return reconfirm();
       await lose(r, `no longer held at ${what}: ${got?.task.state ?? "refused"}`).catch((x) => io.log(`stop ${r.repo}/${r.ticket} failed: ${x.message}`));
@@ -567,7 +566,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const { artifacts } = await send("GET", fenced(r));
       return (artifacts as { kind: string; body: { handoff: string } }[]).findLast((a) => a.kind === "notes")?.body;
     },
-    /** A hub read with this node's token. */
     get: (path: string) => send("GET", path),
     /** Whether this node's attempt of a handed-off ticket has its PR in review, so a resume opens no session and frees the clone for its next feedback round. */
     reviewing: async (repo: string, ticket: string) => {

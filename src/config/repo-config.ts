@@ -147,7 +147,6 @@ export function promptFor(t: TaskType, protocol: Record<string, string> = {}) {
   return [header, own, proto!.replace(/\{\{(\w+)\}\}/g, (m, k) => protocol[k] ?? m)].join("\n\n") + "\n";
 }
 
-/** `.tender/` entries at commit `sha` of the clone at `path`. */
 export async function gitEntries(io: Io, path: string, sha: string): Promise<Entry[]> {
   const top = await read(io, [...GIT, "-C", path, "ls-tree", "-z", sha, "--", ".tender"]);
   if (top && !top.startsWith("040000 tree ")) return [{ name: ".", regular: false, size: 0 }];
@@ -164,7 +163,6 @@ export async function gitEntries(io: Io, path: string, sha: string): Promise<Ent
   return entries;
 }
 
-/** `.tender/` entries in a working tree, for `tender check`. */
 export function dirEntries(dir: string, names = ["config.yaml"]): Entry[] {
   const top = lstatSync(join(dir, ".tender"), { throwIfNoEntry: false });
   if (top && !top.isDirectory()) return [{ name: ".", regular: false, size: 0 }];

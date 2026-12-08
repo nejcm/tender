@@ -112,7 +112,6 @@ export function claimFiles(
       io.log(`${r.repo}/${r.ticket}: session token file not removed: ${(e as Error).message}`);
     }
   };
-  // A remote hub's session calls it with a token of its own attempt; a local hub's session goes through this runner's files. Gone once no claim backs it.
   const seat = async (r: Row, revived = false): Promise<void> => {
     if (cfg.node.local || r.state !== "held") return unseat(r);
     try {

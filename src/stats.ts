@@ -12,7 +12,6 @@ import { clean } from "./util";
 
 const DAY = 86_400_000;
 export const DEFAULT_DAYS = 90;
-// shortcut: at most 500 PRs opened in the window per repo (newest first); page the API if a repo opens more.
 export const LIMIT = 500;
 const REST = "(rest)";
 const MIXED = "(mixed)";
@@ -191,7 +190,6 @@ const UNSEEN = {
 
 export const SHADOW_ASSUMES = "shadow agreement assumes one host makes merge decisions per repo: another host's auto-merge counts as a human merge";
 
-/** The recommendation line for one path, or undefined. */
 export const advice = (repo: string, p: PathStats) =>
   p.recommend && `${repo} ${p.path}: ${p.merged} merged, ${p.reverted} reverts${p.shadow.total ? `, shadow agreed ${p.shadow.agreed}/${p.shadow.total}` : ""} → consider \`${p.recommend}\` (now \`${p.mode}\`): thresholds met, but ${UNSEEN[p.recommend as keyof typeof UNSEEN]}`;
 

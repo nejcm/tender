@@ -29,13 +29,11 @@ export function authTodos(cfg: Config, home: string, installed = (a: AgentName) 
   if (cfg.hub && !cfg.runner) return [];
   return AGENT_NAMES.filter((a) => installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);
 }
-/** Thrown when a task's agent cannot start here: its credential is broken. */
 export class BrokenAuth extends Error {
   constructor(readonly agent: AgentName, reason: string) {
     super(`${agent} auth is broken: ${reason}`);
   }
 }
-/** Env prefixes reserved for the agents, which a repo script secret may not use. */
 export const agentPrefixes = () => Object.values(AGENTS).flatMap((a) => a.envPrefixes);
 
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\[\]\/-]{0,99}$/;
@@ -51,7 +49,5 @@ export function recordedAgentConfig(dir: string, id: string): AgentConfig | unde
     return undefined;
   }
 }
-/** The agent a session was started with; undefined, unknown, when its record is missing or invalid. */
 export const recordedAgent = (dir: string, id: string) => recordedAgentConfig(dir, id)?.name;
-/** "Claude (claude-opus-5-5)", or "Codex" with no model. */
 export const agentLabel = (name: AgentName, model?: string) => `${name[0]!.toUpperCase()}${name.slice(1)}${model ? ` (${model})` : ""}`;
