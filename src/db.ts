@@ -156,7 +156,7 @@ export function recorder(file: string, host: string, log: (m: string) => void): 
   };
 }
 
-/** Where the hub keeps its store, and with it the event log and intake's state: `hub.db`, else `tender.db` in the workspace (single-host mode). */
+/** Where the hub keeps its store, and with it the event log and intake's state: `hub.db`, else `tender.db` in the workspace. */
 export const hubFile = (cfg: Config) => cfg.hub?.db ?? join(cfg.workspaceRoot, DB_FILE);
 
 export const events = (cfg: Config, dry: boolean, log: (m: string) => void) => (dry ? undefined : recorder(hubFile(cfg), cfg.host, log));

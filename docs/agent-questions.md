@@ -46,7 +46,7 @@ Done when: existing tests pass with the renamed `readRun` and the new comment te
 ### 3. Posting questions
 
 - `src/session/question.ts`: `syncQuestion(t, tr, io, dir, wt)`: read `.tender/run/question.md` (8000-char cap), hash, compare with `<ID>.question`, write sidecar then comment. Unchanged hash → nothing.
-- `src/pass.ts`: in the in-progress branch, after `syncPhases`, when there is no PR and the window exists. Add `<ID>.question` to the cleanup list (`pass.ts:161`).
+- `src/pass.ts`: in the in-progress branch, after `syncPhases`, when there is no PR and the window exists. Cleanup in `pass()` removes `<ID>.question` with the other `<ID>.*` files.
 - Tests (`pass.test.ts` / new `question.test.ts`): posts once; same content twice → one comment; changed content → second comment; oversized → logged, no comment; sidecar written before comment (fail the comment, sidecar exists, no retry).
 
 ### 4. Delivering answers
