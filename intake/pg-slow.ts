@@ -5,13 +5,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { open as openPg, withDb, type Open, type Query } from "./pg";
 
-/** Cumulative counters per queryid: `[calls, total exec ms]`. */
+/** Cumulative counters per queryid: `[calls, total exec ms]`, plus the entry's `stats_since` from PostgreSQL 17. */
 export interface Snapshot {
   at: string;
   reset: string | null;
   /** The `--user` list the counters were summed over. */
   users?: string[];
-  q: Record<string, [number, number]>;
+  q: Record<string, [number, number] | [number, number, string]>;
 }
 export interface Slow {
   queryid: string;
@@ -25,11 +25,12 @@ const DML = /^(?:\s+|\/\*[\s\S]*?\*\/|--[^\n]*\n)*(select|insert|update|delete|w
 
 const comparable = (prev: Snapshot, now: Snapshot) => prev.reset === now.reset && String(prev.users) === String(now.users);
 
-/** Queries over both thresholds in the window `prev`..`now`; none across a stats reset or a changed `--user` list, and a query whose counters went down starts over. */
+/** Queries over both thresholds in the window `prev`..`now`; none across a stats reset or a changed `--user` list, and a query whose counters went down or whose entry was re-created starts over. */
 export function slow(prev: Snapshot, now: Snapshot, min: { calls: number; meanMs: number }): Slow[] {
   if (!comparable(prev, now)) return [];
   const out: Slow[] = [];
-  for (const [queryid, [calls, total]] of Object.entries(now.q)) {
+  for (const [queryid, [calls, total, since]] of Object.entries(now.q)) {
+    if (prev.q[queryid] && prev.q[queryid][2] !== since) continue;
     const [pc, pt] = prev.q[queryid] ?? [0, 0];
     const [dc, dt] = [calls - pc, total - pt];
     if (dc <= 0 || dt < 0 || dc < min.calls || dt / dc < min.meanMs) continue;
@@ -44,7 +45,8 @@ async function stats(q: Query, users: string[]) {
   const schema = `"${String(ext.schema).replace(/"/g, '""')}"`;
   const [info] = await q(`select stats_reset::text as reset from ${schema}.pg_stat_statements_info`, []);
   const rows = await q(
-    `select s.queryid::text as queryid, min(left(s.query, 4000)) as query, sum(s.calls)::float8 as calls, sum(s.total_exec_time)::float8 as total
+    `select s.queryid::text as queryid, min(left(s.query, 4000)) as query, sum(s.calls)::float8 as calls, sum(s.total_exec_time)::float8 as total,
+     max((to_jsonb(s)->>'stats_since')::timestamptz)::text as since
      from ${schema}.pg_stat_statements s join pg_database d on d.oid = s.dbid join pg_roles r on r.oid = s.userid
      where d.datname = current_database() and (cardinality($1::text[]) = 0 or r.rolname = any($1::text[]))
      group by s.queryid`,
@@ -53,7 +55,7 @@ async function stats(q: Query, users: string[]) {
   // Without pg_read_all_stats, other roles' rows come back with a null queryid and `<insufficient privilege>` as text.
   if (rows.some((r) => r.queryid === null)) throw new Error(`cannot read other roles' queries in pg_stat_statements: grant pg_read_all_stats to this role, or pass --user for the roles it may read`);
   const dml = rows.filter((r) => DML.test(r.query));
-  const snap: Snapshot = { at: new Date().toISOString(), reset: info?.reset ?? null, users, q: Object.fromEntries(dml.map((r) => [r.queryid, [r.calls, r.total]])) };
+  const snap: Snapshot = { at: new Date().toISOString(), reset: info?.reset ?? null, users, q: Object.fromEntries(dml.map((r) => [r.queryid, r.since ? [r.calls, r.total, r.since] : [r.calls, r.total]])) };
   return { snap, text: Object.fromEntries(dml.map((r) => [r.queryid, r.query as string])) };
 }
 
@@ -102,8 +104,8 @@ export async function main(argv: string[], env = process.env, open: Open = openP
     const [pc, pt] = prev.q[id] ?? [0, 0];
     // Gone from both snapshots means no calls since the last collect; gone only from now means evicted or filtered, so undecided.
     if (prev.q[id] && !now.snap.q[id]) throw new Error(`queryid ${id} left pg_stat_statements since the last snapshot; retried after the next collect`);
-    const [c, t] = now.snap.q[id] ?? [0, 0];
-    if (c < pc || t < pt) throw new Error(`queryid ${id} restarted its counters; retried after the next collect`);
+    const [c, t, since] = now.snap.q[id] ?? [0, 0];
+    if (c < pc || t < pt || (prev.q[id] && prev.q[id][2] !== since)) throw new Error(`queryid ${id} restarted its counters; retried after the next collect`);
     const [dc, dt] = [c - pc, t - pt];
     if (dc > 0 && dc < min.calls && dt / dc >= min.meanMs) throw new Error(`queryid ${id} ran ${dc} times since the last snapshot, still slow but under --min-calls; retried after the next collect`);
     const mean = dc ? Math.round((dt / dc) * 10) / 10 : 0;
