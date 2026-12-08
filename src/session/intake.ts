@@ -103,7 +103,7 @@ const scrap = (io: Io, dir: string) => {
 export const agentReply = (agent: AgentName, out: string): unknown => AGENTS[agent].judge.reply(out);
 
 // No MCP, settings, hooks, skills or session files, and tools off; the reply is schema-checked by the CLI and again by the hub.
-export const judgeArgv = (agent: AgentName, exe: string, model: string, prompt: string, dir: string, spec = SPECS.verdict, off: string[] = []) => AGENTS[agent].judge.argv(exe, model, prompt, dir, spec, off);
+export const judgeArgv = (agent: AgentName, exe: string, model: string, prompt: string, dir: string, spec: Spec = SPECS.verdict, off: string[]) => AGENTS[agent].judge.argv(exe, model, prompt, dir, spec, off);
 
 /** Runs the judge agent under nono in a fresh dir of its own under `root`, with no repo and only its provider's network, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec) {

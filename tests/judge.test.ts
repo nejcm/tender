@@ -184,7 +184,7 @@ test("parseVerdict: strict shape, null or absent duplicateOf, unknown refs dropp
 
 test("judge argv: no tools, no MCP, no settings, schema output, the configured model; the profile reaches only the provider", () => {
   const prompt = judgePrompt({ title: "t", body: "b" }, {}, []);
-  const c = judgeArgv("claude", "/x/claude", "sonnet", prompt, "/d");
+  const c = judgeArgv("claude", "/x/claude", "sonnet", prompt, "/d", undefined, []);
   expect(c.slice(0, 3)).toEqual(["/x/claude", "-p", prompt]);
   for (const f of [["--tools", ""], ["--setting-sources", ""], ["--model", "sonnet"], ["--output-format", "json"]]) expect(c.join("\0")).toContain(f.join("\0"));
   for (const f of ["--strict-mcp-config", "--safe-mode", "--no-session-persistence", "--json-schema", "--disable-slash-commands"]) expect(c).toContain(f);
