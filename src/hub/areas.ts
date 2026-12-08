@@ -55,23 +55,25 @@ export function observe(db: Database, at: number, nodeId: number, seen: Observed
   for (const s of seen) db.run("INSERT INTO areas (repo_id, holder_type, holder_id, paths, mode, source, expires_at, session_ref, observed_task, observed_attempt, truncated) VALUES (?, 'session', ?, ?, 'exclusive', 'observed', ?, ?, ?, ?, ?)", [s.repoId, nodeId, JSON.stringify(s.paths.map((p) => `/${p}`)), at + OBSERVED_MS, s.ref ?? null, s.taskId ?? null, s.attemptId ?? null, s.truncated ? 1 : null]);
 }
 
+/** SQL: repo `?1`'s observed areas unexpired at `?2`, with their nodes. */
+export const OBSERVED = "SELECT i.name, a.paths FROM areas a JOIN identities i ON i.id = a.holder_id WHERE a.repo_id = ? AND a.released_at IS NULL AND a.source = 'observed' AND a.expires_at > ? ORDER BY a.id";
+
 /** The nodes whose unexpired observed areas in the repo overlap `paths`. */
 export function observedBy(db: Database, at: number, repoId: number, paths: string[]) {
-  const rows = db.query<{ name: string; paths: string }, [number, number]>("SELECT i.name, a.paths FROM areas a JOIN identities i ON i.id = a.holder_id WHERE a.repo_id = ? AND a.released_at IS NULL AND a.source = 'observed' AND a.expires_at > ? ORDER BY a.id").all(repoId, at);
+  const rows = db.query<{ name: string; paths: string }, [number, number]>(OBSERVED).all(repoId, at);
   return [...new Set(rows.filter((r) => (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p)))).map((r) => r.name))];
 }
 
 export const holdArea = (db: Database, repoId: number, taskId: number, attemptId: number, fence: number, a: Area) =>
   void db.run("INSERT INTO areas (repo_id, holder_type, holder_id, task_id, paths, mode, source, fence) VALUES (?, 'attempt', ?, ?, ?, ?, 'declared', ?)", [repoId, attemptId, taskId, JSON.stringify(a.paths), a.mode, fence]);
 
+/** SQL: the tasks blocked last on an area task `?1` held. */
+export const SCOPE_WAITING = "SELECT t.id FROM tasks t JOIN events e ON e.id = (SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = t.id AND kind = 'task.blocked') WHERE t.state = 'blocked' AND json_extract(e.data, '$.cause') = 'scope' AND ?1 IN (SELECT value FROM json_each(e.data, '$.held_by'))";
+
 /** Releases the task's areas and opens each task blocked on one of them, whose next claim checks again. */
 export function freeAreas(db: Database, at: number, taskId: number) {
   if (!db.run("UPDATE areas SET released_at = ? WHERE task_id = ? AND released_at IS NULL", [at, taskId]).changes) return;
-  const waiting = db
-    .query<{ id: number }, [number]>(
-      "SELECT t.id FROM tasks t JOIN events e ON e.id = (SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = t.id AND kind = 'task.blocked') WHERE t.state = 'blocked' AND json_extract(e.data, '$.cause') = 'scope' AND ?1 IN (SELECT value FROM json_each(e.data, '$.held_by'))",
-    )
-    .all(taskId);
+  const waiting = db.query<{ id: number }, [number]>(SCOPE_WAITING).all(taskId);
   for (const { id } of waiting) {
     db.run("UPDATE tasks SET state = 'open', updated_at = ? WHERE id = ?", [at, id]);
     append(db, { at, actorId: null, kind: "task.unblocked", subjectType: "task", subjectId: id, payload: { by: "hub", cause: "scope", released_by: taskId } });

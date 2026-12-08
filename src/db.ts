@@ -8,20 +8,20 @@ export const DB_FILE = "tender.db";
 const CLAIMABLE_ROW = (t: string) => `(${t}.state = 'open' OR (${t}.state = 'orphaned' AND ${t}.requeue_ok))`;
 // A task with a ticket that comes back to claimable, whichever path moved it, waits for a new blocker read.
 const UNREAD_TRIGGER = `CREATE TRIGGER tasks_unread AFTER UPDATE OF state, requeue_ok ON tasks WHEN ${CLAIMABLE_ROW("NEW")} AND NOT ${CLAIMABLE_ROW("OLD")} AND NEW.feedback IS NULL AND EXISTS (SELECT 1 FROM external_refs WHERE task_id = NEW.id AND kind = 'ticket') BEGIN UPDATE tasks SET blocked = 'blockers not read yet', blocked_at = NULL WHERE id = NEW.id; END`;
-// A closed task's round is over, so it no longer holds a review slot or reopens as a round.
-const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('done', 'failed', 'canceled') AND NEW.feedback IS NOT NULL BEGIN UPDATE tasks SET feedback = NULL WHERE id = NEW.id; END";
+// A failed or canceled task's round is over, so it no longer holds a review slot or reopens as a round; only a review, never a round, goes done.
+const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('failed', 'canceled') AND NEW.feedback IS NOT NULL BEGIN UPDATE tasks SET feedback = NULL WHERE id = NEW.id; END";
 
 /** The store's tables, created whole in an empty file; any change bumps `version`, and a store at another version must be deleted. */
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 18,
+  version: 19,
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
     "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT, task_id INTEGER, state TEXT, pending_state TEXT, filed INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('human', 'agent', 'node', 'adapter')), name TEXT NOT NULL, owner_id INTEGER, created_at INTEGER NOT NULL, disabled_at INTEGER, last_seen_at INTEGER, pool_id INTEGER, auth TEXT, CHECK (kind <> 'agent' OR owner_id IS NOT NULL)); CREATE UNIQUE INDEX identities_name ON identities (kind, ifnull(owner_id, 0), ifnull(pool_id, 0), name); CREATE INDEX identities_pool ON identities (pool_id) WHERE pool_id IS NOT NULL",
     "CREATE TABLE pools (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner_id INTEGER NOT NULL, secret_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, max_instances INTEGER NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER); CREATE UNIQUE INDEX pools_name ON pools (name) WHERE revoked_at IS NULL",
-    "CREATE TABLE tokens (id INTEGER PRIMARY KEY, identity_id INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, session_key TEXT, attempt_id INTEGER, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, idle_expires_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER); CREATE INDEX tokens_identity ON tokens (identity_id)",
+    "CREATE TABLE tokens (id INTEGER PRIMARY KEY, identity_id INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, session_key TEXT, attempt_id INTEGER, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, idle_expires_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER); CREATE INDEX tokens_identity ON tokens (identity_id); CREATE INDEX tokens_attempt ON tokens (attempt_id) WHERE attempt_id IS NOT NULL",
     "CREATE TABLE join_codes (code_hash TEXT PRIMARY KEY, agent_id INTEGER NOT NULL, created_by INTEGER NOT NULL, force INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, used_at INTEGER, scopes TEXT)",
     "CREATE TABLE external_identities (identity_id INTEGER NOT NULL, tracker TEXT NOT NULL, external_user_id TEXT NOT NULL, trust TEXT NOT NULL CHECK (trust IN ('owner', 'allowlisted', 'other')), PRIMARY KEY (tracker, external_user_id))",
     "CREATE TABLE repos (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, default_branch TEXT, tracker_id TEXT, config_ref TEXT)",
@@ -114,7 +114,7 @@ export const openHubDb = (file: string) => openDb(file, HUB_BUSY_MS);
 /** Runs the synchronous `fn` in one `BEGIN IMMEDIATE` transaction: its writes all commit, or none do when it throws. */
 export const tx = <T>(db: Database, fn: () => T): T => db.transaction(fn).immediate();
 
-export type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };
+type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };
 
 /** Appends a hub event inside a `tx` and returns its id, the feed cursor; unlike `recorder` it throws on any failure, including a second event with the same `kind` and `once`. */
 export function append(db: Database, e: HubEvent) {

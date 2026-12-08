@@ -15,11 +15,11 @@ import { printable } from "./intake";
 import { feedbackExtra, prFeedback } from "./feedback";
 import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, type Route } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, endAttempt, inSet, paused, pinned, REVIEWING, unmergeable } from "./tasks";
+import { alert, endAttempt, inSet, paused, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-export type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFile[]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void }; clear?: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFile[]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void }; clear?: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -413,7 +413,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       // Read after the ticket, so a close made by this PR's merge is seen as merged here.
       if (!v.open && pr && pr.state !== "merged") {
         // A session's PR that cannot merge blocks its review, as PR intake would, rather than cancel it.
-        const why = db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(rep.attempt) !== null && unmergeable(prField(pr.state === "unknown" ? undefined : pr.state, "state"), pr.draft, pr.base === rs.baseBranch);
+        const why = sessionAttempt(db, rep.attempt) && unmergeable(prField(pr.state === "unknown" ? undefined : pr.state, "state"), pr.draft, pr.base === rs.baseBranch);
         if (!why) step("canceled", "ticket closed");
         // A PR observation by intake since this read began supersedes it.
         else if (tx(db, () => db.query("SELECT 1 FROM prs WHERE url = ? AND seen_at >= ?").get(url, read) === null && pinned(db, now(), id, url, why, rep.attempt))) steps++;

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readRun, removeRun, writeRun } from "../src/util";
+import { defang, readRun, removeRun, writeRun } from "../src/util";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -47,4 +47,8 @@ test("writeRun / removeRun refuse a symlinked .tender, .tender/run or target; a 
   expect(readFileSync(join(root, "c", ".tender/run", "answer.md"), "utf8")).toBe("x");
   expect(readFileSync(join(out, "answer.md"), "utf8")).toBe("keep");
   expect(existsSync(join(root, "b", ".tender/run", "answer.md"))).toBe(true);
+});
+
+test("defang breaks each of tender's marker prefixes in any case, and nothing else", () => {
+  expect(defang("tender-hub: T-1 k\nTENDER-Intake-fixes: A-1\ntender-guardrail: x\ntender-phase: p")).toBe("tender_hub: T-1 k\ntender_Intake-fixes: A-1\ntender_guardrail: x\ntender-phase: p");
 });

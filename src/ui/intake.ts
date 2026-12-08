@@ -11,6 +11,10 @@ import { dur } from "./status";
 
 const TICK = 15 * 60_000;
 const STALE = 20 * 60_000;
+/** SQL: each rule's recheck counts, `gone` and `still`. */
+export const RECHECKS = "SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1";
+/** SQL: when the latest event of kind `?1` happened. */
+export const LAST_OF_KIND = "SELECT max(at) AS at FROM events WHERE kind = ?";
 
 export type Mode = "auto" | "judge" | "judge(off)" | "shadow";
 export interface RuleInfo {
@@ -90,10 +94,10 @@ function history(file: string) {
       runs.set(r.rule, { ranAt: Date.parse(r.ran_at), ...(r.error && { error: clean(r.error, 300) }), ...(r.task !== null && { pending: { task: `T-${r.task}`, state: r.state === "blocked" ? "blocked" : r.state === "done" ? "filing" : "waiting" } }) });
     for (const r of db.query<{ rule: string; filed: number; open: number; reopened: number }, []>("SELECT rule, count(ticket_url) AS filed, sum(state = 'open') AS open, sum(state = 'reopened') AS reopened FROM intake_seen GROUP BY rule").all())
       Object.assign(count(r.rule), { filed: r.filed, open: r.open ?? 0, reopened: r.reopened ?? 0 });
-    for (const r of db.query<{ rule: string; gone: number; still: number }, []>("SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1").all())
+    for (const r of db.query<{ rule: string; gone: number; still: number }, []>(RECHECKS).all())
       if (r.rule) Object.assign(count(r.rule), { gone: r.gone, still: r.still });
     for (const k of ["judge", "guardrail"]) {
-      const at = db.query<{ at: string | null }, [string]>("SELECT max(at) AS at FROM events WHERE kind = ?").get(k)?.at;
+      const at = db.query<{ at: string | null }, [string]>(LAST_OF_KIND).get(k)?.at;
       last[k] = at ? Date.parse(at) : undefined;
     }
     return { runs, counts, last };

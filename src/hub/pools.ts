@@ -7,10 +7,10 @@ import { fence, LEASE, ORPHAN_GRACE } from "./tasks";
 
 const DAY = 24 * 3_600_000;
 /** An instance token: each runner call (a minute apart at most) restarts its idle day; enrolling again replaces it. */
-export const INSTANCE_LIFE = { idle: DAY, ttl: 365 * DAY };
+const INSTANCE_LIFE = { idle: DAY, ttl: 365 * DAY };
 /** An instance silent this long has stopped its sessions and lost its claims, so a full pool gives its slot to a new one. */
 export const GONE = LEASE + ORPHAN_GRACE;
-export type PoolGrant = Pick<Grant, "repos" | "kinds" | "labels"> & { max: number };
+type PoolGrant = Pick<Grant, "repos" | "kinds" | "labels"> & { max: number };
 
 /** SQL: identity `i` is a live instance as of parameter `at`: enabled, with a token not revoked or expired. */
 export const alive = (at: string) => `i.disabled_at IS NULL AND EXISTS (SELECT 1 FROM tokens t WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ${at} AND t.expires_at > ${at})`;

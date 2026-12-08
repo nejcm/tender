@@ -456,6 +456,23 @@ test("claimNext takes priority 1 before an older unprioritised task, then oldest
   expect(claim(db, T0, owner, urgent).task.id).toBe(urgent);
 });
 
+test("claimNext tries no claim of a task its ticket blocks, one reserved for another owner or one in a full repo, so a waiting pull pays nothing for them", () => {
+  const { db, owner, agent } = hub();
+  const stranger = createIdentity(db, T0, "human", "eve");
+  for (let i = 0; i < 20; i++) db.run("UPDATE tasks SET blocked = 'blocked by acme/web#9' WHERE id = ?", [task(db, owner, `blocked ${i}`)]);
+  for (let i = 0; i < 20; i++) db.run("UPDATE tasks SET reserved_for = ? WHERE id = ?", [stranger, task(db, owner, `reserved ${i}`)]);
+  for (let i = 0; i < 20; i++) propose(db, T0, owner, { repo: "acme/full", title: `full ${i}` });
+  const clear = task(db, owner, "Clear");
+  const tried: string[] = [];
+  const holds: number[] = [];
+  const o = { repos: ["*"], full: ["ACME/full"], pace: (repo: string) => (tried.push(repo), {}), ticketHold: (t: { id: number }) => void holds.push(t.id) };
+  expect(claimNext(db, T0, agent, o)!.task.id).toBe(clear);
+  expect([tried, holds]).toEqual([["acme/web"], [clear]]);
+  expect(claimNext(db, T0, agent, o)).toBeUndefined();
+  expect(tried).toHaveLength(1);
+  expect(claimNext(db, T0, owner, { repos: ["*"] })!.task.state).toBe("claimed");
+});
+
 test("claimNext with labels grants only a task carrying one of them, any case, and never one whose labels the hub has not read; kinds narrow it further", () => {
   const { db, owner, agent } = hub();
   const plain = task(db, owner, "Plain");

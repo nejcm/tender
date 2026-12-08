@@ -15,7 +15,7 @@ export const MAX_GIVEN_BACK = 10;
 /** Such a run blocks only once it falls in as many clock-aligned 10-minute spans as this holds (6, so just over 40 minutes from first to last at the least), so a runner's passing fault (a forge outage, a failed clone) blocks nothing healthy. */
 export const GIVEN_BACK_SPAN = 60 * 60_000;
 /** The end reasons that requeue a task, by who is at fault; the hub counts an unknown cause as infrastructure. */
-export const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", failed: "agent", stalled: "agent", timed_out: "agent" } as const;
+const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", failed: "agent", stalled: "agent", timed_out: "agent" } as const;
 type Fault = keyof typeof FAULTS;
 export type Task = {
   id: number;
@@ -84,10 +84,20 @@ const exactRef = (db: Database, system: string, externalId: string) => db.query<
 export const prOwner = (db: Database, url: string) => exactRef(db, "pr", forgeOf().prKey(url));
 const refTask = (db: Database, system: string, externalId: string) => (system === "pr" ? prOwner(db, externalId) : exactRef(db, system, externalId));
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
+/** SQL: revokes at `?1` the live session tokens of attempt `?2`. */
+export const REVOKE_SESSION_TOKENS = "UPDATE tokens SET revoked_at = ?1 WHERE attempt_id = ?2 AND revoked_at IS NULL";
+/** How long `sweep` keeps a revoked session token, which answers `token_revoked` meanwhile and `token_invalid` once gone. */
+export const REVOKED_SESSION_KEEP = 86_400_000;
+/** SQL: deletes the session tokens revoked before `?1`. */
+export const DROP_SESSION_TOKENS = "DELETE FROM tokens WHERE attempt_id IS NOT NULL AND revoked_at < ?1";
+/** SQL: dismisses attempt `?1`'s open question. */
+export const DISMISS_QUESTIONS = "UPDATE asks SET state = 'dismissed' WHERE task_id = (SELECT task_id FROM attempts WHERE id = ?1) AND attempt_id = ?1 AND kind = 'question' AND state = 'open'";
+/** Whether attempt `id` is a developer session's claim. */
+export const sessionAttempt = (db: Database, id: number | null) => db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(id) !== null;
 export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
   db.run("UPDATE attempts SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL", [at, reason, attemptId]);
-  db.run("UPDATE tokens SET revoked_at = ? WHERE attempt_id = ? AND revoked_at IS NULL", [at, attemptId]);
-  db.run("UPDATE asks SET state = 'dismissed' WHERE task_id = (SELECT task_id FROM attempts WHERE id = ?1) AND attempt_id = ?1 AND kind = 'question' AND state = 'open'", [attemptId]);
+  db.run(REVOKE_SESSION_TOKENS, [at, attemptId]);
+  db.run(DISMISS_QUESTIONS, [attemptId]);
 }
 // Blocked on its holder's open question to the owner: the claim and its lease still hold.
 export const AWAITING = "state = 'blocked' AND EXISTS (SELECT 1 FROM asks a WHERE a.task_id = tasks.id AND a.attempt_id = tasks.attempt_id AND a.kind = 'question' AND a.state = 'open')";
@@ -162,9 +172,12 @@ export function standing(db: Database, at: number, actor: number | null, h: Hold
   return { ...base, as: "review", of: "work", pr: () => reportedPr(db, h) };
 }
 
+/** SQL: task `?1`'s latest `task.in_review` report, of attempt `?2` unless it is NULL. */
+export const LAST_REVIEW = "SELECT json_extract(data, '$.pr') AS pr, json_extract(data, '$.branch') AS branch FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.in_review' AND (?2 IS NULL OR json_extract(data, '$.attempt_id') = ?2) ORDER BY id DESC LIMIT 1";
+const lastReview = (db: Database, taskId: number, attemptId: number | null = null) => db.query<{ pr: string | null; branch: string | null }, [number, number | null]>(LAST_REVIEW).get(taskId, attemptId);
+
 /** The PR attempt `h` last reported `in_review` with, if any. */
-export const reportedPr = (db: Database, h: Hold) =>
-  db.query<{ pr: string | null }, [number, number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(h.taskId, h.attemptId)?.pr ?? null;
+export const reportedPr = (db: Database, h: Hold) => lastReview(db, h.taskId, h.attemptId)?.pr ?? null;
 
 /** The task when `ok`; else the refusal for a stale attempt (409) or another holder (403). */
 export function accepted(s: Standing, actor: number, h: Hold, ok: boolean) {
@@ -202,7 +215,7 @@ export function alert(db: Database, at: number, who: number | null, taskId: numb
   append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { ...(taskId !== null && { task: `T-${taskId}` }), ...payload, ...(on && { thread: { pr: on.pr, ...(on.branch !== null && { branch: on.branch }) } }) }, once });
 }
 
-export const EXPIRY_ALERT_MS = 14 * 86_400_000;
+const EXPIRY_ALERT_MS = 14 * 86_400_000;
 export const MAX_AUTH_AGENTS = 8;
 
 /** Updates runner `actor`'s agent credential states, keeping those a report leaves out; its owner is alerted once when an agent turns broken, and once per known expiry from `EXPIRY_ALERT_MS` before it. */
@@ -223,12 +236,10 @@ export function reportAuth(db: Database, at: number, actor: number, auth: Record
 const FREE = (id: string) => `EXISTS (SELECT 1 FROM attempts a JOIN identities i ON i.id = a.agent_id WHERE a.id = ${id} AND (a.session = 1 OR i.kind = 'human'))`;
 const free = (db: Database, attemptId: number | null) => db.query(`SELECT 1 WHERE ${FREE("?1")}`).get(attemptId) !== null;
 // Task events of `kind` whose `field` is `value`, and the 10-minute spans they fall in, since the owner last reopened the task or the last `reset` event.
-const since = (db: Database, taskId: number, kind: string, field: string, value: string | number, reset = "") =>
-  db
-    .query<{ n: number; spread: number }, [number, string, string, string | number, string]>(
-      "SELECT count(*) AS n, count(DISTINCT substr(at, 1, 15)) AS spread FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = ?2 AND json_extract(data, '$.' || ?3) = ?4 AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND ((kind = 'task.reopened' AND json_extract(data, '$.by') = 'owner') OR kind = ?5)), 0)",
-    )
-    .get(taskId, kind, field, value, reset)!;
+/** SQL: task `?1`'s events of kind `?2` whose field `?3` is `?4`, and their 10-minute spans, since its owner last reopened it or its last `?5` event. */
+export const SINCE =
+  "SELECT count(*) AS n, count(DISTINCT substr(at, 1, 15)) AS spread FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = ?2 AND json_extract(data, '$.' || ?3) = ?4 AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND ((kind = 'task.reopened' AND json_extract(data, '$.by') = 'owner') OR kind = ?5)), 0)";
+const since = (db: Database, taskId: number, kind: string, field: string, value: string | number, reset = "") => db.query<{ n: number; spread: number }, [number, string, string, string | number, string]>(SINCE).get(taskId, kind, field, value, reset)!;
 
 // An intake run out of retries fails instead, so its rule's next slot schedules a new one.
 function exhausted(db: Database, at: number, actor: number | null, t: Task, reason: string) {
@@ -375,12 +386,14 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   return out;
 }
 
+/** SQL: the latest start of a sibling of task `?2` under parent `?1`, a give-back aside. */
+export const LAST_SIBLING = "SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? AND a.end_reason IS NOT 'given_back' ORDER BY a.started_at DESC LIMIT 1";
 // Under the claim's write lock, so two racing siblings never both start inside the stagger.
 function paced(db: Database, at: number, t: Task, pace: Pace) {
   // A feedback round's task already has its PR, so it adds none to review; its PR still counts while the round runs, and so does each claim still held on its way to one.
   const open = pace.maxInReview === undefined || t.kind === INTAKE_KIND || t.feedback !== null ? 0 : db.query<{ n: number }, [number, number, string, string]>(`SELECT count(*) AS n FROM tasks WHERE repo_id = ? AND id <> ? AND ((state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = tasks.id AND r.system = 'pr')) OR feedback IS NOT NULL OR ((state IN ${inSet(HOLDING)} OR ${AWAITING} OR (state = 'orphaned' AND requeue_ok = 0)) AND kind NOT IN (?, ?) AND reserved_for IS NULL)) AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = tasks.attempt_id AND a.session = 1)`).get(t.repo_id, t.id, INTAKE_KIND, PLANNER)!.n;
   if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review or on their way, its cap of ${pace.maxInReview}`);
-  const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>("SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? AND a.end_reason IS NOT 'given_back' ORDER BY a.started_at DESC LIMIT 1").get(t.parent_id, t.id);
+  const last = t.parent_id === null || !pace.staggerMs ? undefined : db.query<{ id: number; at: number }, [number, number]>(LAST_SIBLING).get(t.parent_id, t.id);
   if (last && at - last.at < pace.staggerMs!) throw new HubError("staggered", 409, `T-${t.id}: its sibling T-${last.id} started ${Math.floor((at - last.at) / 1000)} s ago; siblings start ${pace.staggerMs! / 1000} s apart`);
 }
 
@@ -396,16 +409,17 @@ const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
 
 /** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners` and an intake run only with `intake`; undefined when none. */
 export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; reviewFull?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; intake?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
+  const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
+  const runner = who?.kind !== "human" && !o.reservedOnly;
+  // Leaves out up front the tasks `claim` would refuse whatever their ticket says, so a waiting pull's retries try only the rest.
   const rows = db
-    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string]>(
-      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
+    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string, number, number | null, string, string, string]>(
+      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND (t.reserved_for IS NULL OR (t.reserved_for = ?13 AND NOT ?12)) AND (NOT ?12 OR t.blocked IS NULL OR t.blocked = ?14) AND (t.kind = ?11 OR (lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?15)) AND (t.feedback IS NOT NULL OR lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?16))))) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
-    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND);
-  const full = new Set(o.full?.map((s) => s.toLowerCase()));
-  const reviewFull = new Set(o.reviewFull?.map((s) => s.toLowerCase()));
+    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND, runner ? 1 : 0, who?.owner ?? null, UNREAD, JSON.stringify(o.full ?? []), JSON.stringify(o.reviewFull ?? []));
   const pressed = new Set<string>();
   for (const r of rows) {
-    if ((full.has(r.slug.toLowerCase()) || ((pressed.has(r.slug) || reviewFull.has(r.slug.toLowerCase())) && !r.round)) && r.kind !== INTAKE_KIND) continue;
+    if (pressed.has(r.slug) && !r.round && r.kind !== INTAKE_KIND) continue;
     try {
       return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold, o.tokenId, o.intake);
     } catch (e) {
@@ -477,14 +491,14 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
       const pr = s.pr();
       if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
       // Keeps the branch the hub linked, which the gate reads from the latest report.
-      const branch = db.query<{ branch: string | null }, [number, number]>("SELECT json_extract(data, '$.branch') AS branch FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(h.taskId, h.attemptId)?.branch;
+      const branch = lastReview(db, h.taskId, h.attemptId)?.branch;
       return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(branch && { branch }), ...(h.merge !== undefined && { merge: h.merge }) });
     }
     const t = accepted(s, actor, h, s.as === "holder" && s.live);
     if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
     if (h.outcome === "in_review" && t.kind === INTAKE_KIND) throw new HubError("result_expected", 409, `T-${h.taskId} is an intake run: it reports its result, not a PR`);
     if (h.outcome === "in_review" && !h.pr) throw new HubError("pr_required", 400, `T-${h.taskId} goes to review only with its PR`);
-    const roundPr = t.feedback === null ? undefined : db.query<{ pr: string | null }, [number]>("SELECT json_extract(data, '$.pr') AS pr FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review' ORDER BY id DESC LIMIT 1").get(h.taskId)?.pr;
+    const roundPr = t.feedback === null ? undefined : lastReview(db, h.taskId)?.pr;
     if (h.outcome === "in_review" && roundPr && h.pr !== roundPr) throw new HubError("pr_changed", 409, `T-${h.taskId}'s feedback round is on ${roundPr}, not ${h.pr}`);
     if (t.state === "blocked" && h.outcome === "working") throw new HubError("awaiting_human", 409, `T-${h.taskId} waits for its owner's answer`);
     if (h.outcome === "failed" && !free(db, h.attemptId)) return void requeue(db, at, actor, t, "failed");
@@ -616,11 +630,14 @@ export function unpark(db: Database, at: number, actor: number, taskId: number) 
   });
 }
 
+/** SQL: who last canceled or blocked task `?1`. */
+export const LAST_STOP = "SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1";
+
 /** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review or blocked on its PR) or a planner in review, `taken` (assigned to someone else) drops its claim and blocks it, `open` (no longer ready) blocks a task `actor` created that was never claimed, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
 export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "open" | "ready") {
   return tx(db, () => {
     const t = must(db, taskId);
-    const last = db.query<{ actor_id: number | null; by: string | null }, [number]>("SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1").get(taskId);
+    const last = db.query<{ actor_id: number | null; by: string | null }, [number]>(LAST_STOP).get(taskId);
     // The gate cancels for the tracker (actor null) a task in review whose ticket closed unmerged.
     const ours = (t.state === "canceled" || t.state === "blocked") && (last?.actor_id === actor || (last?.actor_id === null && last.by === "tracker"));
     // A review blocked on its PR is the gate's once that PR merges or can again; a round's ticket closing is the gate's drop.
@@ -677,7 +694,7 @@ export function fence(db: Database, at: number, holder: number) {
   return tx(db, () => db.query<Task, [number]>(`SELECT * FROM tasks WHERE claimed_by = ? AND (state IN ${inSet(HOLDING)} OR ${AWAITING})`).all(holder).filter((t) => grace(db, t)).map((t) => orphan(db, at, t)));
 }
 
-/** Takes back each claim whose lease expired by `at` once its `grace` passed: an expired `session` claim (a developer's session's, not a worker run's) reopens, reserved for the holder's owner and listed as requeued, so their node claims it again; a runner's claim still starting is requeued (or, its retries spent, blocked); any other is orphaned, then requeued or blocked once `ORPHAN_GRACE` passed since its expiry and the last use of the token that last renewed it. */
+/** Takes back each claim whose lease expired by `at` once its `grace` passed: an expired `session` claim (a developer's session's, not a worker run's) reopens, reserved for the holder's owner and listed as requeued, so their node claims it again; a runner's claim still starting is requeued (or, its retries spent, blocked); any other is orphaned, then requeued or blocked once `ORPHAN_GRACE` passed since its expiry and the last use of the token that last renewed it. Drops session tokens revoked `REVOKED_SESSION_KEEP` ago. */
 export function sweep(db: Database, at: number) {
   return tx(db, () => {
     const reopened: number[] = [];
@@ -686,7 +703,7 @@ export function sweep(db: Database, at: number) {
     const orphaned: number[] = [];
     for (const t of db.query<Task & { owner: number }, [number]>(`SELECT tasks.*, (SELECT ifnull(owner_id, id) FROM identities WHERE id = claimed_by) AS owner FROM tasks WHERE (state IN ${inSet(HOLDING)} OR ${AWAITING}) AND lease_expires_at <= ?1`).all(at)) {
       if (grace(db, t)) orphaned.push(orphan(db, at, t));
-      else if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(t.attempt_id)) {
+      else if (sessionAttempt(db, t.attempt_id)) {
         db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, reserved_for = ?, updated_at = ? WHERE id = ?", [t.reserved_for ?? t.owner, at, t.id]);
         endAttempt(db, at, t.attempt_id, "lease_lost");
         event(db, at, null, "task.orphaned", t.id, { attempt_id: t.attempt_id, fence: t.fence, reopened: true });
@@ -696,6 +713,7 @@ export function sweep(db: Database, at: number) {
       } else (requeue(db, at, null, t, "never_started") ? requeued : blocked).push(t.id);
     }
     for (const t of due(db, at)) (requeue(db, at, null, t, "lease_lost") ? requeued : blocked).push(t.id);
+    db.run(DROP_SESSION_TOKENS, [at - REVOKED_SESSION_KEEP]);
     return { orphaned, requeued: [...reopened, ...requeued], blocked };
   });
 }

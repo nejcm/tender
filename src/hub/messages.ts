@@ -14,6 +14,8 @@ export const MAX_MESSAGE = 8000;
 export const MAX_ARTIFACT = 16_000;
 export const MAX_PHASES_ARTIFACT = 64 * 1024;
 export const MAX_ARTIFACTS = 100;
+/** SQL: the tasks that need task `?1`. */
+export const NEEDING = "SELECT task_id FROM task_needs WHERE needs_task_id = ? ORDER BY task_id";
 export const MENTIONS = ["holder", "owner"] as const;
 
 const HOUR = 3_600_000;
@@ -54,7 +56,7 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   const from = me.owner ? `${me.name} via ${me.owner}` : me.name;
   const id = Number(db.run("INSERT INTO messages (task_id, reply_to, author_id, kind, body, trust, payload_hash, hops, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [task.id, p.replyTo ?? null, c.identityId, p.kind, p.body, trust, hash, hops, at]).lastInsertRowid);
   // A finding also reaches the sessions on the tasks that need this one, unless a session token posted it.
-  const needing = p.kind === "finding" && !c.bound ? db.query<{ task_id: number }, [number]>("SELECT task_id FROM task_needs WHERE needs_task_id = ? ORDER BY task_id").all(task.id).map((r) => `T-${r.task_id}`) : [];
+  const needing = p.kind === "finding" && !c.bound ? db.query<{ task_id: number }, [number]>(NEEDING).all(task.id).map((r) => `T-${r.task_id}`) : [];
   const said = { message_id: id, kind: p.kind, body: p.body, trust, from, reply_to: p.replyTo ?? null, hops };
   append(db, { at, actorId: c.identityId, kind: "task.message", subjectType: "task", subjectId: task.id, payload: { ...said, mentions: roles, to: [`T-${task.id}`, ...needing] } });
   for (const who of new Set(to)) {

@@ -5,12 +5,12 @@ import { forgeOf } from "./forges";
 import { prItems } from "./hub/feedback";
 import { loadSession } from "./config/repo-config";
 import { answerOf, ask, ASKS, lastAsk, safeReason } from "./judge";
-import { canFile, defang, intakeSource, intakeTarget, ownLabels } from "./intake";
+import { canFile, intakeSource, intakeTarget, ownLabels } from "./intake";
 import { GUARDRAIL_KINDS, MAX_PROPOSAL_BODY as MAX_BODY, MAX_TITLE, SPECS } from "./intake-protocol";
 import { CLOSED, type JudgeRun } from "./protocol";
 import type { Task } from "./hub/tasks";
 import type { Config, Io, Session, Source, Tracker } from "./types";
-import { agentBranch, clean, hasLabel, SLOW_SECS } from "./util";
+import { agentBranch, clean, defang, hasLabel, SLOW_SECS } from "./util";
 
 export const KINDS = GUARDRAIL_KINDS;
 export const LABEL = "guardrail";
@@ -73,15 +73,16 @@ export function guardrailPrompt(data: { repo: string; pr: string; files: string[
 
 type Candidate = { repo: string; ticket: string; pr: string; deliveredAt: string };
 
+/** SQL: per repo and ticket with a host feedback round, the PR merged or done since `?1`. */
+export const CANDIDATES = `SELECT f.repo, f.ticket, max(f.at) AS deliveredAt, (SELECT json_extract(m.data, '$.pr') FROM events m WHERE m.kind IN ('merged', 'done') AND m.repo = f.repo AND m.ticket = f.ticket AND m.actor_id IS NULL AND m.at >= ?1 AND json_extract(m.data, '$.pr') IS NOT NULL ORDER BY m.id DESC LIMIT 1) AS pr
+  FROM events f WHERE f.kind = 'feedback-round' AND f.actor_id IS NULL GROUP BY f.repo, f.ticket HAVING pr IS NOT NULL ORDER BY max(f.id)`;
+/** SQL: the host's guardrail decision on repo `?1`'s PR `?2`. */
+export const DECIDED = "SELECT 1 AS one FROM events WHERE kind = 'guardrail' AND repo = ? AND once = ? AND actor_id IS NULL";
+
 /** Agent PRs with a feedback round and a merge or done recorded since `since`, in allowlisted repos, with no guardrail decision yet; oldest first. Only this host's writers count (`actor_id` null), the gate's feedback rounds included. */
 export function candidates(cfg: Config, db: Database, since: string): Candidate[] {
-  const rows = db
-    .query<Candidate, [string]>(
-      `SELECT f.repo, f.ticket, max(f.at) AS deliveredAt, (SELECT json_extract(m.data, '$.pr') FROM events m WHERE m.kind IN ('merged', 'done') AND m.repo = f.repo AND m.ticket = f.ticket AND m.actor_id IS NULL AND m.at >= ?1 AND json_extract(m.data, '$.pr') IS NOT NULL ORDER BY m.id DESC LIMIT 1) AS pr
-       FROM events f WHERE f.kind = 'feedback-round' AND f.actor_id IS NULL GROUP BY f.repo, f.ticket HAVING pr IS NOT NULL ORDER BY max(f.id)`,
-    )
-    .all(since);
-  const decided = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'guardrail' AND repo = ? AND once = ? AND actor_id IS NULL");
+  const rows = db.query<Candidate, [string]>(CANDIDATES).all(since);
+  const decided = db.query<{ one: number }, [string, string]>(DECIDED);
   return rows.filter((c) => Object.hasOwn(cfg.repos, c.repo) && !decided.get(c.repo, c.pr));
 }
 

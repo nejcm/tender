@@ -2,8 +2,8 @@ import type { Database } from "bun:sqlite";
 import { sanitized, unmention } from "./review/findings";
 import { securityFact } from "./config/repo-config";
 import type { Config, IntakeRule, Io, Session, Source, Ticket, Tracker } from "./types";
-import { can, clean, hasLabel } from "./util";
-import { defang, ticketAt } from "./intake";
+import { can, clean, defang, hasLabel } from "./util";
+import { ticketAt } from "./intake";
 import { SPECS } from "./intake-protocol";
 import { CLOSED, INTAKE_KIND, type JudgeResult, type JudgeRun } from "./protocol";
 import { fromHub } from "./hub/outbox";
@@ -13,6 +13,8 @@ import { adapter } from "./trackers";
 
 const MAX_CANDIDATES = 20;
 export const JUDGE_MARK = "tender: judge ";
+/** SQL: the host's judge verdict on repo `?1`'s ticket `?2`. */
+export const JUDGED = "SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL";
 /** The dedupe-key prefix of the hub's judge and guardrail tasks. */
 export const ASKS = ["intake:judge:", "intake:guardrail:"] as const;
 
@@ -96,7 +98,7 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
     const t = ticketAt(row.ticket_url, r.key, [s]);
     return t ? [{ row, t, facts: JSON.parse(row.facts ?? "{}") as Record<string, unknown> }] : [];
   });
-  const judged = db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL");
+  const judged = db.query<{ one: number }, [string, string]>(JUDGED);
   const ready = [s.readyLabel];
   const label = (t: Ticket) => adapter(s.tracker)?.label(t) ?? t.id;
   let full = false;

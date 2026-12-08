@@ -233,6 +233,15 @@ test("maxInReview counts an open round's PR, and a round is still granted after 
   expect(() => claim(db, T0, 2, 1, false, undefined, { maxInReview: 1 })).toThrow(expect.objectContaining({ code: "backpressure" }));
 });
 
+test("a round is never held back by its repo's maxInReview, since its PR is already counted", () => {
+  const db = memoryDb();
+  propose(db, T0, 1, { repo: "acme/web", title: "held" });
+  propose(db, T0, 1, { repo: "acme/web", title: "round" });
+  claim(db, T0, 2, 1);
+  db.run("UPDATE tasks SET feedback = 'f' WHERE id = 2");
+  expect(claim(db, T0, 2, 2, false, undefined, { maxInReview: 1 }).task.state).toBe("claimed");
+});
+
 test("a canceled round gives back its review slot and its feedback", () => {
   const db = memoryDb();
   propose(db, T0, 1, { repo: "acme/web", title: "round" });

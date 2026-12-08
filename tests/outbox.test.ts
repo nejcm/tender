@@ -502,7 +502,7 @@ test("a tracker without phases or createTicket skips the row once, with no error
 test("a finding artifact files one ticket with the hub marker; the same finding again files nothing, and one whose answer was lost is found by its marker", async () => {
   const s = setup();
   const post = artifactPost(s);
-  const finding = { title: "Flaky @alice test", body: "see tender-hub: T-9 x" };
+  const finding = { title: "Flaky @alice test", body: "see tender-hub: T-9 x\nTender-Intake-fixes: WEB-1" };
   expect((await post("finding", finding))[0]).toBe(200);
   expect((await post("finding", finding))[0]).toBe(200);
   expect(s.rows().length).toBe(1);
@@ -517,7 +517,7 @@ test("a finding artifact files one ticket with the hub marker; the same finding 
   await drain(s.db, () => T0, s.route, () => {});
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   const key = s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox").get()!.idempotency_key;
-  expect(writes(s.f.calls)).toEqual([`file gh-12 Flaky @​alice test | see tender_hub: T-9 x\n\n---\nFiled by tender from the agent session on gh-12: agent-written, not reviewed by a human.\n\n${hubMarker(1, key)}`]);
+  expect(writes(s.f.calls)).toEqual([`file gh-12 Flaky @​alice test | see tender_hub: T-9 x\ntender_Intake-fixes: WEB-1\n\n---\nFiled by tender from the agent session on gh-12: agent-written, not reviewed by a human.\n\n${hubMarker(1, key)}`]);
   expect(outcomes(s.db)).toEqual([{ op: "file", attempts: 2, done_at: T0 + BACKOFF, outcome: null, error: null }]);
   for (let i = 0; i < 4; i++) expect((await post("finding", { title: `Other ${i}` }))[0]).toBe(200);
   expect((await post("finding", { title: "Sixth" }))[1]).toMatchObject({ error: "bad_request", message: "T-1 files at most 5 findings" });
@@ -526,7 +526,12 @@ test("a finding artifact files one ticket with the hub marker; the same finding 
 
 const syncFailed = (s: ReturnType<typeof setup>) => s.kinds().filter((e) => e.kind.endsWith("sync_failed")).map((e) => e.kind);
 
-test("a finding whose create may have landed is not filed again when its marker is not found or cannot be searched; the owner is alerted", async () => {
+const nextTry = (s: ReturnType<typeof setup>) => {
+  const at = s.db.query<{ next_try_at: number }, []>("SELECT next_try_at FROM outbox").get()!.next_try_at;
+  return () => at;
+};
+
+test("a finding whose create may have landed is not filed again when its marker is still not found by the last try or cannot be searched; the owner is alerted", async () => {
   for (const search of [true, false]) {
     const s = setup();
     const post = artifactPost(s);
@@ -541,14 +546,33 @@ test("a finding whose create may have landed is not filed again when its marker 
     };
     await post("finding", { title: "Flaky" });
     await drain(s.db, () => T0, s.route, () => {});
-    await drain(s.db, () => T0 + BACKOFF, s.route, (m) => logs.push(m));
-    await drain(s.db, () => T0 + 100 * BACKOFF, s.route, () => {});
+    const tries = search ? ALERT_AFTER : 2;
+    let last = T0;
+    for (let i = 2; i <= tries; i++) {
+      last = nextTry(s)();
+      await drain(s.db, () => last, s.route, (m) => logs.push(m));
+    }
+    await drain(s.db, () => last + 100 * BACKOFF, s.route, () => {});
     const why = `an earlier try may have filed it and ${search ? "its marker was not found" : "github cannot search for its marker"}`;
     expect(s.f.calls.filter((c) => c.startsWith("file")).length).toBe(1);
-    expect(outcomes(s.db)).toEqual([{ op: "file", attempts: 2, done_at: T0 + BACKOFF, outcome: "unconfirmed", error: why }]);
-    expect(logs).toEqual([`outbox 1 (T-1 file) unconfirmed: ${why}`]);
+    expect(outcomes(s.db)).toEqual([{ op: "file", attempts: tries, done_at: last, outcome: "unconfirmed", error: why }]);
+    expect(logs.at(-1)).toBe(`outbox 1 (T-1 file) unconfirmed: ${why}`);
+    expect(logs.length).toBe(tries - 1);
     expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed"]);
   }
+});
+
+test("a finding whose marker search lags its create is found by a later try, not ended unconfirmed", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  let searches = 0;
+  s.f.tr.findMarker = async () => (++searches < 3 ? undefined : "https://x/acme/web/issues/9");
+  s.f.tr.createTicket = async (_t, _title, _body, go) => (go?.(), Promise.reject(new Error("socket hang up")));
+  await post("finding", { title: "Flaky" });
+  await drain(s.db, () => T0, s.route, () => {});
+  for (let i = 0; i < 3; i++) await drain(s.db, nextTry(s), s.route, () => {});
+  expect(searches).toBe(3);
+  expect(s.db.query("SELECT outcome, result, attempts FROM outbox WHERE op = 'file'").get()).toEqual({ outcome: null, result: "https://x/acme/web/issues/9", attempts: 4 });
 });
 
 test("a phase create whose answer was lost and whose sub-ticket is not listed is not created again; the owner is alerted", async () => {
@@ -673,7 +697,7 @@ test("a plugin tracker's create counts as maybe sent before the call, so a lost 
     s.f.tr.createTicket = async (t, title) => (s.f.calls.push(`file ${t.id} ${title}`), Promise.reject(new Error("socket hang up")));
     await post("finding", { title: "Flaky" });
     await drain(s.db, () => T0, route, () => {});
-    await drain(s.db, () => T0 + BACKOFF, route, () => {});
+    for (let i = 1; i < ALERT_AFTER; i++) await drain(s.db, nextTry(s), route, () => {});
     expect(s.f.calls).toEqual(["file gh-12 Flaky"]);
     expect(outcomes(s.db)[0]).toMatchObject({ outcome: "unconfirmed" });
   } finally {

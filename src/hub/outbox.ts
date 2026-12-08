@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { MAX_FINDINGS, sanitized, unmention } from "../review/findings";
 import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK } from "../review/phases";
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
-import { clean, excerpt, has, landed } from "../util";
+import { clean, defang, excerpt, has, landed } from "../util";
 import { plugins } from "../trackers/plugins";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, pause, pinBlocked, type Standing, standing } from "./tasks";
@@ -31,7 +31,6 @@ const FILED = "out-of-scope finding from this session, filed as a new ticket (no
 export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskId} ${key}`;
 /** Whether a tracker comment is one the hub wrote, so intake never reads it as a human's. */
 export const fromHub = (body: string) => body.split("\n").some((l) => /^tender-hub: T-\d+ \S+$/.test(l.trim()));
-const defang = (s: string) => s.replace(/tender-hub/gi, "tender_hub");
 const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_BACKOFF);
 
 /** The task's tracker ticket: its origin ref, else the first linked ticket. */
@@ -180,7 +179,9 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     if (r.result === "") {
       const found = tr.findMarker && (await tr.findMarker({ repo: t.repo ?? repo! }, marker));
       if (found) return void keep(db, r, found);
-      throw new Unconfirmed(`an earlier try may have filed it and ${tr.findMarker ? "its marker was not found" : `${r.adapter_id} cannot search for its marker`}`);
+      // A miss may be the search lagging the create, so it is tried again until `drain` ends it unconfirmed at `ALERT_AFTER`.
+      if (tr.findMarker) throw new Error("an earlier try may have filed it and its marker was not found");
+      throw new Unconfirmed(`an earlier try may have filed it and ${r.adapter_id} cannot search for its marker`);
     }
     if (!tr.createTicket) throw new Superseded(skipped(r, `${r.adapter_id} has no createTicket here`), "unsupported");
     await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\nFiled by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.\n\n${marker}`.trimStart(), go));

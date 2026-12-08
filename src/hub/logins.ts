@@ -11,7 +11,7 @@ const STORE_WAIT_MS = 60_000;
 export const loginFile = (db: string, agent: string) => `${db}.${agent}-login.json`;
 
 /** Takes a kernel lock on a file without waiting: its fd, undefined when another process holds it. */
-export type Lock = (file: string) => number | undefined;
+type Lock = (file: string) => number | undefined;
 
 const readLogin = (file: string) => {
   try {

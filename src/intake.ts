@@ -66,5 +66,3 @@ export const intakeTarget = (r: Session, s: Source): Target => ({ repo: r.key, c
 
 export const fixesMarker = (shortId: string) => `tender-intake-fixes: ${shortId}`;
 export const recheckMarker = (rule: string, key: string) => `tender-intake-recheck: ${rule}:${key}`;
-/** Untrusted text with `tender-intake` and `tender-guardrail` broken, so it cannot plant one of tender's markers. */
-export const defang = (s: string) => s.replace(/tender-(intake|guardrail)/gi, "tender_$1");

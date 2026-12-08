@@ -79,6 +79,8 @@ export const strip = (s: string) =>
     .replace(new RegExp(`[\\p{Cc}${BIDI}]`, "gu"), " ");
 
 export const clean = (s: string, max = 200) => strip(s).replace(/\s+/g, " ").trim().slice(0, max);
+/** Untrusted text with `tender-hub`, `tender-intake` and `tender-guardrail` broken, so it cannot plant one of tender's markers. */
+export const defang = (s: string) => s.replace(/tender-(hub|intake|guardrail)/gi, "tender_$1");
 
 /** Untrusted multi-line text: each line stripped, cut to its last `max` code points; undefined when nothing is left. */
 export function excerpt(text: string | undefined, max = 1500) {

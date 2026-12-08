@@ -128,10 +128,13 @@ export function join(db: Database, at: number, code: string) {
   });
 }
 
+/** SQL: whether a forced join of identity `?1` replaced its token `?2`. */
+export const REPLACED = "SELECT 1 FROM events e, json_each(e.data, '$.replaced') r WHERE e.kind = 'agent.joined' AND e.subject_type = 'identity' AND e.subject_id = ? AND r.value = ?";
+
 // Lets a client tell a session replaced by a forced join (`token_replaced`) from a revoked token or identity and from an unknown or expired one.
 function refusal(db: Database, tokenHash: string) {
   const t = db.query<{ id: number; identity_id: number; revoked_at: number | null; disabled_at: number | null }, [string]>("SELECT t.id, t.identity_id, ifnull(t.revoked_at, p.revoked_at) AS revoked_at, i.disabled_at FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN attempts a ON a.id = t.attempt_id LEFT JOIN tokens p ON p.id = a.token_id WHERE t.hash = ?").get(tokenHash);
-  const replaced = () => db.query("SELECT 1 FROM events e, json_each(e.data, '$.replaced') r WHERE e.kind = 'agent.joined' AND e.subject_type = 'identity' AND e.subject_id = ? AND r.value = ?").get(t!.identity_id, t!.id);
+  const replaced = () => db.query(REPLACED).get(t!.identity_id, t!.id);
   if (t?.revoked_at != null && replaced()) return new HubError("token_replaced", 401, "token replaced by a newer session of its agent");
   if (t && (t.revoked_at !== null || t.disabled_at !== null)) return new HubError("token_revoked", 401, "token or its identity revoked");
   return new HubError("token_invalid", 401, "token unknown or expired");

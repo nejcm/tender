@@ -23,7 +23,7 @@ import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
+import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 import { type AuthState, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
@@ -34,7 +34,7 @@ export const OPEN_CLAIMS = 8;
 export const MAX_WAIT = 30;
 export const MAX_PULL_WAIT = 25;
 const PULL_RETRY_MS = 50;
-export const MAX_OBSERVED_SESSIONS = 100;
+const MAX_OBSERVED_SESSIONS = 100;
 /** Holds a renew or startup call takes, when twice the open claims is less: a runner's claims plus its grants not started yet. */
 export const MAX_HOLDS = 100;
 const MAX_TASK_NAME = 256;
@@ -43,6 +43,7 @@ const MINUTE = 60_000;
 const KEEP_KEYS = 24 * 60 * MINUTE;
 const KEY = /^[\x21-\x7e]{1,200}$/;
 const SYSTEM = /^[a-z][a-z0-9_-]{0,31}$/;
+const AGENT = /^[a-z][a-z0-9-]{0,31}$/;
 const REF_KINDS = ["ticket", "error", "pr", "other"];
 const JSON_TYPE = { "content-type": "application/json" };
 // GitHub caps a comment at 65,536 characters; the marker and prefix need the rest.
@@ -80,7 +81,7 @@ const authIn = (v: unknown) => {
       const a = obj(x, `auth.${agent}`);
       const source = str(a, "source");
       const status = str(a, "status") as AuthState["status"];
-      if (!/^[a-z][a-z0-9-]{0,31}$/.test(agent) || !/^[a-z][a-z0-9-]{0,31}$/.test(source)) throw bad("an auth agent and its source must be lowercase names");
+      if (!AGENT.test(agent) || !AGENT.test(source)) throw bad("an auth agent and its source must be lowercase names");
       if (!AUTH_STATUS.includes(status)) throw bad(`auth.${agent}.status must be one of ${AUTH_STATUS.join(", ")}`);
       if (status === "expiry") return [agent, { source, status, expires_at: int(a, "expires_at") }];
       if (status === "broken") return [agent, { source, status, reason: clean(str(a, "reason"), 500) }];
@@ -298,7 +299,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   // A release for `agent`'s broken credential, while the hub's login for it is broken and the caller last reported that agent broken on the `hub` source.
   const loginOutage = (id: number, at: number, agent: unknown) => {
     if (agent === undefined) return false;
-    if (typeof agent !== "string" || !/^[a-z]{1,32}$/.test(agent)) throw bad("broken must be an agent name");
+    if (typeof agent !== "string" || !AGENT.test(agent)) throw bad("broken must be an agent name");
     if (!logins) return false;
     const mine = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
     return logins.states(at)[agent]?.status === "broken" && mine[agent]?.source === "hub" && mine[agent]?.status === "broken";
@@ -321,6 +322,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const hit = r?.hit;
     if (hit && ((t.blocked === UNREAD && hit.tracker.blockers) || t.labels === null)) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: ${UNREAD}`);
     if (hit?.label && hasLabel(JSON.parse(t.labels!), hit.label)) return new HubError("paused", 409, `T-${t.id} is held for a human by its ticket's ${hit.label} label`);
+  };
+  // A token for the live fenced holder's run, which a developer session's claim never gets; `allowed` checks the holder again later.
+  const minting = (c: Ctx, refused: string) => {
+    const h = hold(c);
+    const allowed = (at: number) => holding(db, at, c.caller.identityId, h);
+    allowed(c.at);
+    if (sessionAttempt(db, h.attemptId)) throw new HubError("forbidden", 403, `a session's claim gets no ${refused}`);
+    return allowed;
   };
   const holdsIn = (b: Body) => {
     const all = list(b, "holds");
@@ -692,10 +701,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const forge = forgeOf(repo);
         // First, so a node never empties its token file over a refusal when there is no App to fall back from.
         if (!app || !forge.repoToken) throw new HubError("not_configured", 404, "this hub has no GitHub App; only a local hub's runner works without one, on the host's gh login");
-        const h = hold(c);
-        const allowed = (at: number) => holding(db, at, c.caller.identityId, h);
-        allowed(c.at);
-        if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(h.attemptId)) throw new HubError("forbidden", 403, "a session's claim gets no App token; use your own gh login");
+        const allowed = minting(c, "App token; use your own gh login");
         // Again once GitHub answered: the attempt may have lost its standing meanwhile.
         return forge.repoToken(db, app, c.at, repo, c.task).then((t) => (allowed(now()), t));
       },
@@ -708,14 +714,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: async (c) => {
         notIntake(c);
         const agent = str(c.body, "agent");
-        if (!/^[a-z]{1,32}$/.test(agent)) throw bad("agent must be an agent name");
+        if (!AGENT.test(agent)) throw bad("agent must be an agent name");
         const none = () => new HubError("not_configured", 404, `this hub holds no ${agent} login: run \`tender auth ${agent}\` on the hub host`);
         // First, as for the App token: a hub with no login refuses no claim.
         if (!logins?.has(agent)) throw none();
-        const h = hold(c);
-        const allowed = (at: number) => holding(db, at, c.caller.identityId, h);
-        allowed(c.at);
-        if (db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(h.attemptId)) throw new HubError("forbidden", 403, "a session's claim gets no agent login; use your own");
+        const allowed = minting(c, "agent login; use your own");
         const got = await logins.serve(agent, c.at).catch((e: Error) => new HubError("login_failed", 502, e.message));
         // Again once the refresh answered, before any answer: the attempt may have lost its standing meanwhile.
         allowed(now());
@@ -736,7 +739,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           authenticate(db, c.at, c.bearer, false);
           const h = hold(c);
           holding(db, c.at, c.caller.identityId, h);
-          db.run("UPDATE tokens SET revoked_at = ? WHERE attempt_id = ? AND revoked_at IS NULL", [c.at, h.attemptId]);
+          db.run(REVOKE_SESSION_TOKENS, [c.at, h.attemptId]);
           // The session token lives while the claim's keeper does: the minting token now, whichever token renews it later.
           db.run("UPDATE attempts SET token_id = ? WHERE id = ?", [c.caller.tokenId, h.attemptId]);
           const t = issue(db, c.at, c.caller.identityId, SESSION_TOKEN_LIFE, null, { repos: [slug(c.task.repo_id)], actions: ["*"] }, h.attemptId);

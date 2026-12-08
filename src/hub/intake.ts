@@ -8,7 +8,7 @@ import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
 import { fromHub, type Route, safeRouted, ticketRef } from "./outbox";
 import { STALE_MS } from "./presence";
-import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, unmergeable, unread } from "./tasks";
+import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, sessionAttempt, unmergeable, unread } from "./tasks";
 import { CLOSED } from "../protocol";
 
 export const POLL_MS = 20_000;
@@ -137,7 +137,7 @@ export function settle(db: Database, at: number, actor: number, repo: string, br
   };
   // Only an open PR into the repo's merge base can be reviewed; GitHub allows one per head and base.
   const eligible = prs.filter((p) => p.state === "open" && !p.draft && p.on_base).map((p) => p.url);
-  const session = t.attempt_id !== null && db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(t.attempt_id) !== null;
+  const session = sessionAttempt(db, t.attempt_id);
   const holds = session && HOLDING.includes(t.state) && bySession.includes(t.id);
   const first = holds && eligible.length === 1 ? eligible[0]! : undefined;
   const linking = holds && !(first && first === fresh);

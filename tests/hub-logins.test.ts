@@ -141,6 +141,12 @@ test("agent-token serves only the live fenced holder, and its answer is never st
   expect((await h.call({ ...h.held, agent: "Codex!" })).body.error).toBe("bad_request");
 });
 
+test("agent-token refuses a developer session's claim", async () => {
+  const h = routeSetup();
+  h.db.run("UPDATE attempts SET session = 1 WHERE id = ?", [h.held.attempt_id]);
+  expect(await h.call(h.held)).toEqual({ status: 403, body: { error: "forbidden", message: "a session's claim gets no agent login; use your own" } });
+});
+
 test("agent-token without a login on the hub is not_configured", async () => {
   expect((await routeSetup(false).call(routeSetup(false).held)).body.error).toBe("not_configured");
 });

@@ -8,7 +8,7 @@ import { MAX_CHILDREN } from "../src/hub/planner";
 import { apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
-import { LEASE, propose, sweep, UNREAD } from "../src/hub/tasks";
+import { LEASE, propose, REVOKED_SESSION_KEEP, sweep, UNREAD } from "../src/hub/tasks";
 import { COMMENTS_PAGE, INTAKE_KIND, START_LEASE } from "../src/protocol";
 import { fakeTracker, ticket } from "./helpers";
 
@@ -772,6 +772,20 @@ test("a session token dies when its attempt ends", async () => {
   const h = await sessionSetup();
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/release", { ...h.held, reason: "never_started" })).status).toBe(200);
   expect((await h.call(h.s, "GET", "/v1/tasks/T-1")).body.error).toBe("token_revoked");
+  expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).status).toBe(200);
+});
+
+test("the sweep drops a revoked session token only once it has been revoked a day, so a fresh revocation still answers token_revoked", async () => {
+  const h = await sessionSetup();
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/release", { ...h.held, reason: "never_started" })).status).toBe(200);
+  const revoked = h.db.query<{ at: number }, []>("SELECT revoked_at AS at FROM tokens WHERE attempt_id IS NOT NULL").get()!.at;
+  const sessions = () => h.db.query<{ n: number }, []>("SELECT count(*) AS n FROM tokens WHERE attempt_id IS NOT NULL").get()!.n;
+  sweep(h.db, revoked + 60_000);
+  expect(sessions()).toBe(1);
+  expect((await h.call(h.s, "GET", "/v1/tasks/T-1")).body.error).toBe("token_revoked");
+  sweep(h.db, revoked + REVOKED_SESSION_KEEP + 1);
+  expect(sessions()).toBe(0);
+  expect((await h.call(h.s, "GET", "/v1/tasks/T-1")).body.error).toBe("token_invalid");
   expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).status).toBe(200);
 });
 

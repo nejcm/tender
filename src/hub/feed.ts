@@ -10,7 +10,7 @@ const head = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(i
 const known = (db: Database, id: number) => Number.isSafeInteger(id) && (id === 0 || db.query("SELECT 1 FROM events WHERE id = ?").get(id) !== null);
 
 // Task events need the task's repo in the caller's scopes; identity events go to that identity and its owner, and one naming a repo needs it in scope too; a session token sees only its task's events.
-const VISIBLE = `SELECT e.id, e.at, e.kind, e.actor_id, e.subject_type, e.subject_id, e.data FROM events e
+export const VISIBLE = `SELECT e.id, e.at, e.kind, e.actor_id, e.subject_type, e.subject_id, e.data FROM events e
   LEFT JOIN tasks t ON e.subject_type = 'task' AND t.id = e.subject_id
   LEFT JOIN repos r ON r.id = t.repo_id
   LEFT JOIN identities i ON e.subject_type = 'identity' AND i.id = e.subject_id
