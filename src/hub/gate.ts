@@ -58,7 +58,7 @@ async function close(tr: Tracker, t: Ticket, step: HubGate["step"]) {
 
 // tender merges, pinned to the head it judged (the agent's git credential can still push to the base; see docs/auto-merge.md). "Not merged" and shadow's verdict are commented once per head SHA and reason; shadow skips a push that keeps its last verdict.
 // The first view also fetches `extra`; returns that view unless tender merged, or tried to merge, the PR.
-async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked = false, extra: "talk"[], hub: HubGate): Promise<Pr | undefined> {
+async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked: boolean, extra: "talk"[], hub: HubGate): Promise<Pr | undefined> {
   const dir = repoDir(cfg, r.key);
   const forge = forgeOf(r.key);
   const n = forge.numberOf(hub.url);
@@ -244,11 +244,11 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
     for (const b of open) {
       if (a.slug !== b.slug || !a.files || !b.files || !(a.n < b.n) || linked.get(a.id, b.id)) continue;
       const mine = changed(b.files);
-      const both = changed(a.files).filter((p) => mine.includes(p));
-      if (!both.length) continue;
+      const shared = changed(a.files).filter((p) => mine.includes(p));
+      if (!shared.length) continue;
       tx(db, () => {
         db.run("INSERT INTO task_needs VALUES (?, ?)", [b.id, a.id]);
-        append(db, { at, actorId: null, kind: "task.needs", subjectType: "task", subjectId: b.id, payload: { by: "gate", needs: `T-${a.id}`, paths: both.slice(0, 100) } });
+        append(db, { at, actorId: null, kind: "task.needs", subjectType: "task", subjectId: b.id, payload: { by: "gate", needs: `T-${a.id}`, paths: shared.slice(0, 100) } });
       });
       links++;
     }
