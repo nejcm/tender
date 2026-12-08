@@ -274,7 +274,7 @@ async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: So
     }
     const m = recheckMarker(id, row.key);
     if (row.state === "reopening") {
-      await reopenOnce(tr, t, m, id, "", s.tracker);
+      await reopenOnce(tr, t, repo, m, id, "", s.tracker);
       set(row.key, "reopened");
       recorded(io, repo, t, id, row.key, "still");
       continue;
@@ -311,7 +311,7 @@ async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: 
         continue;
       }
       set(a.key, "reopening");
-      await reopenOnce(tr, t, recheckMarker(id, a.key), id, a.detail, s.tracker);
+      await reopenOnce(tr, t, repo, recheckMarker(id, a.key), id, a.detail, s.tracker);
       set(a.key, "reopened");
       recorded(io, repo, t, id, a.key, "still");
     } catch (e) {
@@ -323,9 +323,12 @@ async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: 
 const rechecked = async (tr: Tracker, t: Ticket, m: string) => (await tr.comments(t, 0)).some((c) => hasMarker(c.body, m));
 
 // The marked comment is the tracker's once-ever record, so it must land before the reopen; with the db lost, its presence stops any retry.
-async function reopenOnce(tr: With<"reopen">, t: Ticket, m: string, id: string, detail: string, to: string) {
+// A reopen that failed but finds the ticket open landed, so a human close before the next run is not reopened again.
+async function reopenOnce(tr: With<"reopen">, t: Ticket, repo: string, m: string, id: string, detail: string, to: string) {
   if (!(await rechecked(tr, t, m))) await tr.comment(t, `intake ${id} still sees this after it was done, so it is reopened without the ready label.${detail ? ` ${defang(unmention(detail, to))}` : ""}\n\n${m}`);
-  await tr.reopen(t);
+  await tr.reopen(t).catch(async (e) => {
+    if (await tr.closed(t.id, repo).catch(() => "unread")) throw e;
+  });
 }
 
 // The latest merge of the ticket's agent branch; undefined when tender did not open one, so observed-Done time stands in.

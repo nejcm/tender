@@ -377,19 +377,45 @@ test("recheck: a failed comment or reopen is retried next run, never doubled; no
   }
 });
 
-test("recheck: a reopen that lands but reports failure is counted once, on the next sweep", async () => {
+test("recheck: a reopen that lands but reports failure is verified at once and counted once", async () => {
   const s = setup(STILL, { done: ["gh-101"] });
   await s.go();
   await s.go(T0 + 2 * HOUR);
   s.fail.add("reopen-landed");
   await s.go(T0 + 27 * HOUR);
-  expect(seen()[0]!.state).toBe("reopening");
-  expect(s.events.some((e) => e[0] === "recheck")).toBe(false);
+  expect(seen()[0]!.state).toBe("reopened");
+  expect(s.events.filter((e) => e[0] === "recheck").map((e) => (e[3] as any).state)).toEqual(["still"]);
   await s.go(T0 + 29 * HOUR);
   await s.go(T0 + 31 * HOUR);
   expect(seen()[0]!.state).toBe("reopened");
   expect(sideCalls(s)).toEqual([RECHECKED, "reopen gh-101"]);
   expect(s.events.filter((e) => e[0] === "recheck").map((e) => (e[3] as any).state)).toEqual(["still"]);
+});
+
+test("recheck: a verified reopen that reported failure is not repeated after a human closes the ticket", async () => {
+  const s = setup(STILL, { done: ["gh-101"] });
+  await s.go();
+  await s.go(T0 + 2 * HOUR);
+  s.fail.add("reopen-landed");
+  await s.go(T0 + 27 * HOUR);
+  s.done.push("gh-101");
+  await s.go(T0 + 29 * HOUR);
+  expect(s.calls.filter((c) => c.startsWith("reopen "))).toEqual(["reopen gh-101"]);
+  expect(seen()[0]!.state).toBe("closed");
+});
+
+test("recheck: a failed reopen whose verify read fails stays reopening for the next run", async () => {
+  const s = setup(STILL, { done: ["gh-101"] });
+  await s.go();
+  await s.go(T0 + 2 * HOUR);
+  const { closed, reopen } = s.tr;
+  let verify = false;
+  s.tr.reopen = async (t) => reopen(t).catch((e) => ((verify = true), Promise.reject(e)));
+  s.tr.closed = async (id, repo) => (verify ? ((verify = false), Promise.reject(new Error("read failed"))) : closed(id, repo));
+  s.fail.add("reopen-landed");
+  await s.go(T0 + 27 * HOUR);
+  expect(seen()[0]!.state).toBe("reopening");
+  expect(s.events.some((e) => e[0] === "recheck")).toBe(false);
 });
 
 test("recheck: a human reopen after a failed comment is not counted as tender's", async () => {
