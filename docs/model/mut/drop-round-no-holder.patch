@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.251719995 +0800
+@@ -301,7 +301,7 @@
+ \* gate.ts dropRound: a round in any state whose PR merged (not modeled: a closed ticket drops it the same way and the gate cancels it; a PR closed unmerged drops it and it stays in review) goes back to review, held by its reporter, for the gate to close; the fence moves on once a claim since it opened moved the fence (gate.ts: `attempt_id` is no longer the reporter's).
+ DropRound ==
+   /\ st \notin Closed /\ round /\ prMerged
+-  /\ st' = "in_review" /\ holder' = roundBy /\ fence' = (IF fence = roundFence THEN fence ELSE fence + 1) /\ requeueOk' = FALSE /\ lease' = "none" /\ round' = FALSE
++  /\ st' = "in_review" /\ holder' = "none" /\ fence' = (IF fence = roundFence THEN fence ELSE fence + 1) /\ requeueOk' = FALSE /\ lease' = "none" /\ round' = FALSE
+   /\ UNCHANGED <<orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence, roundOverHold, roundBy, roundFence>>
+ 
+ Finished ==

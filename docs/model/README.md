@@ -9,7 +9,7 @@
 - **Reserve and session claims:** a human reserves an open, unclaimed task (`reserve`). A developer's session claims with `session` and releases its claim, loses it to a refused renew, or has its lapsed claim reopened by the sweep, reserved for its owner; a worker node's lapse (an interactive node's worker included, which may hold a reserved task) is orphaned as before.
 - **Hub-linked PRs:** `DevLinksPR` is the hub reporting `in_review` on a session claim's own attempt when it links the developer's PR (`settle` in `src/hub/intake.ts`). `PinUnmergeable` blocks that review when its PR can no longer merge, never moving it to another PR, and `PinFixed` (`pinned` in `src/hub/tasks.ts`) puts back only the attempt it blocked (`pinFence`), so a task blocked any other way stays blocked. While so blocked, a human may merge its PR, a queued park of that attempt is still delivered, and a closed ticket does not cancel it.
 - **Gate:** approve, merge, send back, a human merge, cancel, reopen, and the tracker closing, taking or readying the ticket.
-- **Feedback rounds (phase 7a):** a worker's PR report ends its claim and stops its session. `GateOpensRound` reopens a worker's reviewed task (never a session's) for any node, only with no label and no queued park of that attempt; the round's claim keeps a merge of its PR; a human may merge the PR during any round, and a closed ticket cancels no round itself; `DropRound` puts a round in any state whose PR merged back in review, held by the node that reported it, past a new fence unless the same attempt still holds it, for the gate to close (not modeled: in `gate.ts` a closed ticket drops it the same way and is then canceled, and a PR closed unmerged drops it to stay in review); a twice-orphaned round so leaves `blocked`, which `TwiceOrphanedStaysBlocked` allows only into review or done, once its PR merged; a cancel ends the round.
+- **Feedback rounds (phase 7a):** a worker's PR report ends its claim and stops its session. `GateOpensRound` reopens a worker's reviewed task (never a session's) for any node, only with no label and no queued park of that attempt; the round's claim keeps a merge of its PR; a human may merge the PR during any round, and a closed ticket cancels no round itself; `DropRound` puts a round in any state whose PR merged back in review, held by the node that reported it, past a new fence once a claim since the round opened moved it (in `gate.ts`, the task's attempt is no longer the reporter's), for the gate to close (not modeled: in `gate.ts` a closed ticket drops it the same way and is then canceled, and a PR closed unmerged drops it to stay in review); a twice-orphaned round so leaves `blocked`, which `TwiceOrphanedStaysBlocked` allows only into review or done, once its PR merged; a cancel ends the round.
 
 The hub's pause flag (`paused`, [hub API](../hub-api.md#pause)) is the label of a task with no ticket; the model is not extended for it.
 
@@ -17,23 +17,23 @@ Invariants, in [HubTask.cfg](HubTask.cfg): only the gate sets done, at most one 
 
 ## Running
 
-With tla2tools 1.7.4, inside the spec's directory (TLC resolves the spec from the cwd):
+With tla2tools 1.7.4 and `java` on the path, [run.sh](run.sh) copies the spec into a temporary directory and runs TLC there:
 
 ```sh
-java -cp tla2tools.jar tlc2.TLC -workers auto -metadir states HubTask.tla
+TLA2TOOLS=path/to/tla2tools.jar docs/model/run.sh
 ```
 
-Last result: 9,689,020 states generated, 1,841,066 distinct, no error.
+Last result: 9,566,463 states generated, 1,805,194 distinct, no error.
 
 ## Mutants
 
-Each [mut/](mut) directory is the spec with one deliberate bug; run it the same way inside that directory.
+Each [mut/](mut) patch adds one deliberate bug to the spec; `run.sh <mutant>` applies it before running TLC, and `run.sh <mutant> <invariant>` also drops that invariant from the config. TLC stops at the first violated invariant, so the three label and park mutants, which first trip `RoundNeverOverAHold`, run with it dropped to show their target catching them.
 
 | Mutant | Change | Result |
 | --- | --- | --- |
-| `no-label-on-open` | `open` leaves the label as it was | `TakenOverNeverMergedByGate` violated |
-| `resume-unlabels` | `resume` removes the label | `TakenOverNeverMergedByGate` violated |
-| `park-no-fence` | a queued park no longer holds the gate | `TakenOverNeverMergedByGate` violated |
+| `no-label-on-open` | `open` leaves the label as it was | with `RoundNeverOverAHold` dropped, `TakenOverNeverMergedByGate` violated |
+| `resume-unlabels` | `resume` removes the label | with `RoundNeverOverAHold` dropped, `TakenOverNeverMergedByGate` violated |
+| `park-no-fence` | a queued park no longer holds the gate | with `RoundNeverOverAHold` dropped, `TakenOverNeverMergedByGate` violated |
 | `start-no-lease` | a start needs only to be the last holder at its fence, with no live lease, even when the task is canceled | `CanceledNeverStartsAgain` violated |
 | `reserve-held` | `reserve` drops its `open` guard, so a held task can be reserved | `HeldNeverReserved` violated |
 | `session-orphans` | the sweep orphans a lapsed session claim as it does a worker's | `SessionClaimNeverOrphaned` violated |
@@ -41,4 +41,4 @@ Each [mut/](mut) directory is the spec with one deliberate bug; run it the same 
 | `renew-after-requeue` | `renew` revives an orphan after the sweep requeued it | `RequeuedNeverHeld` violated |
 | `round-over-hold` | `GateOpensRound` drops its `~Parked` guard | `RoundNeverOverAHold` violated |
 | `drop-round-no-holder` | `DropRound` leaves the task in review with no holder | `ReviewHasAHolder` violated |
-| `resume-any-attempt` | `resume` drops the marker whatever the task's state, not only for the holder or the reviewed attempt | survives (217,008 distinct states), as expected: no invariant constrains the marker; the gate's hold is the label, which `resume` leaves alone |
+| `resume-any-attempt` | `resume` drops the marker whatever the task's state, not only for the holder or the reviewed attempt | survives (2,042,514 distinct states), as expected: no invariant constrains the marker; the gate's hold is the label, which `resume` leaves alone |

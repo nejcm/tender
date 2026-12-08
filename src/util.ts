@@ -1,5 +1,5 @@
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { Config, Io, Run, TicketComment, Tracker, With } from "./types";
 
@@ -99,6 +99,19 @@ export async function write(io: Io, argv: string[], cwd?: string, secs?: number,
   io.log(`${io.dry ? "dry: " : ""}${argv.join(" ")}`);
   return io.dry ? "" : read(io, argv, cwd, secs, opts);
 }
+
+/** Writes `text` to `file` (mode 600) through a fresh temp file and a rename, making missing parents (mode 700). */
+export const save = (file: string, text: string) => {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  try {
+    writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+};
 
 export function put(io: Io, path: string, data: string, mode = 0o644) {
   io.log(`${io.dry ? "dry: " : ""}write ${path}`);

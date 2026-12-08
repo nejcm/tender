@@ -1,11 +1,11 @@
-import { lstatSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Spec } from "../intake-protocol";
 import type { Deliverer } from "../node/deliver";
 import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live } from "../session/state";
 import type { Io } from "../types";
-import { clean } from "../util";
+import { clean, save } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
 
@@ -57,10 +57,7 @@ export function authProfile<T extends { network?: { allow_domain?: string[]; cre
 }
 
 export function writeAuthFiles(auth: AuthResolution, root?: string) {
-  for (const [path, data] of Object.entries(auth.files?.(root) ?? {})) {
-    rmSync(path, { force: true });
-    writeFileSync(path, data, { flag: "wx", mode: 0o600 });
-  }
+  for (const [path, data] of Object.entries(auth.files?.(root) ?? {})) save(path, data);
 }
 
 export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: string) => s) {

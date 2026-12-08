@@ -13,9 +13,9 @@ import { clearParked } from "../session/parked";
 import { backfill } from "./deliver";
 import type { Grant } from "./tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
-import { call, renewed, save, TOKEN_EXIT, token, type Wire } from "./cli";
+import { call, renewed, TOKEN_EXIT, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
-import { once } from "../util";
+import { once, save } from "../util";
 
 // `lease_until`: when the hub may requeue the claim, by this clock, from its last lease answer; kept across restarts.
 type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost"; lease_until: number | null };

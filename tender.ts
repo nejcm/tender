@@ -336,7 +336,11 @@ export function parseArgs(argv: string[]) {
     const a = argv[i]!;
     if (!a.startsWith("-")) pos.push(a);
     // Its name only: an inline value may be a secret.
-    else if (!FLAGS.includes(a)) return fail(`unknown flag ${a.replace(/=.*/s, "")}`);
+    else if (!FLAGS.includes(a)) {
+      const name = a.replace(/=.*/s, "");
+      if (!FLAGS.includes(name)) return fail(`unknown flag ${name}`);
+      return fail(`use \`${name}${VALUED.includes(name) ? " <value>" : ""}\`; \`=\` values are not supported`);
+    }
     else if (!VALUED.includes(a)) vals.set(a, "");
     else if (!argv[i + 1] || FLAGS.includes(argv[i + 1]!.replace(/=.*/s, ""))) return fail(`${a} needs a value`);
     else vals.set(a, argv[++i]!);

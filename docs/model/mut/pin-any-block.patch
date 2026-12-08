@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.237966945 +0800
+@@ -288,7 +288,7 @@
+ 
+ \* The same PR can merge again (or merged): only the attempt it blocked goes back to review.
+ PinFixed ==
+-  /\ PinBlocked
++  /\ st = "blocked" /\ lastBy = "hub"
+   /\ st' = "in_review"
+   /\ UNCHANGED <<fence, holder, lease, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence>>
+ 

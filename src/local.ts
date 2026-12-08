@@ -7,13 +7,13 @@ import { gate } from "./hub/gate";
 import { hubEvents } from "./hub/runs";
 import { loops } from "./hub/serve";
 import { follow, LOCAL_HUB, NODE_DB, openNodeDb } from "./node/client";
-import { save } from "./node/cli";
 import { deliverEvent } from "./node/deliver";
 import { notifying } from "./notify";
 import { invalidTracker, makeTracker, refRouter, watches } from "./trackers";
 import { sessionOf } from "./config/repo-config";
 import { cloned } from "./session/launcher";
 import type { Config, Io, Session } from "./types";
+import { save } from "./util";
 
 const OWNER = "owner";
 

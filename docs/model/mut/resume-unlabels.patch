@@ -1,0 +1,19 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.214700763 +0800
+@@ -166,14 +166,14 @@
+ 
+ \* `tender runner resume` keeps the label: a holder reopens past a start's check, the reviewed attempt only drops its hand-off; else the marker stays.
+ Resumes(n) ==
+-  /\ handoff = n /\ row[n] \in {"held", "reviewing"}
++  /\ handoff = n /\ row[n] \in {"held", "reviewing"} /\ needsHuman' = FALSE
+   /\ \/ /\ row[n] = "held" /\ Holds(n)
+         /\ handoff' = "none" /\ sess' = [sess EXCEPT ![n] = "running"] /\ startedAfterCancel' = (startedAfterCancel \/ humanCanceled)
+         /\ UNCHANGED <<doneBy, staleHit, mergedOver, humanCanceled, twiceBlocked, intent, reqs, cleared>>
+      \/ /\ st \in Reviewing /\ holder = n /\ nfence[n] = fence
+         /\ handoff' = "none"
+         /\ UNCHANGED <<sess, ghosts>>
+-  /\ UNCHANGED <<hub, trk, row, nfence, key, hfence>>
++  /\ UNCHANGED <<hub, q, qfence, row, nfence, key, hfence>>
+ 
+ \* A holder's own park through the outbox (`/tracker` op park), queued only under a live lease.
+ HolderParks(n) ==

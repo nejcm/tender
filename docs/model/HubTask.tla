@@ -22,14 +22,14 @@ VARIABLES
   needsHuman, q, qfence,
   row, nfence, key, sess, handoff, hfence,
   doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs, cleared,
-  reserved, reservedHeld, devFence, pinFence, round, roundOverHold, roundBy
+  reserved, reservedHeld, devFence, pinFence, round, roundOverHold, roundBy, roundFence
 
 hub == <<st, fence, holder, lease, requeueOk, orphans, lastBy, prMerged>>
 trk == <<needsHuman, q, qfence>>
 node == <<row, nfence, key, sess, handoff, hfence>>
 ghosts == <<doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, intent, reqs, cleared>>
 rsv == <<reserved, reservedHeld, devFence>>
-vars == <<hub, trk, node, ghosts, rsv, pinFence, round, roundOverHold, roundBy>>
+vars == <<hub, trk, node, ghosts, rsv, pinFence, round, roundOverHold, roundBy, roundFence>>
 \* What Requeue sets.
 rq == <<st, requeueOk, orphans, lease, lastBy, twiceBlocked, intent, reqs>>
 
@@ -40,7 +40,7 @@ Init ==
   /\ handoff = "none" /\ hfence = 0
   /\ doneBy = "nobody" /\ staleHit = FALSE /\ mergedOver = FALSE /\ humanCanceled = FALSE /\ startedAfterCancel = FALSE
   /\ twiceBlocked = FALSE /\ intent = FALSE /\ reqs = 0 /\ cleared = FALSE
-  /\ reserved = FALSE /\ reservedHeld = FALSE /\ devFence = 0 /\ pinFence = 0 /\ round = FALSE /\ roundOverHold = FALSE /\ roundBy = "none"
+  /\ reserved = FALSE /\ reservedHeld = FALSE /\ devFence = 0 /\ pinFence = 0 /\ round = FALSE /\ roundOverHold = FALSE /\ roundBy = "none" /\ roundFence = 0
 
 HoldsF(n, f) == holder = n /\ f = fence /\ st \in Holding /\ lease = "live"
 Holds(n) == HoldsF(n, nfence[n])
@@ -295,14 +295,14 @@ PinFixed ==
 \* prFeedback: feedback on a worker's PR in review, with no label or queued park, reopens it for any node; a session's PR gets none.
 GateOpensRound ==
   /\ st = "in_review" /\ holder \in Nodes /\ ~Parked /\ ~prMerged
-  /\ st' = "open" /\ holder' = "none" /\ round' = TRUE /\ roundBy' = holder /\ roundOverHold' = (roundOverHold \/ (hfence = fence /\ ~cleared) \/ (q = "park" /\ qfence = fence))
+  /\ st' = "open" /\ holder' = "none" /\ round' = TRUE /\ roundBy' = holder /\ roundFence' = fence /\ roundOverHold' = (roundOverHold \/ (hfence = fence /\ ~cleared) \/ (q = "park" /\ qfence = fence))
   /\ UNCHANGED <<fence, lease, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence>>
 
-\* gate.ts dropRound: a round in any state whose PR merged (not modeled: a closed ticket drops it the same way and the gate cancels it; a PR closed unmerged drops it and it stays in review) goes back to review, held by its reporter, for the gate to close; the fence moves on only past a claim of it, as in gate.ts.
+\* gate.ts dropRound: a round in any state whose PR merged (not modeled: a closed ticket drops it the same way and the gate cancels it; a PR closed unmerged drops it and it stays in review) goes back to review, held by its reporter, for the gate to close; the fence moves on once a claim since it opened moved the fence (gate.ts: `attempt_id` is no longer the reporter's).
 DropRound ==
   /\ st \notin Closed /\ round /\ prMerged
-  /\ st' = "in_review" /\ holder' = roundBy /\ fence' = (IF st = "open" THEN fence ELSE fence + 1) /\ requeueOk' = FALSE /\ lease' = "none" /\ round' = FALSE
-  /\ UNCHANGED <<orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence, roundOverHold, roundBy>>
+  /\ st' = "in_review" /\ holder' = roundBy /\ fence' = (IF fence = roundFence THEN fence ELSE fence + 1) /\ requeueOk' = FALSE /\ lease' = "none" /\ round' = FALSE
+  /\ UNCHANGED <<orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence, roundOverHold, roundBy, roundFence>>
 
 Finished ==
   /\ st \in Closed /\ q = "none" /\ \A n \in Nodes : row[n] \notin {"held", "reviewing"} /\ key[n] = 0 /\ sess[n] = "none"
@@ -311,12 +311,12 @@ Finished ==
 Next ==
   \/ GateOpensRound \/ DropRound
   \* A PR report clears the round.
-  \/ /\ round' = FALSE /\ UNCHANGED <<roundOverHold, roundBy>>
+  \/ /\ round' = FALSE /\ UNCHANGED <<roundOverHold, roundBy, roundFence>>
      /\ \/ DevLinksPR
         \/ \E n \in Nodes : ReportsPR(n) /\ UNCHANGED <<rsv, pinFence>>
   \* A closed task's round is over (the tasks_round_closed trigger).
-  \/ /\ Cancel /\ round' = FALSE /\ UNCHANGED <<roundOverHold, roundBy, rsv, pinFence>>
-  \/ /\ UNCHANGED <<round, roundOverHold, roundBy>>
+  \/ /\ Cancel /\ round' = FALSE /\ UNCHANGED <<roundOverHold, roundBy, roundFence, rsv, pinFence>>
+  \/ /\ UNCHANGED <<round, roundOverHold, roundBy, roundFence>>
      /\ \/ PinUnmergeable \/ PinFixed
         \/ /\ (Reserve \/ DevClaim \/ DevReleases \/ DevUnbinds \/ SweepReopens) /\ UNCHANGED pinFence
         \/ /\ UNCHANGED <<rsv, pinFence>>

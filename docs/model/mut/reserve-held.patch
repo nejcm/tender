@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.229018315 +0800
+@@ -246,7 +246,7 @@
+   /\ UNCHANGED <<fence, requeueOk, orphans, lastBy, prMerged, trk, node, doneBy, staleHit, mergedOver, humanCanceled, startedAfterCancel, twiceBlocked, reqs, cleared>>
+ 
+ Reserve ==
+-  /\ st = "open" /\ ~reserved
++  /\ ~reserved
+   /\ reserved' = TRUE /\ reservedHeld' = (st \in Holding \/ \E n \in Nodes : Holds(n))
+   /\ UNCHANGED <<hub, trk, node, ghosts, devFence>>
+ 

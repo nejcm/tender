@@ -81,6 +81,9 @@ test("parseArgs rejects unknown flags, stray args and out-of-range numbers", () 
 
 test("parseArgs says why the arguments are invalid", () => {
   expect(parseArgs(["status", "--bogus"])).toEqual({ error: "unknown flag --bogus" });
+  expect(parseArgs(["task", "new", "--body=secret x"])).toEqual({ error: "use `--body <value>`; `=` values are not supported" });
+  expect(parseArgs(["status", "--bogus=x"])).toEqual({ error: "unknown flag --bogus" });
+  expect(parseArgs(["status", "--json=secret"])).toEqual({ error: "use `--json`; `=` values are not supported" });
   expect(parseArgs(["runner", "tail"])).toEqual({ error: "usage: runner tail <ID>" });
   expect(parseArgs(["stats", "--days", "0"])).toEqual({ error: "--days must be an integer from 1 to 3650" });
   expect(parseArgs(["watch", "--json"])).toEqual({ error: "watch does not take --json" });

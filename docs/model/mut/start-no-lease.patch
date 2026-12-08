@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.224211079 +0800
+@@ -102,7 +102,7 @@
+ \* confirmed(): the window opens only right after the hub answers holds (a live lease); else the claim is given up.
+ Start(n) ==
+   /\ sess[n] = "starting" /\ row[n] = "held"
+-  /\ IF Holds(n)
++  /\ IF holder = n /\ nfence[n] = fence
+      THEN /\ sess' = [sess EXCEPT ![n] = "running"] /\ startedAfterCancel' = (startedAfterCancel \/ humanCanceled)
+           /\ UNCHANGED <<row, rq, staleHit>>
+      ELSE /\ sess' = [sess EXCEPT ![n] = "none"] /\ row' = [row EXCEPT ![n] = "lost"] /\ ExitProof(n, nfence[n])

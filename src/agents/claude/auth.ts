@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { apiKey, storeSecret } from "../api-key";
 import type { AuthSource } from "../agent";
+import { save } from "../../util";
 
 /** The person's own host login, which sessions must never read, relative to home. */
 export const CREDENTIALS = ".claude/.credentials.json";
@@ -64,7 +65,7 @@ export const claudeToken: AuthSource = {
       rmSync(join(io.home, CLAUDE_MINTED), { force: true });
       return `${path}, expiry unknown (set CLAUDE_CODE_OAUTH_TOKEN_MINTED to its mint date)`;
     }
-    writeFileSync(join(io.home, CLAUDE_MINTED), JSON.stringify({ minted: new Date(at).toISOString(), sha256: sha(token) }), { mode: 0o600 });
+    save(join(io.home, CLAUDE_MINTED), JSON.stringify({ minted: new Date(at).toISOString(), sha256: sha(token) }));
     return `${path}, expires ${new Date(at + YEAR).toISOString().slice(0, 10)}`;
   },
   health,

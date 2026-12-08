@@ -272,6 +272,11 @@ test("refreshCodexCopy keeps a login the session changed itself, and skips anoth
   const none = sessionAuth("gh-4", OLD, null);
   for (const id of ["gh-2", "gh-3", "gh-4"]) expect(refreshCodexCopy(io, codexDir(id), fresh)).toBe("skipped");
   expect([at(user), at(acct), at(none)]).toEqual(["fake-old-at", "fake-old-at", "fake-old-at"]);
+  const hubs = sessionAuth("gh-6", OLD, { account: "a", user: "u1", token: hash("fake-old-at"), source: "hub" });
+  const host = sessionAuth("gh-7");
+  expect(refreshCodexCopy(io, codexDir("gh-6"), fresh)).toBe("skipped");
+  expect(refreshCodexCopy(io, codexDir("gh-7"), fresh, "hub")).toBe("skipped");
+  expect([at(hubs), at(host)]).toEqual(["fake-old-at", "fake-old-at"]);
   loginAs(Date.now() + 5 * DAY, "");
   const anon = await codexLogin(io);
   sessionAuth("gh-5", OLD, { account: "a", user: "", token: hash("fake-old-at") });

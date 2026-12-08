@@ -1,0 +1,11 @@
+--- a/HubTask.tla	2026-12-08 16:12:47.207373280 +0800
++++ b/HubTask.tla	2026-12-08 16:12:47.242608559 +0800
+@@ -145,7 +145,7 @@
+ \* renew(): a lapsed lease, or its orphan before the requeue, is renewed for the same holder and fence; the orphan holds again.
+ Renews(n) ==
+   /\ row[n] = "held" /\ holder = n /\ nfence[n] = fence /\ lease = "expired"
+-  /\ (st \in Holding \/ (st = "orphaned" /\ ~requeueOk))
++  /\ (st \in Holding \/ st = "orphaned")
+   /\ st' = (IF st = "orphaned" THEN "claimed" ELSE st) /\ lease' = "live"
+   /\ UNCHANGED <<fence, holder, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts>>
+ 
