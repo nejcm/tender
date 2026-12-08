@@ -6,10 +6,10 @@ import { combine, loadSession, parseRepoConfig } from "../config/repo-config";
 import { append, tx } from "../db";
 import { baseBranch, foreignPr, forgeOf } from "../forges";
 import type { Pr, PrFile } from "../forges/forge";
-import { type Assessment, MAX_MERGE_BYTES, mergeDecision, parseAssessment, policyBlocked, policyHoldMayBeOff, prField, prHatch, prMode, prReady, WOULD } from "../review/merge";
+import { type Assessment, mergeDecision, parseAssessment, policyBlocked, policyHoldMayBeOff, prField, prHatch, prMode, prReady, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
 import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
-import { put, readRun, remove } from "../util";
+import { put, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
 import { feedbackExtra, prFeedback } from "./feedback";
@@ -19,7 +19,7 @@ import { alert, endAttempt, inSet, paused, pinned, REVIEWING, sessionAttempt, un
 import { CLOSED, PLANNER, type State } from "../protocol";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-type HubGate = { url: string; branch?: string; mark?: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope?: (files?: PrFile[]) => string | undefined; wait?: string; held?: () => boolean; merging?: { free: () => boolean; set: () => void }; clear?: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; mark: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -49,54 +49,53 @@ async function baseNoise(io: Io, repo: string, pr: Pr): Promise<string[]> {
   return failed.filter((n) => red.has(n));
 }
 
-async function close(tr: Tracker, t: Ticket, step?: HubGate["step"]) {
-  if (step && !step("verifying", "merged")) return false;
+async function close(tr: Tracker, t: Ticket, step: HubGate["step"]) {
+  if (!step("verifying", "merged")) return false;
   await tr.done(t);
-  step?.("done", "merged");
+  step("done", "merged");
   return true;
 }
 
 // tender merges, pinned to the head it judged (the agent's git credential can still push to the base; see docs/auto-merge.md). "Not merged" and shadow's verdict are commented once per head SHA and reason; shadow skips a push that keeps its last verdict.
-// With `share`, the first view also fetches `share.extra` and lands in `share.pr`, so feedback need not view the PR again; returns that view unless tender merged, or tried to merge, the PR.
-export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked = false, share?: { extra: "talk"[]; pr?: Pr }, hub?: HubGate): Promise<Pr | undefined> {
+// The first view also fetches `extra`; returns that view unless tender merged, or tried to merge, the PR.
+async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked = false, extra: "talk"[], hub: HubGate): Promise<Pr | undefined> {
   const dir = repoDir(cfg, r.key);
   const forge = forgeOf(r.key);
-  const url = hub ? hub.url : await forge.findPr(r.key, t.id, io, dir);
-  const n = url && forge.numberOf(url);
+  const n = forge.numberOf(hub.url);
   if (!n) return;
-  const signed = (text: string) => (hub?.mark ? `${text}\n\n${hub.mark}` : text);
+  const signed = (text: string) => `${text}\n\n${hub.mark}`;
   const ours = async () => {
     const name = await forge.canonical(io, r.key, true);
     return !!name && forge.sameRepo(name, r.key);
   };
-  const pr = await forge.viewPr(io, r.key, n, [...(hub ? ["branch" as const] : []), ...(share?.extra ?? [])]);
+  const pr = await forge.viewPr(io, r.key, n, ["branch", ...extra]);
   // Merged only after the attempt started.
-  if (hub && (foreignPr(pr, hub.url, t.id, hub.branch) || (pr.state === "merged" && !(Date.parse(pr.mergedAt ?? "") >= hub.since)))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
+  if (foreignPr(pr, hub.url, t.id, hub.branch) || (pr.state === "merged" && !(Date.parse(pr.mergedAt ?? "") >= hub.since))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
   const f = join(dir, `${t.id}.merge`);
-  // Head SHA (on the hub, then its patch-id), then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
+  // Head SHA, then its patch-id, then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
   const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
   const [head, pid] = (marker[0] ?? "").split(" ");
-  const id = hub && pid && head !== pr.headSha ? await prPatchId(io, r.key, pr) : undefined;
+  const id = pid && head !== pr.headSha ? await prPatchId(io, r.key, pr) : undefined;
   const held = head === pr.headSha || (!!id && id === pid);
   if (!held) remove(io, f);
   else if (id) put(io, f, [(marker[0] = `${pr.headSha} ${id}`), ...marker.slice(1)].join("\n"));
   if (pr.state === "merged" && !pr.fork && pr.base === r.baseBranch && (await ours())) {
-    if (!(await close(tr, t, hub?.step))) return;
+    if (!(await close(tr, t, hub.step))) return;
     // Keyed by PR: a retry after tender's own merge keeps the first, auto: true, event.
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: false }, pr.url);
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
-  if (parked) return hub?.step("back", "held for a human"), pr;
+  if (parked) return hub.step("back", "held for a human"), pr;
   let a: Assessment | undefined;
   try {
-    const raw = hub ? hub.merge : readRun(join(dir, t.id), "merge.json", MAX_MERGE_BYTES);
+    const raw = hub.merge;
     a = raw === undefined ? undefined : parseAssessment(raw);
   } catch (e) {
     io.log(`merge ${t.id}: .tender/run/merge.json ignored: ${(e as Error).message}`);
   }
   // Undefined skips the file gates and judges by the highest mode trust allows; only this pre-check may leave it unset.
   pr.files = undefined;
-  const noise = hub ? await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), [])) : [];
+  const noise: string[] = await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), []));
   // Judged as if green, so a medium change or a required check counts it; `noisy` below still holds the merge.
   if (noise.length) {
     pr.noise = noise;
@@ -115,9 +114,9 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     }
   }
   // Fresh files when a merge is near, so a push since the round's first read is judged too.
-  const off = hub?.scope?.(pr.files);
+  const off = hub.scope(pr.files);
   if (off) d = { merge: false, reason: off };
-  else if (d.merge === true && hub?.wait) d = { merge: "wait", reason: hub.wait };
+  else if (d.merge === true && hub.wait) d = { merge: "wait", reason: hub.wait };
   // Held, never bounced: the session cannot fix a check its base fails too.
   const noisy = !!noise.length && d.merge === true;
   if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.base}` };
@@ -129,15 +128,13 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
   if (d.merge === "wait" || (held && (mode === "shadow" ? seen : !d.merge && (pr.state !== "open" || seen)))) {
     // A verdict already commented on that comes back is not commented again, but status and stats follow it.
     if (seen && marker.at(-1) !== line) put(io, f, [...marker.filter(other), line].join("\n")), gate();
-    // Shared only when nothing was awaited since the view, so feedback never reads a stale one.
-    if (share && !fetch) share.pr = pr;
     // Pending checks (a merge queue, a re-run) are no refusal, so a verifying task waits there.
-    if (d.merge !== "wait" && !noisy) hub?.step("back", d.reason);
+    if (d.merge !== "wait" && !noisy) hub.step("back", d.reason);
     return pr;
   }
   if (d.merge && mode !== "shadow") {
     // Feedback that came with green checks is the agent's to address before any merge.
-    if (hub?.clear && !(await hub.clear(pr))) return pr;
+    if (!(await hub.clear(pr))) return pr;
     if (!(await ours())) return;
     // The merge can pin the head but not the base, so a retarget after this fresh view still races.
     const now = await forge.viewPr(io, r.key, n);
@@ -150,8 +147,8 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     if (mergeDecision(now, a, r, t.labels).merge !== true) return;
     // The listing may predate a human parking it; a failed read throws, so no merge. The hub's checks then run with no await before the merge starts.
     const merge = async (del: boolean) => {
-      if ((await tr.parked(t)) || hub?.held?.() || (hub?.merging && !hub.merging.free()) || (hub && !hub.step("verifying", d.reason))) return false;
-      hub?.merging?.set();
+      if ((await tr.parked(t)) || hub.held() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
+      hub.merging.set();
       await forge.merge(io, r.key, n, pr.headSha, del);
       return true;
     };
@@ -164,14 +161,14 @@ export async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker,
     if (state !== "merged") return void io.log(`merge ${t.id}: ${pr.url} is ${state.toUpperCase()} after ${forge.mergeCmd}, rechecking next poll`);
     io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
     await tr.comment(t, signed(`auto-merged ${pr.url}: ${d.reason}`));
-    if (!(await close(tr, t, hub?.step))) return;
+    if (!(await close(tr, t, hub.step))) return;
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
-  const before = held ? marker : [hub ? `${pr.headSha} ${id ?? (await prPatchId(io, r.key, pr)) ?? ""}`.trimEnd() : pr.headSha];
+  const before = held ? marker : [`${pr.headSha} ${id ?? (await prPatchId(io, r.key, pr)) ?? ""}`.trimEnd()];
   // The caller read the labels before this round's awaits, so a hand-off since then would get a stale verdict.
-  if ((await tr.parked(t)) || hub?.held?.()) return hub?.step("back", "held for a human"), pr;
+  if ((await tr.parked(t)) || hub.held()) return hub.step("back", "held for a human"), pr;
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
-  if (!d.merge && !noisy) hub?.step("bounced", d.reason, `${pr.headSha}:${line}`);
+  if (!d.merge && !noisy) hub.step("bounced", d.reason, `${pr.headSha}:${line}`);
   put(io, f, [...before, line].join("\n"));
   // Shadow's last verdict on the PR, kept across heads, so a push alone does not repeat it.
   const said = join(dir, `${t.id}.said`);
@@ -247,11 +244,11 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
     for (const b of open) {
       if (a.slug !== b.slug || !a.files || !b.files || !(a.n < b.n) || linked.get(a.id, b.id)) continue;
       const mine = changed(b.files);
-      const shared = changed(a.files).filter((p) => mine.includes(p));
-      if (!shared.length) continue;
+      const both = changed(a.files).filter((p) => mine.includes(p));
+      if (!both.length) continue;
       tx(db, () => {
         db.run("INSERT INTO task_needs VALUES (?, ?)", [b.id, a.id]);
-        append(db, { at, actorId: null, kind: "task.needs", subjectType: "task", subjectId: b.id, payload: { by: "gate", needs: `T-${a.id}`, paths: shared.slice(0, 100) } });
+        append(db, { at, actorId: null, kind: "task.needs", subjectType: "task", subjectId: b.id, payload: { by: "gate", needs: `T-${a.id}`, paths: both.slice(0, 100) } });
       });
       links++;
     }
@@ -313,7 +310,7 @@ async function dropRound(db: Database, now: () => number, io: Io, id: number, sl
   });
 }
 
-/** One gate round on the hub: each task in review is judged on the PR its attempt reported, with the same decision and merge as a single-host poll, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
+/** One gate round on the hub: each task in review is judged on the PR its attempt reported, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route, stopped = () => false) {
   await reconcile(db, io);
   const sessions = new Map<string, Promise<Session | undefined>>();
@@ -398,7 +395,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         if (!ok && was === "verifying") step("back", "new feedback");
         return ok;
       };
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, { extra: feedbackExtra(r) }, { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, merging, clear });
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, merging, clear });
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or hit the cap already.
       const got = asks ? await feedback(pr) : fb;
