@@ -1,15 +1,12 @@
-import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { openHubDb } from "../src/db";
 import { CANDIDATES, DECIDED } from "../src/guardrail";
 import { JUDGED } from "../src/judge";
 import { LAST_OF_KIND, RECHECKS } from "../src/ui/intake";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, plan } from "./helpers";
 
 useTempRoot();
-
-const plan = (db: Database, sql: string) => db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join("\n");
 
 // The intake reads of guardrail candidates, judge verdicts and the dashboard's history.
 const BY_KIND = [CANDIDATES, JUDGED, RECHECKS, LAST_OF_KIND, DECIDED];

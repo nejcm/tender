@@ -18,7 +18,7 @@ import type { SeenPr } from "../src/forges/forge";
 import { prFeed } from "../src/forges/github";
 import { github } from "../src/trackers/github";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot, nodeStore } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot, nodeStore, greenCheck } from "./helpers";
 
 useTempRoot();
 
@@ -1014,8 +1014,7 @@ test("a PR read before a ticket that fails in the same listing is still applied"
 });
 
 const t1 = (): Ticket => ({ id: "gh-1", ref: "1", externalId: "acme/web#1", title: "", body: "", url: "", repo: "acme/web", labels: [] });
-const ok = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
-const facts = { number: 7, url: url(7), state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "1-fix-login", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [ok], labels: [] };
+const facts = { number: 7, url: url(7), state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "1-fix-login", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [] };
 
 async function gated(linked: boolean, view: object = facts, during?: (h: ReturnType<typeof world>) => void, open = true) {
   const h = world();

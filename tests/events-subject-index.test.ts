@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { openHubDb } from "../src/db";
@@ -6,11 +5,9 @@ import { SCOPE_WAITING } from "../src/hub/areas";
 import { REPLACED } from "../src/hub/auth";
 import { VISIBLE } from "../src/hub/feed";
 import { LAST_REVIEW, LAST_STOP, SINCE } from "../src/hub/tasks";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, plan } from "./helpers";
 
 useTempRoot();
-
-const plan = (db: Database, sql: string) => db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join("\n");
 
 const HOT = [LAST_REVIEW, LAST_STOP, SCOPE_WAITING, SINCE, REPLACED];
 

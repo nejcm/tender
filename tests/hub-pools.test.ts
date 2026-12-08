@@ -3,27 +3,18 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { authenticate, hash, HubError, issue, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
+import { authenticate, hash, issue, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
 import { enroll, GONE, newPool, pools, revokePool } from "../src/hub/pools";
 import { status } from "../src/hub/status";
 import { claim, LEASE, ORPHAN_GRACE, propose, report, sweep } from "../src/hub/tasks";
 import { joinHub } from "../src/node/cli";
 import { hubLines, team, teamLines } from "../src/ui/hub";
 import { parseArgs } from "../tender";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
-const refusal = (f: () => unknown) => {
-  try {
-    f();
-  } catch (e) {
-    if (e instanceof HubError) return `${e.status} ${e.code}`;
-    throw e;
-  }
-  return "accepted";
-};
 const setup = (max = 2) => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");

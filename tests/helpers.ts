@@ -19,7 +19,7 @@ import { repoDir } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { gate } from "../src/hub/gate";
-import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { apply, readBlockers } from "../src/hub/intake";
 import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/outbox";
 import { claim, claimNext, exited, findTask, propose, report } from "../src/hub/tasks";
@@ -66,6 +66,18 @@ export function session(dir: string, o: object) {
   mkdirSync(join(dir, "sessions"), { recursive: true });
   writeFileSync(join(dir, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, procStart, kind: "interactive", startedAt: 1, ...o }));
 }
+
+export const refusal = (f: () => unknown) => {
+  try {
+    f();
+  } catch (e) {
+    if (e instanceof HubError) return `${e.status} ${e.code}`;
+    throw e;
+  }
+  return "accepted";
+};
+export const plan = (db: Database, sql: string) => db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join("\n");
+export const greenCheck = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
 
 // Node stores the hub fakes open, closed after each test so their fds never pile up until a GC.
 const closers: (() => void)[] = [];

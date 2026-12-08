@@ -7,14 +7,13 @@ import { trackerWrite } from "../src/hub/outbox";
 import { linkPr } from "../src/hub/intake";
 import { cancel, claim, follow, park, propose, reopen, report } from "../src/hub/tasks";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const PR = "https://github.com/acme/web/pull/7";
-const ok = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
-const facts = { number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [ok], labels: [] };
+const facts = { number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [] };
 const t1: Ticket = { ...ticket(1), externalId: "acme/web#1", labels: [] };
 
 const inReview = () => {
@@ -127,7 +126,7 @@ const merging = (tracker?: ReturnType<typeof fakeTracker>["tr"]) => {
     if (a[1] === "pr" && a[2] === "view" && gh.unread) return { code: 1, err: "HTTP 502" };
     if (a[1] === "pr" && a[2] === "view" && gh.nullState && a.at(-1) === "state") return { out: "null" };
     if (a[1] === "pr" && a[2] === "view" && a[3] === "8") return { out: JSON.stringify({ ...facts, number: 8, url: PR8, headRefName: "agent/T-1", state: gh.state8 }) };
-    if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify({ ...facts, ...(gh.pending && { statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] }), headRefName: tracker ? "agent/gh-1" : "agent/T-1", state: gh.state, mergedAt: gh.state === "MERGED" ? new Date(T0).toISOString() : null }) };
+    if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify({ ...facts, ...(gh.pending && { statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] }), headRefName: tracker ? "agent/gh-1" : "agent/T-1", state: gh.state, mergedAt: gh.state === "MERGED" ? new Date(T0).toISOString() : null }) };
     return a[1] === "api" && a[2] === "--paginate" ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
   });
   const run = io.run;

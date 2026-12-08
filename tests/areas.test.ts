@@ -8,7 +8,7 @@ import { hub } from "../src/hub/api";
 import { MAX_AREA_PATHS } from "../src/protocol";
 import { type Area, OBSERVED_MS, observe, overlaps, trespass } from "../src/hub/areas";
 import { prePush } from "../src/session/launcher";
-import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { cancel, claim, exited, findTask, follow, LEASE, propose, release, report, sweep } from "../src/hub/tasks";
 import { globRe } from "../src/review/merge";
@@ -17,22 +17,13 @@ import { pushPhases } from "../src/pass";
 import type { Io } from "../src/types";
 import { agentBranch } from "../src/util";
 import { spawnRun } from "../tender";
-import { BARE, config, fakeIo, fakeTracker, phase, root, ticket, useTempRoot, writePhases } from "./helpers";
+import { BARE, config, fakeIo, fakeTracker, phase, root, ticket, useTempRoot, writePhases, refusal } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const PR = "https://github.com/acme/web/pull/7";
 const ex = (...paths: string[]): Area => ({ paths, mode: "exclusive" });
-const refusal = (f: () => unknown) => {
-  try {
-    f();
-  } catch (e) {
-    if (e instanceof HubError) return `${e.status} ${e.code}`;
-    throw e;
-  }
-  return "accepted";
-};
 const state = (db: Database, id: number) => findTask(db, `T-${id}`)!.state;
 const setup = () => {
   const db = memoryDb();

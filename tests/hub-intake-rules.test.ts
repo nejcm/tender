@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { createIdentity, HubError, issue, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { createIdentity, issue, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { intake, reportResult } from "../src/hub/intake-rules";
 import { runs } from "../src/hub/runs";
 import { serve } from "../src/hub/serve";
@@ -13,21 +13,12 @@ import { INTAKE_CMD_MS } from "../src/session/intake";
 import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseResult } from "../src/intake-protocol";
 import { answerOf } from "../src/judge";
 import { INTAKE_KIND } from "../src/protocol";
-import { config, fakeIo, fakeTracker, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, repoFiles, root, setBaseSha, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.parse("2026-01-01T00:00:00Z");
 const HOUR = 3_600_000;
-const refusal = (f: () => unknown) => {
-  try {
-    f();
-  } catch (e) {
-    if (e instanceof HubError) return `${e.status} ${e.code}`;
-    throw e;
-  }
-  return "accepted";
-};
 
 test("a due rule yields exactly one open intake task, which waits for a runner however many slots pass", async () => {
   repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";

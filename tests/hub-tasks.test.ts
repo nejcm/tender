@@ -4,26 +4,17 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub as api } from "../src/hub/api";
-import { authenticate, createIdentity, HubError, issue, join as redeem, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
+import { authenticate, createIdentity, issue, join as redeem, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
 import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
 import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, propose, RETRIES, release, renew, reopen, report, startup, sweep, unpark } from "../src/hub/tasks";
 import { START_LEASE } from "../src/protocol";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
-const refusal = (f: () => unknown) => {
-  try {
-    f();
-  } catch (e) {
-    if (e instanceof HubError) return `${e.status} ${e.code}`;
-    throw e;
-  }
-  return "accepted";
-};
 const snapshot = (db: Database) => ["tasks", "attempts", "external_refs", "events"].map((t) => db.query(`SELECT * FROM ${t} ORDER BY rowid`).all());
 const state = (db: Database, id: number) => findTask(db, `T-${id}`)!.state;
 const hub = () => {

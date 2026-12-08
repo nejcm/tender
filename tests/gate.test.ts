@@ -15,15 +15,14 @@ import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, repoFiles, root, ticket, useTempRoot, nodeStore } from "./helpers";
+import { config, fakeIo, fakeTracker, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const PR = "https://github.com/acme/web/pull/7";
-const ok = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
 const red = { __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" };
-const facts = (over: object = {}) => ({ number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [ok], labels: [], ...over });
+const facts = (over: object = {}) => ({ number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [], ...over });
 // The hub marker on a gate comment, so intake never reads it back as a human's.
 const MARK = "\n\ntender-hub: T-1 gate:1";
 const t1 = (labels: string[] = []): Ticket => ({ ...ticket(1), externalId: "acme/web#1", labels });
@@ -126,7 +125,7 @@ test("task new --ticket ties the task to its issue, which the gate comments on a
 
 test("a failing decision bounces the task once per head with a reason its session receives, and its red check opens a feedback round", async () => {
   const h = setup();
-  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
   expect(await h.round()).toBe(2);
   expect(h.state()).toBe("open");
   h.rereport();
@@ -147,14 +146,14 @@ test("a failing decision bounces the task once per head with a reason its sessio
 test("a check red on both the PR and its base branch's head is held as base noise, never bounced; once green on the base it counts", async () => {
   const h = setup();
   const lint = { __typename: "StatusContext", context: "ci/lint", state: "FAILURE" };
-  h.gh.pr = facts({ statusCheckRollup: [{ ...ok, name: "build" }, { ...red, name: "test" }, lint] });
-  h.gh.base = [{ ...ok, name: "build" }, { ...red, name: "test" }, lint];
+  h.gh.pr = facts({ statusCheckRollup: [{ ...greenCheck, name: "build" }, { ...red, name: "test" }, lint] });
+  h.gh.base = [{ ...greenCheck, name: "build" }, { ...red, name: "test" }, lint];
   expect(await h.round()).toBe(0);
   await h.round();
   expect([h.state(), h.steps(), h.merges()]).toEqual(["in_review", [], []]);
   expect(h.f.calls).toEqual([`comment gh-1 not auto-merged: base noise: test, ci/lint also failed on main${MARK}`]);
   expect(h.cmds.find((c) => c.startsWith("gh api graphql"))).toContain("-f b=refs/heads/main");
-  h.gh.base = [{ ...ok, name: "test" }, lint];
+  h.gh.base = [{ ...greenCheck, name: "test" }, lint];
   await h.round();
   expect([h.state(), h.steps()]).toEqual(["open", [["task.bounced", "1 check(s) failed"]]]);
 });
@@ -171,9 +170,9 @@ test("base noise holds a medium change on a protected branch whose only check is
 
 test("a rebase that keeps the PR's patch-id keeps its decision; a changed patch-id decides again", async () => {
   const h = setup();
-  const rebased = (head: string) => facts({ statusCheckRollup: [ok, red], headRefOid: head.repeat(40), baseRefOid: "e".repeat(40) });
+  const rebased = (head: string) => facts({ statusCheckRollup: [greenCheck, red], headRefOid: head.repeat(40), baseRefOid: "e".repeat(40) });
   h.gh.pid = "p1";
-  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
   await h.round();
   h.rereport();
   h.gh.pr = rebased("b");
@@ -338,7 +337,7 @@ test("a verifying task stays verifying while its checks are pending or its .tend
   const h = setup();
   h.gh.refuse = true;
   await h.round();
-  h.gh.pr = facts({ statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] });
+  h.gh.pr = facts({ statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] });
   await h.round();
   h.gh.noFetch = true;
   h.gh.pr = facts();
@@ -349,7 +348,7 @@ test("a verifying task stays verifying while its checks are pending or its .tend
 
 test("a refusal bounces once even when its tracker comment fails and is retried, and never moves a task claimed again mid-round", async () => {
   const h = setup();
-  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
   const comment = h.f.tr.comment;
   h.f.tr.comment = async () => Promise.reject(new Error("tracker down"));
   await h.round();
@@ -393,7 +392,7 @@ test("a PR touching another task's active exclusive area is bounced, even while 
   claim(h.db, T0, 1, other, false, { paths: ["src/**"], mode: "exclusive" });
   const shared = propose(h.db, T0, 1, { repo: "acme/web", title: "Read src" }).task.id;
   claim(h.db, T0, 1, shared, false, { paths: ["src/a.ts"], mode: "shared" });
-  h.gh.pr = facts({ statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] });
+  h.gh.pr = facts({ statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] });
   h.gh.files = [file("src/a.ts"), file("README.md")];
   await h.round();
   const why = `inside T-${other}'s area: src/a.ts`;
@@ -461,7 +460,7 @@ test("two PRs in review that change a path in common get one needs link, older P
 });
 
 test("a needs link alone counts as a step, and only the attempt's own open PR orders another", async () => {
-  const pending = { statusCheckRollup: [{ ...ok, status: "IN_PROGRESS", conclusion: null }] };
+  const pending = { statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] };
   const both = ["src/a.ts"];
   const waiting = pair({ 7: both, 8: both }, { 7: pending, 8: pending });
   expect(await waiting.round()).toBe(1);
@@ -523,7 +522,7 @@ test("Tracker.done has one call site outside the adapters: the gate's", () => {
 
 test("a gate comment carries the hub marker, so intake never reads it back as a tracker comment", async () => {
   const h = setup();
-  h.gh.pr = facts({ statusCheckRollup: [ok, red] });
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
   await h.round();
   const body = h.f.calls[0]!.slice("comment gh-1 ".length);
   expect(fromHub(body)).toBe(true);

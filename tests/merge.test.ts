@@ -4,11 +4,10 @@ import { join } from "node:path";
 import { addedLines, ESCAPE_HATCHES, escapeHatch, hatchInWorker } from "../src/review/hatch";
 import type { Check, Pr } from "../src/forges/forge";
 import { isCritical, isTest, mergeDecision, parseAssessment, policyHoldMayBeOff, prMode } from "../src/review/merge";
-import { config, fakeIo, hubTracker as fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, greenCheck } from "./helpers";
 
 useTempRoot();
 
-const ghOk = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
 const chk = (state: Check["state"]): Check => ({ name: "ci", state });
 const ok = chk("success");
 const file = (filename: string, over: object = {}) => ({ filename, status: "modified", additions: 1, deletions: 0, ...over });
@@ -16,7 +15,7 @@ const ghPr = (over: any = {}): any => {
   const files = over.files ?? Array.from({ length: over.changedFiles ?? 2 }, (_, i) => file(`src/${i}.ts`));
   return {
     state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", mergeable: "MERGEABLE",
-    additions: 10, deletions: 5, statusCheckRollup: [ghOk], labels: [], ...over, files, changedFiles: over.changedFiles ?? files.length,
+    additions: 10, deletions: 5, statusCheckRollup: [greenCheck], labels: [], ...over, files, changedFiles: over.changedFiles ?? files.length,
   };
 };
 const prFacts = (over: Partial<Pr> = {}): Pr => {

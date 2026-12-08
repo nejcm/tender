@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { openHubDb } from "../src/db";
@@ -7,11 +6,9 @@ import { OBSERVED } from "../src/hub/areas";
 import { NEEDING } from "../src/hub/messages";
 import { ROLLED_UP } from "../src/hub/planner";
 import { DISMISS_QUESTIONS, DROP_SESSION_TOKENS, LAST_SIBLING, REVOKE_SESSION_TOKENS } from "../src/hub/tasks";
-import { root, useTempRoot } from "./helpers";
+import { root, useTempRoot, plan } from "./helpers";
 
 useTempRoot();
-
-const plan = (db: Database, sql: string) => db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join("\n");
 
 test("a claim's observed-area check, an ended attempt's question, sibling pacing, planner rollup and finding fan-out search an index", () => {
   const db = openHubDb(join(root, "hub.db"));

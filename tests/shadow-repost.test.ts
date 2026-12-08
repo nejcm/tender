@@ -5,18 +5,17 @@ import { ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { claim, propose, reopen, report } from "../src/hub/tasks";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
-const ok = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
 const t1: Ticket = { ...ticket(1), externalId: "acme/web#1", labels: [] };
 
 test("shadow: the hub gate does not comment a new head with an unchanged verdict again, but comments a changed one, and the same verdict again for a new PR", async () => {
   let facts: any = {
     state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1,
-    statusCheckRollup: [ok], labels: [], number: 7, url: "https://github.com/acme/web/pull/7", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40),
+    statusCheckRollup: [greenCheck], labels: [], number: 7, url: "https://github.com/acme/web/pull/7", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40),
   };
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
@@ -35,7 +34,7 @@ test("shadow: the hub gate does not comment a new head with an unchanged verdict
   await run();
   facts = { ...facts, headRefOid: "b".repeat(40), statusCheckRollup: [{ __typename: "CheckRun", status: "IN_PROGRESS", conclusion: "" }] };
   await run();
-  facts = { ...facts, statusCheckRollup: [ok] };
+  facts = { ...facts, statusCheckRollup: [greenCheck] };
   await run();
   await run();
   facts = { ...facts, headRefOid: "c".repeat(40), isDraft: true };

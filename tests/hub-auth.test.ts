@@ -4,23 +4,14 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { loadConfig } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb } from "../src/db";
-import { ALL, authenticate, createIdentity, HubError, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
+import { ALL, authenticate, createIdentity, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
 import { linkUser } from "../src/trackers";
 import { parseArgs } from "../tender";
-import { CLI_TIMEOUT, fakeIo, raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, fakeIo, raw, root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
-const refusal = (f: () => unknown) => {
-  try {
-    f();
-  } catch (e) {
-    if (e instanceof HubError) return `${e.status} ${e.code}`;
-    throw e;
-  }
-  return "accepted";
-};
 const ownerOf = (db: ReturnType<typeof memoryDb>, token: string) => authenticate(db, T0, token).identityId;
 
 test("the db file never holds a token or join code in clear", () => {

@@ -12,15 +12,14 @@ import { NODE_DB } from "../src/node/client";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore, tenderFixture } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore, tenderFixture, greenCheck } from "./helpers";
 
 export const T0 = Date.UTC(2026, 10, 1);
 export const PR = "https://github.com/acme/web/pull/7";
 export const QUEUE_ERR = "X Cannot use `-d` or `--delete-branch` when merge queue enabled";
 export const NEW = "tmux new-window -d -t =tender: -n acme/web/gh-1";
 export const t1 = (labels: string[] = []): Ticket => ({ ...ticket(1), externalId: "acme/web#1", labels });
-const ok = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
-const facts = { number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [ok], labels: [] };
+const facts = { number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [] };
 
 export const stateOf = (db: Database, id = 1) => db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
 export const kinds = (db: Database) => db.query<{ kind: string }, []>("SELECT kind FROM events WHERE subject_type = 'task' AND subject_id = 1 ORDER BY id").all().map((e) => e.kind);
