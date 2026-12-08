@@ -88,7 +88,7 @@ export function excerpt(text: string | undefined, max = 1500) {
   return cps.length ? (cps.length > max ? "…" : "") + cps.slice(-max).join("") : undefined;
 }
 
-// Clone, the fetch before a start and checkout scale with repo size; everything else gets the runner's 60s default.
+// Clone, the fetch before a start and checkout scale with repo size, the open-PR list with its count; everything else gets the runner's 60s default.
 export const SLOW_SECS = 900;
 
 export async function read(io: Io, argv: string[], cwd?: string, secs?: number, opts?: Parameters<Io["run"]>[3]) {

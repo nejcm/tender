@@ -1,6 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { canonCache, canonical, prFeed } from "../src/forges/github";
 import { toFile, toPr as mapPr } from "../src/forges/github/pr";
+import { forgeOf } from "../src/forges";
 import { prItems } from "../src/hub/feedback";
 import { fakeIo } from "./helpers";
 
@@ -132,4 +133,15 @@ test("canonical: a failed lookup is bounded in time and cached a minute, and a f
   }
   expect([views(), secs.every((s) => s !== undefined && s <= 30)]).toEqual([3, true]);
   canonCache.delete("acme/canon");
+});
+
+test("base failures: every page of the base head's checks, and a head with no rollup has none", async () => {
+  const run = (name: string, conclusion: string) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
+  let out = [JSON.stringify([run("a", "SUCCESS"), run("b", "FAILURE")]), JSON.stringify([run("c", "FAILURE"), { __typename: "StatusContext", context: "ci/d", state: "ERROR" }])].join("\n") + "\n";
+  const { io, cmds } = fakeIo((a) => (a[2] === "graphql" ? { out } : undefined));
+  expect(await forgeOf().baseFailures(io, "acme/web", "main")).toEqual(new Set(["b", "c", "ci/d"]));
+  expect(cmds[0]).toStartWith("gh api graphql --paginate -f query=");
+  expect(cmds[0]).toContain("after:$endCursor){pageInfo{hasNextPage endCursor}");
+  out = "null\n";
+  expect(await forgeOf().baseFailures(io, "acme/web", "main")).toEqual(new Set());
 });

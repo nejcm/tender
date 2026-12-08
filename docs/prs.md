@@ -10,7 +10,7 @@ bun tender.ts prs [--dry-run]
 
 ## Listing
 
-Per repo: `gh pr list --state open --limit 200`. A repo with more open PRs is swept for its first 200 only, and the report says so. A repo whose name GitHub resolves to another repo, or whose listing fails, is skipped and logged.
+Per repo: `gh pr list --state open --limit 1000`. A repo with more open PRs is swept for its first 1000 only, and the report says so. A repo whose name GitHub resolves to another repo, or whose listing fails, is skipped and logged.
 
 ## Orphans: closed at once
 

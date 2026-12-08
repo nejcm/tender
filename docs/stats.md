@@ -10,7 +10,7 @@ bun tender.ts stats [--days 90] [--by type] [--json]
 
 ## Window and bounds
 
-Per allowlisted repo: `gh pr list --state all --search created:>=<date> --limit 500`, so only PRs opened in the last `--days` (default 90, at most 3650) count, at most the newest 500 per repo; a repo that reaches 500 is flagged, as older PRs may be missing (`truncated` in `--json`). Events count only when recorded in the same window. A repo whose name GitHub resolves to another repo, or whose listing fails, is reported as skipped.
+Per allowlisted repo: `gh pr list --state all --search "created:>=<date> sort:created-desc" --limit 500`, so only PRs opened in the last `--days` (default 90, at most 3650) count. GitHub's search returns at most 1000 hits, so while a call lists the full 500 the next one searches `created:<date>..<oldest createdAt seen>`, until a call lists fewer or reaches past the window; a PR seen twice counts once. A repo with 500 or more PRs opened in one second cannot be stepped past and is flagged, as some PRs may be missing (`truncated` in `--json`; `limit` is the per-call size). Events count only when recorded in the same window. A repo whose name GitHub resolves to another repo, or whose listing fails, is reported as skipped.
 
 ## Trust path
 

@@ -93,6 +93,22 @@ async function session(io: Io, cfg: Config, key: string) {
   return { s: combine(r, base, c.config ?? parseRepoConfig([])), configError: c.config ? undefined : c.error };
 }
 
+// Search returns at most 1000 hits, so the window steps back to the oldest PR of each full page; a full page that does not move it is truncated.
+async function listSince(io: Io, key: string, since: number) {
+  const day = new Date(since).toISOString().slice(0, 10);
+  const prs = new Map<number, SincePr>();
+  let to: string | undefined;
+  for (;;) {
+    const page = await forgeOf(key).listPrsSince(io, key, day, to, LIMIT);
+    for (const p of page) if (!prs.has(p.number)) prs.set(p.number, p);
+    if (page.length < LIMIT) return { list: [...prs.values()], truncated: false };
+    const oldest = page.reduce((a, p) => (Date.parse(p.createdAt!) < Date.parse(a) ? p.createdAt! : a), page[0]!.createdAt!);
+    if (oldest === to) return { list: [...prs.values()], truncated: true };
+    if (Date.parse(oldest) < since) return { list: [...prs.values()], truncated: false };
+    to = oldest;
+  }
+}
+
 async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen, since: number, byType: boolean): Promise<RepoStats> {
   const mine = evs.filter((e) => e.repo === key);
   const data = (e: Ev) => JSON.parse(e.data ?? "{}");
@@ -119,13 +135,11 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     let configError: string | undefined;
     ({ s, configError } = await session(io, cfg, key));
     if (configError) out.configError = configError;
-    const day = new Date(since).toISOString().slice(0, 10);
-    list = await forge.listPrsSince(io, key, day, LIMIT);
+    ({ list, truncated: out.truncated } = await listSince(io, key, since));
   } catch (e) {
     io.log(`stats ${key}: skipped: ${(e as Error).message}`);
     return { ...out, error: (e as Error).message };
   }
-  out.truncated = list.length >= LIMIT;
   list = list.filter((p) => Date.parse(p.createdAt!) >= since);
   const reverted = new Set(
     list.flatMap((p) => {
@@ -231,9 +245,9 @@ const grid = (rows: string[][]) => {
 /** The `stats` result as one table per repo, the repo × type table when asked for, then the recommendations. */
 export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
   const head = ["path", "mode", "merged", "reverted", "rounds", "hours", "shadow"];
-  const lines = [`tender stats on ${r.host}: agent PRs opened since ${r.since.slice(0, 10)} (${r.days} days), at most ${r.limit} PRs per repo`];
+  const lines = [`tender stats on ${r.host}: agent PRs opened since ${r.since.slice(0, 10)} (${r.days} days), listed ${r.limit} at a time`];
   for (const repo of r.repos) {
-    lines.push("", repo.repo + (repo.error ? `: skipped, ${repo.error}` : repo.truncated ? `: ${r.limit} PRs listed, the limit, so older ones may be missing` : ""));
+    lines.push("", repo.repo + (repo.error ? `: skipped, ${repo.error}` : repo.truncated ? `: ${r.limit} or more PRs opened in one second, so some may be missing` : ""));
     const rows = [head, ...repo.paths.map((p) => [p.path, p.mode ?? "-", String(p.merged), String(p.reverted), cell(p.rounds), cell(p.medianHoursToMerge), p.shadow.total ? `${p.shadow.agreed}/${p.shadow.total}` : "-"])];
     if (repo.paths.length) lines.push(...grid(rows));
     if (repo.configError) lines.push(`  no recommendations: .tender/ unreadable, paths assume no trust rules: ${repo.configError}`);

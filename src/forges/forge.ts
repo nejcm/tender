@@ -101,8 +101,8 @@ export interface Forge {
   /** A merge error meaning the branch cannot be deleted with the merge (a merge queue); the merge is retried without. */
   queueNoDelete?: RegExp;
   listOpenPrs(io: Io, repo: string, limit: number): Promise<OpenPr[]>;
-  /** PRs created on or after `day` (YYYY-MM-DD), newest first. */
-  listPrsSince(io: Io, repo: string, day: string, limit: number): Promise<SincePr[]>;
+  /** PRs created from `from` (YYYY-MM-DD) through `to` (an ISO time, inclusive; none for now), newest first. */
+  listPrsSince(io: Io, repo: string, from: string, to: string | undefined, limit: number): Promise<SincePr[]>;
   mergedPrs(io: Io, repo: string, branch: string): Promise<Pick<Pr, "mergedAt">[]>;
   closePr(io: Io, repo: string, n: number, comment: string, secs: number): Promise<string>;
   comment(io: Io, repo: string, n: string, body: string): Promise<string>;
