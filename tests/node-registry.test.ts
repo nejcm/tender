@@ -27,12 +27,12 @@ const event = (hook_event_name: string, o: object = {}) => ({ session_id: SID, c
 const repoOf = (cwd: string) => (cwd === "/w/web" ? "acme/web" : undefined);
 const tender = (args: string[], stdin?: Buffer) => Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), ...args], { env: { ...process.env, HOME: root }, stdin, stdout: "pipe", stderr: "pipe" });
 
-test("a session registers with CLI, id, native address, repo and mode, and SessionEnd removes it", () => {
+test("a session registers with CLI, id, native address (none for Claude), repo and mode, and SessionEnd removes it", () => {
   const d = db();
   expect(hook(d, NOW, "claude", event("SessionStart"), self, { CLAUDE_CODE_MESSAGING_SOCKET: "/run/user/1/cc-socks/9.sock" }, repoOf)).toBe("");
   expect(hook(d, NOW + 1, "codex", event("SessionStart", { cwd: "/elsewhere", permission_mode: "default" }), self, {}, repoOf)).toBe("");
   expect(sessions(d).map(({ cli, id, address, repo, mode, pid, dead_at }) => ({ cli, id, address, repo, mode, pid, dead_at }))).toEqual([
-    { cli: "claude", id: SID, address: "/run/user/1/cc-socks/9.sock", repo: "acme/web", mode: "bypassPermissions", pid: process.pid, dead_at: null },
+    { cli: "claude", id: SID, address: null, repo: "acme/web", mode: "bypassPermissions", pid: process.pid, dead_at: null },
     { cli: "codex", id: SID, address: SID, repo: null, mode: "default", pid: process.pid, dead_at: null },
   ]);
   hook(d, NOW + 2, "claude", event("UserPromptSubmit", { permission_mode: "plan" }), self, {}, repoOf);
@@ -143,7 +143,7 @@ test("tender hook, run by a CLI through the printed command, registers the CLI's
   const start = cli(event("SessionStart", { cwd: project }));
   expect(start).toMatchObject({ code: 0, out: "" });
   const d = db();
-  expect(sessions(d)).toEqual([expect.objectContaining({ cli: "claude", id: SID, address: "/run/cc.sock", repo: "acme/web", mode: "bypassPermissions", pid: start.pid, dead_at: null })]);
+  expect(sessions(d)).toEqual([expect.objectContaining({ cli: "claude", id: SID, address: null, repo: "acme/web", mode: "bypassPermissions", pid: start.pid, dead_at: null })]);
   enqueue(d, "claude", SID, '<hub-message from="nejc">hi</hub-message>');
   const stop = cli(event("Stop", { cwd: project }));
   expect(JSON.parse(stop.out).hookSpecificOutput.additionalContext).toBe('<hub-message from="nejc">hi</hub-message>');

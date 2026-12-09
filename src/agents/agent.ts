@@ -96,15 +96,15 @@ export interface Agent {
   inboxWaiter?: string;
   /** The person's own config dir, which `open` adopts sessions from and `hook install` writes to. */
   userHome(env: Record<string, string | undefined>, home: string): string;
-  /** The node hooks: the config file in `userHome`, what `--print` shows, the session's messaging address and a hook's inbox reply. */
+  /** The node hooks: the config file in `userHome`, what `--print` shows, the session's native messaging address if the CLI has one, and a hook's inbox reply. */
   hooks: {
     file: string;
     print(command: string): string;
-    address(env: Record<string, string | undefined>, id: string): string | null;
+    address?(env: Record<string, string | undefined>, id: string): string | null;
     reply(event: string, text: string): object;
   };
-  /** How the node hands a message to a live session of this CLI. */
-  deliverer(io: Pick<Io, "run">): Deliverer;
+  /** How the node hands a message to a live session of this CLI; without one its messages wait for the session's hook pull. */
+  deliverer?(io: Pick<Io, "run">): Deliverer;
   /** The judge call's argv, settings and verdict reader; `off` reads, before the call, the CLI features `argv` disables. */
   judge: {
     off?(io: Pick<Io, "run">, exe: string, env: Record<string, string>): Promise<string[]>;
