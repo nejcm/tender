@@ -631,7 +631,7 @@ async function main(argv: string[]) {
               .then((verified) => reportPresence({ fetch }, node, db, verified).catch((e) => console.error(`presence not sent: ${(e as Error).message}`))),
           ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
-        const native = Object.fromEntries(Object.entries(AGENTS).map(([n, a]) => [n, a.deliverer({ run: spawnRun })]));
+        const native = Object.fromEntries(Object.entries(AGENTS).flatMap(([n, a]) => (a.deliverer ? [[n, a.deliverer({ run: spawnRun })]] : [])));
         return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error, hubHolder({ fetch }, node))));
       }
       if (cmd === "asks") {

@@ -150,7 +150,7 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   if (!id) return "";
   if (event === "SessionEnd") return void unregister(db, now, cli, id), "";
   const repo = typeof input.cwd === "string" ? repoOf(input.cwd) : undefined;
-  const address = AGENTS[cli].hooks.address(env, id);
+  const address = AGENTS[cli].hooks.address?.(env, id) ?? null;
   register(db, now, { cli, id, address, repo: validRepo(repo) ? repo! : null, mode: str(input.permission_mode, /^[\w-]{1,32}$/), cwd: str(input.cwd, ABSOLUTE) }, proc);
   const busy = event === "UserPromptSubmit" ? 1 : event === "Stop" || event === "SessionStart" ? 0 : undefined;
   if (busy !== undefined) db.run("UPDATE sessions SET busy = ? WHERE cli = ? AND id = ?", [busy, cli, id]);
