@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Agent } from "./agent";
 import { claude } from "./claude";
 import { codex } from "./codex";
-import type { AuthState } from "../protocol";
+import type { AuthState, HubLoginState } from "../protocol";
 import type { AgentConfig, Config, Io } from "../types";
 
 export const AGENT_NAMES = ["claude", "codex"] as const;
@@ -29,6 +29,11 @@ export function authTodos(cfg: Config, home: string, installed = (a: AgentName) 
   if (cfg.hub && !cfg.runner) return [];
   return AGENT_NAMES.filter((a) => installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);
 }
+const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" ? { status: "broken", reason: String(s.reason).slice(0, 500) } : s?.status === "ok" ? { status: "ok" } : undefined);
+/** Sets each `hub` source's health from the hub's `logins` answer. */
+export const hearHub = (logins: any) => {
+  for (const n of AGENT_NAMES) for (const s of Object.values(AGENTS[n].auth)) s.hubState?.(hubLogin(logins?.[n]));
+};
 export class BrokenAuth extends Error {
   constructor(readonly agent: AgentName, reason: string) {
     super(`${agent} auth is broken: ${reason}`);

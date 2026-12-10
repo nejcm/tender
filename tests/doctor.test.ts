@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { basename, join } from "node:path";
 import { type Check, checks, doctor, preflight, script, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
+import { AGENTS } from "../src/agents";
 import { BARE, config, fakeApiKey, fakeIo, repoFiles, root, SECRETS, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
@@ -254,6 +255,24 @@ test("preflight: reads only; fails on the gh login, a source whose tracker canno
     if (key !== undefined) process.env.LINEAR_API_KEY = key;
   }
   expect(out).toEqual(expect.arrayContaining(["github login failed: gh auth status: You are not logged into any GitHub hosts", expect.stringMatching(/^source web failed: /), "source lin failed: linear ENG: changes skipped: LINEAR_API_KEY not set", "clone acme/web failed: GitHub resolves it to other/web, which is not in the allowlist"]));
+});
+
+test("preflight reads a hub source broken when the hub's status answers its login broken", async () => {
+  const tokenFile = join(root, "node.token");
+  writeFileSync(tokenFile, "tok");
+  const cfg = { ...config({ repos: [], hub: undefined, runner: undefined, dev: { hub: "http://hub", token: `file:${tokenFile}` } }), agentAuth: { codex: "hub" } };
+  const check = async (codex: object) => {
+    const { io } = fakeIo();
+    io.fetch = (async () => Response.json({ nodes: [], areas: [], asks: [], outbox: 0, logins: { codex } })) as any;
+    const out: string[] = [];
+    return [await preflight(cfg, io, probeSources, (m) => out.push(m)), out.filter((l) => l.startsWith("codex"))];
+  };
+  try {
+    expect(await check({ status: "broken", reason: "no login" })).toEqual([false, ["codex hub failed: no login"]]);
+    expect(await check({ status: "ok" })).toEqual([true, []]);
+  } finally {
+    AGENTS.codex.auth.hub!.hubState!(undefined);
+  }
 });
 
 test("preflight: on a host with node, one read-only hub call checks the hub's URL and token", async () => {

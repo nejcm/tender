@@ -46,4 +46,5 @@ export type HubStatus = {
   asks: { id: number; task: string; kind: string; from: string; question: string; created_at: number }[];
   outbox: number;
   overlaps?: { session: string; repo: string; task: string | null; other: string | null; by: string | null; files: string | null; dirs: string[] }[];
+  logins?: Record<string, HubLoginState>;
 };

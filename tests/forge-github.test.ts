@@ -63,13 +63,15 @@ test("files: REST keeps a rename's old path; GraphQL's path and changeType map t
   expect(toPr({ files: [{ path: "x", additions: 1, deletions: 0 }] }).files![0]!.filename).toBe("x");
 });
 
-test("talk: reviews with a body or requesting changes, then every comment; feedback reads them as before", () => {
+test("talk: reviews with a body (approvals and dismissed reviews excluded) or requesting changes, then every comment; feedback reads them as before", () => {
   const pr = toPr({
     reviews: [
       { id: 1, author: { login: "op" }, body: "  fix it  ", state: "COMMENTED", submittedAt: "t1" },
       { id: 2, author: { login: "op" }, body: "", state: "APPROVED", submittedAt: "t2" },
       { id: 3, author: { login: "op" }, body: " ", state: "CHANGES_REQUESTED", submittedAt: "t3" },
       { id: 4, author: { login: "op" }, state: "CHANGES_REQUESTED" },
+      { id: 5, author: { login: "op" }, body: "LGTM, thanks", state: "APPROVED", submittedAt: "t4" },
+      { id: 6, author: { login: "op" }, body: "LGTM", state: "DISMISSED", submittedAt: "t4" },
     ],
     comments: [{ id: "c1", author: { login: "bob" }, body: " hi ", createdAt: "t5" }, { id: "c2" }],
   });

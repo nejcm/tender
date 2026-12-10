@@ -533,12 +533,12 @@ export function pinned(db: Database, at: number, taskId: number, pr: string, why
 }
 
 /** The holder gives the task back: it is open again for the next claim. A worker gives back only a claim it never started (still `claimed`), which then counts as no attempt (see `givenBack`); a developer session's or a human's claim goes back from any held state. */
-export function release(db: Database, at: number, actor: number, h: Hold & { reason: string; outage?: boolean }) {
+export function release(db: Database, at: number, actor: number, h: Hold & { reason: string }, outage = false) {
   tx(db, () => {
     const t = held(db, at, actor, h);
     if (!free(db, h.attemptId)) {
       if (t.state !== "claimed") throw new HubError("not_releasable", 409, `T-${h.taskId} is ${t.state}: a worker gives back only a claim it never started; report or exit it instead`);
-      return givenBack(db, at, actor, t, h.reason, h.outage);
+      return givenBack(db, at, actor, t, h.reason, outage);
     }
     db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, h.taskId]);
     endAttempt(db, at, h.attemptId, "released");
@@ -548,7 +548,7 @@ export function release(db: Database, at: number, actor: number, h: Hold & { rea
 }
 
 /** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired, and its owner alerted; the attempt ends `stalled` after the holder's `stall` event, else `session_dead`. A runner's claim never reported `working` is given back instead, with no alert. On a task canceled under that attempt it acks the stop (`task.stopped`). */
-export function exited(db: Database, at: number, actor: number, h: Hold, note?: string) {
+export function exited(db: Database, at: number, actor: number, h: Hold, note?: string, outage = false) {
   tx(db, () => {
     const s = standing(db, at, actor, h);
     const once = `T-${h.taskId}@${h.attemptId}`;
@@ -559,7 +559,7 @@ export function exited(db: Database, at: number, actor: number, h: Hold, note?: 
     // An expired lease still counts here: this is the proof of exit the sweep waits for.
     const t = accepted(s, actor, h, s.as === "holder" || s.as === "orphan");
     if (s.as === "orphan" && s.ended) return;
-    if (t.state === "claimed" && !free(db, h.attemptId)) return givenBack(db, at, actor, t, "never started");
+    if (t.state === "claimed" && !free(db, h.attemptId)) return givenBack(db, at, actor, t, "never started", outage);
     if (requeue(db, at, actor, t, stalled(db, t) ? "stalled" : "session_dead")) alert(db, at, actor, t.id, "session_dead", { attempt_id: t.attempt_id, fence: t.fence, ...(note && { note }) }, once);
   });
 }
@@ -660,12 +660,12 @@ const stalled = (db: Database, t: Task) =>
   db.query("SELECT 1 FROM events e JOIN attempts a ON a.id = ?1 WHERE e.kind = 'stall' AND e.subject_type = 'run' AND e.subject_id = a.task_id AND e.actor_id = a.agent_id AND e.id > (SELECT max(c.id) FROM events c WHERE c.kind = 'task.claimed' AND c.subject_type = 'task' AND c.subject_id = a.task_id AND json_extract(c.data, '$.attempt_id') = a.id)").get(t.attempt_id) !== null;
 
 /** A runner's startup: each claim of `actor` last taken or renewed under its token `tokenId` that it does not list in `holds` is requeued at once, one never reported `working` as a give-back, else as `session_dead`; one under another token (a replaced pod's), and an intake run, whose command may outlive its runner, keep their deadline. Answers the tasks moved. */
-export function startup(db: Database, at: number, actor: number, holds: Hold[], tokenId: number | null = null) {
+export function startup(db: Database, at: number, actor: number, holds: Hold[], tokenId: number | null = null, outage = false) {
   return tx(db, () => {
     const listed = new Set(holds.map((h) => `${h.taskId}:${h.attemptId}:${h.fence}`));
     const mine = db.query<Task, [number]>(`SELECT * FROM tasks WHERE claimed_by = ? AND (state IN ${inSet(HOLDING)} OR ${AWAITING} OR (state = 'orphaned' AND requeue_ok = 0)) AND NOT ${FREE("tasks.attempt_id")} ORDER BY id`).all(actor);
     const moved = mine.filter((t) => t.kind !== INTAKE_KIND && !listed.has(`${t.id}:${t.attempt_id}:${t.fence}`) && db.query("SELECT 1 FROM attempts WHERE id = ? AND token_id IS ?").get(t.attempt_id, tokenId));
-    for (const t of moved) t.state === "claimed" ? givenBack(db, at, actor, t, "not held at runner startup") : requeue(db, at, actor, t, "session_dead");
+    for (const t of moved) t.state === "claimed" ? givenBack(db, at, actor, t, "not held at runner startup", outage) : requeue(db, at, actor, t, "session_dead");
     return moved.map((t) => t.id);
   });
 }

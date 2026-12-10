@@ -49,6 +49,9 @@ function loadCodex(file: string) {
   return o;
 }
 
+// The template login, by its stamp, whose refresh last failed in this process: the `login` source reads broken until it changes.
+let refreshFailed: { file: string; stamp: string; reason: string } | undefined;
+
 /** The template's ChatGPT login, allowlisted, with an empty refresh token (Codex rejects a missing one); refreshed on the host first when it expires within a day. */
 export async function codexLogin(io: Io, now = Date.now()) {
   const file = join(io.home, CODEX_AUTH);
@@ -56,8 +59,12 @@ export async function codexLogin(io: Io, now = Date.now()) {
   let o = loadCodex(file);
   if (expiresAt(o) - now < REFRESH_MARGIN) {
     await write(io, codexRefresh(io.home, seen)).catch(() => undefined);
-    if (!io.dry && expiresAt((o = loadCodex(file))) - now < REFRESH_MARGIN) throw new Error(`could not refresh the Codex login in ${file}: ${FIX}`);
+    if (!io.dry && expiresAt((o = loadCodex(file))) - now < REFRESH_MARGIN) {
+      refreshFailed = { file, stamp: authStamp(file), reason: `could not refresh the Codex login in ${file}: ${FIX}` };
+      throw new Error(refreshFailed.reason);
+    }
   }
+  refreshFailed = undefined;
   return allowlisted(o);
 }
 
@@ -196,9 +203,9 @@ export async function refreshCodexCopies(io: Io, sessions: () => { win: string; 
     const tpl = join(io.home, CODEX_AUTH);
     if (io.dry || !existsSync(tpl)) return;
     const id = codexIdentity(JSON.parse(readFileSync(tpl, "utf8")));
-    if (!id) return;
-    const bound = sessions().filter((s) => codexRecorded(s.dir, id) && !codexRecorded(s.dir, id)!.source);
-    if (!bound.length) return;
+    const bound = id ? sessions().filter((s) => codexRecorded(s.dir, id) && !codexRecorded(s.dir, id)!.source) : [];
+    // A failed refresh is retried with no session too, so the source it left broken can heal.
+    if (!bound.length && !refreshFailed) return;
     const stamp = authStamp(tpl);
     if (stamp === codexFailed.stamp && now < codexFailed.until) return;
     let login: string;
@@ -229,6 +236,7 @@ export function codexSource(home: (wt: string) => string): AuthSource {
   const health: AuthSource["health"] = (io) => {
     try {
       const file = join(io.home, CODEX_AUTH);
+      if (refreshFailed?.file === file && refreshFailed.stamp === authStamp(file)) return { status: "broken", reason: refreshFailed.reason };
       const login = loadCodex(file);
       const expiry = expiresAt(login);
       if (!expiry || !login.tokens.refresh_token) return { status: "broken", reason: `${file} has no usable access-token expiry or refresh token: ${FIX}` };
