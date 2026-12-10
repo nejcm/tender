@@ -291,14 +291,19 @@ const HOUR = 3_600_000;
 
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; `notify` wakes feed waiters after a write made outside it. */
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false, logins?: HubLogins) {
-  // A give-back while the hub's login for an agent is broken and the caller last reported that agent broken on the `hub` source.
-  const loginOutage = (id: number, at: number) => {
+  // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
+  const loginOutage = (id: number, at: number, only?: string) => {
     if (!logins) return false;
     const mine = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
-    const out = Object.keys(mine).filter((a) => mine[a]?.source === "hub" && mine[a]?.status === "broken");
+    const out = Object.keys(mine).filter((a) => (only === undefined || a === only) && mine[a]?.source === "hub" && mine[a]?.status === "broken");
     if (!out.length) return false;
     const held = logins.states(at);
     return out.some((a) => held[a]?.status === "broken");
+  };
+  const releaseOutage = (id: number, at: number, broken: unknown) => {
+    if (broken === undefined) return false;
+    if (typeof broken !== "string" || !AGENT.test(broken)) throw bad("broken must be an agent name");
+    return loginOutage(id, at, broken);
   };
   const waiters = new Set<Waiter>();
   const pulls = new Set<() => void>();
@@ -681,7 +686,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         });
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }, loginOutage(c.caller.identityId, c.at)) },
+    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }, releaseOutage(c.caller.identityId, c.at, c.body.broken)) },
     { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at)) },
     {
       method: "POST",
@@ -844,7 +849,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/status",
       action: "status:read",
       run: (c) => {
-        const s = { ...status(db, c.at, c.caller, new Set([...waiters].filter((w) => !w.caller.bound).map((w) => w.caller.identityId))), ...(logins && { logins: logins.states(c.at) }) };
+        // A login's reason may name hub paths: only a token that could take work sees it, as on renew.
+        const s = { ...status(db, c.at, c.caller, new Set([...waiters].filter((w) => !w.caller.bound).map((w) => w.caller.identityId))), ...(logins && grants(c.caller.scopes.actions, "tasks:claim") && { logins: logins.states(c.at) }) };
         const after = c.query.get("inbox");
         if (after === null) return s;
         if (!/^\d{1,9}$/.test(after)) throw bad("inbox must be a page offset, 0 or more");

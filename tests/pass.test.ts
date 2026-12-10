@@ -537,6 +537,7 @@ test("a failed refresh reads the login source broken until a refresh, even with 
   await expect(codexLogin(fakeIo(() => ({ code: 1 })).io)).rejects.toThrow("could not refresh the Codex login");
   login(Date.now() + 10 * DAY);
   expect(health().status).toBe("expiry");
+  await codexLogin(fakeIo().io);
 });
 
 test("codexLogin refuses a missing, malformed or non-ChatGPT template login", async () => {

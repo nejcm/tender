@@ -6,7 +6,7 @@ import { codexBroker, codexHubFile } from "../src/agents/codex/login";
 import { codexHome } from "../src/agents/codex";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { issue, join as redeem, newAgent, OWNER_LIFE, ownerToken } from "../src/hub/auth";
 import { backup } from "../src/hub/backup";
 import { hubLogins, LOGIN_RETRY_MS, loginFile } from "../src/hub/logins";
 import { claim, propose, report } from "../src/hub/tasks";
@@ -125,7 +125,7 @@ function routeSetup(withLogin = true, login = stored(T0 + 5 * DAY), answer?: () 
     return { status: res.status, body: await res.json() };
   };
   const call = (body: object, key?: string) => send("/v1/tasks/T-1/agent-token", body, key);
-  const status = async () => (await api.fetch(new Request("http://hub/v1/status", { headers: { authorization: `Bearer ${agent}` } }))).json();
+  const status = async (key = agent) => (await api.fetch(new Request("http://hub/v1/status", { headers: { authorization: `Bearer ${key}` } }))).json();
   return { db, send, call, status, held: { attempt_id: c.attemptId, fence: c.fence, agent: "codex" } };
 }
 
@@ -454,7 +454,7 @@ test("a claim file the end of its claim failed to remove goes at the next tick",
   expect(existsSync(file)).toBe(false);
 });
 
-test("during the hub login's outage a give-back by release, exit or startup is uncounted, and status answers the login; once stored, give-backs count", async () => {
+test("during the hub login's outage a give-back by a release naming that agent, exit or startup is uncounted, and status answers the login to a claiming token; once stored, give-backs count", async () => {
   const h = routeSetup(false);
   await h.send("/v1/renew", { holds: [], auth: { codex: { source: "hub", status: "broken", reason: "no login" } } });
   const claimed = async () => {
@@ -463,7 +463,7 @@ test("during the hub login's outage a give-back by release, exit or startup is u
   };
   let held: object = h.held;
   const giveBacks = async () => {
-    expect((await h.send("/v1/tasks/T-1/release", { ...held, reason: "session not started" })).status).toBe(200);
+    expect((await h.send("/v1/tasks/T-1/release", { ...held, reason: "session not started", broken: "codex" })).status).toBe(200);
     expect((await h.send("/v1/tasks/T-1/exited", await claimed())).status).toBe(200);
     await claimed();
     expect((await h.send("/v1/startup", { holds: [] })).body.requeued).toEqual(["T-1"]);
@@ -472,11 +472,39 @@ test("during the hub login's outage a give-back by release, exit or startup is u
   await giveBacks();
   expect(given()).toEqual(["login_outage", "login_outage", "login_outage"]);
   expect((await h.status()).logins.codex.status).toBe("broken");
+  const reader = issue(h.db, T0, 2, OWNER_LIFE, null, { repos: ["*"], actions: ["status:read"] }).token;
+  expect((await h.status(reader)).logins).toBeUndefined();
   writeFileSync(loginFile(join(root, "hub.db"), "codex"), stored(T0 + 5 * DAY), { mode: 0o600 });
   expect((await h.status()).logins.codex.status).toBe("ok");
   held = await claimed();
   await giveBacks();
   expect(given().slice(3)).toEqual([1, 1, 1]);
+});
+
+test("during the hub login's outage a give-back counts unless the runner reported that agent broken on the hub source and a release names it", async () => {
+  const h = routeSetup(false);
+  const claimed = async () => {
+    const c = (await h.send("/v1/tasks/T-1/claim", {})).body;
+    return { task: "T-1", attempt_id: c.attempt_id, fence: c.fence };
+  };
+  const given = () => h.db.query<{ g: string | number }, []>("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released' ORDER BY id").all().map((r) => r.g);
+  let held: object = h.held;
+  const giveBacks = async (broken?: string) => {
+    expect((await h.send("/v1/tasks/T-1/release", { ...held, reason: "session not started", ...(broken && { broken }) })).status).toBe(200);
+    expect((await h.send("/v1/tasks/T-1/exited", await claimed())).status).toBe(200);
+    held = await claimed();
+  };
+  await giveBacks("codex");
+  await h.send("/v1/renew", { holds: [], auth: { claude: { source: "hub", status: "broken", reason: "x" } } });
+  await giveBacks("codex");
+  await h.send("/v1/renew", { holds: [], auth: { codex: { source: "login", status: "broken", reason: "x" } } });
+  await giveBacks("codex");
+  expect(given()).toEqual([1, 1, 1, 1, 1, 1]);
+  await h.send("/v1/renew", { holds: [], auth: { codex: { source: "hub", status: "broken", reason: "no login" } } });
+  await giveBacks();
+  await giveBacks("claude");
+  expect(given().slice(6)).toEqual([1, "login_outage", 1, "login_outage"]);
+  expect((await h.send("/v1/tasks/T-1/release", { ...held, reason: "x", broken: "Codex!" })).body.error).toBe("bad_request");
 });
 
 test("a release the hub took is not logged as failed when its claim file will not go", async () => {

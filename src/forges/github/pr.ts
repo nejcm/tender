@@ -51,7 +51,7 @@ export const toPr = (p: any): Partial<Pr> | null => p && {
   talk:
     p.reviews || p.comments
       ? [
-          ...(p.reviews ?? []).filter((r: any) => r.state === "CHANGES_REQUESTED" || (r.state !== "APPROVED" && r.body?.trim())).map((r: any) => ({ id: String(r.id), body: r.body?.trim() ?? "", createdAt: r.submittedAt ?? "", author: r.author?.login, changes: r.state === "CHANGES_REQUESTED" })),
+          ...(p.reviews ?? []).filter((r: any) => r.state === "CHANGES_REQUESTED" || (r.state !== "APPROVED" && r.state !== "DISMISSED" && r.body?.trim())).map((r: any) => ({ id: String(r.id), body: r.body?.trim() ?? "", createdAt: r.submittedAt ?? "", author: r.author?.login, changes: r.state === "CHANGES_REQUESTED" })),
           ...(p.comments ?? []).map((c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.author?.login })),
         ]
       : undefined,
