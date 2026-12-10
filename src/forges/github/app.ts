@@ -7,8 +7,8 @@ import type { Task } from "../../hub/tasks";
 /** The GitHub App the hub mints worker tokens with: its app id, its PEM private key, and the `fetch` that reaches GitHub. */
 export type GithubApp = { id: number; key: string; fetch: (req: Request) => Promise<Response> };
 
-const API = "https://api.github.com";
-const GITHUB_MS = 10_000;
+export const API = "https://api.github.com";
+export const GITHUB_MS = 10_000;
 // Push and open a PR, nothing more; metadata read comes with any token.
 const PERMISSIONS = { contents: "write", pull_requests: "write" };
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
