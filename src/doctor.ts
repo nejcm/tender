@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { feedbackWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
-import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT } from "./agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
 import { cloned, nonoAuthProfile, nonoRun, sessionGrants } from "./session/launcher";
@@ -111,6 +111,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   for (const w of feedbackWarnings(cfg)) say(w);
   const hub = cfg.node && (await hubStatus(ro, cfg.node));
   if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
+  else if (hub) hearHub(hub.logins);
   await probe(cfg, ro, say, fail);
   await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
   for (const r of Object.values(cfg.repos)) {

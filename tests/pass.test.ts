@@ -525,6 +525,20 @@ test("codexLogin refreshes a login expiring within a day on the host first, and 
   expect(dry.logs[0]).toStartWith("dry: bash -c");
 });
 
+test("a failed refresh reads the login source broken until a refresh, even with no session, or a new login heals it", async () => {
+  const health = () => AGENTS.codex.auth.login!.health(fakeIo().io, true);
+  const refreshed = fakeIo((a) => void (a[0] === "bash" && login(Date.now() + 10 * DAY)));
+  login(Date.now() + 3600_000);
+  await expect(codexLogin(fakeIo(() => ({ code: 1 })).io)).rejects.toThrow("could not refresh the Codex login");
+  expect(health()).toMatchObject({ status: "broken", reason: expect.stringContaining("could not refresh the Codex login") });
+  await AGENTS.codex.auth.login!.passRefresh!(refreshed.io, () => [], async () => ({ listed: true, get: () => undefined }));
+  expect(health().status).toBe("expiry");
+  login(Date.now() + 3600_000);
+  await expect(codexLogin(fakeIo(() => ({ code: 1 })).io)).rejects.toThrow("could not refresh the Codex login");
+  login(Date.now() + 10 * DAY);
+  expect(health().status).toBe("expiry");
+});
+
 test("codexLogin refuses a missing, malformed or non-ChatGPT template login", async () => {
   await expect(codexLogin(fakeIo().io)).rejects.toThrow("is missing or unreadable");
   mkdirSync(join(root, ".codex-tender"), { recursive: true });

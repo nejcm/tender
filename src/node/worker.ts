@@ -2,10 +2,10 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { AGENT_NAMES, AGENTS, type AgentName, authState } from "../agents";
+import { type AgentName, authState, hearHub } from "../agents";
 import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
-import { type AuthState, COMMENTS_PAGE, type HubLoginState, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
 import type { Bounds } from "../session/launcher";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { handedOff, hubTokenFile, intakeRuns, stopSession, windows, winName } from "../session/launcher";
@@ -31,7 +31,6 @@ const RETRY_MS = 5_000;
 /** How long before the hub may requeue an unrenewed claim its session is stopped. */
 export const STOP_MS = 10_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
-const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" ? { status: "broken", reason: String(s.reason).slice(0, 500) } : s?.status === "ok" ? { status: "ok" } : undefined);
 // A claim-next the hub may have run with no answer back: a timeout, a dropped connection or a 5xx.
 const unknown = (e: { status?: number }) => e.status === undefined || e.status >= 500;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -75,7 +74,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const waiting = new Map<string, string>();
   // The hub's own state of the agent logins it holds, which a `hub` source's health follows.
   const heard = (x: Wire) => {
-    for (const n of AGENT_NAMES) for (const s of Object.values(AGENTS[n].auth)) s.hubState?.(hubLogin(x.logins?.[n]));
+    hearHub(x.logins);
     return x;
   };
   // One request for every hold; each answer settles as that claim's own call would, and a failed request fails them all.
@@ -631,8 +630,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     fresh,
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
-    /** Gives back a claim whose session did not start, because `broken`'s credential is, if set. */
-    release: (repo: string, ticket: string, reason: string, broken?: AgentName) => end(repo, ticket, "release", { reason, ...(broken && { broken }) }).finally(() => unloginLater({ repo, ticket })),
+    /** Gives back a claim whose session did not start. */
+    release: (repo: string, ticket: string, reason: string) => end(repo, ticket, "release", { reason }).finally(() => unloginLater({ repo, ticket })),
     /** "mine" while the hub counts this node's attempt on `t` current; a claim recorded but never started is given back, and a session of this node that is neither is stopped. */
     check,
     /** Whether a session is this node's and not lost; false for one started without a claim. */
