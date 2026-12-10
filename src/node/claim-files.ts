@@ -1,4 +1,4 @@
-import { existsSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, authSource } from "../agents";
 import { repoDir } from "../config/config";
@@ -25,7 +25,11 @@ export function claimFiles(
   // The App token goes with the claim, whether or not its session stopped.
   const unmint = (r: Row) => {
     try {
-      if (existsSync(appFile(r))) save(appFile(r), "");
+      if (!existsSync(appFile(r))) return;
+      const token = readFileSync(appFile(r), "utf8");
+      save(appFile(r), "");
+      // Revoked too, so neither a running push nor nono's capture cache can use it for the rest of its hour.
+      if (token) forgeOf(r.repo).revokeToken?.(io, token).catch((e: Error) => io.log(`${r.repo}/${r.ticket}: App token not revoked, it expires within the hour: ${e.message}`));
     } catch (e) {
       unstopped.add(winName(r.repo, r.ticket));
       io.log(`${r.repo}/${r.ticket}: App token file not emptied, tried again each tick: ${(e as Error).message}`);

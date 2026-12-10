@@ -9,11 +9,11 @@ useTempRoot();
 
 const held: Row = { repo: "acme/web", ticket: "gh-1", task: "T-1", attempt_id: 1, fence: 1, state: "held", lease_until: null };
 
-const setup = (answer: (path: string) => Promise<object>) => {
+const setup = (answer: (path: string) => Promise<object>, io = fakeIo().io) => {
   const parsed = config({ workspaceRoot: root, runner: { hub: "http://hub", token: "file:/dev/null" } });
   const cfg = { ...parsed, node: parsed.node! };
   let now: Row | undefined = held;
-  const files = claimFiles(cfg, fakeIo().io, {
+  const files = claimFiles(cfg, io, {
     post: (path) => answer(path),
     row: () => now,
     at: (r, op) => `/v1/tasks/${r.task}/${op}`,
@@ -36,6 +36,24 @@ test("an App token minted for a held claim is saved, and one answered after the 
   live.files.unmint(held);
   expect(await late.files.mint(held)).toBeUndefined();
   expect([existsSync(late.files.appFile(held)) && readFileSync(late.files.appFile(held), "utf8"), late.files.minted(held)]).toEqual(["", false]);
+});
+
+test("an App token is revoked when its claim's file is emptied, and a failed revoke is logged", async () => {
+  const seen: Request[] = [];
+  const { io, logs } = fakeIo();
+  io.fetch = (async (req: Request) => (seen.push(req), new Response(null, { status: seen.length === 1 ? 204 : 500 }))) as any;
+  const live = setup(async () => ({ token: "ghs_3", expires_at: new Date(Date.now() + 3_600_000).toISOString() }), io);
+  await live.files.mint(held);
+  live.files.unmint(held);
+  await Bun.sleep(0);
+  expect(seen.map((r) => [r.method, r.url, r.headers.get("authorization")])).toEqual([["DELETE", "https://api.github.com/installation/token", "Bearer ghs_3"]]);
+  expect(readFileSync(live.files.appFile(held), "utf8")).toBe("");
+  live.files.unmint(held);
+  await live.files.mint(held);
+  live.files.unmint(held);
+  await Bun.sleep(0);
+  expect(seen.length).toBe(2);
+  expect(logs.some((m) => m.includes("App token not revoked"))).toBe(true);
 });
 
 test("a refusal answered after the ticket's next round took the claim leaves that round's App token", async () => {

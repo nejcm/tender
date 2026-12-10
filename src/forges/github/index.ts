@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BadPr, type Forge, type OpenPr, type Pr, type PrFeed, type SeenPr, type SincePr } from "../forge";
-import { repoToken } from "./app";
+import { API, GITHUB_MS, repoToken } from "./app";
 import { checkName, checkState, toFile, toPr } from "./pr";
 import type { Io } from "../../types";
 import { agentBranch, GIT, Kept, mtime, put, quote, read, signed, SLOW_SECS, validBranch, write } from "../../util";
@@ -60,6 +60,12 @@ export const labelCache = new Set<string>();
 
 /** Where a worker host keeps its claim's GitHub App token; nono's capture reads it as `${GH_CONFIG_DIR}token`. */
 export const appTokenFile = (dir: string, id: string) => join(dir, `${id}.ghtoken`);
+
+// A 401 means the token is already expired or revoked.
+async function revokeToken(io: Io, token: string) {
+  const res = await io.fetch(new Request(`${API}/installation/token`, { method: "DELETE", signal: AbortSignal.timeout(GITHUB_MS), headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "x-github-api-version": "2022-11-28", "user-agent": "tender" } }));
+  if (!res.ok && res.status !== 401) throw new Error(`HTTP ${res.status}`);
+}
 
 // GH_TOKEN for the claim's App token; none (the shared gh login) when the hub minted none.
 function appEnv(dir: string, id: string) {
@@ -357,5 +363,6 @@ export const githubForge: Forge = {
   sandboxProbe: "`gh api user` works, a comment POST and `gh pr view` fail with HTTP 401",
   prFeed,
   tokenFile: appTokenFile,
+  revokeToken,
   repoToken,
 };

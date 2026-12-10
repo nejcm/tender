@@ -142,6 +142,8 @@ export interface Forge {
   prFeed(io: Io, repos: string[], bases: Record<string, string>): PrFeed;
   /** Where a worker host keeps its claim's hub-minted token. */
   tokenFile(dir: string, id: string): string;
+  /** Revokes a hub-minted token before its expiry. */
+  revokeToken?(io: Io, token: string): Promise<void>;
   /** The hub's per-claim token for `repo`, and the co-author trailer for the task's human. */
   repoToken?(db: Database, app: GithubApp, at: number, repo: string, t: Task): Promise<{ token: string; expires_at: string; co_author?: string }>;
 }
