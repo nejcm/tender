@@ -1644,6 +1644,21 @@ test("the tmux server tender starts gets no tracker secret in its global env", a
   expect(seen[0]!.PATH).toBe(process.env.PATH!);
 });
 
+test("the tmux server tender starts gets no agent secret in its global env", async () => {
+  const keys = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"];
+  const prev = keys.map((k) => [k, process.env[k]] as const);
+  for (const k of keys) process.env[k] = "s3cret";
+  try {
+    const { tr } = fakeTracker({});
+    const { io } = fakeIo((a) => (a[1] === "has-session" ? { code: 1 } : noPr(a)));
+    const seen = await envOf((a) => a.includes("new-session"), (io) => pass(config(), io, () => tr, tenderFixture()), io);
+    expect(seen).toHaveLength(1);
+    expect(keys.filter((k) => k in seen[0]!)).toEqual([]);
+  } finally {
+    for (const [k, v] of prev) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+});
+
 test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruction file keeps them literal", async () => {
   const profile = join(root, "profile");
   mkdirSync(join(profile, "instructions"), { recursive: true });

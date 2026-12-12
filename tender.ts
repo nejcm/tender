@@ -201,7 +201,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   runner open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
-  auth ${AGENT_NAMES.join(" | ")}
+  auth ${AGENT_NAMES.join(" | ")} | auth --env [${AGENT_NAMES.join(" | ")}]
   status [--json]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | rule] [--dry-run]
@@ -237,7 +237,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   runner: [],
   "runner tail": ["-n", "--no-follow"],
   "runner open": ["--tool", "--exec"],
-  auth: [],
+  auth: ["--env"],
   status: ["--json"],
   watch: ["--interval", "--plain"],
   intake: ["--dry-run"],
@@ -350,8 +350,10 @@ export function parseArgs(argv: string[]) {
   if (argv.some((a) => (cmd === "join" ? /(^|=)tdp_/ : /(^|=)tdp_[\w-]{32}$/).test(a))) return fail("a pool secret is never an argument: pass it in TENDER_POOL_SECRET or on stdin to tender join --pool");
   if (!cmd) return fail("missing <command>");
   if (!CMD_FLAGS[cmd]) return fail(`unknown command ${cmd}`);
+  // Never echoes an operand: one may be a secret.
+  if (cmd === "auth" && (pos.length > 2 || (id === undefined ? !vals.has("--env") : !Object.hasOwn(SUBCOMMANDS.auth!, id)))) return fail(`usage: auth ${AGENT_NAMES.join(" | ")} | auth --env [${AGENT_NAMES.join(" | ")}]`);
   // A bare `asks` lists them.
-  const subs = cmd === "asks" && id === undefined ? undefined : SUBCOMMANDS[cmd];
+  const subs = (cmd === "asks" && id === undefined) || cmd === "auth" ? undefined : SUBCOMMANDS[cmd];
   const want = subs && id !== undefined && Object.hasOwn(subs, id) ? subs[id]! : undefined;
   const allowed = flagsFor(cmd, id)!;
   const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config" && f !== "--no-plugins");
@@ -359,7 +361,7 @@ export function parseArgs(argv: string[]) {
   if (cmd === "join" && vals.has("--pool") && id !== undefined) return fail("join --pool reads the pool secret from TENDER_POOL_SECRET or stdin, never an argument");
   if (TARGETED[cmd] && id === undefined && !(cmd === "join" && vals.has("--pool"))) return fail(`${cmd} needs ${TARGETED[cmd]}`);
   if (subs && (!want || extra.length < want.length)) return fail(`usage: ${want ? [cmd, id, ...want].join(" ") : Object.entries(subs).map(([s, a]) => [cmd, s, ...a].join(" ")).join(" | ")}`);
-  const stray = want ? extra[want.length + ((cmd === "task" && id === "status") || (cmd === "pool" && id === "revoke") ? 1 : 0)] : cmd === "msg" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
+  const stray = want ? extra[want.length + ((cmd === "task" && id === "status") || (cmd === "pool" && id === "revoke") ? 1 : 0)] : cmd === "msg" || cmd === "auth" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
   if (stray !== undefined) return fail(`unexpected argument ${stray}`);
   if (cmd === "task") {
     const [target, outcome] = extra;
@@ -468,30 +470,41 @@ async function main(argv: string[]) {
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
   }
   if (cmd === "auth") {
-    const agent = id as AgentName;
-    const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
-    const flow = {
-      ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
-      env: process.env,
-      tty: !!process.stdin.isTTY,
-      exec: (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
-      paste: async (ask: string) => {
-        if (!flow.tty) return await Bun.stdin.text();
-        Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
-        try {
-          return prompt(ask) ?? "";
-        } finally {
-          Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
-          console.log();
-        }
-      },
+    const fromEnv = opts["--env"] !== undefined;
+    const refuse = async (): Promise<never> => {
+      throw new Error("nothing in env");
     };
-    try {
-      return console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
-    } catch (e) {
-      console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
-      process.exit(1);
+    let failed = false;
+    for (const agent of fromEnv && id === undefined ? AGENT_NAMES : [id as AgentName]) {
+      const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
+      if (fromEnv && source === "hub" && cfg.runner) {
+        console.error(`${agent} hub: the hub holds this login, nothing to import`);
+        continue;
+      }
+      const flow = {
+        ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
+        env: process.env,
+        tty: !fromEnv && !!process.stdin.isTTY,
+        exec: fromEnv ? refuse : (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
+        paste: fromEnv ? refuse : async (ask: string) => {
+          if (!flow.tty) return await Bun.stdin.text();
+          Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
+          try {
+            return prompt(ask) ?? "";
+          } finally {
+            Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
+            console.log();
+          }
+        },
+      };
+      try {
+        console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
+      } catch (e) {
+        console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
+        failed = true;
+      }
     }
+    return failed ? process.exit(1) : undefined;
   }
   if (cmd === "hook") {
     const cli = (id === "install" ? rest[0] : id) as Cli;

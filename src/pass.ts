@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings, unmention } from "./review/findings";
-import { AGENTS, type AgentName, agentLabel, authState, BrokenAuth, recordedAgent, recordedAgentConfig } from "./agents";
+import { AGENTS, type AgentName, agentLabel, agentSecrets, authState, BrokenAuth, recordedAgent, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
@@ -293,9 +293,9 @@ async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: Hu
 /** One poll of `worker`'s hub tasks: each starts only under the hub lease it claims first. */
 export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TENDER_DIR, state = liveStates()) {
   if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
-    // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker secret.
+    // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker or agent secret.
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
-    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutTrackerSecrets() }).catch((e) => io.log(`tmux: ${e.message}`));
+    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: Object.fromEntries(Object.entries(withoutTrackerSecrets()).filter(([k]) => !agentSecrets().includes(k))) }).catch((e) => io.log(`tmux: ${e.message}`));
   worker.newPass();
   worker.auth(authStates(cfg, io));
   const x = native(cfg, io, worker);

@@ -453,12 +453,15 @@ test("with no sources, task, asks and msg work the local hub through the CLI, an
   }
 }, 30_000);
 
-test("auth takes one agent name and nothing else", () => {
+test("auth takes one agent name, or --env and at most one, and never echoes an operand", () => {
+  const usage = { error: "usage: auth claude | codex | auth --env [claude | codex]" };
   expect(parseArgs(["auth", "claude"])).toMatchObject({ cmd: "auth", id: "claude" });
   expect(parseArgs(["auth", "codex"])).toMatchObject({ cmd: "auth", id: "codex" });
-  expect(parseArgs(["auth"])).toEqual({ error: "usage: auth claude | auth codex" });
-  expect(parseArgs(["auth", "gemini"])).toEqual({ error: "usage: auth claude | auth codex" });
-  expect(parseArgs(["auth", "claude", "extra"])).toEqual({ error: "unexpected argument extra" });
+  expect(parseArgs(["auth", "--env"])).toMatchObject({ cmd: "auth", id: undefined, opts: { "--env": "" } });
+  expect(parseArgs(["auth", "--env", "claude"])).toMatchObject({ cmd: "auth", id: "claude", opts: { "--env": "" } });
+  expect(parseArgs(["auth", "codex", "--env"])).toMatchObject({ cmd: "auth", id: "codex", opts: { "--env": "" } });
+  const key = "sk-fake-openai-env-key";
+  for (const argv of [["auth"], ["auth", "gemini"], ["auth", key], ["auth", "claude", key], ["auth", "--env", key], ["auth", "--env", "claude", key]]) expect(parseArgs(argv)).toEqual(usage);
 });
 
 test("auth stores env secrets as private files on the host, never echoing them", async () => {
@@ -499,4 +502,38 @@ test("auth stores env secrets as private files on the host, never echoing them",
   const bad = await run("codex", { OPENAI_API_KEY: "two words" });
   expect(bad.code).toBe(1);
   for (const r of [undated, malformed, claude, pipedClaude, codex, piped, bad]) for (const s of [token, key, "two words"]) expect(r.out).not.toContain(s);
+}, CLI_TIMEOUT);
+
+test("auth --env imports each agent's selected source from env, never runs a login or reads stdin, and names every agent with nothing", async () => {
+  const cfg = join(root, "tender.json");
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  for (const cli of ["claude", "codex"]) writeFileSync(join(bin, cli), `#!/bin/sh\ntouch ${join(root, "ran")}\n`, { mode: 0o755 });
+  const token = "sk-ant-oat01-fake-env-token";
+  const key = "sk-fake-openai-env-key";
+  const empty = { CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN_MINTED: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" };
+  const run = async (auth: Record<string, string>, env: Record<string, string>, runner = {}, agent?: string) => {
+    writeFileSync(cfg, JSON.stringify(raw({ runner: { auth, ...runner } })));
+    const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", "--env", ...(agent ? [agent] : []), "--config", cfg], { env: { ...process.env, ...empty, HOME: root, PATH: `${bin}:${process.env.PATH}`, ...env }, stdin: new Blob([`${key}-piped\n`]), stdout: "pipe", stderr: "pipe" });
+    return { code: await p.exited, out: (await new Response(p.stdout).text()) + (await new Response(p.stderr).text()) };
+  };
+  const ok = await run({ codex: "api-key" }, { CLAUDE_CODE_OAUTH_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN_MINTED: "2026-01-01", OPENAI_API_KEY: key });
+  expect(ok.code).toBe(0);
+  expect([readFileSync(join(root, ".claude-tender/oauth-token"), "utf8"), readFileSync(join(root, ".codex-tender/api-key"), "utf8")]).toEqual([token, key]);
+  for (const f of [".claude-tender/oauth-token", ".codex-tender/api-key"]) expect(statSync(join(root, f)).mode & 0o777).toBe(0o600);
+  const noKey = await run({ codex: "api-key" }, { CLAUDE_CODE_OAUTH_TOKEN: token });
+  expect([noKey.code, noKey.out]).toEqual([1, expect.stringContaining("auth codex api-key: nothing in env")]);
+  expect(noKey.out).toContain("claude token: stored");
+  const none = await run({}, {});
+  expect(none.code).toBe(1);
+  expect(none.out).toContain("auth claude token: nothing in env");
+  expect(none.out).toContain("auth codex login: nothing in env");
+  const one = await run({}, { CLAUDE_CODE_OAUTH_TOKEN: token }, {}, "claude");
+  expect([one.code, one.out]).toEqual([0, expect.stringContaining("claude token: stored")]);
+  expect(one.out).not.toContain("codex");
+  const held = await run({ codex: "hub" }, { CLAUDE_CODE_OAUTH_TOKEN: token }, { hub: "http://127.0.0.1:1", token: "file:node.token" });
+  expect([held.code, held.out]).toEqual([0, expect.stringContaining("codex hub: the hub holds this login, nothing to import")]);
+  expect(existsSync(join(root, "ran"))).toBe(false);
+  expect(readFileSync(join(root, ".codex-tender/api-key"), "utf8")).toBe(key);
+  for (const r of [ok, noKey, none, one, held]) for (const s of [token, key]) expect(r.out).not.toContain(s);
 }, CLI_TIMEOUT);
