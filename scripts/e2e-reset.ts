@@ -1,6 +1,8 @@
 // `TENDER_E2E_ALLOW=owner/a,owner/b,linear:KEY bun scripts/e2e-reset.ts <e2e.json> [--dry-run]`: puts the e2e test repos and trackers back to their seed state (docs/e2e.md).
 import { homedir } from "node:os";
 import type { Io } from "../src/types";
+import { validRepo } from "../src/config/config";
+import { canonical, sameRepo } from "../src/forges/github";
 import { read, write } from "../src/util";
 import { spawnRun } from "../tender";
 
@@ -14,7 +16,8 @@ export function parseE2e(raw: any): E2e {
   const ok =
     strings(raw?.repos) &&
     Array.isArray(raw.seeds) &&
-    raw.seeds.every((s: any) => strings(s?.labels) && (typeof s.repo === "string" ? Number.isInteger(s.issue) && s.issue > 0 : /^[A-Z0-9]+-\d+$/.test(s?.linear) && (s.state === undefined || typeof s.state === "string")));
+    raw.repos.every(validRepo) &&
+    raw.seeds.every((s: any) => strings(s?.labels) && ("repo" in s !== "linear" in s) && ("repo" in s ? validRepo(s.repo) && Number.isInteger(s.issue) && s.issue > 0 : typeof s.linear === "string" && /^[A-Z0-9]+-\d+$/.test(s.linear) && (s.state === undefined || typeof s.state === "string")));
   if (!ok) throw new Error('config: {"repos": ["owner/name"], "seeds": [{"repo", "issue", "labels"} | {"linear": "KEY-1", "labels", "state"?}]}');
   return raw;
 }
@@ -35,14 +38,15 @@ async function resetLinear(io: Io, s: LinearSeed) {
   const state = s.state ?? "Todo";
   const issue = (await gql(io, `query($id: String!) { issue(id: $id) { id team { key } } }`, { id: s.linear })).issue;
   if (issue?.team?.key !== team) throw new Error(`linear ${s.linear}: not found in team ${team}`);
-  const states: any[] = (await gql(io, `query($t: String!) { workflowStates(filter: { team: { key: { eq: $t } } }) { nodes { id name } } }`, { t: team })).workflowStates.nodes;
-  const stateId = states.find((x) => x.name === state)?.id;
-  if (!stateId) throw new Error(`linear state "${state}" not found in team ${team}`);
+  const states: any[] = (await gql(io, `query($t: String!, $s: String!) { workflowStates(filter: { team: { key: { eq: $t } }, name: { eq: $s } }) { nodes { id } } }`, { t: team, s: state })).workflowStates.nodes;
+  if (states.length !== 1) throw new Error(`linear state "${state}": ${states.length} found in team ${team}, need exactly one`);
+  const stateId = states[0].id;
   const labelIds = [];
   for (const n of s.labels) {
-    const q = `query($n: String!, $t: String!) { issueLabels(filter: { name: { eqIgnoreCase: $n }, or: [{ team: { key: { eq: $t } } }, { team: { null: true } }] }) { nodes { id } } }`;
-    const nodes: any[] = (await gql(io, q, { n, t: team })).issueLabels.nodes;
-    if (nodes.length !== 1) throw new Error(`linear label "${n}": ${nodes.length} found in team ${team}, need exactly one`);
+    const q = `query($n: String!, $t: String!) { issueLabels(filter: { name: { eqIgnoreCase: $n }, or: [{ team: { key: { eq: $t } } }, { team: { null: true } }] }, first: 50) { nodes { id parent { name } } pageInfo { hasNextPage } } }`;
+    const { nodes, pageInfo } = (await gql(io, q, { n, t: team })).issueLabels;
+    // The tracker reads a grouped label as `<group>:<name>`, so only a literal ungrouped one routes and readies a seed.
+    if (pageInfo.hasNextPage || nodes.length !== 1 || nodes[0].parent) throw new Error(`linear label "${n}": need exactly one ungrouped label in team ${team} or the workspace, found ${nodes.length}${nodes.some((x: any) => x.parent) ? " (grouped)" : ""}`);
     labelIds.push(nodes[0].id);
   }
   io.log(`${io.dry ? "dry: " : ""}linear ${s.linear}: state ${state}, labels ${s.labels.join(", ") || "none"}`);
@@ -56,10 +60,21 @@ export async function reset(cfg: E2e, allow: string[], io: Io) {
   const targets = [...new Set([...cfg.repos, ...cfg.seeds.map(target)])];
   const refused = targets.filter((t) => !allow.includes(t));
   if (!allow.length || refused.length) throw new Error(`refusing: not on TENDER_E2E_ALLOW: ${(refused.length ? refused : targets).join(", ")}`);
+  // GitHub serves a renamed or transferred repo under its old name, so each must still resolve to itself before any write.
+  for (const repo of targets.filter((t) => !t.startsWith("linear:"))) {
+    const name = await canonical(io, repo, true);
+    if (!name || !sameRepo(name, repo)) throw new Error(`refusing: ${repo} ${name ? `resolves to ${name}` : "lookup failed"} on GitHub`);
+  }
+  const plans = [];
   for (const repo of cfg.repos) {
-    const prs: any[] = JSON.parse(await read(io, ["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "500", "--json", "number,headRefName,labels"]));
-    for (const p of prs) if (p.headRefName.startsWith("agent/") || p.labels.some((l: any) => l.name === "tender")) await write(io, ["gh", "pr", "close", String(p.number), "--repo", repo]);
+    const lines = await read(io, ["gh", "api", "--paginate", `repos/${repo}/pulls?state=open&per_page=100`, "--jq", ".[] | {number, head: .head.ref, labels: [.labels[].name]}"]);
+    const prs: any[] = lines.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const close = prs.filter((p) => p.head.startsWith("agent/") || p.labels.includes("tender")).map((p) => String(p.number));
     const refs = (await read(io, ["gh", "api", "--paginate", `repos/${repo}/git/matching-refs/heads/agent/`, "--jq", ".[].ref"])).split("\n").filter(Boolean);
+    plans.push({ repo, close, refs });
+  }
+  for (const { repo, close, refs } of plans) {
+    for (const n of close) await write(io, ["gh", "pr", "close", n, "--repo", repo]);
     for (const ref of refs) await write(io, ["gh", "api", "-X", "DELETE", `repos/${repo}/git/${ref}`]);
   }
   for (const s of cfg.seeds) {
