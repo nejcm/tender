@@ -84,11 +84,11 @@ test("an unsandboxed primary reads the token in its script, untraced and without
   expect(await claudeToken.resolve(io(), { ...target, purpose: "helper" })).toEqual({});
 });
 
-test("both profiles give the session a read-only GitHub API token and pass its commit author through", () => {
+test("both profiles give the session a read-only GitHub API token and pass its commit author and committer through", () => {
   for (const name of ["tender-claude", "tender-codex"]) {
     const p = JSON.parse(readFileSync(join(TENDER_DIR, "nono", `${name}.json`), "utf8"));
     expect(p.network.custom_credentials.github.endpoint_rules).toEqual([{ method: "GET", path: "/repos/**" }, { method: "GET", path: "/user" }]);
-    expect(p.environment.allow_vars).toEqual(expect.arrayContaining(["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"]));
+    expect(p.environment.allow_vars).toEqual(expect.arrayContaining(["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]));
   }
 });
 
