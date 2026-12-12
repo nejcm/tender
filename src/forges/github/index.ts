@@ -359,6 +359,7 @@ export const githubForge: Forge = {
   prLookup: "`gh api 'repos/{{repo}}/pulls?head={{owner}}:{{branch}}&state=all'`",
   noPrCreate: "`gh pr create` is not available",
   sessionEnv,
+  gitAuth: ["-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential"],
   tools: ["gh"],
   sandboxProbe: "`gh api user` works, a comment POST and `gh pr view` fail with HTTP 401",
   prFeed,

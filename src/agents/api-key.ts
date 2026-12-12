@@ -2,12 +2,17 @@ import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, ren
 import { dirname, join } from "node:path";
 import type { AuthSource, CredentialRoute } from "./agent";
 import type { Io } from "../types";
+import { quote } from "../util";
 
-const SECRET = /^[\x21-\x7e]{1,4096}$/;
+// Characters provider keys and tokens use; none needs escaping in the JSON the CLIs' setup writes.
+const KEY_CHARS = "A-Za-z0-9._~+/=-";
+const KEY = new RegExp(`^[${KEY_CHARS}]{1,4096}$`);
+// What health and the launch script both drop: trailing CR and LF, nothing else.
+const unEol = (s: string) => s.replace(/[\r\n]+$/, "");
 
 /** Writes `value` to `file` under home as a private file, replacing any link there; the path. */
 export function storeSecret(io: Io, file: string, value: string) {
-  if (!SECRET.test(value)) throw new Error("the credential must be one line of printable characters, at most 4 KiB");
+  if (!KEY.test(value)) throw new Error(`the credential must be one line of printable characters (${KEY_CHARS}), at most 4 KiB`);
   const path = join(io.home, file);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   rmSync(`${path}.tmp`, { force: true });
@@ -16,16 +21,15 @@ export function storeSecret(io: Io, file: string, value: string) {
   return path;
 }
 
-// nono derives the CLI's base URL env var from the route name.
+// nono derives the CLI's base URL env var from the route name; unsandboxed, the launch script exports the real key and `setup` runs on it.
 export function apiKey(name: string, file: string, route: Omit<CredentialRoute, "credential_key">, setup?: { session: string; judge?: string }): AuthSource {
-  const health: AuthSource["health"] = (io, nono) => {
-    if (!nono) return { status: "broken", reason: "api-key requires sandbox: \"nono\"" };
+  const health: AuthSource["health"] = (io) => {
     const path = join(io.home, file);
     try {
       const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const st = fstatSync(fd);
-        if (st.isFile() && st.nlink === 1 && (st.mode & 0o077) === 0 && st.size <= 4096 && SECRET.test(readFileSync(fd, "utf8").trim())) return { status: "ok" };
+        if (st.isFile() && st.nlink === 1 && (st.mode & 0o7077) === 0 && st.size <= 4096 && KEY.test(unEol(readFileSync(fd, "utf8")))) return { status: "ok" };
       } finally {
         closeSync(fd);
       }
@@ -41,6 +45,14 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
       if (state.status === "broken") {
         if (purpose === "primary" || purpose === "judge") throw new Error(state.reason);
         return {};
+      }
+      if (!nono) {
+        if (purpose !== "primary") return {};
+        const path = join(io.home, file);
+        const v = route.env_var;
+        // Tracing off first: an inherited SHELLOPTS=xtrace would print the key. The mode and EOL tests are health's.
+        const shellEnv = `{ set +x; } 2>/dev/null\n[[ -f ${quote(path)} && $(ls -ln ${quote(path)}) == -r[w-][x-]------* ]] && ${v}="$(cat ${quote(path)})" && ${v}=\${${v}%"\${${v}##*[!$'\\r\\n']}"} && [[ $${v} =~ ^[${KEY_CHARS}]+$ ]] || { echo ${quote(`${path} must be a private API key file (chmod 600) of ${KEY_CHARS}`)} >&2; exit 1; }\nexport ${v}\n`;
+        return { shellEnv, ...(setup?.session && { sandboxSetup: setup.session }) };
       }
       const script = purpose === "probe" ? undefined : purpose === "judge" ? setup?.judge : setup?.session;
       return {

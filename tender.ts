@@ -5,7 +5,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
-import { doctor, preflight } from "./src/doctor";
+import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
 import { localHub, probeSources, runsLocal } from "./src/local";
 import { notifying } from "./src/notify";
@@ -25,7 +25,7 @@ import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { AGENT_NAMES, AGENTS, authName, type AgentName } from "./src/agents";
+import { AGENT_NAMES, AGENTS, authName, DEVICE_AUTH, EXPIRES, hearHub, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
@@ -37,8 +37,8 @@ import { idle, pass } from "./src/pass";
 import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/node/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
-import { hubLines, hubStatus, inbox, team, teamLines } from "./src/ui/hub";
-import { dur, reviewLimit, snapshot, table } from "./src/ui/status";
+import { hubLines, hubStatus, type HubView, inbox, team, teamLines } from "./src/ui/hub";
+import { agentLogins, authLines, dur, type ForgeLogin, forgeLogin, reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
 import { pluginLines, said } from "./src/trackers/plugins";
@@ -63,6 +63,15 @@ const opened = <T>(path: string, f: () => T): T => {
   }
 };
 
+// A runner's agent and forge logins, read here; a `hub` source shows only as the hub's answer says.
+const localAuth = async (cfg: Config, io: Io, hub: Promise<HubView | undefined>, forge?: Promise<ForgeLogin>) => {
+  if (!cfg.runner) return undefined;
+  const [f, h] = await Promise.all([forge ?? forgeLogin(cfg, io), hub]);
+  const heard = !!h && !("error" in h);
+  if (heard) hearHub(h.logins);
+  return { agents: agentLogins(cfg, io.home, undefined, heard), forge: f };
+};
+
 const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
 
 // The App's key is parsed now, so a bad one stops the start instead of failing every mint.
@@ -82,9 +91,10 @@ const hubPolicy = (cfg: Config, io: Io, mints = true) => {
   };
 };
 
-async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbuilt = false) {
+async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbuilt = false, forge?: Promise<ForgeLogin>) {
   const full = reviewLimit(cfg);
-  const [hub, crew, rows] = await Promise.all([node && hubStatus(io, node, inProc), node && team(io, node), snapshot(cfg, io)]);
+  const asked = node ? hubStatus(io, node, inProc) : Promise.resolve(undefined);
+  const [hub, crew, rows, auth] = await Promise.all([asked, node && team(io, node), snapshot(cfg, io), localAuth(cfg, io, asked, forge)]);
   return [
     ...(cfg.runner ? [`max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`] : []),
     ...(full ? [full] : []),
@@ -92,6 +102,7 @@ async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbu
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
     ...(hub ? hubLines(node!.hub, hub, Date.now(), crew || undefined) : []),
     ...(runsLocal(cfg) ? [localLine(cfg)] : []),
+    ...(auth ? authLines(auth) : []),
     "",
     table(rows),
   ].join("\n");
@@ -101,12 +112,13 @@ async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbu
 const LOCAL_GIT = new Set(["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR"]);
 
 // timeout signals its whole group and still fires if tender is killed. The drain bound covers what outlives it holding the pipes.
-export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity, signal } = {}) => {
+export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity, signal, detached } = {}) => {
   const start = performance.now();
   const cmd = argv.slice(0, 3).join(" ");
   const clean = Object.fromEntries(Object.entries(env ?? process.env).filter(([k]) => !LOCAL_GIT.has(k)));
   signal?.throwIfAborted();
-  const p = Bun.spawn([process.platform === "darwin" ? "gtimeout" : "timeout", "-k", "5", String(secs), ...argv], { cwd, env: clean, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  // uutils `timeout` (Ubuntu 25.10+) does not ignore TTIN/TTOU as GNU's does, so a command reading the terminal would stop it with its group.
+  const p = Bun.spawn(["sh", "-c", 'trap "" TTIN TTOU; exec "$@"', "sh", process.platform === "darwin" ? "gtimeout" : "timeout", "-k", "5", String(secs), ...argv], { cwd, env: clean, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached });
   // `timeout` leads its own process group; killing it too covers the moment before its setpgid.
   const group = processGroup(p.pid);
   const stop = () => {
@@ -195,13 +207,15 @@ function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, 
   return "";
 }
 
+const AUTH_USAGE = `auth ${AGENT_NAMES.join(" | ")} | auth ${DEVICE_AUTH.join(" | ")} --device-auth | auth --env [${AGENT_NAMES.join(" | ")}]`;
 const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
   runner run
   runner tail <ID | owner/repo/ID> [-n 20] [--no-follow]
   runner open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
-  auth ${AGENT_NAMES.join(" | ")}
+  ${AUTH_USAGE}
+  auth ${EXPIRES.join(" | ")} --expires <YYYY-MM-DD>
   status [--json]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | rule] [--dry-run]
@@ -232,12 +246,12 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   hook ${AGENT_NAMES.join(" | ")} [--print]
   hook install ${AGENT_NAMES.join(" | ")}
   service run | intake | prs | hub | node | backup [--print]`;
-const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--max", "--repos", "--kinds", "--labels", "--reply-to", "--mention"];
+const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--max", "--repos", "--kinds", "--labels", "--reply-to", "--mention", "--expires"];
 export const CMD_FLAGS: Record<string, string[]> = {
   runner: [],
   "runner tail": ["-n", "--no-follow"],
   "runner open": ["--tool", "--exec"],
-  auth: [],
+  auth: ["--env", "--device-auth", "--expires"],
   status: ["--json"],
   watch: ["--interval", "--plain"],
   intake: ["--dry-run"],
@@ -350,8 +364,12 @@ export function parseArgs(argv: string[]) {
   if (argv.some((a) => (cmd === "join" ? /(^|=)tdp_/ : /(^|=)tdp_[\w-]{32}$/).test(a))) return fail("a pool secret is never an argument: pass it in TENDER_POOL_SECRET or on stdin to tender join --pool");
   if (!cmd) return fail("missing <command>");
   if (!CMD_FLAGS[cmd]) return fail(`unknown command ${cmd}`);
+  // Never echoes an operand: one may be a secret.
+  if (cmd === "auth" && (pos.length > 2 || (id === undefined ? !vals.has("--env") : !Object.hasOwn(SUBCOMMANDS.auth!, id)))) return fail(`usage: ${AUTH_USAGE}`);
+  if (cmd === "auth" && vals.has("--device-auth") && (!DEVICE_AUTH.includes(id as AgentName) || vals.has("--env"))) return fail(`--device-auth takes only \`auth ${DEVICE_AUTH.join(" | ")}\`, without --env`);
+  if (cmd === "auth" && vals.has("--expires") && (!EXPIRES.includes(id as AgentName) || vals.has("--env"))) return fail(`--expires takes only \`auth ${EXPIRES.join(" | ")}\`, without --env, which reads the end date from env`);
   // A bare `asks` lists them.
-  const subs = cmd === "asks" && id === undefined ? undefined : SUBCOMMANDS[cmd];
+  const subs = (cmd === "asks" && id === undefined) || cmd === "auth" ? undefined : SUBCOMMANDS[cmd];
   const want = subs && id !== undefined && Object.hasOwn(subs, id) ? subs[id]! : undefined;
   const allowed = flagsFor(cmd, id)!;
   const wrong = [...vals.keys()].find((f) => !allowed.includes(f) && f !== "--config" && f !== "--no-plugins");
@@ -359,7 +377,7 @@ export function parseArgs(argv: string[]) {
   if (cmd === "join" && vals.has("--pool") && id !== undefined) return fail("join --pool reads the pool secret from TENDER_POOL_SECRET or stdin, never an argument");
   if (TARGETED[cmd] && id === undefined && !(cmd === "join" && vals.has("--pool"))) return fail(`${cmd} needs ${TARGETED[cmd]}`);
   if (subs && (!want || extra.length < want.length)) return fail(`usage: ${want ? [cmd, id, ...want].join(" ") : Object.entries(subs).map(([s, a]) => [cmd, s, ...a].join(" ")).join(" | ")}`);
-  const stray = want ? extra[want.length + ((cmd === "task" && id === "status") || (cmd === "pool" && id === "revoke") ? 1 : 0)] : cmd === "msg" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
+  const stray = want ? extra[want.length + ((cmd === "task" && id === "status") || (cmd === "pool" && id === "revoke") ? 1 : 0)] : cmd === "msg" || cmd === "auth" ? undefined : cmd === "check" || cmd === "intake" || TARGETED[cmd] ? extra[0] : id;
   if (stray !== undefined) return fail(`unexpected argument ${stray}`);
   if (cmd === "task") {
     const [target, outcome] = extra;
@@ -468,30 +486,45 @@ async function main(argv: string[]) {
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
   }
   if (cmd === "auth") {
-    const agent = id as AgentName;
-    const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
-    const flow = {
-      ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
-      env: process.env,
-      tty: !!process.stdin.isTTY,
-      exec: (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
-      paste: async (ask: string) => {
-        if (!flow.tty) return await Bun.stdin.text();
-        Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
-        try {
-          return prompt(ask) ?? "";
-        } finally {
-          Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
-          console.log();
-        }
-      },
+    const fromEnv = opts["--env"] !== undefined;
+    const refuse = async (): Promise<never> => {
+      throw new Error("nothing in env");
     };
-    try {
-      return console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
-    } catch (e) {
-      console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
-      process.exit(1);
+    let failed = false;
+    for (const agent of fromEnv && id === undefined ? AGENT_NAMES : [id as AgentName]) {
+      const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
+      if (fromEnv && source === "hub" && cfg.runner) {
+        console.error(`${agent} hub: the hub holds this login, nothing to import`);
+        continue;
+      }
+      const flow = {
+        ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
+        env: process.env,
+        tty: !fromEnv && !!process.stdin.isTTY,
+        deviceAuth: opts["--device-auth"] !== undefined,
+        expires: opts["--expires"],
+        exec: fromEnv ? refuse : (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
+        paste: fromEnv ? refuse : async (ask: string) => {
+          if (!flow.tty) return await Bun.stdin.text();
+          Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
+          try {
+            return prompt(ask) ?? "";
+          } finally {
+            Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
+            console.log();
+          }
+        },
+      };
+      try {
+        if (flow.deviceAuth && !AGENTS[agent].auth[source]!.deviceAuth) throw new Error("this source has no device login: --device-auth needs a login source");
+        if (flow.expires !== undefined && !AGENTS[agent].auth[source]!.expires) throw new Error("this source takes no end date: --expires needs a token source");
+        console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
+      } catch (e) {
+        console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
+        failed = true;
+      }
     }
+    return failed ? process.exit(1) : undefined;
   }
   if (cmd === "hook") {
     const cli = (id === "install" ? rest[0] : id) as Cli;
@@ -751,8 +784,9 @@ async function main(argv: string[]) {
   }
   if (cmd === "status") {
     if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc, unbuilt));
-    const [worktrees, hub, crew] = await Promise.all([snapshot(cfg, io), viewer && hubStatus(io, viewer, inProc), viewer && team(io, viewer)]);
-    return console.log(JSON.stringify(hub ? { worktrees, hub, team: crew } : worktrees, null, 2));
+    const asked = viewer ? hubStatus(io, viewer, inProc) : Promise.resolve(undefined);
+    const [worktrees, hub, crew, auth] = await Promise.all([snapshot(cfg, io), asked, viewer && team(io, viewer), localAuth(cfg, io, asked)]);
+    return console.log(JSON.stringify(hub || auth ? { worktrees, ...(hub && { hub, team: crew }), ...(auth && { auth }) } : worktrees, null, 2));
   }
   if (cmd === "watch")
     return watch({
@@ -760,8 +794,10 @@ async function main(argv: string[]) {
       tty: !!process.stdout.isTTY && !!process.stdin.isTTY,
       dash: () => dashboard(cfg, io, interval, viewer, inProc),
       fallback: async () => {
+        // The forge login is checked once per watch, not every redraw: each check is a network call.
+        const forge = cfg.runner ? forgeLogin(cfg, io) : undefined;
         for (;;) {
-          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt)}\n`);
+          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge)}\n`);
           await Bun.sleep(interval * 1000);
         }
       },
@@ -832,6 +868,7 @@ async function main(argv: string[]) {
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
   await cloneAll(cfg, io);
+  for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} })) io.log(w);
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
   hub?.start();
   mkdirSync(cfg.workspaceRoot, { recursive: true });

@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { type Check, checks, doctor, preflight, script, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
-import { BARE, config, fakeApiKey, fakeIo, repoFiles, root, SECRETS, src, useTempRoot } from "./helpers";
+import { BARE, config, fakeApiKey, fakeIo, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
 useTempRoot();
@@ -83,6 +83,21 @@ test("doctor: every repo on sandbox none, or macOS, prints no sandbox and the ma
     expect(lines.join("\n")).not.toContain("skills load");
     expect(cmds).toEqual([]);
   }
+});
+
+test("doctor: each existing base clone ls-remotes its origin with tender's git auth; a failure names the repo and fails, a missing clone is skipped", async () => {
+  const cfg = config({ defaults: { sandbox: "none" }, ...BARE, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }] });
+  mkdirSync(join(root, "src-web"));
+  let code = 0;
+  const opts: { env?: Record<string, string>; detached?: boolean }[] = [];
+  const { io, cmds } = fakeIo((a, o) => (a[3] === "ls-remote" ? (opts.push(o ?? {}), { code, err: "remote: Repository not found.\nfatal: repository 'https://github.com/acme/web.git/' not found\n" }) : undefined));
+  const lines: string[] = [];
+  expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(cmds).toEqual([`git -C ${join(root, "src-web")} ls-remote -q origin HEAD`]);
+  expect(opts[0]).toMatchObject({ detached: true, env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" } });
+  code = 128;
+  expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
+  expect(lines).toContain("acme/web: git ls-remote origin failed: fatal: repository 'https://github.com/acme/web.git/' not found");
 });
 
 const scratch = () => readdirSync(root).filter((n) => n.startsWith(".doctor"));
@@ -292,4 +307,19 @@ test("preflight: on a host with node, one read-only hub call checks the hub's UR
   const out: string[] = [];
   expect(await preflight(cfg, fakeIo().io, probeSources, (m) => out.push(m))).toBe(false);
   expect(out[0]).toStartWith(`hub http://hub failed: no hub token at ${tokenFile}`);
+});
+
+test("preflight warns that sandbox none sessions see a selected API key, only for an agent the repo runs", async () => {
+  fakeApiKey("codex");
+  const cfg = config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } });
+  const warned = async () => {
+    const logs: string[] = [];
+    await preflight(cfg, fakeIo().io, async () => {}, (m) => logs.push(m));
+    return logs.filter((l) => l.includes("see the real key"));
+  };
+  mkdirSync(cfg.repos["acme/web"]!.path, { recursive: true });
+  expect(await warned()).toEqual([]);
+  repoFiles["config.yaml"] = "agent: codex\n";
+  setBaseSha("b".repeat(40));
+  expect(await warned()).toEqual(['WARN codex api-key: sandbox "none" sessions (acme/web) see the real key']);
 });

@@ -134,6 +134,8 @@ export interface Forge {
   noPrCreate: string;
   /** The forge env a session and its WIP push run with: nono's capture dir, or on a `none` lane a git credential from the claim's App token file; throws when the hub refused the claim a token. */
   sessionEnv(wt: string, nono: boolean): Record<string, string>;
+  /** Config args for tender's own git calls to the remote: any host credential helper dropped, the host CLI's login used instead. */
+  gitAuth: string[];
   /** CLIs the service job needs on its PATH. */
   tools: string[];
   /** What the sandbox check expects of the host's CLI. */

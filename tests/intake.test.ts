@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { autoLabels, changed, intakeSource, marker, ticketAt } from "../src/intake";
 import { parseCollect, parseRecheck } from "../src/intake-protocol";
 import { intake } from "../src/hub/intake-rules";
 import { runIntake } from "../src/session/intake";
-import { TENDER_DIR } from "../src/util";
+import { quote, TENDER_DIR } from "../src/util";
 import { openDb, openHubDb, recorder } from "../src/db";
 import { createIdentity } from "../src/hub/auth";
 import { claimNext, findTask, propose, report } from "../src/hub/tasks";
@@ -83,6 +83,27 @@ test("protocol: output over the byte cap kills the command and fails it", async 
   expect(r.code).not.toBe(0);
   expect(r.err).toContain("printed over 1048576 bytes");
   expect((await spawnRun(["sh", "-c", "echo $X"], undefined, 10, { env: { X: "only" } })).out).toBe("only\n");
+});
+
+test.skipIf(process.platform !== "linux" || !Bun.which("script"))("protocol: from a terminal, a detached command has none to prompt on, an attached one waits on it until its deadline", () => {
+  const file = join(root, "tty.ts");
+  writeFileSync(file, `import { spawnRun } from ${JSON.stringify(join(import.meta.dir, "../tender.ts"))};\nfor (const detached of [true, false]) console.log(String((await spawnRun(["sh", "-c", "exec 3</dev/tty && read -r x <&3"], undefined, 1, { detached })).code));\nprocess.exit(0);\n`);
+  const out = Bun.spawnSync(["script", "-qec", `${quote(process.execPath)} ${quote(file)}`, "/dev/null"], { stdin: "ignore", env: { ...process.env, SHELL: "/bin/sh" } }).stdout.toString();
+  const [detached, attached] = out.split(/\r?\n/).filter(Boolean);
+  expect([detached !== "124", attached]).toEqual([true, "124"]);
+});
+
+test.skipIf(process.platform !== "linux")("protocol: timeout starts with TTIN and TTOU ignored, so a command reading the terminal cannot stop it with its group", async () => {
+  const bin = join(root, "fake-bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "timeout"), "#!/bin/sh\ngrep SigIgn /proc/$$/status\n", { mode: 0o755 });
+  const out = (await spawnRun(["true"], undefined, 1, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } })).out;
+  const ignored = BigInt(`0x${/SigIgn:\s*([0-9a-f]+)/.exec(out)![1]}`);
+  expect([(ignored >> 20n) & 1n, (ignored >> 21n) & 1n]).toEqual([1n, 1n]);
+});
+
+test("protocol: a detached command still meets its deadline", async () => {
+  expect((await spawnRun(["sleep", "30"], undefined, 1, { detached: true })).code).toBe(124);
 });
 
 test("protocol: an aborted command's whole group is killed at once, a child ignoring TERM included; one aborted before it starts never runs", async () => {

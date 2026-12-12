@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
+import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
@@ -12,6 +12,7 @@ import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
+import type { AuthState } from "../protocol";
 import { transcript, withFile } from "./tail";
 import type { Config, Io } from "../types";
 import { clean, mtime } from "../util";
@@ -175,3 +176,22 @@ export function table(rs: Row[]) {
   const w = all[0]!.map((_, i) => Math.max(...all.map((c) => c[i]!.length)));
   return all.map((c) => c.map((x, i) => x.padEnd(w[i]!)).join("  ").trimEnd()).join("\n");
 }
+
+export type ForgeLogin = { name: string; ok: boolean; error?: string; app?: number };
+export type LocalAuth = { agents: Partial<Record<AgentName, AuthState>>; forge: ForgeLogin };
+
+/** The forge CLI's login on this host, as `runner doctor` checks it, and the hub's GitHub App id if this host is one. */
+export async function forgeLogin(cfg: Config, io: Io): Promise<ForgeLogin> {
+  const f = forgeOf();
+  const error = await f.loggedIn(io).then(() => undefined, (e: Error) => e.message);
+  return { name: f.name, ok: !error, ...(error && { error }), ...(cfg.hub?.githubApp && { app: cfg.hub.githubApp.id }) };
+}
+
+/** The auth state of each agent `runner.auth` selects or whose CLI is installed; a `hub` source only once the hub has answered. */
+export const agentLogins = (cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(a), heard = true) =>
+  Object.fromEntries(AGENT_NAMES.filter((a) => cfg.agentAuth?.[a] || installed(a)).map((a) => [a, authState(cfg, { home }, a)] as const).filter(([, x]) => heard || x.source !== "hub")) as LocalAuth["agents"];
+
+export const authLines = ({ agents, forge }: LocalAuth) => [
+  ...Object.entries(agents).map(([a, x]) => `auth ${a} ${x.source}  ${x.status === "expiry" ? `expires ${new Date(x.expires_at!).toISOString().slice(0, 10)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`),
+  `forge ${forge.name}  ${forge.ok ? "logged in" : `not logged in (${clean(forge.error!, 200)})`}${forge.app ? `  App ${forge.app}` : ""}`,
+];

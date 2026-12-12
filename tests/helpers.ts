@@ -9,6 +9,7 @@ import { claudeDir } from "../src/agents/claude";
 import { CLAUDE_TOKEN, CREDENTIALS } from "../src/agents/claude/auth";
 import type { AgentName } from "../src/agents";
 import { parseConfig } from "../src/config/config";
+import { forgeOf } from "../src/forges";
 import { canonCache, labelCache, lookupFailed } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
@@ -238,7 +239,10 @@ export function fakeIo(respond: (argv: string[], opts?: Parameters<Io["run"]>[3]
     log: (m) => logs.push(m),
     run: async (full, _cwd, _secs, opts) => {
       if (full[0] === "git" && full.slice(0, GIT.length).join("\0") !== GIT.join("\0")) throw new Error(`git without the GIT prefix: ${full.join(" ")}`);
-      const argv = full[0] === "git" ? ["git", ...full.slice(GIT.length)] : full;
+      const auth = forgeOf().gitAuth;
+      const authed = full[0] === "git" && full.slice(GIT.length, GIT.length + auth.length).join("\0") === auth.join("\0");
+      const argv = full[0] === "git" ? ["git", ...full.slice(GIT.length + (authed ? auth.length : 0))] : full;
+      if (argv[0] === "git" && authed !== (argv[1] === "-C" && ["fetch", "ls-remote"].includes(argv[3]!))) throw new Error(`git to the remote must carry the forge's auth args, and only it: ${full.join(" ")}`);
       cmds.push(argv.join(" "));
       const r =
         respond(argv, opts) ??

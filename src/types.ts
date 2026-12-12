@@ -252,7 +252,7 @@ export type FullTracker = With<(typeof PHASES)[number] | (typeof INTAKE)[number]
 export type Target = { repo: string; config?: unknown };
 
 /** `env` replaces the inherited environment; output past `max` bytes on either stream kills the command. */
-export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number; signal?: AbortSignal }) => Promise<{ code: number; out: string; err: string }>;
+export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number; signal?: AbortSignal; detached?: boolean }) => Promise<{ code: number; out: string; err: string }>;
 
 export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail", "question"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];

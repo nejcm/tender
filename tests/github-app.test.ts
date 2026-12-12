@@ -181,13 +181,13 @@ test("tender opens the PR with GH_TOKEN set to the claim's App token, the shared
   expect(b.envs).toEqual([undefined]);
 });
 
-test("both session profiles capture the App token file when present and fall back to gh otherwise", () => {
-  for (const a of ["claude", "codex"]) {
+test("every capture profile reads the App token file when present and falls back to the host gh login otherwise", () => {
+  for (const [a, keys] of [["claude", ["github", "github_git"]], ["codex", ["github", "github_git"]], ["push", ["github_git"]]] as const) {
     const p = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).credential_capture;
-    for (const k of ["github", "github_git"]) {
+    for (const k of keys) {
       expect(p[k].cache_ttl_secs).toBeLessThan(APP_REFRESH_MS / 1000);
       expect(p[k].command.join(" ")).toContain('"${GH_CONFIG_DIR}token"');
-      expect(p[k].command.join(" ")).toContain("gh auth token");
+      expect(p[k].command.join(" ")).toContain("env -u GH_CONFIG_DIR gh auth token");
     }
   }
 });
@@ -204,6 +204,18 @@ test("the capture reads the file the worker writes, under the GH_CONFIG_DIR the 
   expect(run().stdout.toString()).toBe("ghs_9");
   writeFileSync(file, "");
   expect(run().exitCode).not.toBe(0);
+});
+
+test("with no App file the capture runs gh without the session's GH_CONFIG_DIR, so a plaintext hosts.yml login is found", () => {
+  const dir = join(root, "plaintext");
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gh"), '#!/bin/sh\nprintf %s "${GH_CONFIG_DIR-unset}"\n', { mode: 0o755 });
+  const env = { GH_CONFIG_DIR: `${join(dir, "gh-1")}.gh`, PATH: `${bin}:/usr/bin:/bin` };
+  for (const [a, k, want] of [["claude", "github", "unset"], ["claude", "github_git", "x-access-token:unset"], ["codex", "github", "unset"], ["codex", "github_git", "x-access-token:unset"], ["push", "github_git", "x-access-token:unset"]]) {
+    const capture = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).credential_capture[k].command;
+    expect(Bun.spawnSync(capture, { env }).stdout.toString()).toBe(want);
+  }
 });
 
 test("a GitHub token minted while its claimant's token is revoked is not returned", async () => {

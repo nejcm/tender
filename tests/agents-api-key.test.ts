@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
-import { chmodSync, linkSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENTS } from "../src/agents";
+import { authCommand } from "../src/agents/agent";
 import { apiKey } from "../src/agents/api-key";
-import { BARE, config, fakeIo, root, useTempRoot } from "./helpers";
+import { keyWarnings } from "../src/config/config";
+import { quote } from "../src/util";
+import { BARE, config, FAKE_API_KEY, fakeApiKey, fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -26,7 +30,7 @@ test("a shared API-key source serves a private file only through a nono route", 
     domains: ["api.example.com"],
     routes: { example: { upstream: "https://api.example.com/v1", env_var: "EXAMPLE_API_KEY", inject_header: "x-api-key", credential_format: "{}", credential_key: `file://${path}`, endpoint_rules: [{ method: "GET", path: "/v1/models" }] } },
   });
-  await expect(source.resolve(io, { ...target, nono: false })).rejects.toThrow('requires sandbox: "nono"');
+  expect(source.health(io, false)).toEqual({ status: "ok" });
   chmodSync(path, 0o644);
   expect(source.health(io, true).status).toBe("broken");
   chmodSync(path, 0o600);
@@ -41,12 +45,16 @@ test("a shared API-key source serves a private file only through a nono route", 
   expect(source.health(io, true).status).toBe("broken");
 });
 
-test("runner auth accepts only listed sources and requires nono for api-key", () => {
+test("runner auth accepts only listed sources, api-key on any lane", () => {
   expect(config({ runner: { auth: { claude: "api-key", codex: "login" } } }).agentAuth).toEqual({ claude: "api-key", codex: "login" });
   expect(() => config({ runner: { auth: { codex: "hub" } } })).toThrow("runner.auth: hub needs runner.hub");
   expect(() => config({ runner: { auth: { codex: "nope" } } })).toThrow("runner.auth.codex: login | hub | api-key");
   expect(() => config({ runner: { auth: { other: "login" } } })).toThrow("runner.auth.other: unknown agent");
-  expect(() => config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } })).toThrow('api-key requires sandbox: "nono"');
+  const bare = config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } });
+  expect(bare.agentAuth).toEqual({ codex: "api-key" });
+  expect(keyWarnings(bare, new Map([["acme/web", new Set(["codex"] as const)]]))).toEqual(['WARN codex api-key: sandbox "none" sessions (acme/web) see the real key']);
+  expect(keyWarnings(bare, new Map([["acme/web", new Set(["claude"] as const)]]))).toEqual([]);
+  expect(keyWarnings(config({ runner: { auth: { codex: "api-key" } } }), new Map([["acme/web", new Set(["codex"] as const)]]))).toEqual([]);
 });
 
 test("a shared API-key source stores its env var or a pasted key as a private file, replacing a link", async () => {
@@ -64,4 +72,49 @@ test("a shared API-key source stores its env var or a pasted key as a private fi
   expect([readFileSync(path, "utf8"), readFileSync(join(root, "elsewhere"), "utf8")]).toEqual(["pasted-key", "old"]);
   expect(source.health(io, true)).toEqual({ status: "ok" });
   await expect(source.store(io, flow({}, ""))).rejects.toThrow("one line of printable characters");
+});
+
+test("an unsandboxed primary session's script exports the key from its private file; Codex also gets its auth.json", async () => {
+  const io = fakeIo().io;
+  const dir = join(root, "c");
+  mkdirSync(dir);
+  const target = { dir, nono: false, purpose: "primary" } as const;
+  const path = fakeApiKey("codex");
+  const auth = await AGENTS.codex.auth["api-key"]!.resolve(io, target);
+  expect(await AGENTS.codex.auth["api-key"]!.resolve(io, { ...target, purpose: "helper" })).toEqual({});
+  const run = () => {
+    const script = `${auth.shellEnv}exec ${authCommand([auth], ["printenv", "OPENAI_API_KEY"], quote).join(" ")}`;
+    return Bun.spawnSync(["/bin/bash", "-c", script], { env: { PATH: "/usr/bin:/bin", CODEX_HOME: dir, SHELLOPTS: "xtrace" } });
+  };
+  const ok = run();
+  expect([ok.exitCode, ok.stdout.toString()]).toEqual([0, `${FAKE_API_KEY}\n`]);
+  expect(ok.stderr.toString()).not.toContain(FAKE_API_KEY);
+  expect(JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"))).toEqual({ auth_mode: "apikey", OPENAI_API_KEY: FAKE_API_KEY });
+  expect(statSync(join(dir, "auth.json")).mode & 0o777).toBe(0o600);
+  rmSync(join(dir, "auth.json"));
+  chmodSync(path, 0o700);
+  expect([AGENTS.codex.auth["api-key"]!.health(io, false).status, run().exitCode]).toEqual(["ok", 0]);
+  rmSync(join(dir, "auth.json"));
+  chmodSync(path, 0o644);
+  const bad = run();
+  expect([bad.exitCode, bad.stdout.toString(), bad.stderr.toString()]).toEqual([1, "", `${path} must be a private API key file (chmod 600) of A-Za-z0-9._~+/=-\n`]);
+  expect(existsSync(join(dir, "auth.json"))).toBe(false);
+  chmodSync(path, 0o600);
+  writeFileSync(path, 'sk-"x\\');
+  expect([AGENTS.codex.auth["api-key"]!.health(io, false).status, run().exitCode]).toEqual(["broken", 1]);
+  expect(existsSync(join(dir, "auth.json"))).toBe(false);
+  const flow = { env: { OPENAI_API_KEY: 'sk-"x' }, tty: false, exec: async () => 0, paste: async () => "" };
+  await expect(AGENTS.codex.auth["api-key"]!.store(io, flow)).rejects.toThrow("one line of printable characters (A-Za-z0-9._~+/=-)");
+  expect(readFileSync(path, "utf8")).toBe('sk-"x\\');
+  writeFileSync(path, `${FAKE_API_KEY}\r\n\r\n`);
+  const crlf = run();
+  expect([AGENTS.codex.auth["api-key"]!.health(io, false).status, crlf.exitCode, crlf.stdout.toString()]).toEqual(["ok", 0, `${FAKE_API_KEY}\n`]);
+  rmSync(join(dir, "auth.json"));
+  writeFileSync(path, ` ${FAKE_API_KEY}`);
+  expect([AGENTS.codex.auth["api-key"]!.health(io, false).status, run().exitCode]).toEqual(["broken", 1]);
+  writeFileSync(path, FAKE_API_KEY);
+  chmodSync(path, 0o4600);
+  expect([AGENTS.codex.auth["api-key"]!.health(io, false).status, run().exitCode]).toEqual(["broken", 1]);
+  rmSync(path);
+  expect(run().exitCode).toBe(1);
 });

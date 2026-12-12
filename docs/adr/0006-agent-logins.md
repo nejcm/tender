@@ -3,7 +3,7 @@
 ## Decision
 
 - Each runner has one auth source per agent:
-  - `api-key`, for any agent, sandboxed with nono only.
+  - `api-key`, for any agent; an unsandboxed session sees the real key.
   - `token` (Claude `setup-token`), Claude's default.
   - `login` (the host's own login), Codex's default on a single host.
   - `hub`, a ChatGPT login the hub holds and refreshes for Codex across pods.

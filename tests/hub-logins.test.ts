@@ -174,6 +174,8 @@ test("tender auth codex on a hub host stores the ChatGPT login beside the store,
   const flow = { env: {}, tty: true, exec, paste: async () => "" };
   expect(await source.store(io, { ...flow, hubStore: hubStore(file) })).toBe(file);
   expect(execs).toEqual([["codex", "login"]]);
+  expect(await source.store(io, { ...flow, deviceAuth: true, hubStore: hubStore(file) })).toBe(file);
+  expect(execs.at(-1)).toEqual(["codex", "login", "--device-auth"]);
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(JSON.parse(readFileSync(file, "utf8")).tokens.refresh_token).toBe("rt-1");
   await expect(source.store(io, flow)).rejects.toThrow("on the hub host");

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { feedbackWarnings } from "./config/config";
+import { feedbackWarnings, keyWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
@@ -84,6 +84,13 @@ export function verdicts(cs: Check[], out: string) {
   });
 }
 
+/** `keyWarnings` for the agents each `none` repo's config runs; a repo whose config is unknown counts as the default agent. */
+export async function bareKeyWarnings(cfg: Config, io: Io) {
+  const uses = new Map<string, Set<AgentName>>();
+  for (const r of Object.values(cfg.repos)) if (r.sandbox === "none") uses.set(r.key, await agentsOf(io, [r], () => {}));
+  return keyWarnings(cfg, uses);
+}
+
 async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   const agents = new Set<AgentName>();
   for (const r of repos) {
@@ -118,6 +125,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
     const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
     if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
   }
+  for (const w of await bareKeyWarnings(cfg, quiet)) say(w);
   const used = await agentsOf(quiet, Object.values(cfg.repos), () => {});
   if (cfg.judge) used.add(cfg.judge.agent);
   for (const name of AGENT_NAMES) {
@@ -136,11 +144,18 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Runs the automatable first-run checklist probes in a throwaway sandbox per nono profile in use, then lists the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile in use, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
   let ok = true;
+  // Empty askpass vars shadow core.askPass and ssh's default askpass (OpenSSH < 8.4 ignores SSH_ASKPASS_REQUIRE); detached, ssh has no terminal.
+  const noPrompt = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" } as Record<string, string>;
+  for (const r of Object.values(cfg.repos).filter((r) => existsSync(r.path))) {
+    const res = await io.run([...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "ls-remote", "-q", "origin", "HEAD"], undefined, 60, { env: noPrompt, detached: true });
+    if (res.code !== 0) say(`${r.key}: git ls-remote origin failed: ${res.err.trim().split("\n").at(-1)}`);
+    ok &&= res.code === 0;
+  }
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
     const agents = await agentsOf(io, nono, say);

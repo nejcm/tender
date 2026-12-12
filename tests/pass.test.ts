@@ -36,7 +36,7 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
   const c = config();
   const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun");
   expect(s).not.toContain("oauth-token");
-  expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY\nexport GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
+  expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY\nexport GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(s).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
@@ -58,7 +58,9 @@ cd '/ws/it'\''s' || exit 1
 unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET
 export TMPDIR='/ws/it'\''s.tmpdir' TMP='/ws/it'\''s.tmpdir' TEMP='/ws/it'\''s.tmpdir'
 `;
-  const claudeEnv = String.raw`CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/.claude-tender/oauth-token")" || exit 1
+  const token = `'${root}/.claude-tender/oauth-token'`;
+  const claudeEnv = String.raw`{ set +x; } 2>/dev/null
+[[ -f ${token} && $(ls -ln ${token}) == -r[w-][x-]------* ]] && CLAUDE_CODE_OAUTH_TOKEN="$(cat ${token})" && CLAUDE_CODE_OAUTH_TOKEN=${"$"}{CLAUDE_CODE_OAUTH_TOKEN%"${"$"}{CLAUDE_CODE_OAUTH_TOKEN##*[!$'\r\n']}"} && [[ $CLAUDE_CODE_OAUTH_TOKEN =~ ^[A-Za-z0-9._~+/=-]+$ ]] || { echo '${root}/.claude-tender/oauth-token must be a private API key file (chmod 600) of A-Za-z0-9._~+/=-' >&2; exit 1; }
 export CLAUDE_CODE_OAUTH_TOKEN
 export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
@@ -72,7 +74,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const bare = await claudeToken.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
   const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", [], undefined, SYSTEMD, undefined, agent === "claude" && sandbox === "none" ? bare : undefined);
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
-  const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY
+  const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY
 export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache'
 `;
   const unset = box.slice(0, box.indexOf("\n") + 1);
@@ -771,6 +773,21 @@ test("an API-key launch composes the supplied profile with both providers' route
   expect(script + text).not.toContain(FAKE_API_KEY);
   expect(existsSync(join(`${wt}.codex`, "auth.json"))).toBe(false);
   expect(cmds.some((c) => c.startsWith("tmux new-window"))).toBe(true);
+});
+
+test("an API-key launch on a sandbox none lane reads the key in its script, never writing it", async () => {
+  repoFiles["config.yaml"] = "agent: codex\n";
+  const key = fakeApiKey("codex");
+  const cfg = config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } });
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  await pass(cfg, fakeIo(noPr).io, () => tr, tenderFixture());
+  const wt = join(root, "acme/web/gh-1");
+  const script = readFileSync(`${wt}.sh`, "utf8");
+  expect(script).toContain(`OPENAI_API_KEY="$(cat '${key}')"`);
+  expect(script).toContain("$CODEX_HOME/auth.json");
+  expect(script.indexOf("export OPENAI_API_KEY")).toBeGreaterThan(script.indexOf("unset "));
+  expect(script).not.toContain(FAKE_API_KEY);
+  expect(existsSync(`${wt}.nono.json`)).toBe(false);
 });
 
 test("reuses an existing session dir", async () => {
@@ -1642,6 +1659,21 @@ test("the tmux server tender starts gets no tracker secret in its global env", a
   expect(seen).toHaveLength(1);
   expect(SECRETS.filter((k) => k in seen[0]!)).toEqual([]);
   expect(seen[0]!.PATH).toBe(process.env.PATH!);
+});
+
+test("the tmux server tender starts gets no agent secret in its global env", async () => {
+  const keys = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"];
+  const prev = keys.map((k) => [k, process.env[k]] as const);
+  for (const k of keys) process.env[k] = "s3cret";
+  try {
+    const { tr } = fakeTracker({});
+    const { io } = fakeIo((a) => (a[1] === "has-session" ? { code: 1 } : noPr(a)));
+    const seen = await envOf((a) => a.includes("new-session"), (io) => pass(config(), io, () => tr, tenderFixture()), io);
+    expect(seen).toHaveLength(1);
+    expect(keys.filter((k) => k in seen[0]!)).toEqual([]);
+  } finally {
+    for (const [k, v] of prev) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
 });
 
 test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruction file keeps them literal", async () => {
