@@ -115,7 +115,7 @@ test("tender auth stores the token with its mint date, keeps that date for the s
   }
   expect(readFileSync(join(t, CLAUDE_TOKEN), "utf8")).toBe(`${TOKEN}-piped`);
   expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-piped` }), minted)).toBe(`${join(t, CLAUDE_TOKEN)}, expires 2027-01-01`);
-  expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-env` }), minted)).toBe(`${join(t, CLAUDE_TOKEN)}, expiry unknown (set CLAUDE_CODE_OAUTH_TOKEN_MINTED to its mint date)`);
+  expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-env` }), minted)).toBe(`${join(t, CLAUDE_TOKEN)}, expiry unknown (set CLAUDE_CODE_OAUTH_TOKEN_MINTED to its mint date or CLAUDE_CODE_OAUTH_TOKEN_EXPIRES to its end date)`);
   expect(existsSync(join(t, CLAUDE_MINTED))).toBe(false);
   expect(claudeToken.health(io(), true, minted)).toEqual({ status: "ok" });
   writeFileSync(join(t, CLAUDE_TOKEN), `${TOKEN}-by-hand`);
@@ -125,4 +125,28 @@ test("tender auth stores the token with its mint date, keeps that date for the s
   await expect(claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}"` }))).rejects.toThrow("one line of printable characters");
   expect(readFileSync(join(t, CLAUDE_TOKEN), "utf8")).toBe(`${TOKEN}-by-hand`);
   expect(claudeToken.health(io(), true)).toEqual({ status: "ok" });
+});
+
+test("an end date given when storing overrides mint plus a year, sticks to the same token, and a bad one stores nothing", async () => {
+  const day = 86_400_000;
+  const now = Date.parse("2026-01-01T00:00:00Z");
+  const flow = (env: Record<string, string>, expires?: string) => ({ env, tty: false, expires, exec: async () => 0, paste: async () => TOKEN });
+  expect(await claudeToken.store(io(), flow({}, "2026-03-01"), now)).toBe(`${join(t, CLAUDE_TOKEN)}, expires 2026-03-01`);
+  expect(claudeToken.health(io(), true, now)).toEqual({ status: "expiry", expiresAt: now + 59 * day });
+  expect(await claudeToken.store(io(), flow({}), now + day)).toBe(`${join(t, CLAUDE_TOKEN)}, expires 2026-03-01`);
+  expect(claudeToken.health(io(), true, now + 60 * day)).toEqual({ status: "broken", reason: `${join(t, CLAUDE_TOKEN)} expired on 2026-03-01: run \`tender auth claude\`` });
+  expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-env`, CLAUDE_CODE_OAUTH_TOKEN_EXPIRES: "2026-06-01" }), now)).toBe(`${join(t, CLAUDE_TOKEN)}, expires 2026-06-01`);
+  expect(JSON.parse(readFileSync(join(t, CLAUDE_MINTED), "utf8")).expires).toBe("2026-06-01T00:00:00.000Z");
+  // The env date is for an env token only; a pasted one ignores it.
+  expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN_EXPIRES: "2026-06-01" }), now)).toBe(`${join(t, CLAUDE_TOKEN)}, expires 2027-01-01`);
+  const minted: string[][] = [];
+  for (const bad of ["2025-12-31", "2026-01-01", "2026-02-30", "soon"]) {
+    await expect(claudeToken.store(io(), { ...flow({}, bad), tty: true, exec: async (argv: string[]) => (minted.push(argv), 0) }, now)).rejects.toThrow("--expires must be the token's end date as YYYY-MM-DD, in the future");
+  }
+  expect(minted).toEqual([]);
+  for (const bad of ["2026-02-30", "soon"]) await expect(claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-bad`, CLAUDE_CODE_OAUTH_TOKEN_EXPIRES: bad }), now)).rejects.toThrow("CLAUDE_CODE_OAUTH_TOKEN_EXPIRES must be the token's end date as YYYY-MM-DD");
+  expect(readFileSync(join(t, CLAUDE_TOKEN), "utf8")).toBe(TOKEN);
+  // A pod restarted past its secret's end date still stores it, and the token reads broken.
+  expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-old`, CLAUDE_CODE_OAUTH_TOKEN_EXPIRES: "2025-12-31" }), now)).toBe(`${join(t, CLAUDE_TOKEN)}, expires 2025-12-31`);
+  expect(claudeToken.health(io(), true, now).status).toBe("broken");
 });

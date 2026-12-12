@@ -366,6 +366,23 @@ test("a runner's auth report shows per agent in status; a broken agent and a kno
     expect((await renew(again, bad)).status).toBe(400);
 });
 
+test("a known expiry alerts again from 3 days before it; a first report inside 3 days alerts once", async () => {
+  const h = hubWithWork();
+  const DAY = 86_400_000;
+  let clock = T0;
+  const api = hub(h.db, () => clock);
+  const renew = (expires_at: number) => api.fetch(new Request("http://hub.test/v1/renew", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ holds: [], auth: { claude: { source: "token", status: "expiry", expires_at } } }) }));
+  const alerts = () => h.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'alert.auth_expiry' ORDER BY id").all().map((e) => JSON.parse(e.data).expires_at);
+  for (const day of [0, 0.9, 1.5, 1.8]) {
+    clock = T0 + day * DAY;
+    expect((await renew(T0 + 4 * DAY)).status).toBe(200);
+  }
+  expect(alerts()).toEqual([T0 + 4 * DAY, T0 + 4 * DAY]);
+  await renew(clock + 2 * DAY);
+  await renew(clock + 2 * DAY);
+  expect(alerts()).toEqual([T0 + 4 * DAY, T0 + 4 * DAY, clock + 2 * DAY]);
+});
+
 test("a runner's partial auth report after its restart keeps the agents it leaves out, so a broken agent alerts once", async () => {
   const h = hubWithWork();
   let clock = T0;

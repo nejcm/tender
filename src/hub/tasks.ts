@@ -212,10 +212,10 @@ export function alert(db: Database, at: number, who: number | null, taskId: numb
   append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { ...(taskId !== null && { task: `T-${taskId}` }), ...payload, ...(on && { thread: { pr: on.pr, ...(on.branch !== null && { branch: on.branch }) } }) }, once });
 }
 
-const EXPIRY_ALERT_MS = 14 * 86_400_000;
+const EXPIRY_ALERT_DAYS = [3, 14];
 export const MAX_AUTH_AGENTS = 8;
 
-/** Updates runner `actor`'s agent credential states, keeping those a report leaves out; its owner is alerted once when an agent turns broken, and once per known expiry from `EXPIRY_ALERT_MS` before it. */
+/** Updates runner `actor`'s agent credential states, keeping those a report leaves out; its owner is alerted once when an agent turns broken, and once per known expiry from each of `EXPIRY_ALERT_DAYS` before it. */
 export function reportAuth(db: Database, at: number, actor: number, auth: Record<string, AuthState>) {
   const was = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(actor)?.auth ?? "{}") as Record<string, AuthState>;
   // A restarted runner reports only agents of repo configs it has read again, so a partial report must not reset the others.
@@ -225,7 +225,8 @@ export function reportAuth(db: Database, at: number, actor: number, auth: Record
   const runner = { runner: db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(actor)?.name };
   for (const [agent, s] of Object.entries(auth)) {
     if (s.status === "broken" && was[agent]?.status !== "broken") alert(db, at, actor, null, "auth_broken", { ...runner, agent, source: s.source, reason: s.reason }, `${actor}:${agent}:${at}`);
-    if (s.status === "expiry" && s.expires_at! - at <= EXPIRY_ALERT_MS) alert(db, at, actor, null, "auth_expiry", { ...runner, agent, source: s.source, expires_at: s.expires_at }, `${actor}:${agent}:${s.expires_at}`);
+    const days = s.status === "expiry" ? EXPIRY_ALERT_DAYS.find((d) => s.expires_at! - at <= d * 86_400_000) : undefined;
+    if (days) alert(db, at, actor, null, "auth_expiry", { ...runner, agent, source: s.source, expires_at: s.expires_at }, `${actor}:${agent}:${s.expires_at}:${days}`);
   }
 }
 

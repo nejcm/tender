@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { State } from "../src/session/state";
-import { dur, label, rows, table } from "../src/ui/status";
+import { agentLogins, authLines, dur, forgeLogin, label, rows, table } from "../src/ui/status";
 import { claudeFile, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
 
 useTempRoot();
@@ -106,4 +106,22 @@ test("an open question shows over idle only, and not once the ticket has a PR", 
   const rs = rows(config(), wins(...Object.keys(states).filter((id) => id !== "PER-9")), root, T * 1000, { claude: feed });
   expect(rs.map((r) => `${r.id}:${r.state}`)).toEqual(["PER-1:question", "PER-2:unknown", "PER-3:working", "PER-4:waiting", "PER-5:idle", "PER-6:idle", "PER-7:ended", "PER-8:idle", "PER-9:ended"]);
   expect(table(rs).split("\n").at(-1)).toMatch(/^PER-9\s+acme\/web\s+claude\s+orphan\s+orphan\s/);
+});
+
+test("status reads each selected or installed agent's auth and the forge login locally, printing no secret", async () => {
+  const cfg = config({ runner: { auth: { codex: "api-key" } }, hub: { githubApp: { id: 7, key: "file:app.pem" } } });
+  expect(agentLogins(cfg, root, () => false)).toEqual({ codex: { source: "api-key", status: "broken", reason: expect.stringContaining(".codex-tender/api-key") } });
+  const agents = agentLogins(cfg, root, () => true);
+  const viaHub = config({ runner: { hub: "http://hub", token: "file:node.token", auth: { codex: "hub" } }, hub: undefined });
+  expect([Object.keys(agentLogins(viaHub, root, () => true)), Object.keys(agentLogins(viaHub, root, () => true, false))]).toEqual([["claude", "codex"], ["claude"]]);
+  expect(Object.keys(agents)).toEqual(["claude", "codex"]);
+  const argvs: string[][] = [];
+  const io = (code: number) => ({ dry: false, home: root, log: () => {}, fetch, run: async (argv: string[]) => (argvs.push(argv), { code, out: "", err: code ? "X Failed to log in to github.com account a (keyring)\n  - Token: gho_****" : "" }) });
+  const ok = await forgeLogin(cfg, io(0));
+  expect([argvs, ok]).toEqual([[["gh", "auth", "status"]], { name: "github", ok: true, app: 7 }]);
+  const lines = authLines({ agents, forge: await forgeLogin(config(), io(1)) });
+  expect(lines[0]).toBe("auth claude token  ok");
+  expect(lines[1]).toStartWith("auth codex api-key  broken (");
+  expect(lines[2]).toStartWith("forge github  not logged in (gh auth status: X Failed to log in");
+  expect(authLines({ agents: { claude: { source: "token", status: "expiry", expires_at: Date.parse("2027-01-01") } }, forge: ok })).toEqual(["auth claude token  expires 2027-01-01", "forge github  logged in  App 7"]);
 });

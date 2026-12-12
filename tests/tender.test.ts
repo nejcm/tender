@@ -469,6 +469,11 @@ test("auth --device-auth takes only codex, without --env", () => {
   for (const argv of [["auth", "claude", "--device-auth"], ["auth", "--env", "--device-auth"], ["auth", "codex", "--env", "--device-auth"]]) expect(parseArgs(argv)).toEqual({ error: "--device-auth takes only `auth codex`, without --env" });
 });
 
+test("auth --expires takes only claude, without --env", () => {
+  expect(parseArgs(["auth", "claude", "--expires", "2027-01-01"])).toMatchObject({ cmd: "auth", id: "claude", opts: { "--expires": "2027-01-01" } });
+  for (const argv of [["auth", "codex", "--expires", "2027-01-01"], ["auth", "--env", "--expires", "2027-01-01"], ["auth", "claude", "--env", "--expires", "2027-01-01"]]) expect(parseArgs(argv)).toEqual({ error: "--expires takes only `auth claude`, without --env, which reads the end date from env" });
+});
+
 test("auth --device-auth refuses a selected source without a device login and leaves its stored key alone", async () => {
   const cfg = join(root, "tender.json");
   writeFileSync(cfg, JSON.stringify(raw({ runner: { auth: { codex: "api-key" } } })));
