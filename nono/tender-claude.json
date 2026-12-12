@@ -211,7 +211,7 @@
       "command": [
         "/bin/sh",
         "-c",
-        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\") && [ -n \"$t\" ] && printf '%s' \"$t\"; else exec gh auth token; fi"
+        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\") && [ -n \"$t\" ] && printf '%s' \"$t\"; else exec env -u GH_CONFIG_DIR gh auth token; fi"
       ],
       "timeout_secs": 5,
       "cache_ttl_secs": 900
@@ -220,7 +220,7 @@
       "command": [
         "/bin/sh",
         "-c",
-        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\"); else t=$(gh auth token); fi && [ -n \"$t\" ] && printf 'x-access-token:%s' \"$t\""
+        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\"); else t=$(env -u GH_CONFIG_DIR gh auth token); fi && [ -n \"$t\" ] && printf 'x-access-token:%s' \"$t\""
       ],
       "timeout_secs": 5,
       "cache_ttl_secs": 900
