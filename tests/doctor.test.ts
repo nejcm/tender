@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { type Check, checks, doctor, preflight, script, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
-import { BARE, config, fakeApiKey, fakeIo, repoFiles, root, SECRETS, src, useTempRoot } from "./helpers";
+import { BARE, config, fakeApiKey, fakeIo, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
 useTempRoot();
@@ -309,10 +309,17 @@ test("preflight: on a host with node, one read-only hub call checks the hub's UR
   expect(out[0]).toStartWith(`hub http://hub failed: no hub token at ${tokenFile}`);
 });
 
-test("preflight warns that sandbox none sessions see a selected API key", async () => {
+test("preflight warns that sandbox none sessions see a selected API key, only for an agent the repo runs", async () => {
   fakeApiKey("codex");
-  const logs: string[] = [];
   const cfg = config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } });
-  await preflight(cfg, fakeIo().io, async () => {}, (m) => logs.push(m));
-  expect(logs.filter((l) => l.includes("api-key"))).toEqual(['WARN codex api-key: sandbox "none" sessions (acme/web) see the real key']);
+  const warned = async () => {
+    const logs: string[] = [];
+    await preflight(cfg, fakeIo().io, async () => {}, (m) => logs.push(m));
+    return logs.filter((l) => l.includes("see the real key"));
+  };
+  mkdirSync(cfg.repos["acme/web"]!.path, { recursive: true });
+  expect(await warned()).toEqual([]);
+  repoFiles["config.yaml"] = "agent: codex\n";
+  setBaseSha("b".repeat(40));
+  expect(await warned()).toEqual(['WARN codex api-key: sandbox "none" sessions (acme/web) see the real key']);
 });

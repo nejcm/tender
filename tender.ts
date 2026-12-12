@@ -3,9 +3,9 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { checkProfile, feedbackWarnings, keyWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
+import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
-import { doctor, preflight } from "./src/doctor";
+import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
 import { localHub, probeSources, runsLocal } from "./src/local";
 import { notifying } from "./src/notify";
@@ -25,7 +25,7 @@ import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { AGENT_NAMES, AGENTS, authName, type AgentName } from "./src/agents";
+import { AGENT_NAMES, AGENTS, authName, DEVICE_AUTH, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
@@ -195,13 +195,14 @@ function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, 
   return "";
 }
 
+const AUTH_USAGE = `auth ${AGENT_NAMES.join(" | ")} | auth ${DEVICE_AUTH.join(" | ")} --device-auth | auth --env [${AGENT_NAMES.join(" | ")}]`;
 const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
   runner run
   runner tail <ID | owner/repo/ID> [-n 20] [--no-follow]
   runner open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
-  auth ${AGENT_NAMES.join(" | ")} | auth --env [${AGENT_NAMES.join(" | ")}]
+  ${AUTH_USAGE}
   status [--json]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | rule] [--dry-run]
@@ -237,7 +238,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   runner: [],
   "runner tail": ["-n", "--no-follow"],
   "runner open": ["--tool", "--exec"],
-  auth: ["--env"],
+  auth: ["--env", "--device-auth"],
   status: ["--json"],
   watch: ["--interval", "--plain"],
   intake: ["--dry-run"],
@@ -351,7 +352,8 @@ export function parseArgs(argv: string[]) {
   if (!cmd) return fail("missing <command>");
   if (!CMD_FLAGS[cmd]) return fail(`unknown command ${cmd}`);
   // Never echoes an operand: one may be a secret.
-  if (cmd === "auth" && (pos.length > 2 || (id === undefined ? !vals.has("--env") : !Object.hasOwn(SUBCOMMANDS.auth!, id)))) return fail(`usage: auth ${AGENT_NAMES.join(" | ")} | auth --env [${AGENT_NAMES.join(" | ")}]`);
+  if (cmd === "auth" && (pos.length > 2 || (id === undefined ? !vals.has("--env") : !Object.hasOwn(SUBCOMMANDS.auth!, id)))) return fail(`usage: ${AUTH_USAGE}`);
+  if (cmd === "auth" && vals.has("--device-auth") && (!DEVICE_AUTH.includes(id as AgentName) || vals.has("--env"))) return fail(`--device-auth takes only \`auth ${DEVICE_AUTH.join(" | ")}\`, without --env`);
   // A bare `asks` lists them.
   const subs = (cmd === "asks" && id === undefined) || cmd === "auth" ? undefined : SUBCOMMANDS[cmd];
   const want = subs && id !== undefined && Object.hasOwn(subs, id) ? subs[id]! : undefined;
@@ -485,6 +487,7 @@ async function main(argv: string[]) {
         ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
         env: process.env,
         tty: !fromEnv && !!process.stdin.isTTY,
+        deviceAuth: opts["--device-auth"] !== undefined,
         exec: fromEnv ? refuse : (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
         paste: fromEnv ? refuse : async (ask: string) => {
           if (!flow.tty) return await Bun.stdin.text();
@@ -498,6 +501,7 @@ async function main(argv: string[]) {
         },
       };
       try {
+        if (flow.deviceAuth && !AGENTS[agent].auth[source]!.deviceAuth) throw new Error("this source has no device login: --device-auth needs a login source");
         console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
       } catch (e) {
         console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
@@ -844,8 +848,8 @@ async function main(argv: string[]) {
     const node = own ? hub?.owner : cfg.node;
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
-  for (const w of keyWarnings(cfg)) io.log(w);
   await cloneAll(cfg, io);
+  for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} })) io.log(w);
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
   hub?.start();
   mkdirSync(cfg.workspaceRoot, { recursive: true });

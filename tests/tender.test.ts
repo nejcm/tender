@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { execHandoff, holdLock, lockFd, parseArgs, sourceLines, spawnRun } from "../tender";
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
@@ -454,7 +454,7 @@ test("with no sources, task, asks and msg work the local hub through the CLI, an
 }, 30_000);
 
 test("auth takes one agent name, or --env and at most one, and never echoes an operand", () => {
-  const usage = { error: "usage: auth claude | codex | auth --env [claude | codex]" };
+  const usage = { error: "usage: auth claude | codex | auth codex --device-auth | auth --env [claude | codex]" };
   expect(parseArgs(["auth", "claude"])).toMatchObject({ cmd: "auth", id: "claude" });
   expect(parseArgs(["auth", "codex"])).toMatchObject({ cmd: "auth", id: "codex" });
   expect(parseArgs(["auth", "--env"])).toMatchObject({ cmd: "auth", id: undefined, opts: { "--env": "" } });
@@ -462,6 +462,23 @@ test("auth takes one agent name, or --env and at most one, and never echoes an o
   expect(parseArgs(["auth", "codex", "--env"])).toMatchObject({ cmd: "auth", id: "codex", opts: { "--env": "" } });
   const key = "sk-fake-openai-env-key";
   for (const argv of [["auth"], ["auth", "gemini"], ["auth", key], ["auth", "claude", key], ["auth", "--env", key], ["auth", "--env", "claude", key]]) expect(parseArgs(argv)).toEqual(usage);
+});
+
+test("auth --device-auth takes only codex, without --env", () => {
+  expect(parseArgs(["auth", "codex", "--device-auth"])).toMatchObject({ cmd: "auth", id: "codex", opts: { "--device-auth": "" } });
+  for (const argv of [["auth", "claude", "--device-auth"], ["auth", "--env", "--device-auth"], ["auth", "codex", "--env", "--device-auth"]]) expect(parseArgs(argv)).toEqual({ error: "--device-auth takes only `auth codex`, without --env" });
+});
+
+test("auth --device-auth refuses a selected source without a device login and leaves its stored key alone", async () => {
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify(raw({ runner: { auth: { codex: "api-key" } } })));
+  const file = join(root, ".codex-tender/api-key");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "sk-fake-old-key", { mode: 0o600 });
+  const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", "codex", "--device-auth", "--config", cfg], { env: { ...process.env, HOME: root, OPENAI_API_KEY: "sk-fake-new-key" }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const out = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text());
+  expect([await p.exited, out]).toEqual([1, "auth codex api-key: this source has no device login: --device-auth needs a login source\n"]);
+  expect(readFileSync(file, "utf8")).toBe("sk-fake-old-key");
 });
 
 test("auth stores env secrets as private files on the host, never echoing them", async () => {

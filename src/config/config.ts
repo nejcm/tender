@@ -33,10 +33,14 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
-export const keyWarnings = (cfg: Config) => {
-  const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none").map((r) => r.key);
-  return bare.length ? Object.entries(cfg.agentAuth ?? {}).filter(([, s]) => s === "api-key").map(([a]) => `WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`) : [];
-};
+/** `uses`: the agents each repo's config runs sessions with, by repo key. */
+export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>) =>
+  Object.entries(cfg.agentAuth ?? {})
+    .filter(([, s]) => s === "api-key")
+    .flatMap(([a]) => {
+      const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none" && uses.get(r.key)?.has(a as AgentName)).map((r) => r.key);
+      return bare.length ? [`WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`] : [];
+    });
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];

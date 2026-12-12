@@ -27,7 +27,7 @@ export type AuthResolution = {
 };
 export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe" };
 /** What `tender auth` hands a source: the host env, whether stdin is a terminal, a CLI run on it (its exit code), one pasted secret, and on a hub host the file beside its store that a hub-held login goes to. */
-export type AuthFlow = { env: Record<string, string | undefined>; tty: boolean; exec(argv: string[], env?: Record<string, string>): Promise<number>; paste(prompt: string): Promise<string>; hubStore?: { file: string; commit(login: string): void } };
+export type AuthFlow = { env: Record<string, string | undefined>; tty: boolean; deviceAuth?: boolean; exec(argv: string[], env?: Record<string, string>): Promise<number>; paste(prompt: string): Promise<string>; hubStore?: { file: string; commit(login: string): void } };
 export interface AuthSource {
   secretEnv: string[];
   /** Stores the credential on this host, from `env` when it holds one, else through the source's own flow; returns what it stored. */
@@ -40,6 +40,8 @@ export interface AuthSource {
   broker?: LoginBroker;
   /** Takes the hub's state of that login, which each renew answers; the source's health follows it. */
   hubState?(state: HubLoginState | undefined): void;
+  /** Its login takes `tender auth --device-auth`. */
+  deviceAuth?: true;
 }
 
 export function authProfile<T extends { network?: { allow_domain?: string[]; credentials?: string[]; custom_credentials?: Record<string, unknown> } }>(profile: T, auth: AuthResolution[]): T {

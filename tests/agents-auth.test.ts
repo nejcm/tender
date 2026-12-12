@@ -145,6 +145,18 @@ test.each([...AGENT_NAMES])("every %s source stores its credential through tende
   expect(execs).toEqual(name === "codex" ? [["codex", "login", JSON.stringify({ CODEX_HOME: join(root, ".codex-tender") })]] : []);
 });
 
+test("the Codex login source runs codex login --device-auth when asked", async () => {
+  const { io } = fakeIo();
+  const execs: string[][] = [];
+  const exec = async (argv: string[], e?: Record<string, string>) => {
+    execs.push(argv);
+    writeFileSync(join(e!.CODEX_HOME!, "auth.json"), fixtures.codex.contents);
+    return 0;
+  };
+  await AGENTS.codex.auth.login!.store(io, { env: {}, tty: true, deviceAuth: true, exec, paste: async () => "" });
+  expect(execs).toEqual([["codex", "login", "--device-auth"]]);
+});
+
 test("authState reports what the hub alerts on: a known expiry, a broken source in any sandbox mode, and a Codex login the host renews as ok", () => {
   const { io } = fakeIo();
   const cfg = config();

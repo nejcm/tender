@@ -247,10 +247,11 @@ export function codexSource(home: (wt: string) => string): AuthSource {
   };
   return {
     secretEnv: ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
+    deviceAuth: true,
     store: async (io, flow) => {
       const dir = join(io.home, ".codex-tender");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      if (await flow.exec(["codex", "login"], { CODEX_HOME: dir })) throw new Error("`codex login` failed");
+      if (await flow.exec(["codex", "login", ...(flow.deviceAuth ? ["--device-auth"] : [])], { CODEX_HOME: dir })) throw new Error("`codex login` failed");
       const state = health(io, true);
       if (state.status === "broken") throw new Error(state.reason);
       return join(io.home, CODEX_AUTH);
@@ -353,6 +354,7 @@ export function codexHubSource(home: (wt: string) => string): AuthSource {
   let state: HubLoginState | undefined;
   return {
     secretEnv: ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
+    deviceAuth: true,
     claimFile: (wt) => codexHubFile(home(wt)),
     broker: codexBroker,
     store: async (_io, flow, now = Date.now()) => {
@@ -361,7 +363,7 @@ export function codexHubSource(home: (wt: string) => string): AuthSource {
       mkdirSync(dirname(file), { recursive: true });
       const tmp = mkdtempSync(join(dirname(file), ".codex-login-"));
       try {
-        if (await flow.exec(["codex", "login"], { CODEX_HOME: tmp })) throw new Error("`codex login` failed");
+        if (await flow.exec(["codex", "login", ...(flow.deviceAuth ? ["--device-auth"] : [])], { CODEX_HOME: tmp })) throw new Error("`codex login` failed");
         let login: string;
         try {
           login = readFileSync(join(tmp, "auth.json"), "utf8");

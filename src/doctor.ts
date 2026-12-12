@@ -84,6 +84,13 @@ export function verdicts(cs: Check[], out: string) {
   });
 }
 
+/** `keyWarnings` for the agents each `none` repo's config runs; a repo whose config is unknown counts as the default agent. */
+export async function bareKeyWarnings(cfg: Config, io: Io) {
+  const uses = new Map<string, Set<AgentName>>();
+  for (const r of Object.values(cfg.repos)) if (r.sandbox === "none") uses.set(r.key, await agentsOf(io, [r], () => {}));
+  return keyWarnings(cfg, uses);
+}
+
 async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   const agents = new Set<AgentName>();
   for (const r of repos) {
@@ -108,7 +115,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   const fail = (m: string) => void ((ok = false), say(m));
   const ro: Io = { ...io, dry: true, event: undefined };
   const quiet = { ...ro, log: () => {} };
-  for (const w of [...feedbackWarnings(cfg), ...keyWarnings(cfg)]) say(w);
+  for (const w of feedbackWarnings(cfg)) say(w);
   const hub = cfg.node && (await hubStatus(ro, cfg.node));
   if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
   else if (hub) hearHub(hub.logins);
@@ -118,6 +125,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
     const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
     if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
   }
+  for (const w of await bareKeyWarnings(cfg, quiet)) say(w);
   const used = await agentsOf(quiet, Object.values(cfg.repos), () => {});
   if (cfg.judge) used.add(cfg.judge.agent);
   for (const name of AGENT_NAMES) {

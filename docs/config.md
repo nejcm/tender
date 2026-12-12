@@ -375,7 +375,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   runner open <ID | owner/repo/ID> [--tool claude|codex|t3|editor] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
-  auth claude | codex | auth --env [claude | codex]
+  auth claude | codex | auth codex --device-auth | auth --env [claude | codex]
   status [--json]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | rule] [--dry-run]

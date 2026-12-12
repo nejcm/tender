@@ -52,8 +52,9 @@ test("runner auth accepts only listed sources, api-key on any lane", () => {
   expect(() => config({ runner: { auth: { other: "login" } } })).toThrow("runner.auth.other: unknown agent");
   const bare = config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } });
   expect(bare.agentAuth).toEqual({ codex: "api-key" });
-  expect(keyWarnings(bare)).toEqual(['WARN codex api-key: sandbox "none" sessions (acme/web) see the real key']);
-  expect(keyWarnings(config({ runner: { auth: { codex: "api-key" } } }))).toEqual([]);
+  expect(keyWarnings(bare, new Map([["acme/web", new Set(["codex"] as const)]]))).toEqual(['WARN codex api-key: sandbox "none" sessions (acme/web) see the real key']);
+  expect(keyWarnings(bare, new Map([["acme/web", new Set(["claude"] as const)]]))).toEqual([]);
+  expect(keyWarnings(config({ runner: { auth: { codex: "api-key" } } }), new Map([["acme/web", new Set(["codex"] as const)]]))).toEqual([]);
 });
 
 test("a shared API-key source stores its env var or a pasted key as a private file, replacing a link", async () => {
