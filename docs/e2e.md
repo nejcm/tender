@@ -50,12 +50,12 @@ TENDER_E2E_ALLOW=tender-e2e/web,tender-e2e/api,linear:E2E bun scripts/e2e-reset.
 
 It uses `gh` with the environment's `GH_TOKEN` and `LINEAR_API_KEY` (only when a Linear seed is listed).
 
-The baseline before replaying a phase:
-1. Stop the runners and `hub serve`, then on each runner host `tmux kill-session -t tender` (the `runner.tmuxSession`) and `systemctl --user kill --signal=KILL 'tender-*.scope'`: sessions outlive a stopped runner, and a restart resumes them.
-2. Delete each runner's and the hub's `workspaceRoot` (`~/agent-ws`; and `hub.db` when set), first moving aside any kept clone you want: a task the store holds `done` stays done when its ticket is reopened, and a session clone left there is reused, old work included. A local hub mints its owner and node tokens again at start; a served hub's new store knows no identity, so repeat its [Install](deploying.md#install) steps 3–5, `tender agent new` and `tender join` for each other runner and `tender pool new` for each pool, or a runner's next call is refused and it exits.
-3. Replace each seed whose PR merged, or whose body a scenario edited, with a new seed for a new one-file change (or put the body back by hand): the merged change is already on the base branch, and the reset leaves bodies alone.
-4. List every ready ticket intake, judge or a finding filed in `seeds` with no labels, or close it by hand, so the next run does not pick it up.
-5. Run the reset, dry run first.
+The baseline before replaying a phase; steps 1–4 run with no tender process up:
+1. Stop every tender process: runners, `tender node` and `hub serve`. Then on each runner host end its sessions, which outlive a stopped runner and would be resumed: `tmux kill-session -t tender` (the `runner.tmuxSession`) and `systemctl --user kill --signal=KILL "tender-$(printf %s "$HOME/agent-ws" | sha256sum | cut -c1-8):*"` (the hash of the absolute `workspaceRoot` names that workspace's session scopes only).
+2. Delete each host's `workspaceRoot` (`~/agent-ws`), first moving aside any kept clone you want, and, when `hub.db` is set, every file beside it whose name starts with its name. That removes the hub and node stores, whose tasks held `done` stay done when their tickets are reopened; the session clones, which a new claim would reuse, old work included; and the hub's Codex login, `<hub.db>.codex-login.json`.
+3. Retire every ticket that must not run again: a seed whose PR merged or whose body a scenario edited, and each ready ticket intake, judge or a finding filed. Keep it in `seeds` with `"labels": []`, so the reset strips its ready label, and add a new seed for a new one-file change in place of a merged or edited one: the merged change is already on the base branch, and the reset leaves bodies alone.
+4. Run the reset, dry run first.
+5. A local hub mints its owner and node tokens again when the runner starts. For a served hub, on the hub host: `tender auth codex` again when a runner uses `runner.auth.codex: "hub"`; [Install](deploying.md#install) steps 3–4; `tender agent new` for each runner and developer node, `tender pool new` for each pool. Then start `hub serve`, `tender join <code>` on each machine, give pool runners the new secret as `TENDER_POOL_SECRET`, and start the nodes and runners. A runner started with its old token is refused and exits.
 
 ## Checklist
 
@@ -192,6 +192,6 @@ Spend cap for agent runs: ____
 | Steady load | Phase 3 shape, a stream of small tickets | Run 2–3 days | All tickets reach Ready to merge or a documented park | | |
 | Memory | As above | Sample RSS of hub, node and runner | Flat after warm-up | | |
 | Feed | As above | `tender feed` | No gaps or duplicates | | |
-| Leftover clones and worktrees | As above | List `agent-ws` at the end | Only live tickets' clones and clones kept with a logged `left in place` reason | | |
+| Leftover clones and worktrees | As above | List `agent-ws` at the end | Only live tickets' clones, clones kept with a logged `left in place` reason, and canceled tickets' clones (`ticket canceled; clone and files kept`) | | |
 | Orphan PRs | As above | `tender prs --dry-run` | None | | |
 | Token leaks in logs | As above | Grep logs for token prefixes (`ghs_`, `ghp_`, `github_pat_`, `sk-`, `lin_api_`) | No match | | |
