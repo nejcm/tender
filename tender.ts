@@ -117,7 +117,8 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity,
   const cmd = argv.slice(0, 3).join(" ");
   const clean = Object.fromEntries(Object.entries(env ?? process.env).filter(([k]) => !LOCAL_GIT.has(k)));
   signal?.throwIfAborted();
-  const p = Bun.spawn([process.platform === "darwin" ? "gtimeout" : "timeout", "-k", "5", String(secs), ...argv], { cwd, env: clean, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached });
+  // uutils `timeout` (Ubuntu 25.10+) does not ignore TTIN/TTOU as GNU's does, so a command reading the terminal would stop it with its group.
+  const p = Bun.spawn(["sh", "-c", 'trap "" TTIN TTOU; exec "$@"', "sh", process.platform === "darwin" ? "gtimeout" : "timeout", "-k", "5", String(secs), ...argv], { cwd, env: clean, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached });
   // `timeout` leads its own process group; killing it too covers the moment before its setpgid.
   const group = processGroup(p.pid);
   const stop = () => {

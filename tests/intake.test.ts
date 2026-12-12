@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { autoLabels, changed, intakeSource, marker, ticketAt } from "../src/intake";
@@ -91,6 +91,15 @@ test.skipIf(process.platform !== "linux" || !Bun.which("script"))("protocol: fro
   const out = Bun.spawnSync(["script", "-qec", `${quote(process.execPath)} ${quote(file)}`, "/dev/null"], { stdin: "ignore", env: { ...process.env, SHELL: "/bin/sh" } }).stdout.toString();
   const [detached, attached] = out.split(/\r?\n/).filter(Boolean);
   expect([detached !== "124", attached]).toEqual([true, "124"]);
+});
+
+test.skipIf(process.platform !== "linux")("protocol: timeout starts with TTIN and TTOU ignored, so a command reading the terminal cannot stop it with its group", async () => {
+  const bin = join(root, "fake-bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "timeout"), "#!/bin/sh\ngrep SigIgn /proc/$$/status\n", { mode: 0o755 });
+  const out = (await spawnRun(["true"], undefined, 1, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } })).out;
+  const ignored = BigInt(`0x${/SigIgn:\s*([0-9a-f]+)/.exec(out)![1]}`);
+  expect([(ignored >> 20n) & 1n, (ignored >> 21n) & 1n]).toEqual([1n, 1n]);
 });
 
 test("protocol: a detached command still meets its deadline", async () => {
