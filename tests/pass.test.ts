@@ -3,7 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, rea
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
 import { canonCache } from "../src/forges/github";
-import { hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
+import { agentExeGrant, hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
 import { seedClaude } from "../src/agents/claude";
 import { claudeToken } from "../src/agents/claude/auth";
 import { writeAuthFiles } from "../src/agents/agent";
@@ -27,6 +27,14 @@ const tmuxed = (respond: (a: string[]) => { code?: number; out?: string } | unde
 
 const unit = (id: string) => scopeUnit(config(), "acme/web", id);
 const ses = (c: Config, agent: AgentName = "claude") => ({ ...web(c), agent });
+
+test("launcher: nono reads the agent CLI that PATH finds, so a wrapper outside the profile's dirs still starts", () => {
+  const wrapper = "/home/u/.local/state/omarchy/agent-accounts/bin/claude";
+  expect(agentExeGrant("claude", (cmd) => (cmd === "claude" ? wrapper : null))).toEqual([["--read-file", wrapper]]);
+  expect(agentExeGrant("codex", () => null)).toEqual([]);
+  const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", [], undefined, SYSTEMD, undefined, undefined, [["--read-file", wrapper]]);
+  expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
+});
 
 test("render is single-pass so ticket text cannot expand placeholders", () => {
   expect(render("{{title}} / {{body}} / {{nope}}", { title: "{{body}}", body: "b" })).toBe("{{body}} / b / {{nope}}");

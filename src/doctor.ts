@@ -6,7 +6,7 @@ import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { cloned, nonoAuthProfile, nonoRun, sessionGrants } from "./session/launcher";
+import { agentExeGrant, cloned, nonoAuthProfile, nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo } from "./types";
 import { secretEnv } from "./trackers/registry";
 import { GIT, quote, read } from "./util";
@@ -72,6 +72,10 @@ export function checks(home: string, tmp: string, repos: string[], agent: AgentN
 /** A bash script printing `<index>\t<exit code>\t<output on one line>` per check not skipped; C locale, so errors read `Permission denied`; `set +x`, so an inherited SHELLOPTS=xtrace can't trace env values into it. */
 export const script = (cs: Check[]) =>
   `set +x\nexport LC_ALL=C\nt() { o=$(bash -c "set +x; $2" 2>&1 </dev/null); r=$?; printf '%s\\t%s\\t%s\\n' "$1" "$r" "$(printf %s "$o" | tr '\\t\\n' '  ' | tail -c 300)"; }\n${cs.flatMap((c, i) => (c.skip ? [] : [`t ${i} ${quote(c.cmd)}`])).join("\n")}\n`;
+
+/** Runs the agent CLI as a session would, last, so its failure is the sandbox's exit code and last stderr line. */
+export const startsCheck = (agent: AgentName, wt: string) =>
+  `${AGENTS[agent].launch(quote(wt), "", true)[0]}\no=$(${agent} --version 2>&1 </dev/null) || { echo "${agent} --version failed in the sandbox: $(printf %s "$o" | tail -n1)" >&2; exit 1; }\n`;
 
 /** One verdict per probe from the script's output: FAIL if a run check failed or has no line, SKIP if none ran. */
 export function verdicts(cs: Check[], out: string) {
@@ -177,7 +181,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
         const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth);
-        const res = await io.run([...nonoRun(path, tenderDir, sessionGrants(wt, base)), "bash", "-c", script(cs)], wt, 120, { env });
+        const res = await io.run([...nonoRun(path, tenderDir, [...sessionGrants(wt, base), ...agentExeGrant(agent)]), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile}:`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));
