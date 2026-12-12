@@ -4,12 +4,14 @@ How Claude Code and Codex sessions authenticate.
 
 ## API keys
 
-`runner.auth` selects a credential source per agent. Omit an agent to use its default: Claude's [`token`](#claude-auth), Codex's [`login`](#codex-auth). Codex also has [`hub`](#codex-on-the-hub), a login the hub holds for all its runners. To use API keys on a runner whose repos all use nono, set `"auth": {"claude": "api-key", "codex": "api-key"}` inside `runner` in `tender.json`. Set either agent independently.
+`runner.auth` selects a credential source per agent. Omit an agent to use its default: Claude's [`token`](#claude-auth), Codex's [`login`](#codex-auth). Codex also has [`hub`](#codex-on-the-hub), a login the hub holds for all its runners. To use API keys, set `"auth": {"claude": "api-key", "codex": "api-key"}` inside `runner` in `tender.json`. Set either agent independently.
 
 - Claude reads its key through nono from `~/.claude-tender/api-key`. The proxy replaces `ANTHROPIC_API_KEY`'s phantom with the real `x-api-key` for `api.anthropic.com`. Tender approves only the phantom for the interactive CLI.
 - Codex reads its key through nono from `~/.codex-tender/api-key`. The proxy replaces `OPENAI_API_KEY`'s phantom with the real bearer for `api.openai.com`. Codex's sandbox writes only that phantom to its own `auth.json`.
 
 A sandboxed process can use the key through nono on any endpoint of the provider's API, subject to the key's permissions. Use a dedicated project key with the most restrictive permissions the CLI needs.
+
+On a `sandbox: "none"` repo there is no proxy, so the session holds the real key. Its launch script reads the file on the host and exports `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, with shell tracing off, failing the start if the file is not a private regular file (no group, other or special permission bits) holding only `A-Za-z0-9._~+/=-` and trailing line breaks; `tender auth` refuses any other key or token before it replaces the stored one; Claude then approves the key in its `.claude.json`, and Codex writes it to `$CODEX_HOME/auth.json` (mode 600). The key never lands in the script, the prompt or the logs. `tender runner doctor` and `tender runner run` warn for each agent whose `api-key` a `none` repo uses. A runner with a `none` repo takes no intake or judge work, and judges always run under nono.
 
 nono derives each base URL variable from its route name. The `anthropic` route sets `ANTHROPIC_BASE_URL` to `http://127.0.0.1:<port>/anthropic`, and the `openai` route sets `OPENAI_BASE_URL` to `http://127.0.0.1:<port>/openai`. Leave both base URLs unset in the agent templates so the CLIs use the proxy URLs. In the Codex template, use the default model provider and keep `cli_auth_credentials_store` at its default or set it to `"file"`.
 

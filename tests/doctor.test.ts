@@ -308,3 +308,11 @@ test("preflight: on a host with node, one read-only hub call checks the hub's UR
   expect(await preflight(cfg, fakeIo().io, probeSources, (m) => out.push(m))).toBe(false);
   expect(out[0]).toStartWith(`hub http://hub failed: no hub token at ${tokenFile}`);
 });
+
+test("preflight warns that sandbox none sessions see a selected API key", async () => {
+  fakeApiKey("codex");
+  const logs: string[] = [];
+  const cfg = config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } });
+  await preflight(cfg, fakeIo().io, async () => {}, (m) => logs.push(m));
+  expect(logs.filter((l) => l.includes("api-key"))).toEqual(['WARN codex api-key: sandbox "none" sessions (acme/web) see the real key']);
+});

@@ -33,6 +33,10 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
+export const keyWarnings = (cfg: Config) => {
+  const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none").map((r) => r.key);
+  return bare.length ? Object.entries(cfg.agentAuth ?? {}).filter(([, s]) => s === "api-key").map(([a]) => `WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`) : [];
+};
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
@@ -196,7 +200,6 @@ export function parseConfig(raw: any, base: string): Config {
     ats[key] = at;
   }
   const bare = keys.filter((k) => repos[k]!.sandbox === "none");
-  check(!bare.length || !obj(auth) || !Object.values(auth).includes("api-key"), 'runner.auth: api-key requires sandbox: "nono"');
   check(!bare.length || maxConcurrent === 1, `runner.maxConcurrent: must be 1 with sandbox "none" (${bare.join(", ")}): the container bounds one session only`);
   check(new Set(keys.map((k) => k.toLowerCase())).size === keys.length, "repos: names must be unique ignoring case");
   check(new Set(Object.values(repos).map((r) => r.path)).size === keys.length, "repos: paths must be unique");

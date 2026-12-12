@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
+import { checkProfile, feedbackWarnings, keyWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
@@ -844,6 +844,7 @@ async function main(argv: string[]) {
     const node = own ? hub?.owner : cfg.node;
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
+  for (const w of keyWarnings(cfg)) io.log(w);
   await cloneAll(cfg, io);
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
   hub?.start();

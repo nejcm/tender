@@ -69,15 +69,18 @@ test("a sandboxed session gets the token only through nono's file route, never i
   }
 });
 
-test("an unsandboxed primary reads the token in its script; a helper gets nothing; a missing token fails only a primary or judge", async () => {
+test("an unsandboxed primary reads the token in its script, untraced and without trailing CR; a helper gets nothing; a missing token fails only a primary or judge", async () => {
   const target = { dir: join(t, "w.claude"), nono: false } as const;
   for (const nono of [true, false]) {
     await expect(claudeToken.resolve(io(), { ...target, nono, purpose: "primary" })).rejects.toThrow("claude setup-token");
     expect(await claudeToken.resolve(io(), { ...target, nono, purpose: "helper" })).toEqual({});
   }
   await expect(claudeToken.resolve(io(), { ...target, nono: true, purpose: "judge" })).rejects.toThrow("claude setup-token");
-  file(join(t, CLAUDE_TOKEN), TOKEN, 0o600);
-  expect(await claudeToken.resolve(io(), { ...target, purpose: "primary" })).toEqual({ shellEnv: `CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/${CLAUDE_TOKEN}")" || exit 1\nexport CLAUDE_CODE_OAUTH_TOKEN\n` });
+  file(join(t, CLAUDE_TOKEN), `${TOKEN}\r\n`, 0o600);
+  const { shellEnv } = await claudeToken.resolve(io(), { ...target, purpose: "primary" });
+  const run = Bun.spawnSync(["/bin/bash", "-c", `${shellEnv}printenv CLAUDE_CODE_OAUTH_TOKEN`], { env: { PATH: "/usr/bin:/bin", SHELLOPTS: "xtrace" } });
+  expect([run.exitCode, run.stdout.toString()]).toEqual([0, `${TOKEN}\n`]);
+  expect(run.stderr.toString()).not.toContain(TOKEN);
   expect(await claudeToken.resolve(io(), { ...target, purpose: "helper" })).toEqual({});
 });
 
@@ -119,4 +122,7 @@ test("tender auth stores the token with its mint date, keeps that date for the s
   expect(claudeToken.health(io(), true)).toEqual({ status: "ok" });
   await expect(claudeToken.store(io(), { ...flow({}), exec: async () => 1 })).rejects.toThrow("`claude setup-token` failed");
   await expect(claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: "two words" }))).rejects.toThrow("one line of printable characters");
+  await expect(claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}"` }))).rejects.toThrow("one line of printable characters");
+  expect(readFileSync(join(t, CLAUDE_TOKEN), "utf8")).toBe(`${TOKEN}-by-hand`);
+  expect(claudeToken.health(io(), true)).toEqual({ status: "ok" });
 });

@@ -75,7 +75,6 @@ export const claudeToken: AuthSource = {
       if (target.purpose === "primary" || target.purpose === "judge") throw new Error(state.reason);
       return {};
     }
-    if (target.nono) return viaNono.resolve(io, target);
-    return target.purpose === "primary" ? { shellEnv: `CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/${CLAUDE_TOKEN}")" || exit 1\nexport CLAUDE_CODE_OAUTH_TOKEN\n` } : {};
+    return viaNono.resolve(io, target);
   },
 };

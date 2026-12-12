@@ -58,7 +58,9 @@ cd '/ws/it'\''s' || exit 1
 unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET
 export TMPDIR='/ws/it'\''s.tmpdir' TMP='/ws/it'\''s.tmpdir' TEMP='/ws/it'\''s.tmpdir'
 `;
-  const claudeEnv = String.raw`CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/.claude-tender/oauth-token")" || exit 1
+  const token = `'${root}/.claude-tender/oauth-token'`;
+  const claudeEnv = String.raw`{ set +x; } 2>/dev/null
+[[ -f ${token} && $(ls -ln ${token}) == -r[w-][x-]------* ]] && CLAUDE_CODE_OAUTH_TOKEN="$(cat ${token})" && CLAUDE_CODE_OAUTH_TOKEN=${"$"}{CLAUDE_CODE_OAUTH_TOKEN%"${"$"}{CLAUDE_CODE_OAUTH_TOKEN##*[!$'\r\n']}"} && [[ $CLAUDE_CODE_OAUTH_TOKEN =~ ^[A-Za-z0-9._~+/=-]+$ ]] || { echo '${root}/.claude-tender/oauth-token must be a private API key file (chmod 600) of A-Za-z0-9._~+/=-' >&2; exit 1; }
 export CLAUDE_CODE_OAUTH_TOKEN
 export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
@@ -771,6 +773,21 @@ test("an API-key launch composes the supplied profile with both providers' route
   expect(script + text).not.toContain(FAKE_API_KEY);
   expect(existsSync(join(`${wt}.codex`, "auth.json"))).toBe(false);
   expect(cmds.some((c) => c.startsWith("tmux new-window"))).toBe(true);
+});
+
+test("an API-key launch on a sandbox none lane reads the key in its script, never writing it", async () => {
+  repoFiles["config.yaml"] = "agent: codex\n";
+  const key = fakeApiKey("codex");
+  const cfg = config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } });
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  await pass(cfg, fakeIo(noPr).io, () => tr, tenderFixture());
+  const wt = join(root, "acme/web/gh-1");
+  const script = readFileSync(`${wt}.sh`, "utf8");
+  expect(script).toContain(`OPENAI_API_KEY="$(cat '${key}')"`);
+  expect(script).toContain("$CODEX_HOME/auth.json");
+  expect(script.indexOf("export OPENAI_API_KEY")).toBeGreaterThan(script.indexOf("unset "));
+  expect(script).not.toContain(FAKE_API_KEY);
+  expect(existsSync(`${wt}.nono.json`)).toBe(false);
 });
 
 test("reuses an existing session dir", async () => {

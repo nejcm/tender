@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { feedbackWarnings } from "./config/config";
+import { feedbackWarnings, keyWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
@@ -108,7 +108,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   const fail = (m: string) => void ((ok = false), say(m));
   const ro: Io = { ...io, dry: true, event: undefined };
   const quiet = { ...ro, log: () => {} };
-  for (const w of feedbackWarnings(cfg)) say(w);
+  for (const w of [...feedbackWarnings(cfg), ...keyWarnings(cfg)]) say(w);
   const hub = cfg.node && (await hubStatus(ro, cfg.node));
   if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
   else if (hub) hearHub(hub.logins);
