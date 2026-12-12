@@ -136,11 +136,18 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Runs the automatable first-run checklist probes in a throwaway sandbox per nono profile in use, then lists the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile in use, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
   let ok = true;
+  // Empty askpass vars shadow core.askPass and ssh's default askpass (OpenSSH < 8.4 ignores SSH_ASKPASS_REQUIRE); detached, ssh has no terminal.
+  const noPrompt = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" } as Record<string, string>;
+  for (const r of Object.values(cfg.repos).filter((r) => existsSync(r.path))) {
+    const res = await io.run([...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "ls-remote", "-q", "origin", "HEAD"], undefined, 60, { env: noPrompt, detached: true });
+    if (res.code !== 0) say(`${r.key}: git ls-remote origin failed: ${res.err.trim().split("\n").at(-1)}`);
+    ok &&= res.code === 0;
+  }
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
     const agents = await agentsOf(io, nono, say);

@@ -85,6 +85,21 @@ test("doctor: every repo on sandbox none, or macOS, prints no sandbox and the ma
   }
 });
 
+test("doctor: each existing base clone ls-remotes its origin with tender's git auth; a failure names the repo and fails, a missing clone is skipped", async () => {
+  const cfg = config({ defaults: { sandbox: "none" }, ...BARE, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }] });
+  mkdirSync(join(root, "src-web"));
+  let code = 0;
+  const opts: { env?: Record<string, string>; detached?: boolean }[] = [];
+  const { io, cmds } = fakeIo((a, o) => (a[3] === "ls-remote" ? (opts.push(o ?? {}), { code, err: "remote: Repository not found.\nfatal: repository 'https://github.com/acme/web.git/' not found\n" }) : undefined));
+  const lines: string[] = [];
+  expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(cmds).toEqual([`git -C ${join(root, "src-web")} ls-remote -q origin HEAD`]);
+  expect(opts[0]).toMatchObject({ detached: true, env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" } });
+  code = 128;
+  expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
+  expect(lines).toContain("acme/web: git ls-remote origin failed: fatal: repository 'https://github.com/acme/web.git/' not found");
+});
+
 const scratch = () => readdirSync(root).filter((n) => n.startsWith(".doctor"));
 
 test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, removed after, and fails on a failed probe", async () => {

@@ -231,7 +231,7 @@ export async function cloneSession(io: Io, r: Session, wt: string, branch: strin
   await write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]);
   // A feedback round on a runner without the clone goes on from the branch its PR was pushed with.
   const tip = `refs/remotes/origin/${branch}`;
-  if (pushed) await write(io, [...GIT, "-C", r.path, "fetch", "-q", "origin", `+refs/heads/${branch}:${tip}`], undefined, SLOW_SECS);
+  if (pushed) await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "-q", "origin", `+refs/heads/${branch}:${tip}`], undefined, SLOW_SECS);
   const from = pushed ? (await read(io, [...GIT, "-C", r.path, "rev-parse", "--verify", tip])).trim() : undefined;
   // Built beside wt and renamed, so a failed step never leaves a half-made clone to reuse; nothing else writes <ID>.tmp.
   const tmp = `${wt}.tmp`;

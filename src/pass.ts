@@ -68,7 +68,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
   const forge = forgeOf(t.repo);
   try {
     if (!forge.sameRepo((await forge.canonical(io, t.repo, true)) ?? "", t.repo)) throw new Error(`${t.repo} does not resolve to itself on GitHub`);
-    if (!(await read(io, [...GIT, "-C", r.path, "ls-remote", "origin", `refs/heads/${branch}`])).trim()) throw bad(`${branch} is not pushed`);
+    if (!(await read(io, [...GIT, ...forge.gitAuth, "-C", r.path, "ls-remote", "origin", `refs/heads/${branch}`])).trim()) throw bad(`${branch} is not pushed`);
     const a = recordedAgentConfig(dir, t.id);
     const closes = t.hub?.closes;
     const footer = ["---", ...(t.url ? [`Ticket: ${t.url}`] : []), ...(closes ? [closes] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");

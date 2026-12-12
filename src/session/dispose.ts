@@ -37,7 +37,7 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   const pr = forgeOf(r.key).numberOf(existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "");
   const prHead = pr && forgeOf(r.key).headRef(pr);
   const branch = await baseBranch(io, r);
-  const advertised = await write(io, [...GIT, "-C", r.path, "ls-remote", "origin", "HEAD", "refs/heads/*", ...(prHead ? [prHead] : [])]);
+  const advertised = await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "ls-remote", "origin", "HEAD", "refs/heads/*", ...(prHead ? [prHead] : [])]);
   const remote = new Map(advertised.split("\n").map((l) => l.split("\t").reverse() as [string, string]));
   const known = await write(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]);
   const tips = ["HEAD", `refs/heads/${branch}`, `refs/heads/${agentBranch(id)}`, prHead].map((k) => (k && remote.get(k)) ?? "");

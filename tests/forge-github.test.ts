@@ -1,4 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { canonCache, canonical, prFeed } from "../src/forges/github";
 import { toFile, toPr as mapPr } from "../src/forges/github/pr";
 import { forgeOf } from "../src/forges";
@@ -146,4 +149,18 @@ test("base failures: every page of the base head's checks, and a head with no ro
   expect(cmds[0]).toContain("after:$endCursor){pageInfo{hasNextPage endCursor}");
   out = "null\n";
   expect(await forgeOf().baseFailures(io, "acme/web", "main")).toEqual(new Set());
+});
+
+test("gitAuth: tender's own git drops a host credential helper and asks gh, which reads GH_TOKEN or the machine login", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tender-gitauth-"));
+  try {
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin", "gh"), `#!/bin/sh\n[ "$*" = "auth git-credential get" ] && printf 'username=x-access-token\\npassword=from-gh\\n'\n`, { mode: 0o755 });
+    writeFileSync(join(dir, ".gitconfig"), `[credential]\n\thelper = "!f() { printf 'username=u\\\\npassword=from-host\\\\n'; }; f"\n`);
+    const fill = (args: string[]) => Bun.spawnSync(["git", ...args, "credential", "fill"], { env: { HOME: dir, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" }, stdin: Buffer.from("protocol=https\nhost=github.com\n") }).stdout.toString();
+    expect(fill([])).toContain("password=from-host\n");
+    expect(fill(forgeOf().gitAuth)).toContain("password=from-gh\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

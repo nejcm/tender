@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { AUTO_MERGE, GLOB_RULES, INTAKE_NAME, SHARES, validGlob } from "./config";
 import { agentPrefixes, DEFAULT_AGENT } from "../agents";
 import { agentConfig, defaultProfile, mergeTypes, parseTypes, repoPath } from "./profile";
-import { baseBranch } from "../forges";
+import { baseBranch, forgeOf } from "../forges";
 import { adapter, adapters, secretEnv } from "../trackers";
 import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Session, TaskType } from "../types";
 import { DURATION } from "../intake-protocol";
@@ -215,7 +215,7 @@ export function combine(r: Repo, base: string, c: RepoConfig): Session {
 /** Fetches `origin/<base>` into the clone, then the settings there; undefined if the repo's config is invalid, logged once per commit. */
 export async function loadSession(io: Io, r: Repo, secs?: number): Promise<Session | undefined> {
   const base = await baseBranch(io, r);
-  await write(io, [...GIT, "-C", r.path, "fetch", "origin", base], undefined, secs);
+  await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "origin", base], undefined, secs);
   const c = await repoConfig(io, r, base);
   if (c.config) return { ...combine(r, base, c.config), baseSha: c.sha };
   if (!c.logged) io.log(`${r.key}: .tender/ on ${base} at ${c.sha.slice(0, 12)} is invalid, so no tickets start:\n  ${c.error}`);
