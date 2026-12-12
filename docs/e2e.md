@@ -51,9 +51,9 @@ TENDER_E2E_ALLOW=tender-e2e/web,tender-e2e/api,linear:E2E bun scripts/e2e-reset.
 It uses `gh` with the environment's `GH_TOKEN` and `LINEAR_API_KEY` (only when a Linear seed is listed).
 
 The baseline before replaying a phase:
-1. Stop the runners and `hub serve`: a live session would push its branch again, and a served hub still polls and sends tracker writes.
-2. Delete the hub store (`<workspaceRoot>/tender.db`, or `hub.db` when set): a task the store holds `done` stays done when its ticket is reopened.
-3. Replace each seed whose PR merged with a new seed for a new one-file change: its change is already on the base branch.
+1. Stop the runners and `hub serve`, then on each runner host `tmux kill-session -t tender` (the `runner.tmuxSession`) and `systemctl --user kill --signal=KILL 'tender-*.scope'`: sessions outlive a stopped runner, and a restart resumes them.
+2. Delete each runner's and the hub's `workspaceRoot` (`~/agent-ws`; and `hub.db` when set), first moving aside any kept clone you want: a task the store holds `done` stays done when its ticket is reopened, and a session clone left there is reused, old work included. A local hub mints its owner and node tokens again at start; a served hub's new store knows no identity, so repeat its [Install](deploying.md#install) steps 3–5, `tender agent new` and `tender join` for each other runner and `tender pool new` for each pool, or a runner's next call is refused and it exits.
+3. Replace each seed whose PR merged, or whose body a scenario edited, with a new seed for a new one-file change (or put the body back by hand): the merged change is already on the base branch, and the reset leaves bodies alone.
 4. List every ready ticket intake, judge or a finding filed in `seeds` with no labels, or close it by hand, so the next run does not pick it up.
 5. Run the reset, dry run first.
 
@@ -65,7 +65,7 @@ Fill in actual with what happened (pass, or what differed) and the date; issue w
 
 Spend cap for agent runs: ____
 
-Single host, [local hub](config.md#local-hub), GitHub tracker repo.
+Single host, [local hub](config.md#local-hub), GitHub tracker repo, repo and host `autoMerge: "all"` from the start. List `no-automerge` (create the label first) in the seed issue's `labels` until the Auto-merge row: an eligible `all` PR merges without stopping at Ready to merge.
 
 | Scenario | Setup | Steps | Expected | Actual | Issue |
 | --- | --- | --- | --- | --- | --- |
@@ -75,9 +75,9 @@ Single host, [local hub](config.md#local-hub), GitHub tracker repo.
 | Pickup to PR | Reset; seed issue with `agent` | `tender runner run`, wait | Claim, session in tmux, `agent/<ID>` pushed, PR labelled `tender`, issue `in-review` ([How it works](lifecycle.md)) | | |
 | CI on the PR | PR from the row above | Wait for checks | Checks reported; red checks go back to the session ([PR feedback](lifecycle.md#pr-feedback)) | | |
 | Review round | Open PR | Leave a review comment as the test reviewer | Comment delivered, session pushes a fix, round counted | | |
-| Ready to merge | Clean, green PR labelled `no-automerge` (an eligible `all` PR merges before Ready to merge) | Wait | `ready-to-merge` label ([Ready to merge](lifecycle.md#ready-to-merge)) | | |
-| Auto-merge | PR from the row above; repo and host `autoMerge: "all"` | Remove `no-automerge` | PR merged, issue closed ([Auto-merge](auto-merge.md)) | | |
-| Cleanup | Merged PR, nothing unpushed in its clone | Wait one pass | Window gone, clone deleted when nothing is unpushed ([Clones, sandbox and cleanup](sandbox.md)) | | |
+| Ready to merge | Clean, green PR, its issue labelled `no-automerge` | Wait | `ready-to-merge` label ([Ready to merge](lifecycle.md#ready-to-merge)) | | |
+| Auto-merge | PR from the row above | Remove `no-automerge` from the issue | PR merged, issue closed ([Auto-merge](auto-merge.md)) | | |
+| Cleanup | Merged PR, its clone clean: nothing uncommitted, untracked or unpushed, no tag, stash or nested repo | Wait one pass | Window gone, clone deleted; a kept one logs `left in place` with its reason ([Clones, sandbox and cleanup](sandbox.md)) | | |
 | Status | A live session | `tender status` | Sources, repos, one row per worktree ([Watching sessions](watching.md)) | | |
 | Watch | A live session | `tender watch` | Ticket list, phases, live transcript | | |
 | Dashboard | A live session, `bun install` done | `tender watch` in a terminal | TUI dashboard; plain view without `@opentui/core` | | |
@@ -101,9 +101,9 @@ Spend cap for agent runs: ____
 | Give-back | Runner that cannot start the session | Let it claim | Task back open, no alert ([Hub API](hub-api.md#routes)) | | |
 | Blocked after give-backs | As above, kept failing | 10 consecutive give-backs spread over six clock-aligned 10-minute spans | Task blocked, `end_reason: "given_back"` | | |
 | Auto-merge `off` | Repo `autoMerge: "off"` | Reach Ready to merge | Not merged | | |
-| Auto-merge `shadow` | Repo `autoMerge: "shadow"` | Reach Ready to merge, then merge or close the PR by hand | Not merged by tender; a `tender: would auto-merge` or `not auto-merged` PR comment; after the human merge or close, the verdict counts in `tender stats` | | |
+| Auto-merge `shadow` | Repo `autoMerge: "shadow"` | Reach Ready to merge, then merge or close the PR by hand | Not merged by tender; a `tender: would auto-merge` or `not auto-merged` comment on the ticket; after the human merge or close, the verdict counts in `tender stats` | | |
 | Auto-merge `intelligent` | Repo `autoMerge: "intelligent"`, no `trust` rules | A small one-file change, then a medium one without `merge.json` | Small one merged; medium one not, with `tender: not auto-merged: medium change without a valid .tender/run/merge.json` | | |
-| Auto-merge `all` | Repo `autoMerge: "all"` | Reach Ready to merge | Merged | | |
+| Auto-merge `all` | Repo and host `autoMerge: "all"` | A green, eligible PR | Merged straight from In Review, ticket closed; no Ready to merge | | |
 | Trust per path | Repo `autoMerge: "off"`, a `trust` rule lifting `docs/**` to `all`, host `all` | Two tickets, one under `docs/`, one outside | Only the `docs/` one merges ([Auto-merge](auto-merge.md)) | | |
 | Critical paths | `criticalPaths` set | Ticket touching one | Never auto-merged | | |
 | Escape hatches | Repo `autoMerge: "all"` | One PR per hatch in [Auto-merge](auto-merge.md) | Each not merged, with `tender: not auto-merged: adds escape hatch` | | |
@@ -175,7 +175,7 @@ Spend cap for agent runs: ____
 | PR force-pushed by a person | PR at Ready to merge | Force-push the branch | New head seen, ticket back to In Review; no feedback round from the push alone, no push war | | |
 | Merge conflict | Open PR | Push a conflicting change to the base | Conflict goes back to the session | | |
 | Flaky CI | Check that fails then passes | Re-run | One feedback round at most | | |
-| CI never reports | Required check that never runs, branch protection on, `autoMerge: "all"` | Wait | Never merged nor Ready to merge; `tender prs` lists it with no failing class | | |
+| CI never reports | Required check that never runs, branch protection on, `autoMerge: "all"` | Wait | Never merged nor Ready to merge; `tender prs` counts it among the open PRs but prints no line for it | | |
 | Invalid repo config | Break `.tender/config.yaml` | Next pass | Logged; the repo's tickets wait | | |
 | Two runners racing one ticket | Two runners, one ready ticket | Start both | One claim, the other gets nothing | | |
 | Session hangs | Session that stops producing output | Wait `stallMinutes` | Parked `needs-human` ([Parked](watching.md#parked)) | | |
@@ -192,6 +192,6 @@ Spend cap for agent runs: ____
 | Steady load | Phase 3 shape, a stream of small tickets | Run 2–3 days | All tickets reach Ready to merge or a documented park | | |
 | Memory | As above | Sample RSS of hub, node and runner | Flat after warm-up | | |
 | Feed | As above | `tender feed` | No gaps or duplicates | | |
-| Leftover clones and worktrees | As above | List `agent-ws` at the end | Only live tickets' clones and clones kept for unpushed work (logged `left in place`) | | |
+| Leftover clones and worktrees | As above | List `agent-ws` at the end | Only live tickets' clones and clones kept with a logged `left in place` reason | | |
 | Orphan PRs | As above | `tender prs --dry-run` | None | | |
 | Token leaks in logs | As above | Grep logs for token prefixes (`ghs_`, `ghp_`, `github_pat_`, `sk-`, `lin_api_`) | No match | | |

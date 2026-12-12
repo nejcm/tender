@@ -5,13 +5,14 @@ import { fakeIo } from "./helpers";
 const cfg = parseE2e({ repos: ["e2e/web", "e2e/api"], seeds: [{ repo: "e2e/web", issue: 1, labels: ["agent"] }] });
 const ALLOW = ["e2e/web", "e2e/api"];
 
+const WRITES = { "repo view": 1, "pr close": 1, "issue reopen": 1, "issue edit": 1, "api -X": 1 };
 const pulls = [{ number: 3, head: "agent/gh-1", labels: [] }, { number: 4, head: "fix", labels: ["tender"] }, { number: 5, head: "person", labels: [] }];
 const github = (argv: string[]) =>
-  argv[3]?.includes("/pulls?") ? { out: pulls.map((p) => JSON.stringify(p)).join("\n") + "\n" }
-  : argv[3] === "repos/e2e/web/git/matching-refs/heads/agent/" ? { out: "refs/heads/agent/gh-1\nrefs/heads/agent/gh-2\n" }
-  : argv[3]?.includes("/matching-refs/") ? { out: "" }
+  argv[2] === "--paginate" && argv[3]?.includes("/pulls?") ? { out: pulls.map((p) => JSON.stringify(p)).join("\n") + "\n" }
+  : argv[2] === "--paginate" && argv[3] === "repos/e2e/web/git/matching-refs/heads/agent/" ? { out: "refs/heads/agent/gh-1\nrefs/heads/agent/gh-2\n" }
+  : argv[2] === "--paginate" && argv[3]?.includes("/matching-refs/") ? { out: "" }
   : argv[1] === "issue" && argv[2] === "view" ? { out: JSON.stringify({ state: "CLOSED", labels: [{ name: "in-review" }, { name: "needs-human" }] }) }
-  : argv[1] === "repo" || argv[1] === "pr" || argv[1] === "issue" || argv[2] === "-X" ? undefined
+  : `${argv[1]} ${argv[2]}` in WRITES ? undefined
   : { code: 1, err: `unexpected ${argv.join(" ")}` };
 const reads = / (view|--paginate) /;
 
@@ -56,6 +57,19 @@ test("refuses a repo GitHub resolves to another name before any write", async ()
   const { io, cmds } = fakeIo((argv) => (argv[1] === "repo" && argv[3] === "e2e/api" ? { out: JSON.stringify({ nameWithOwner: "real/api" }) } : github(argv)));
   await expect(reset(cfg, ALLOW, io)).rejects.toThrow("refusing: e2e/api resolves to real/api");
   expect(cmds).toEqual(["gh repo view e2e/web --json nameWithOwner,defaultBranchRef", "gh repo view e2e/api --json nameWithOwner,defaultBranchRef"]);
+});
+
+test("closes a PR listed past the first page", async () => {
+  const many = [...Array.from({ length: 150 }, (_, i) => ({ number: 100 + i, head: `feature-${i}`, labels: [] })), { number: 999, head: "agent/gh-9", labels: [] }];
+  const { io, cmds } = fakeIo((argv) => (argv[2] === "--paginate" && argv[3]?.includes("/pulls?") ? { out: many.map((p) => JSON.stringify(p)).join("\n") } : github(argv)));
+  await reset(parseE2e({ repos: ["e2e/api"], seeds: [] }), ALLOW, io);
+  expect(cmds.filter((c) => c.startsWith("gh pr close"))).toEqual(["gh pr close 999 --repo e2e/api"]);
+});
+
+test("a failed seed write stops before the next seed", async () => {
+  const { io, cmds } = fakeIo((argv) => (argv[1] === "issue" && argv[2] === "edit" && argv[3] === "1" ? { code: 1, err: "HTTP 500" } : github(argv)));
+  await expect(reset(parseE2e({ repos: [], seeds: [{ repo: "e2e/web", issue: 1, labels: ["agent"] }, { repo: "e2e/web", issue: 2, labels: ["agent"] }] }), ALLOW, io)).rejects.toThrow("HTTP 500");
+  expect(cmds.some((c) => / 2 --repo/.test(c))).toBe(false);
 });
 
 const linear = (over: Record<string, any> = {}) => {
@@ -120,6 +134,14 @@ test("a Linear seed stops before its update on a bad lookup or a failed update",
     await expect(withKey(() => reset(seed, ["linear:E2E"], io))).rejects.toThrow(msg);
     if (!("issueUpdate" in over)) expect(l.bodies.some((b) => b.query.includes("mutation"))).toBe(false);
   }
+});
+
+test("a Linear HTTP error stops before the next seed", async () => {
+  const { io } = fakeIo();
+  const bodies: any[] = [];
+  io.fetch = (async (_url: string, init: RequestInit) => (bodies.push(JSON.parse(String(init.body))), new Response("down", { status: 500 }))) as any;
+  await expect(withKey(() => reset(parseE2e({ repos: [], seeds: [{ linear: "E2E-7", labels: [] }, { linear: "E2E-8", labels: [] }] }), ["linear:E2E"], io))).rejects.toThrow("linear 500");
+  expect(bodies.map((b) => b.variables.id)).toEqual(["E2E-7"]);
 });
 
 test("parseE2e rejects a malformed config", () => {
