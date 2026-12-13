@@ -459,7 +459,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const profile = nono ? `${wt}.nono.json` : undefined;
   const sources = Object.values(auth);
   if (profile) put(io, profile, JSON.stringify(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources)), 0o600);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources }, nono ? agentExeGrant(r.agent) : []), 0o755);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources }, agentExeGrant(r.agent)), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (source !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);
