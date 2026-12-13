@@ -44,6 +44,8 @@ export interface AuthSource {
   deviceAuth?: true;
   /** Its credential takes an end date, `tender auth --expires`. */
   expires?: true;
+  /** The credential file under home, which reads broken in this process once its agent's API has rejected it, until it is stored again. */
+  file?: string;
 }
 
 export function authProfile<T extends { network?: { allow_domain?: string[]; credentials?: string[]; custom_credentials?: Record<string, unknown> } }>(profile: T, auth: AuthResolution[]): T {
@@ -92,6 +94,8 @@ export interface Agent {
   events(o: any): [kind: string, detail: string][];
   /** One transcript line's assistant text; "" for any other shape. */
   say(o: any): string;
+  /** Whether an assistant message is the API refusing the session's credential, written at or after `since` (ms). */
+  loginRejected?(o: any, since: number): boolean;
   /** A transcript path relative to the store's subdir; the capture is the session id `resume` takes. */
   transcriptId: RegExp;
   /** What continues `session` in the person's own CLI, or starts one told `prompt`. */

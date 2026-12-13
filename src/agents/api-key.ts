@@ -37,6 +37,7 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
     return { status: "broken", reason: `${path} must be a private, non-empty API key file (chmod 600)` };
   };
   return {
+    file,
     secretEnv: [route.env_var],
     store: async (io, flow) => storeSecret(io, file, (flow.env[route.env_var] || (await flow.paste("API key: "))).trim()),
     health,

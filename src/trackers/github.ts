@@ -96,7 +96,8 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
     async done(t) {
       await write(io, ["gh", "issue", "close", t.ref, "--repo", t.repo!]);
       // Best-effort: the close is what counts; a leftover label only misleads.
-      if (t.readyToMerge || hasLabel(t.labels, l.readyToMergeLabel)) await write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--remove-label", l.readyToMergeLabel]).catch((e) => io.log(`${t.id}: ${l.readyToMergeLabel} label not removed: ${e.message}`));
+      const stale = [l.inProgressLabel, l.inReviewLabel, l.readyToMergeLabel].filter((x) => x && (hasLabel(t.labels, x) || (x === l.readyToMergeLabel && t.readyToMerge)));
+      if (stale.length) await write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, ...stale.flatMap((x) => ["--remove-label", x])]).catch((e) => io.log(`${t.id}: ${stale.join(", ")} label not removed: ${e.message}`));
     },
     async park(t, go, label = l.needsHumanLabel) {
       await go?.();

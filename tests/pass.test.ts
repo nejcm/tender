@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
@@ -9,7 +9,7 @@ import { claudeToken } from "../src/agents/claude/auth";
 import { writeAuthFiles } from "../src/agents/agent";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
-import { AGENTS, type AgentName, recordedAgentConfig } from "../src/agents";
+import { AGENTS, type AgentName, authState, recordedAgentConfig, rejectAuth } from "../src/agents";
 import { pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
@@ -102,7 +102,7 @@ export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache'
   const unset = box.slice(0, box.indexOf("\n") + 1);
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' `;
   const probe = "expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n";
-  const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid\n`;
+  const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo 'Tender ${a}')}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
   expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${nono("claude", own)}${claude}`);
   expect(s("claude", "none")).toBe(`${head}${unset}${claudeEnv}${author("Claude")}${probe}exec ${scope}${claude}`);
   const codexEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex
@@ -735,7 +735,7 @@ test("a nono claude start needs the token file, not the host login", async () =>
   expect(calls).toEqual([]);
   expect(failed.cmds.filter((c) => / clone -q | new-window /.test(c))).toEqual([]);
   expect(failed.logs.join("\n")).toContain(`${root}/.claude-tender/oauth-token must be a private file holding the token \`claude setup-token\` prints (chmod 600)`);
-  writeFileSync(join(root, ".claude-tender/oauth-token"), "tok", { mode: 0o600 });
+  writeFileSync(join(root, ".claude-tender/oauth-token"), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
   const ok = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config(), ok.io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1"]);
@@ -1293,6 +1293,59 @@ test("ended without a PR: the hand-off file is stored as notes, and the hub's co
   ]);
 });
 
+test("a session whose API rejected its login is stopped and requeued with Claude's message; its credential reads broken until stored again", async () => {
+  worktree("gh-1");
+  const wt = join(root, "acme/web/gh-1");
+  const old = new Date(Date.now() - 60_000);
+  writeFileSync(`${wt}.sh`, "");
+  utimesSync(`${wt}.sh`, old, old);
+  writeFileSync(`${wt}.agent`, "claude");
+  const rejected = { type: "assistant", timestamp: new Date().toISOString(), isApiErrorMessage: true, error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login · API Error: 401 OAuth access token is invalid." }] } };
+  claudeFile(wt, "s.jsonl", JSON.stringify(rejected));
+  expect(AGENTS.claude.loginRejected!(rejected, Date.now() + 1000)).toBe(false);
+  const token = join(root, ".claude-tender/oauth-token");
+  writeFileSync(token, `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
+  utimesSync(token, new Date(old.getTime() - 60_000), new Date(old.getTime() - 60_000));
+  const cfg = config();
+  expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(logs).toContain("[tender] stop gh-1: the claude API rejected its login");
+  expect(cmds).toContain("tmux kill-window -t @0");
+  expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try. Last message:\n\n```\nPlease run /login · API Error: 401 OAuth access token is invalid.\n```"]);
+  expect(authState(cfg, { home: root }, "claude")).toEqual({ source: "token", status: "broken", reason: `the claude API rejected ${token}: run \`tender auth claude\`` });
+  try {
+    setSystemTime(Date.now() + 3_600_000);
+    expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+    rejectAuth(cfg, { home: root }, "claude", Date.now());
+    expect(authState(cfg, { home: root }, "claude").status).toBe("broken");
+  } finally {
+    setSystemTime();
+  }
+  rmSync(token);
+  writeFileSync(token, `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+});
+
+test("a login stored after the rejected session started is not marked broken when that session is stopped", async () => {
+  worktree("gh-1");
+  const wt = join(root, "acme/web/gh-1");
+  const old = new Date(Date.now() - 60_000);
+  writeFileSync(`${wt}.sh`, "");
+  utimesSync(`${wt}.sh`, old, old);
+  writeFileSync(`${wt}.agent`, "claude");
+  claudeFile(wt, "s.jsonl", JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), isApiErrorMessage: true, error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login · API Error: 401 OAuth access token is invalid." }] } }));
+  writeFileSync(join(root, ".claude-tender/oauth-token"), `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  const cfg = config();
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(logs).toContain("[tender] stop gh-1: the claude API rejected its login");
+  expect(cmds).toContain("tmux kill-window -t @0");
+  expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+});
+
 function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean } = {}) {
   worktree("gh-1");
   const wt = join(root, "acme/web/gh-1");
@@ -1661,9 +1714,27 @@ test("a fresh start drops the last run's PR file and its record", async () => {
 test("launcher: session commits are authored as tender with the agent and model, in both sandbox modes", () => {
   for (const sandbox of ["nono", "none"]) {
     const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], ...BARE });
-    expect(launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid\n");
-    expect(launcher(ses(c, "codex"), "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Codex' GIT_AUTHOR_EMAIL=tender@tender.invalid\n");
+    expect(launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid ");
+    expect(launcher(ses(c, "codex"), "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Codex' GIT_AUTHOR_EMAIL=tender@tender.invalid ");
   }
+});
+
+test("launcher: a session commits with the host's git identity as committer, or as tender when the host has none", () => {
+  const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE });
+  const line = launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun").split("\n").find((l) => l.startsWith("export GIT_AUTHOR_NAME="))!;
+  const home = join(root, "ident");
+  const repo = join(home, "r");
+  const commit = () => {
+    const p = Bun.spawnSync(["bash", "-c", `${line}\ngit -c commit.gpgsign=false commit -q --allow-empty -m c && git log -1 --format='%an <%ae>|%cn <%ce>'`], { cwd: repo, env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } });
+    expect(p.exitCode).toBe(0);
+    return p.stdout.toString().trim();
+  };
+  expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+  expect(commit()).toBe("Tender Claude (claude-opus-5-5) <tender@tender.invalid>|Tender Claude (claude-opus-5-5) <tender@tender.invalid>");
+  writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Op\n\temail = op@example.com\n");
+  expect(commit()).toBe("Tender Claude (claude-opus-5-5) <tender@tender.invalid>|Op <op@example.com>");
+  writeFileSync(join(repo, ".git", "config"), "[user]\n\tname = Agent\n\temail = agent@example.com\n", { flag: "a" });
+  expect(commit()).toBe("Tender Claude (claude-opus-5-5) <tender@tender.invalid>|Op <op@example.com>");
 });
 
 test("a start sets no git identity in the clone, so a hand-off commits as the operator", async () => {
