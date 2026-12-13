@@ -574,3 +574,13 @@ test("tender runner run on a local hub reads hub.githubApp's key and refuses a b
   expect(p.exitCode).toBe(1);
   expect(existsSync(join(ws, "tender.db"))).toBe(false);
 }, 15_000);
+
+test("hub serve with a bad hub.githubApp key exits with one line naming the key file, no stack trace", () => {
+  const file = join(root, "tender.json");
+  const key = join(root, "app.pem");
+  writeFileSync(key, "not a key\n");
+  writeFileSync(file, JSON.stringify(raw({ workspaceRoot: join(root, "serve-ws"), hub: { githubApp: { id: 1, key: `file:${key}` }, sources: [] }, repos: [{ name: "acme/web", path: join(root, "src-web") }] })));
+  const p = Bun.spawnSync(["bun", resolve(import.meta.dir, "../tender.ts"), "hub", "serve", "--config", file], { env: { ...process.env, HOME: root }, timeout: 10_000 });
+  expect(p.exitCode).toBe(1);
+  expect(p.stderr.toString()).toMatch(new RegExp(`^hub\\.githubApp\\.keyFile ${key}: [^\\n]+\\n$`));
+}, 15_000);

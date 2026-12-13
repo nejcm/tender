@@ -298,7 +298,7 @@ GateOpensRound ==
   /\ st' = "open" /\ holder' = "none" /\ round' = TRUE /\ roundBy' = holder /\ roundFence' = fence /\ roundOverHold' = (roundOverHold \/ (hfence = fence /\ ~cleared) \/ (q = "park" /\ qfence = fence))
   /\ UNCHANGED <<fence, lease, requeueOk, orphans, lastBy, prMerged, trk, node, ghosts, rsv, pinFence>>
 
-\* gate.ts dropRound: a round in any state whose PR merged (not modeled: a closed ticket drops it the same way and the gate cancels it; a PR closed unmerged drops it and it stays in review) goes back to review, held by its reporter, for the gate to close; the fence moves on once a claim since it opened moved the fence (gate.ts: `attempt_id` is no longer the reporter's).
+\* gate.ts dropRound: a round in any state whose PR merged (not modeled: a closed ticket drops it the same way and the gate cancels it; a PR closed unmerged drops it and the gate blocks it the next round) goes back to review, held by its reporter, for the gate to close; the fence moves on once a claim since it opened moved the fence (gate.ts: `attempt_id` is no longer the reporter's).
 DropRound ==
   /\ st \notin Closed /\ round /\ prMerged
   /\ st' = "in_review" /\ holder' = roundBy /\ fence' = (IF fence = roundFence THEN fence ELSE fence + 1) /\ requeueOk' = FALSE /\ lease' = "none" /\ round' = FALSE

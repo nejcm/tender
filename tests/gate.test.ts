@@ -297,6 +297,34 @@ test("a PR closed unmerged on an open ticket blocks its task, out of maxInReview
   expect(start().attemptId).toBeGreaterThan(0);
 });
 
+test("a worker task blocked on its closed PR is back in review once the PR reopens, done once it merges, and canceled if its ticket closes with the PR closed", async () => {
+  const d = gateRig();
+  const dep = propose(d.db, d.clock.now, 1, { repo: "acme/web", title: "Follow-up", needs: [1] }).task.id;
+  const tracker = adapterIdentity(d.db, d.clock.now, "github");
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  expect(d.task().state).toBe("blocked");
+  d.gh.pr = prView();
+  await d.round();
+  expect(d.task().state).toBe("in_review");
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  d.gh.pr = prView({ state: "MERGED", mergedAt: new Date(d.clock.now).toISOString() });
+  d.views[d.t.id] = { open: false };
+  expect(follow(d.db, d.clock.now, tracker, 1, "closed")).toBe(false);
+  await d.round();
+  expect(d.task().state).toBe("done");
+  expect(claim(d.db, d.clock.now, d.runner, dep).fence).toBe(1);
+
+  const c = gateRig();
+  c.gh.pr = prView({ state: "CLOSED" });
+  await c.round();
+  c.views[c.t.id] = { open: false };
+  expect(follow(c.db, c.clock.now, adapterIdentity(c.db, c.clock.now, "github"), 1, "closed")).toBe(false);
+  await c.round();
+  expect(c.task().state).toBe("canceled");
+});
+
 test("a tracker close seen in review is the gate's: done once its PR merged, so a task that needs it is claimable; canceled unmerged, and reopened with its ticket", async () => {
   const h = setup();
   const dep = propose(h.db, T0, 1, { repo: "acme/web", title: "Follow-up", needs: [1] }).task.id;

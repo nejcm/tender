@@ -15,7 +15,7 @@ import { printable } from "./intake";
 import { feedbackExtra, prFeedback } from "./feedback";
 import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, type Route } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, endAttempt, inSet, paused, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
+import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
@@ -26,7 +26,7 @@ const NEXT = {
   done: { from: ["in_review", "verifying"], to: "done" },
   bounced: { from: ["verifying"], to: "in_review" },
   back: { from: ["verifying"], to: "in_review" },
-  canceled: { from: ["in_review", "verifying"], to: "canceled" },
+  canceled: { from: ["in_review", "verifying", "blocked"], to: "canceled" },
 } as const;
 
 // A task with no ticket is judged as its own `T-<n>` ticket, on branch `agent/T-<n>`, with nothing to label, park, comment on or close.
@@ -310,13 +310,27 @@ async function dropRound(db: Database, now: () => number, io: Io, id: number, sl
   });
 }
 
+// A worker's review blocked on its closed PR goes back to review once that PR is open again or merged, and is canceled once its ticket closes.
+async function unpin(db: Database, now: () => number, io: Io, id: number, slug: string, attempt: number, url: string, ticketOpen: () => Promise<boolean>) {
+  const forge = forgeOf(slug);
+  const n = forge.numberOf(url);
+  const pr = n ? await forge.prState(io, slug, n).catch((e) => void io.log(`gate T-${id}: ${url} unread: ${e.message}`)) : undefined;
+  if (pr?.state === "open" || pr?.state === "merged") return pinned(db, now(), id, url, undefined, attempt);
+  if (pr?.state === "closed" && !(await ticketOpen().catch((e) => (io.log(`gate T-${id}: ticket unread: ${e.message}`), true)))) move(db, now(), id, attempt, "canceled", { pr: url, reason: "ticket closed", by: "tracker" });
+  return false;
+}
+
 /** One gate round on the hub: each task in review is judged on the PR its attempt reported, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route, stopped = () => false) {
   await reconcile(db, io);
   const sessions = new Map<string, Promise<Session | undefined>>();
   const load = (r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, cloned(cfg, io, r).then((ok) => (ok ? loadSession(io, r) : undefined))).get(r.key)!;
   // A feedback round's PR is still the task's: a human may merge or close it, or close its ticket, in any state of the round.
-  const tasks = db.query<{ id: number; slug: string; repo_id: number; state: State }, [string]>(`SELECT t.id, r.slug, t.repo_id, t.state FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state IN ${inSet(REVIEWING)} OR (t.feedback IS NOT NULL AND t.state NOT IN ${inSet(CLOSED)})) AND t.kind <> ? ORDER BY t.id`).all(PLANNER);
+  const tasks = db
+    .query<{ id: number; slug: string; repo_id: number; state: State; attempt_id: number | null; feedback: string | null }, [string]>(`SELECT t.id, r.slug, t.repo_id, t.state, t.attempt_id, t.feedback FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state IN ${inSet(REVIEWING)} OR t.state = 'blocked' OR (t.feedback IS NOT NULL AND t.state NOT IN ${inSet(CLOSED)})) AND t.kind <> ? ORDER BY t.id`)
+    .all(PLANNER)
+    .map((t) => ({ ...t, pin: t.state === "blocked" && t.feedback === null && t.attempt_id !== null && pinBlocked(db, t.id, t.attempt_id) && !sessionAttempt(db, t.attempt_id) }))
+    .filter((t) => t.state !== "blocked" || t.feedback !== null || t.pin);
   // The fence-checked report, not external_refs, which any token may add to.
   const reported = (id: number) =>
     db
@@ -344,7 +358,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   let steps = overlap(db, now(), open);
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
   const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
-  for (const { id, slug, repo_id, rep, hit, files, state } of open) {
+  for (const { id, slug, repo_id, rep, hit, files, state, pin } of open) {
     if (stopped()) return steps;
     const url = rep?.pr;
     const r = cfg.repos[slug];
@@ -352,7 +366,10 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       io.log(`gate T-${id}: skipped, ${!url ? "no PR reported" : !r ? `repo ${slug} is not configured` : !hit ? "no configured tracker for its ticket" : `its ticket is in ${hit.ticket.repo}`}`);
       continue;
     }
-    if (!REVIEWING.includes(state)) {
+    if (pin) {
+      if (!(await unpin(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open)))) continue;
+      steps++;
+    } else if (!REVIEWING.includes(state)) {
       if (!(await dropRound(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open)))) continue;
       steps++;
     }
