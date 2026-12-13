@@ -80,7 +80,7 @@ export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache'
   const unset = box.slice(0, box.indexOf("\n") + 1);
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' `;
   const probe = "expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n";
-  const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(git config user.name || echo 'Tender ${a}')}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(git config user.email || echo tender@tender.invalid)}"\n`;
+  const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo 'Tender ${a}')}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
   expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${nono("claude", own)}${claude}`);
   expect(s("claude", "none")).toBe(`${head}${unset}${claudeEnv}${author("Claude")}${probe}exec ${scope}${claude}`);
   const codexEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex
@@ -1657,6 +1657,8 @@ test("launcher: a session commits with the host's git identity as committer, or 
   expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
   expect(commit()).toBe("Tender Claude (claude-opus-5-5) <tender@tender.invalid>|Tender Claude (claude-opus-5-5) <tender@tender.invalid>");
   writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Op\n\temail = op@example.com\n");
+  expect(commit()).toBe("Tender Claude (claude-opus-5-5) <tender@tender.invalid>|Op <op@example.com>");
+  writeFileSync(join(repo, ".git", "config"), "[user]\n\tname = Agent\n\temail = agent@example.com\n", { flag: "a" });
   expect(commit()).toBe("Tender Claude (claude-opus-5-5) <tender@tender.invalid>|Op <op@example.com>");
 });
 
