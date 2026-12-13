@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
@@ -9,7 +9,7 @@ import { claudeToken } from "../src/agents/claude/auth";
 import { writeAuthFiles } from "../src/agents/agent";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
-import { AGENTS, type AgentName, authState, recordedAgentConfig } from "../src/agents";
+import { AGENTS, type AgentName, authState, recordedAgentConfig, rejectAuth } from "../src/agents";
 import { pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
@@ -1292,6 +1292,14 @@ test("a session whose API rejected its login is stopped and requeued with Claude
   expect(cmds).toContain("tmux kill-window -t @0");
   expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try. Last message:\n\n```\nPlease run /login · API Error: 401 OAuth access token is invalid.\n```"]);
   expect(authState(cfg, { home: root }, "claude")).toEqual({ source: "token", status: "broken", reason: `the claude API rejected ${token}: run \`tender auth claude\`` });
+  try {
+    setSystemTime(Date.now() + 3_600_000);
+    expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+    rejectAuth(cfg, { home: root }, "claude");
+    expect(authState(cfg, { home: root }, "claude").status).toBe("broken");
+  } finally {
+    setSystemTime();
+  }
   rmSync(token);
   writeFileSync(token, "sk-ant-oat01-new", { mode: 0o600 });
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");

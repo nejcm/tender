@@ -17,8 +17,8 @@ export const EXPIRES = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).s
 export const agentSecrets = () => [...new Set(Object.values(AGENTS).flatMap((a) => Object.values(a.auth).flatMap((s) => s.secretEnv)))];
 export const authName = (cfg: Pick<Config, "agentAuth">, agent: AgentName) => cfg.agentAuth?.[agent] ?? Object.keys(AGENTS[agent].auth)[0]!;
 export const authSource = (cfg: Config, agent: AgentName) => AGENTS[agent].auth[authName(cfg, agent)]!;
-// Credential file → the stamp it had when the agent's API rejected it; storing it again changes the stamp.
-const rejected = new Map<string, string>();
+// Credential file → the stamp it had when the agent's API rejected it; storing it again changes the stamp, and the next start after an hour tests it again.
+const rejected = new Map<string, { stamp: string; until: number }>();
 const stamp = (path: string) => {
   const st = statSync(path, { throwIfNoEntry: false });
   return st ? `${st.ino}:${st.mtimeMs}:${st.size}` : "";
@@ -27,7 +27,7 @@ const fileOf = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) => authSour
 /** Marks `agent`'s credential file broken in this process, as its API rejected it in a session. */
 export function rejectAuth(cfg: Config, io: Pick<Io, "home">, agent: AgentName) {
   const path = fileOf(cfg, io, agent);
-  if (path) rejected.set(path, stamp(path));
+  if (path) rejected.set(path, { stamp: stamp(path), until: Date.now() + 3_600_000 });
 }
 /** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), and an expiry the host renews itself reads ok. */
 export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, nono?: boolean): AuthState {
@@ -36,7 +36,8 @@ export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, n
   const h = all.find((x) => x.status === "broken") ?? all[0]!;
   const source = authName(cfg, agent);
   const path = fileOf(cfg, io, agent);
-  if (h.status !== "broken" && path && rejected.get(path) === stamp(path)) return { source, status: "broken", reason: `the ${agent} API rejected ${path}: run \`tender auth ${agent}\`` };
+  const rej = path ? rejected.get(path) : undefined;
+  if (h.status !== "broken" && rej && rej.stamp === stamp(path!) && Date.now() < rej.until) return { source, status: "broken", reason: `the ${agent} API rejected ${path}: run \`tender auth ${agent}\`` };
   if (h.status === "broken") return { source, status: "broken", reason: h.reason };
   return h.status === "expiry" && !h.renews ? { source, status: "expiry", expires_at: h.expiresAt } : { source, status: "ok" };
 }
