@@ -52,3 +52,12 @@ test("writeRun / removeRun refuse a symlinked .tender, .tender/run or target; a 
 test("defang breaks each of tender's marker prefixes in any case, and nothing else", () => {
   expect(defang("tender-hub: T-1 k\nTENDER-Intake-fixes: A-1\ntender-guardrail: x\ntender-phase: p")).toBe("tender_hub: T-1 k\ntender_Intake-fixes: A-1\ntender_guardrail: x\ntender-phase: p");
 });
+
+test.skipIf(process.platform !== "linux")("SYSTEMD: on only with a user manager socket under XDG_RUNTIME_DIR, as a container without one runs sessions without scopes", () => {
+  const systemd = (env: Record<string, string | undefined>) => Bun.spawnSync(["bun", "-e", `console.log((await import("${join(import.meta.dir, "../src/util")}")).SYSTEMD)`], { env: { PATH: process.env.PATH, ...env } }).stdout.toString().trim();
+  mkdirSync(join(root, "run/systemd"), { recursive: true });
+  expect(systemd({ XDG_RUNTIME_DIR: join(root, "run") })).toBe("false");
+  expect(systemd({})).toBe("false");
+  writeFileSync(join(root, "run/systemd/private"), "");
+  expect(systemd({ XDG_RUNTIME_DIR: join(root, "run") })).toBe("true");
+});

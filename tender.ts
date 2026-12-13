@@ -45,7 +45,7 @@ import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { COMPILED, passLocked, processGroup, quote, TENDER_DIR } from "./src/util";
+import { COMPILED, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
@@ -869,6 +869,7 @@ async function main(argv: string[]) {
   }
   await cloneAll(cfg, io);
   for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} })) io.log(w);
+  if (process.platform === "linux" && !SYSTEMD) io.log("sessions run without systemd scopes: no user manager ($XDG_RUNTIME_DIR/systemd/private missing), so a stop kills only the tmux window");
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
   hub?.start();
   mkdirSync(cfg.workspaceRoot, { recursive: true });
