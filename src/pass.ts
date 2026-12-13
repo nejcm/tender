@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings, unmention } from "./review/findings";
-import { AGENTS, type AgentName, agentLabel, agentSecrets, authState, BrokenAuth, recordedAgent, recordedAgentConfig } from "./agents";
+import { AGENTS, type AgentName, agentLabel, agentSecrets, authState, BrokenAuth, recordedAgent, rejectAuth, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
@@ -15,7 +15,7 @@ import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose } from "./session/dispose";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion } from "./session/question";
-import { lastSay, transcript } from "./ui/tail";
+import { lastSaid, lastSay, transcript } from "./ui/tail";
 import { withoutTrackerSecrets } from "./trackers/registry";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -162,6 +162,18 @@ function lastMessage(dir: string, id: string) {
   }
 }
 
+// The agent whose API refused the session's credential as its last message: it waits at the prompt, holding its slot.
+function loginRejected(dir: string, id: string) {
+  const wt = join(dir, id);
+  try {
+    const agent = recordedAgent(dir, id);
+    const since = mtime(`${wt}.sh`) ?? mtime(wt) ?? 0;
+    return agent && AGENTS[agent].loginRejected?.(lastSaid(wt, agent, since), since) ? agent : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Agent-written: read pinned, stripped, and cut to the head so its JSON, at most 2 characters per one kept, fits the hub's cap.
 async function storeNotes(worker: Worker, key: string, dir: string, id: string) {
   const text = readRun(join(dir, id), "handoff.md", MAX_NOTES_ARTIFACT);
@@ -242,6 +254,13 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           return io.event?.("review", key, t.id, { pr });
         }
         const ended = join(dir, `${t.id}.ended`);
+        const rejected = !parked && wins.has(winName(key, t.id)) ? loginRejected(dir, t.id) : undefined;
+        if (rejected) {
+          // Its auth now reads broken, so the hub alerts and this host gives the task back instead of starting it until the login is stored again.
+          rejectAuth(cfg, io, rejected);
+          io.log(`stop ${t.id}: the ${rejected} API rejected its login`);
+          await stopSession(cfg, io, key, t.id, wins);
+        }
         const win = wins.get(winName(key, t.id));
         if (win) {
           if (!parked) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));

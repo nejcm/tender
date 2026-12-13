@@ -51,6 +51,7 @@ const health: AuthSource["health"] = (io, _nono, now = Date.now()) => {
 
 /** A `claude setup-token` token: nono's proxy injects it, and only an unsandboxed session's script reads it. */
 export const claudeToken: AuthSource = {
+  file: CLAUDE_TOKEN,
   secretEnv: ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_MINTED", "CLAUDE_CODE_OAUTH_TOKEN_EXPIRES", "ANTHROPIC_AUTH_TOKEN"],
   store: async (io, flow, now = Date.now()) => {
     const fromEnv = flow.env.CLAUDE_CODE_OAUTH_TOKEN;

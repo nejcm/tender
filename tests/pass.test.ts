@@ -9,7 +9,7 @@ import { claudeToken } from "../src/agents/claude/auth";
 import { writeAuthFiles } from "../src/agents/agent";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
-import { AGENTS, type AgentName, recordedAgentConfig } from "../src/agents";
+import { AGENTS, type AgentName, authState, recordedAgentConfig } from "../src/agents";
 import { pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
@@ -1269,6 +1269,32 @@ test("ended without a PR: the hand-off file is stored as notes, and the hub's co
     `comment gh-2 T-2: ${ended}. Last message:\n\n\`\`\`\nNeed the API key.\n\`\`\``,
     `comment gh-3 T-3: ${ended}`,
   ]);
+});
+
+test("a session whose API rejected its login is stopped and requeued with Claude's message; its credential reads broken until stored again", async () => {
+  worktree("gh-1");
+  const wt = join(root, "acme/web/gh-1");
+  const old = new Date(Date.now() - 60_000);
+  writeFileSync(`${wt}.sh`, "");
+  utimesSync(`${wt}.sh`, old, old);
+  writeFileSync(`${wt}.agent`, "claude");
+  const rejected = { type: "assistant", timestamp: new Date().toISOString(), isApiErrorMessage: true, error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login · API Error: 401 OAuth access token is invalid." }] } };
+  claudeFile(wt, "s.jsonl", JSON.stringify(rejected));
+  expect(AGENTS.claude.loginRejected!(rejected, Date.now() + 1000)).toBe(false);
+  const token = join(root, ".claude-tender/oauth-token");
+  writeFileSync(token, "sk-ant-oat01-test", { mode: 0o600 });
+  const cfg = config();
+  expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(logs).toContain("[tender] stop gh-1: the claude API rejected its login");
+  expect(cmds).toContain("tmux kill-window -t @0");
+  expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try. Last message:\n\n```\nPlease run /login · API Error: 401 OAuth access token is invalid.\n```"]);
+  expect(authState(cfg, { home: root }, "claude")).toEqual({ source: "token", status: "broken", reason: `the claude API rejected ${token}: run \`tender auth claude\`` });
+  rmSync(token);
+  writeFileSync(token, "sk-ant-oat01-new", { mode: 0o600 });
+  expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
 });
 
 function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean } = {}) {
