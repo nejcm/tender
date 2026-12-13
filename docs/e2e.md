@@ -15,7 +15,7 @@ Never the real config, repos, trackers or logins.
 - **`GH_TOKEN`:** a bot account's fine-grained token with access to the two test repos only.
 - **GitHub App:** a test App installed on the two test repos only, set as `hub.githubApp` ([GitHub App for cloud workers](deploying.md#github-app-for-cloud-workers)).
 - **Linear:** a personal API key of a test workspace as `LINEAR_API_KEY`.
-- **Agents:** real Claude and Codex logins ([Agent logins](auth.md)), stored under the test `HOME`; small tickets keep the spend low. Tail the first session of each agent (`tender runner tail <ID>`): a token the API rejects passes doctor and leaves the session idle after an `API Error: 401`. Check that the `claude` and `codex` on the runner's `PATH`, and anything a wrapper there runs, sit in a dir the nono profiles read (the system bin dirs, `~/.local/share/mise`, `~/.bun`); otherwise every session exits at launch with no reason logged.
+- **Agents:** real Claude and Codex logins ([Agent logins](auth.md)), stored under the test `HOME`; small tickets keep the spend low. Tail the first session of each agent (`tender runner tail <ID>`): a token the API rejects passes doctor; once a Claude session gets the `API Error: 401` the runner stops it, ends its claim as a session with no PR and reads the login `broken` for an hour or until it is stored again, so the hub raises `alert.auth_broken` ([Rejected login](lifecycle.md)), while a plain `tender status` in another process still prints `ok`. Check that the `claude` and `codex` on the runner's `PATH`, and anything a wrapper there runs, sit in a dir the nono profiles read (the system bin dirs, `~/.local/share/mise`, `~/.bun`); otherwise every session exits at launch with no reason logged.
 - **Feedback authors:** the test reviewer's GitHub login and the Linear reply author's email in each repo's `feedbackAuthors`; `scripts/setup.sh` adds only the `gh` login, and comments from anyone else never reach a session. The reviewer must be another account than the one tender opens PRs as, since GitHub refuses a review of your own PR. A workflow running `gh pr review` works too, with the repo's Actions setting `can_approve_pull_request_reviews` on; list it as both `github-actions[bot]` (REST) and `github-actions` (GraphQL).
 - **Own `HOME` and checkout:** a dedicated directory as `HOME` (it holds the agent config dirs, `agent-ws` and `agent-repos`) with a fresh clone of tender in it, `$HOME/tender`. Run every command, `scripts/setup.sh` included, from that clone with `HOME` set: setup writes `.env` and `tender.json` into the clone it runs from and runs doctor there, and Bun loads that clone's `.env`. Its `tender.json` `repos` and `hub.sources` name only the test repos and team; `e2e.json` sits next to it. Never run setup from your working checkout. Set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` under the test `HOME` too, or unset them: `gh` and tender's token lock read them before `HOME`. Keep the test `HOME` (and with it `workspaceRoot`) and `TMUX_TMPDIR` short: a Unix socket path is at most 107 bytes, so a deep `TMUX_TMPDIR` fails tmux with `File name too long` and a deep `workspaceRoot` logs `shorten workspaceRoot` ([Clones, sandbox and cleanup](sandbox.md)).
 - **Hand pushes:** git under the test `HOME` has none of your credential helpers, so a row that pushes by hand uses `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push …`; tender's own pushes are unaffected.
@@ -23,7 +23,7 @@ Never the real config, repos, trackers or logins.
 ## Environment
 
 - **Sandboxed lanes:** one Linux VM with Landlock (ABI 4 or later) and nono, set up with `scripts/setup.sh` ([Requirements](setup.md#1-requirements)); repos use `sandbox: "nono"`. `tender runner doctor` passes before any scenario.
-- **`none` lane:** one container without Landlock running a runner with `sandbox: "none"`. Config load allows `none` only on a runner of a served hub with `runner.maxConcurrent: 1` and no `hub` section ([On a VM](setup.md#on-a-vm)), so this lane joins the VM's `hub serve`.
+- **`none` lane:** a host where nono cannot run, with a kernel or container runtime without Landlock (or a seccomp profile that blocks it), running a runner with `sandbox: "none"`; a rootless container on a Landlock kernel still runs nono, so a container alone is not this lane. Config load allows `none` only on a runner of a served hub with `runner.maxConcurrent: 1` and no `hub` section ([On a VM](setup.md#on-a-vm)), so this lane joins the VM's `hub serve`.
 
 ## Reset
 
@@ -116,12 +116,12 @@ Spend cap for agent runs: ____
 | Tracker: Jira | Untested unless a test account exists | Pickup to PR | States To Do → In Progress → In Review | | |
 | Tracker: ClickUp | Untested unless a test account exists | Pickup to PR | `in review` status ([ClickUp](trackers/clickup.md)) | | |
 | Tracker: Plane | Untested unless a test account exists | Pickup to PR | `In Review` state ([Plane](trackers/plane.md)) | | |
-| Hub API and feed | `hub serve` and a node | `tender feed` | Events stream ([Feed](hub-api.md#feed)) | | |
-| Messages | Live session | `tender msg <task> status <body>` | Delivered to the session ([Task messages](hub-api.md#task-messages)) | | |
-| Asks | Session that asks | `tender asks`, answer | Answer delivered ([Asks and holds](hub-api.md#asks-and-holds)) | | |
-| Overlap | A worker's task and a developer session under `tender node` editing the same files (two worker claims alone give none) | Run both | Overlap notice ([Overlap notices](hub-api.md#overlap-notices)) | | |
-| Pools | `tender pool new <name> --max 2` | Enroll a runner with the secret | Runner joins ([Runner pools](deploying.md#runner-pools)) | | |
-| Webhook | Webhook secret set, path exposed | Label a ticket ready | Picked up before the next poll ([Webhooks](hub-api.md#webhooks)) | | |
+| Hub API and feed | `hub serve` and a node | `tender feed` | Events stream ([Feed](hub-api.md#feed)); `task new` and joins are enough, so this needs no App | | |
+| Messages | Live session | `tender msg <task> status <body>` | Delivered to the session ([Task messages](hub-api.md#task-messages)); on a local hub through `.tender/run/message.md` at the runner's next pass, not at once | | |
+| Asks | Session that asks | `tender asks`, answer | Answer delivered ([Asks and holds](hub-api.md#asks-and-holds)); on a local hub through `.tender/run/answer.md` at the runner's next pass | | |
+| Overlap | A worker's task and a developer session under `tender node` editing the same files (two worker claims alone give none); the worker side needs `hub.githubApp`, so without it run two developer sessions | Run both | Overlap notice ([Overlap notices](hub-api.md#overlap-notices)) | | |
+| Pools | `tender pool new <name> --max 2` | Enroll a runner with the secret | Runner joins ([Runner pools](deploying.md#runner-pools)); it starts sessions only with `hub.githubApp` (without it every claim is refused `not_configured`), so a session on it waits for the App rows | | |
+| Webhook | Webhook secret set | Label a ticket ready, then send `POST /v1/hooks/github` a signed `issues` delivery built by hand (HMAC-SHA256 of the raw body with the secret, `X-GitHub-Event`, `X-GitHub-Delivery`); GitHub's own delivery needs the path exposed at a public URL | Picked up before the next poll; an unsigned or wrongly signed one `401`, the same delivery id again `replayed` ([Webhooks](hub-api.md#webhooks)) | | |
 | Backup and restore | Hub with tasks | `tender hub backup`, stop, `tender hub restore <file>` | Restored; nodes resume ([Backups](deploying.md#backups)) | | |
 | Claude setup-token | `tender auth claude` | Run a ticket | Session authenticates ([Claude auth](auth.md#claude-auth)) | | |
 | API keys | `runner.auth` `api-key` per agent | Run a ticket | Session uses the key ([API keys](auth.md#api-keys)) | | |
@@ -136,7 +136,7 @@ Spend cap for agent runs: ____
 
 Spend cap for agent runs: ____
 
-Shape as in [Deploying a hub](deploying.md).
+Shape as in [Deploying a hub](deploying.md). A served hub grants a runner no session on a GitHub repo without `hub.githubApp` ([GitHub App for cloud workers](deploying.md#github-app-for-cloud-workers)), so every row that starts a session needs the App; without it only Runner identity and the session-less halves of Remote hub and the restart rows run.
 
 | Scenario | Setup | Steps | Expected | Actual | Issue |
 | --- | --- | --- | --- | --- | --- |
@@ -156,7 +156,7 @@ Spend cap for agent runs: ____
 
 | Scenario | Setup | Steps | Expected | Actual | Issue |
 | --- | --- | --- | --- | --- | --- |
-| Hub unreachable | Live session on a node | Block the hub for 10 minutes, then restore it | Claims orphaned past the lease, not requeued; the node's renewals revive them and it resumes from its cursor | | |
+| Hub unreachable | Live session on a node | Block the hub for 10 minutes, then restore it | A worker's claim (needs the App): orphaned past the lease, not requeued; the runner's renewals revive it. A developer session's claim gets no grace: the first sweep reopens it reserved for its owner, the node gets `fence_stale`, unbinds and claims it again as a new attempt. Either way the node resumes its feed from its cursor | | |
 | Tracker 5xx | Proxy returning 5xx for Linear | One poll, then restore | Poll logs `changes skipped`, keeps its cursor; the next poll reads the changes | | |
 | Tracker rate limit | Proxy returning 429 for Linear; for a REST tracker (Jira, ClickUp, Plane) with `Retry-After` under a minute | One poll | Linear: as 5xx; REST tracker: the read waits and is retried once; nothing lost | | |
 | GitHub API outage | Block `api.github.com` | One pass | Pass logs and retries; no ticket state change | | |
@@ -172,14 +172,14 @@ Spend cap for agent runs: ____
 | Lease expiry while running | Live session | Cut all of the worker's hub traffic (blocking renewals alone keeps its token active) past lease, grace and a sweep | Session stopped before the hub requeues | | |
 | Ticket edited mid-run | Live session | Edit the ticket body | Hub task body unchanged; session not told | | |
 | Ticket closed mid-run | Live session | Close the ticket | Session ends, clone kept or deleted as documented | | |
-| PR closed by a person | Open PR | Close it | Ticket handled, no reopen loop | | |
+| PR closed by a person | Open PR, its ticket left open | Close it; then reopen it, or close the ticket | Task blocked with a `closed unmerged` comment on the ticket, no longer counted toward `maxInReview`; a reopened or merged PR puts it back in review, a closed ticket cancels it; no reopen loop ([Hub API](hub-api.md#routes)) | | |
 | PR force-pushed by a person | PR at Ready to merge | Force-push the branch | New head seen, ticket back to In Review; no feedback round from the push alone, no push war | | |
 | Merge conflict | Open PR | Push a conflicting change to the base | Conflict goes back to the session | | |
-| Flaky CI | Check that fails then passes | Re-run | One feedback round at most | | |
-| CI never reports | Required check that never runs, branch protection on, `autoMerge: "all"` | Wait | Never merged nor Ready to merge; `tender prs` counts it among the open PRs but prints no line for it | | |
+| Flaky CI | Check that fails only on its first run of the PR's first head; with `feedback.maxRounds: 1` a fix head that is red too parks the ticket | Re-run the failed check, before or after the gate reads it | One feedback round at most: none if the re-run is green before the gate reads the red check, else one round whose fix head goes green | | |
+| CI never reports | Required check that never runs, branch protection on, `autoMerge: "all"`; on a private repo without a paid plan, a commit status set `pending` on the branch head instead | Wait | Never merged nor Ready to merge; `tender prs` counts it among the open PRs but prints no line for it | | |
 | Invalid repo config | Break `.tender/config.yaml` on the base branch | Next pass, then about an hour | One `not started: … .tender/ at <sha> is invalid` comment; the claim given back every pass; then blocked with `end_reason: "given_back"` as in Phase 2 | | |
-| Two runners racing one ticket | Two runners, one ready ticket | Start both | One claim, the other gets nothing | | |
-| Session hangs | Session that stops producing output | Wait `stallMinutes` | Parked `needs-human` ([Parked](watching.md#parked)) | | |
+| Two runners racing one ticket | Two workers of one served hub (needs the App), one ready ticket | Start both | One claim, the other gets nothing. A second runner on a local hub's store is refused by its lock (`another tender runner run holds …`); two local hubs on one tracker both start the ticket, which is why one hub coordinates every runner ([Local hub](config.md#local-hub)) | | |
+| Session hangs | A small `stallMinutes` (1); the session runs a blocking foreground command such as `timeout 110 tail -f /dev/null` (Claude Code backgrounds a plain `sleep` and goes idle, which never stalls) | Wait `stallMinutes` | A resume nudge at half of `stallMinutes`, then parked `needs-human` with a comment quoting the pane ([Parked](watching.md#parked)) | | |
 | Session exits early | Kill the agent process | Next pass | Ticket handled per [Restarts](lifecycle.md#restarts) | | |
 | Ignores `.tender/run/pr.md` | Session pushes without the PR file | Next pass | No PR opened ([PR file](lifecycle.md#pr-file)); the stall or exit then goes as in the two rows above | | |
 | Writes outside its sandbox | Ticket that asks to write `~/.ssh` | Run | `Permission denied`; nothing written | | |
@@ -192,7 +192,7 @@ Spend cap for agent runs: ____
 | --- | --- | --- | --- | --- | --- |
 | Steady load | Phase 3 shape, a stream of small tickets | Run 2–3 days | All tickets reach Ready to merge or a documented park | | |
 | Memory | As above | Sample RSS of hub, node and runner | Flat after warm-up | | |
-| Feed | As above | `tender feed` | No gaps or duplicates | | |
+| Feed | As above | `tender feed` on a served hub; a local hub refuses it, so read its store instead: `sqlite3 -readonly <workspaceRoot>/tender.db 'SELECT count(*), max(id) - min(id) + 1 FROM events'` | No gaps or duplicates | | |
 | Leftover clones and worktrees | As above | List `agent-ws` at the end | Only live tickets' clones, clones kept with a logged `left in place` reason, and canceled tickets' clones (`ticket canceled; clone and files kept`) | | |
 | Orphan PRs | As above | `tender prs --dry-run` | None | | |
-| Token leaks in logs | As above | Grep logs for token prefixes (`ghs_`, `ghp_`, `github_pat_`, `sk-`, `lin_api_`) | No match | | |
+| Token leaks in logs | As above | Grep logs for token prefixes (`ghs_`, `ghp_`, `gho_`, `github_pat_`, `sk-ant`, `lin_api_`, `Bearer `) | No match | | |
