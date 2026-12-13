@@ -7,7 +7,7 @@ import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/a
 import { feed } from "../src/hub/feed";
 import { gate } from "../src/hub/gate";
 import { adapterIdentity } from "../src/hub/intake";
-import { drain, fromHub, trackerWrite } from "../src/hub/outbox";
+import { drain, fromHub, notifyOwners, trackerWrite } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
 import { cancel, claim, findTask, follow, linkRef, park, propose, report, unpark } from "../src/hub/tasks";
 import { task } from "../src/node/cli";
@@ -15,7 +15,7 @@ import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck } from "./helpers";
+import { config, fakeIo, fakeTracker, gateRig, prView, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck } from "./helpers";
 
 useTempRoot();
 
@@ -281,6 +281,20 @@ test("a task canceled mid-round is not merged; a closed ticket is done once its 
   await other.round(() => ({ tracker: other.f.tr, ticket: { ...t1(), repo: "acme/other" } }));
   expect([other.state(), other.f.calls]).toEqual(["in_review", []]);
   expect(other.logs).toContain("gate T-1: skipped, its ticket is in acme/other");
+});
+
+test("a PR closed unmerged on an open ticket blocks its task, out of maxInReview, with one ticket comment", async () => {
+  const d = gateRig();
+  const next = propose(d.db, d.clock.now, 1, { repo: "acme/web", title: "Next" }).task.id;
+  const start = () => claim(d.db, d.clock.now, d.runner, next, false, undefined, { maxInReview: 1 });
+  expect(start).toThrow(expect.objectContaining({ code: "backpressure" }));
+  d.gh.pr = prView({ state: "CLOSED" });
+  expect(await d.round()).toBe(1);
+  notifyOwners(d.db, d.clock.now);
+  await d.round();
+  expect(d.task().state).toBe("blocked");
+  expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was closed unmerged, so it is blocked; \`tender task reopen T-1\` starts it again, or, if the work is abandoned, \`tender task cancel T-1\``]);
+  expect(start().attemptId).toBeGreaterThan(0);
 });
 
 test("a tracker close seen in review is the gate's: done once its PR merged, so a task that needs it is claimable; canceled unmerged, and reopened with its ticket", async () => {

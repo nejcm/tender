@@ -406,10 +406,10 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
         if (moved) io.event?.(moved[0], slug, hit.ticket.id, moved[1], moved[0] === "ready-to-merge" ? pr.headSha : undefined);
       }
-      // Read after the ticket, so a close made by this PR's merge is seen as merged here.
-      if (!v.open && pr && pr.state !== "merged") {
-        // A session's PR that cannot merge blocks its review, as PR intake would, rather than cancel it.
-        const why = sessionAttempt(db, rep.attempt) && unmergeable(prField(pr.state === "unknown" ? undefined : pr.state, "state"), pr.draft, pr.base === rs.baseBranch);
+      // Read after the ticket, so a close made by this PR's merge is seen as merged here; a round dropped this pass blocks on its closed PR next pass.
+      if (pr && ((!v.open && pr.state !== "merged") || (pr.state === "closed" && REVIEWING.includes(state)))) {
+        // A PR closed on an open ticket, or a session's PR that cannot merge, blocks its review rather than cancel it, as PR intake would.
+        const why = v.open ? "closed unmerged" : sessionAttempt(db, rep.attempt) && unmergeable(prField(pr.state === "unknown" ? undefined : pr.state, "state"), pr.draft, pr.base === rs.baseBranch);
         if (!why) step("canceled", "ticket closed");
         // A PR observation by intake since this read began supersedes it.
         else if (tx(db, () => db.query("SELECT 1 FROM prs WHERE url = ? AND seen_at >= ?").get(url, read) === null && pinned(db, now(), id, url, why, rep.attempt))) steps++;

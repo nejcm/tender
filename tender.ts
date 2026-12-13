@@ -77,8 +77,14 @@ const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with t
 // The App's key is parsed now, so a bad one stops the start instead of failing every mint.
 const hubPolicy = (cfg: Config, io: Io, mints = true) => {
   const gh = mints ? cfg.hub?.githubApp : undefined;
-  const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
-  if (app) createPrivateKey(app.key);
+  let app: { id: number; key: string; fetch: typeof fetch } | undefined;
+  try {
+    app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
+    if (app) createPrivateKey(app.key);
+  } catch (e) {
+    console.error(`hub.githubApp.keyFile ${gh!.keyFile}: ${(e as Error).message}`);
+    process.exit(1);
+  }
   return {
     app,
     areasOf: async (slug: string) => {
