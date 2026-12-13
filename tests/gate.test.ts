@@ -293,7 +293,7 @@ test("a PR closed unmerged on an open ticket blocks its task, out of maxInReview
   notifyOwners(d.db, d.clock.now);
   await d.round();
   expect(d.task().state).toBe("blocked");
-  expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was closed unmerged, so it is blocked; \`tender task reopen T-1\` starts it again, or, if the work is abandoned, \`tender task cancel T-1\``]);
+  expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was closed unmerged, so it is blocked; reopening or merging that PR puts it back in review, \`tender task reopen T-1\` starts it again, or, if the work is abandoned, \`tender task cancel T-1\``]);
   expect(start().attemptId).toBeGreaterThan(0);
 });
 

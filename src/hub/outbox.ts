@@ -248,7 +248,7 @@ const ALERTS: Record<string, (p: Alert) => string> = {
   retries_exhausted: (p) => `it ran out of retries (last end: ${p.end_reason}), so it stays blocked until \`tender task reopen ${p.task}\``,
   pr_unmergeable: (p) =>
     p.session === false
-      ? `its PR ${p.pr} was ${p.why}, so it is blocked; \`tender task reopen ${p.task}\` starts it again, or, if the work is abandoned, \`tender task cancel ${p.task}\``
+      ? `its PR ${p.pr} was ${p.why}, so it is blocked; reopening or merging that PR puts it back in review, \`tender task reopen ${p.task}\` starts it again, or, if the work is abandoned, \`tender task cancel ${p.task}\``
       : `its PR ${p.pr} was ${p.why}, so it is blocked; fix that PR and it goes back to review, or, for a new PR, \`tender task reopen ${p.task}\` then \`tender task claim ${p.task}\` in the session on its branch; if the work is abandoned, \`tender task cancel ${p.task}\``,
   session_dead: () => "its session ended without a PR or a report; it was requeued for another try",
   need_closed: (p) => `it was claimed though ${(p.needs as { task: string; state: string }[]).map((n) => `${n.task} (${n.state})`).join(", ")}, which it needs, will not be done`,
