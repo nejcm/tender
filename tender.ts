@@ -45,7 +45,7 @@ import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
 import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
-import { COMPILED, passLocked, processGroup, quote, TENDER_DIR } from "./src/util";
+import { COMPILED, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
@@ -77,8 +77,14 @@ const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with t
 // The App's key is parsed now, so a bad one stops the start instead of failing every mint.
 const hubPolicy = (cfg: Config, io: Io, mints = true) => {
   const gh = mints ? cfg.hub?.githubApp : undefined;
-  const app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
-  if (app) createPrivateKey(app.key);
+  let app: { id: number; key: string; fetch: typeof fetch } | undefined;
+  try {
+    app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
+    if (app) createPrivateKey(app.key);
+  } catch (e) {
+    console.error(`hub.githubApp.keyFile ${gh!.keyFile}: ${(e as Error).message}`);
+    process.exit(1);
+  }
   return {
     app,
     areasOf: async (slug: string) => {
@@ -869,6 +875,7 @@ async function main(argv: string[]) {
   }
   await cloneAll(cfg, io);
   for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} })) io.log(w);
+  if (process.platform === "linux" && !SYSTEMD) io.log("sessions run without systemd scopes: no user manager ($XDG_RUNTIME_DIR/systemd/private missing), so a stop kills only the tmux window");
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
   hub?.start();
   mkdirSync(cfg.workspaceRoot, { recursive: true });

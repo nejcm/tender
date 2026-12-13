@@ -98,7 +98,7 @@ export function useTempRoot() {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "tender-test-"));
     mkdirSync(join(root, ".claude-tender"));
-    writeFileSync(join(root, CLAUDE_TOKEN), "tok", { mode: 0o600 });
+    writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
     mkdirSync(join(root, ".claude"));
     writeFileSync(join(root, CREDENTIALS), JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3_600_000, refreshTokenExpiresAt: Date.now() + 7 * 86_400_000, scopes: ["user:inference"] } }));
     canonCache.clear();
@@ -112,7 +112,18 @@ export function useTempRoot() {
   afterEach(() => {
     for (const close of closers.splice(0)) close();
     rmSync(root, { recursive: true, force: true });
+    process.env.PATH = PATH;
   });
+}
+
+const PATH = process.env.PATH;
+/** Puts an executable for each name in `<root>/bin`, first on PATH until the test ends; answers the dir. */
+export function onPath(...names: string[]) {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const n of names) writeFileSync(join(bin, n), "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = `${bin}:${PATH}`;
+  return bin;
 }
 
 export const gh = (c: Config = config()) => c.sources[0] as GitHubSource;

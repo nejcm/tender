@@ -1,5 +1,5 @@
 import { afterAll } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,11 +8,15 @@ process.env.TMUX_TMPDIR = mkdtempSync(join(tmpdir(), "tender-tmux-"));
 delete process.env.TMUX;
 // Token locks go to the user state dir; keep them out of the developer's.
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "tender-state-"));
+// A stand-in user manager socket pins SYSTEMD on Linux, so no test depends on (or reaches) the host's user manager.
+process.env.XDG_RUNTIME_DIR = mkdtempSync(join(tmpdir(), "tender-runtime-"));
+mkdirSync(join(process.env.XDG_RUNTIME_DIR, "systemd"));
+writeFileSync(join(process.env.XDG_RUNTIME_DIR, "systemd/private"), "");
 // Bun.spawn without `env` hands children the launch-time env, not this one.
 const { spawn, spawnSync } = Bun;
 const withEnv = <T extends object>(o: T) => ({ env: process.env, ...o });
 Bun.spawn = ((a: any, o?: any) => (Array.isArray(a) ? spawn(a, withEnv(o ?? {})) : spawn(withEnv(a)))) as typeof Bun.spawn;
 Bun.spawnSync = ((a: any, o?: any) => (Array.isArray(a) ? spawnSync(a, withEnv(o ?? {})) : spawnSync(withEnv(a)))) as typeof Bun.spawnSync;
 afterAll(() => {
-  for (const d of [process.env.TMUX_TMPDIR!, process.env.XDG_STATE_HOME!]) rmSync(d, { recursive: true, force: true });
+  for (const d of [process.env.TMUX_TMPDIR!, process.env.XDG_STATE_HOME!, process.env.XDG_RUNTIME_DIR!]) rmSync(d, { recursive: true, force: true });
 });
