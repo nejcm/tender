@@ -24,3 +24,9 @@ test("done: the hub gate's ticket carries the label, not the flag", async () => 
   await tr.done(ticket(4));
   expect(g.cmds).toEqual(["gh issue close 3 --repo acme/web", "gh issue edit 3 --repo acme/web --remove-label ready-to-merge", "gh issue close 4 --repo acme/web"]);
 });
+
+test("done: an issue merged straight from In Review loses every tender state label", async () => {
+  const g = fakeIo();
+  await github(gh(), g.io, ["acme/web"]).done({ ...ticket(3), labels: ["in-review", "In-Progress", "bug"] });
+  expect(g.cmds).toEqual(["gh issue close 3 --repo acme/web", "gh issue edit 3 --repo acme/web --remove-label in-progress --remove-label in-review"]);
+});
