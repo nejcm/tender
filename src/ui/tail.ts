@@ -83,6 +83,12 @@ const sayText = (o: any) => Object.values(AGENTS).map((a) => a.say(o)).find(Bool
 
 /** Raw, untrusted text of the last non-empty assistant message in `wt`'s newest transcript (since `since` ms). */
 export function lastSay(wt: string, agent: AgentName, since = 0) {
+  const o = lastSaid(wt, agent, since);
+  return o && sayText(o);
+}
+
+/** The transcript record of that message. */
+export function lastSaid(wt: string, agent: AgentName, since = 0): any {
   const p = transcript(wt, agent, "", since);
   if (!p) return undefined;
   const [home, sub] = AGENTS[agent].store(wt);
@@ -98,8 +104,8 @@ export function lastSay(wt: string, agent: AgentName, since = 0) {
     const ls = b.toString("utf8", nl + 1).split("\n");
     for (let i = ls.length - 1; i >= 0; i--)
       try {
-        const t = sayText(JSON.parse(ls[i]!));
-        if (t.trim()) return t;
+        const o = JSON.parse(ls[i]!);
+        if (sayText(o).trim()) return o;
       } catch {}
   });
 }

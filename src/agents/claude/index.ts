@@ -109,6 +109,8 @@ export const claude: Agent = {
     return out;
   },
   say: (o) => (o?.type === "assistant" ? textOf(o.message?.content) : ""),
+  // The message Claude shows for a 401 ("Please run /login"), after which it waits at the prompt.
+  loginRejected: (o, since) => o?.isApiErrorMessage === true && o.error === "authentication_failed" && Date.parse(o.timestamp) >= since,
   transcriptId: new RegExp(`^[^/]+/(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["claude", "--resume", session] : ["claude", prompt]),
   inboxWaiter: INBOX_WAITER,
