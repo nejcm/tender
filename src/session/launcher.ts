@@ -97,6 +97,12 @@ export function sessionGrants(wt: string, base: string, ports: number[] = []): [
   return [["--allow", wt], ["--allow-unix-socket-subtree-bind", wt], ["--allow", tmp], ["--allow-unix-socket-subtree-bind", tmp], ...own, ["--read", join(base, ".git", "objects")], ...portGrants(ports)];
 }
 
+/** `--read-file` on the agent CLI that PATH finds: nono refuses to start one whose dir the profile does not grant, such as a wrapper under ~/.local/state. */
+export const agentExeGrant = (agent: AgentName, which = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" })): [string, string][] => {
+  const exe = which(agent);
+  return exe ? [["--read-file", exe]] : [];
+};
+
 /** A claim's hub session token for its session's `tender` command, written by the runner: `{hub, task, token}`, empty once refused. */
 export const hubTokenFile = (dir: string, id: string) => join(dir, `${id}.hubtoken`);
 
@@ -110,13 +116,13 @@ const hubRule = (url: string) => {
 };
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[] }) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[] }, exeGrant: [string, string][] = []) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
   // Only tender's sources: its directory may hold the runner's token, config and .env.
   const hubGrants: [string, string][] = hub ? [["--read", join(tenderDir, "src")], ["--read-file", hub.file], ["--allow-domain", hubRule(hub.url)]] : [];
-  const wrap = nono ? nonoRun(auth?.profile ?? `tender-${l.agent}`, tenderDir, [...sessionGrants(wt, l.path, ports), ...hubGrants], quote) : [];
+  const wrap = nono ? nonoRun(auth?.profile ?? `tender-${l.agent}`, tenderDir, [...exeGrant, ...sessionGrants(wt, l.path, ports), ...hubGrants], quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
   // A private XDG cache: the host's ~/.cache (the agent CLIs' caches included) stays out of the sandbox.
   const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
@@ -455,7 +461,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const profile = nono ? `${wt}.nono.json` : undefined;
   const sources = Object.values(auth);
   if (profile) put(io, profile, JSON.stringify(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources)), 0o600);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources }), 0o755);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources }, agentExeGrant(r.agent)), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (source !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);

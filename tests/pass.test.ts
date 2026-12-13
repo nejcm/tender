@@ -3,7 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, rea
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
 import { canonCache } from "../src/forges/github";
-import { hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
+import { agentExeGrant, hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
 import { seedClaude } from "../src/agents/claude";
 import { claudeToken } from "../src/agents/claude/auth";
 import { writeAuthFiles } from "../src/agents/agent";
@@ -15,7 +15,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture, fakeHeld } from "./helpers";
+import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture, fakeHeld } from "./helpers";
 
 useTempRoot();
 
@@ -27,6 +27,28 @@ const tmuxed = (respond: (a: string[]) => { code?: number; out?: string } | unde
 
 const unit = (id: string) => scopeUnit(config(), "acme/web", id);
 const ses = (c: Config, agent: AgentName = "claude") => ({ ...web(c), agent });
+
+test("launcher: nono reads the agent CLI that PATH finds, so a wrapper outside the profile's dirs still starts", () => {
+  const wrapper = "/home/u/.local/state/omarchy/agent-accounts/bin/claude";
+  expect(agentExeGrant("claude", (cmd) => (cmd === "claude" ? wrapper : null))).toEqual([["--read-file", wrapper]]);
+  expect(agentExeGrant("codex", () => null)).toEqual([]);
+  const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", [], undefined, SYSTEMD, undefined, undefined, [["--read-file", wrapper]]);
+  expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
+});
+
+test("a nono start grants the agent CLI on PATH; a sandbox none start does not", async () => {
+  const bin = onPath("claude");
+  const start = async (sandbox: string) => {
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+    await pass(config({ defaults: { sandbox }, ...(sandbox === "none" && BARE) }), io, () => tr, tenderFixture());
+    const sh = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
+    rmSync(join(root, "acme"), { recursive: true });
+    return sh;
+  };
+  expect(await start("nono")).toContain(` --read-file '${bin}/claude' --allow '${root}/acme/web/gh-1' `);
+  expect(await start("none")).not.toContain("--read-file");
+});
 
 test("render is single-pass so ticket text cannot expand placeholders", () => {
   expect(render("{{title}} / {{body}} / {{nope}}", { title: "{{body}}", body: "b" })).toBe("{{body}} / b / {{nope}}");

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { type Check, checks, doctor, preflight, script, verdicts } from "../src/doctor";
+import { type Check, checks, doctor, preflight, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
-import { BARE, config, fakeApiKey, fakeIo, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
+import { BARE, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
 useTempRoot();
@@ -322,4 +322,26 @@ test("preflight warns that sandbox none sessions see a selected API key, only fo
   repoFiles["config.yaml"] = "agent: codex\n";
   setBaseSha("b".repeat(40));
   expect(await warned()).toEqual(['WARN codex api-key: sandbox "none" sessions (acme/web) see the real key']);
+});
+
+test("doctor: the agent CLI runs last with the session's env; one that can't start fails the sandbox run with its error", () => {
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const run = (agent: "claude" | "codex") => Bun.spawnSync(["bash", "-c", script([]) + startsCheck(agent, join(root, "wt"))], { env: { PATH: `${bin}:/usr/bin:/bin` } });
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\n[ "$CLAUDE_CONFIG_DIR" = '${join(root, "wt.claude")}' ] && echo 1.0\n`, { mode: 0o755 });
+  expect(run("claude").exitCode).toBe(0);
+  writeFileSync(join(bin, "codex"), "#!/bin/sh\necho 'codex: Permission denied' >&2; exit 126\n", { mode: 0o755 });
+  const res = run("codex");
+  expect([res.exitCode, res.stderr.toString().trim()]).toEqual([1, "codex --version failed in the sandbox: codex: Permission denied"]);
+});
+
+test("doctor: the probe sandbox reads the agent CLI on PATH, and a failed start names its own reason, not nono's later lines", async () => {
+  const bin = onPath("claude");
+  const runs: string[][] = [];
+  const err = "claude --version failed in the sandbox: no such file\nnono: connect /tmp/tmux-1000/default (no matching unix_socket capability)\n";
+  const { io } = fakeIo((a) => (a[0] === "nono" ? (runs.push(a), { code: 1, err }) : undefined));
+  const lines: string[] = [];
+  expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
+  expect(runs[0]!.join(" ")).toContain(`--read-file ${bin}/claude `);
+  expect(lines).toContain("  nono exited 1: claude --version failed in the sandbox: no such file");
 });
