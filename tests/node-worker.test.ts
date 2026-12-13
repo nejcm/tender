@@ -361,7 +361,7 @@ test("a runner with broken Claude auth gives a Claude task back once, passes ove
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/gh-2 ")).length).toBe(1);
   expect(h.db.query("SELECT id, state FROM tasks ORDER BY id").all()).toEqual([{ id: 1, state: "open" }, { id: 2, state: "working" }]);
   expect(h.count("task.released")).toBe(1);
-  writeFileSync(join(root, CLAUDE_TOKEN), "sk-ant-oat01-fake", { mode: 0o600 });
+  writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
   await a.run(fakeTracker({ ready: [t1(), t2()] }).tr);
   expect([a.starts(), h.state()]).toEqual([1, "working"]);
 });
