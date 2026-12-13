@@ -1282,7 +1282,7 @@ test("a session whose API rejected its login is stopped and requeued with Claude
   claudeFile(wt, "s.jsonl", JSON.stringify(rejected));
   expect(AGENTS.claude.loginRejected!(rejected, Date.now() + 1000)).toBe(false);
   const token = join(root, ".claude-tender/oauth-token");
-  writeFileSync(token, "sk-ant-oat01-test", { mode: 0o600 });
+  writeFileSync(token, `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
   const cfg = config();
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
@@ -1301,7 +1301,7 @@ test("a session whose API rejected its login is stopped and requeued with Claude
     setSystemTime();
   }
   rmSync(token);
-  writeFileSync(token, "sk-ant-oat01-new", { mode: 0o600 });
+  writeFileSync(token, `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
 });
 
