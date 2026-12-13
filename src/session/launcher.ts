@@ -98,7 +98,7 @@ export function sessionGrants(wt: string, base: string, ports: number[] = []): [
 }
 
 /** `--read-file` on the agent CLI that PATH finds: nono refuses to start one whose dir the profile does not grant, such as a wrapper under ~/.local/state. */
-export const agentExeGrant = (agent: AgentName, which: (cmd: string) => string | null = Bun.which): [string, string][] => {
+export const agentExeGrant = (agent: AgentName, which = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" })): [string, string][] => {
   const exe = which(agent);
   return exe ? [["--read-file", exe]] : [];
 };

@@ -15,7 +15,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture, fakeHeld } from "./helpers";
+import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture, fakeHeld } from "./helpers";
 
 useTempRoot();
 
@@ -34,6 +34,20 @@ test("launcher: nono reads the agent CLI that PATH finds, so a wrapper outside t
   expect(agentExeGrant("codex", () => null)).toEqual([]);
   const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", [], undefined, SYSTEMD, undefined, undefined, [["--read-file", wrapper]]);
   expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
+});
+
+test("a nono start grants the agent CLI on PATH; a sandbox none start does not", async () => {
+  const bin = onPath("claude");
+  const start = async (sandbox: string) => {
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+    await pass(config({ defaults: { sandbox }, ...(sandbox === "none" && BARE) }), io, () => tr, tenderFixture());
+    const sh = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
+    rmSync(join(root, "acme"), { recursive: true });
+    return sh;
+  };
+  expect(await start("nono")).toContain(` --read-file '${bin}/claude' --allow '${root}/acme/web/gh-1' `);
+  expect(await start("none")).not.toContain("--read-file");
 });
 
 test("render is single-pass so ticket text cannot expand placeholders", () => {

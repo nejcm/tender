@@ -73,9 +73,10 @@ export function checks(home: string, tmp: string, repos: string[], agent: AgentN
 export const script = (cs: Check[]) =>
   `set +x\nexport LC_ALL=C\nt() { o=$(bash -c "set +x; $2" 2>&1 </dev/null); r=$?; printf '%s\\t%s\\t%s\\n' "$1" "$r" "$(printf %s "$o" | tr '\\t\\n' '  ' | tail -c 300)"; }\n${cs.flatMap((c, i) => (c.skip ? [] : [`t ${i} ${quote(c.cmd)}`])).join("\n")}\n`;
 
-/** Runs the agent CLI as a session would, last, so its failure is the sandbox's exit code and last stderr line. */
+const STARTS_FAILED = "--version failed in the sandbox:";
+/** Runs the agent CLI as a session would, last, so its failure is the sandbox's exit code and its reason line. */
 export const startsCheck = (agent: AgentName, wt: string) =>
-  `${AGENTS[agent].launch(quote(wt), "", true)[0]}\no=$(${agent} --version 2>&1 </dev/null) || { echo "${agent} --version failed in the sandbox: $(printf %s "$o" | tail -n1)" >&2; exit 1; }\n`;
+  `${AGENTS[agent].launch(quote(wt), "", true)[0]}\no=$(${agent} --version 2>&1 </dev/null) || { echo "${agent} ${STARTS_FAILED} $(printf %s "$o" | tail -n1)" >&2; exit 1; }\n`;
 
 /** One verdict per probe from the script's output: FAIL if a run check failed or has no line, SKIP if none ran. */
 export function verdicts(cs: Check[], out: string) {
@@ -185,8 +186,9 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const vs = verdicts(cs, res.out);
         say(`${profile}:`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));
-        // Env is the profile's allowlist and each probe captures its own stderr, so this line is nono's own error, never an env value.
-        if (res.code !== 0) say(`  nono exited ${res.code}: ${res.err.trim().split("\n").at(-1)}`);
+        // Each probe captures its own stderr, so this is nono's error or startsCheck's line (stand-in env, the profile's allowlist).
+        const err = res.err.trim().split("\n");
+        if (res.code !== 0) say(`  nono exited ${res.code}: ${err.findLast((l) => l.includes(STARTS_FAILED)) ?? err.at(-1)}`);
         ok &&= res.code === 0 && vs.every((v) => v.status !== "FAIL");
       }
     } finally {
