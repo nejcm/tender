@@ -713,7 +713,7 @@ test("a nono claude start needs the token file, not the host login", async () =>
   expect(calls).toEqual([]);
   expect(failed.cmds.filter((c) => / clone -q | new-window /.test(c))).toEqual([]);
   expect(failed.logs.join("\n")).toContain(`${root}/.claude-tender/oauth-token must be a private file holding the token \`claude setup-token\` prints (chmod 600)`);
-  writeFileSync(join(root, ".claude-tender/oauth-token"), "tok", { mode: 0o600 });
+  writeFileSync(join(root, ".claude-tender/oauth-token"), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
   const ok = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config(), ok.io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1"]);

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGENTS } from "../src/agents";
 import { CLAUDE_MINTED, CLAUDE_TOKEN, claudeToken } from "../src/agents/claude/auth";
 import { nonoAuthProfile } from "../src/session/launcher";
 import { hostExe, TENDER_DIR } from "../src/util";
@@ -10,7 +11,7 @@ let t: string;
 beforeEach(() => (t = realpathSync(mkdtempSync(join(tmpdir(), "tender-auth-")))));
 afterEach(() => rmSync(t, { recursive: true, force: true }));
 
-const TOKEN = "sk-ant-oat01-Real_token.value-1";
+const TOKEN = `sk-ant-oat01-Real_token.value-1${"f".repeat(80)}`;
 
 function file(path: string, text: string, mode = 0o644) {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -149,4 +150,26 @@ test("an end date given when storing overrides mint plus a year, sticks to the s
   // A pod restarted past its secret's end date still stores it, and the token reads broken.
   expect(await claudeToken.store(io(), flow({ CLAUDE_CODE_OAUTH_TOKEN: `${TOKEN}-old`, CLAUDE_CODE_OAUTH_TOKEN_EXPIRES: "2025-12-31" }), now)).toBe(`${join(t, CLAUDE_TOKEN)}, expires 2025-12-31`);
   expect(claudeToken.health(io(), true, now).status).toBe("broken");
+});
+
+test("tender auth claude refuses what is not a setup token without echoing it, and health reads one stored by hand as broken", async () => {
+  const path = join(t, CLAUDE_TOKEN);
+  const flow = (env: Record<string, string>, pasted = "") => ({ env, tty: false, exec: async () => 0, paste: async () => pasted });
+  await claudeToken.store(io(), flow({}, TOKEN));
+  const full = `sk-ant-oat01-${"a".repeat(95)}`;
+  for (const bad of ["abc", "sk-ant-api03-fake", "sk-ant-oat01-fake more", "sk-ant-oat", full.slice(0, 100)]) {
+    for (const f of [flow({}, bad), flow({ CLAUDE_CODE_OAUTH_TOKEN: bad })]) {
+      const err = await claudeToken.store(io(), f).catch((e: Error) => e.message);
+      expect(err).toBe("the token must be one line of printable characters starting with sk-ant-oat, at least 105 long, as `claude setup-token` prints it; a paste cut where the terminal wrapped it is too short, so paste the whole token as one line");
+    }
+  }
+  expect(readFileSync(path, "utf8")).toBe(TOKEN);
+  for (const cut of ["abc\n", full.slice(0, 100)]) {
+    writeFileSync(path, cut);
+    for (const nono of [true, false]) expect(claudeToken.health(io(), nono)).toEqual({ status: "broken", reason: `${path} does not hold a whole \`claude setup-token\` token (sk-ant-oat…, at least 105 characters): run \`tender auth claude\`` });
+  }
+  await expect(claudeToken.resolve(io(), { dir: t, nono: true, purpose: "primary" })).rejects.toThrow("run `tender auth claude`");
+  expect(await claudeToken.store(io(), flow({}, full))).toStartWith(join(t, CLAUDE_TOKEN));
+  expect(claudeToken.health(io(), true).status).toBe("expiry");
+  expect(await AGENTS.claude.auth["api-key"]!.store(io(), flow({ ANTHROPIC_API_KEY: "sk-ant-api03-fake" }))).toBe(join(t, ".claude-tender/api-key"));
 });

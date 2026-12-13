@@ -12,6 +12,15 @@ export const CLAUDE_TOKEN = ".claude-tender/oauth-token";
 export const CLAUDE_MINTED = `${CLAUDE_TOKEN}.minted`;
 const YEAR = 365 * 86_400_000;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+// What `claude setup-token` prints: 108 chars seen; 105 refuses one cut where the terminal wrapped it, without pinning the length.
+const SETUP_TOKEN = /^sk-ant-oat\S{95,}$/;
+const shaped = (path: string) => {
+  try {
+    return SETUP_TOKEN.test(readFileSync(path, "utf8").trim());
+  } catch {
+    return false;
+  }
+};
 
 // The recorded mint date and given end date of the token in the file; a token saved by hand has neither.
 function recorded(home: string, token?: string): { minted?: number; expires?: number } | undefined {
@@ -43,6 +52,7 @@ const viaNono = apiKey("anthropic_oauth", CLAUDE_TOKEN, { upstream: "https://api
 const health: AuthSource["health"] = (io, _nono, now = Date.now()) => {
   const path = join(io.home, CLAUDE_TOKEN);
   if (viaNono.health(io, true).status !== "ok") return { status: "broken", reason: `${path} must be a private file holding the token \`claude setup-token\` prints (chmod 600)` };
+  if (!shaped(path)) return { status: "broken", reason: `${path} does not hold a whole \`claude setup-token\` token (sk-ant-oat…, at least 105 characters): run \`tender auth claude\`` };
   const end = expiry(recorded(io.home));
   if (end === undefined) return { status: "ok" };
   if (end > now) return { status: "expiry", expiresAt: end };
@@ -62,6 +72,7 @@ export const claudeToken: AuthSource = {
       token = await flow.paste("token: ");
     }
     token = token.trim();
+    if (!SETUP_TOKEN.test(token)) throw new Error("the token must be one line of printable characters starting with sk-ant-oat, at least 105 long, as `claude setup-token` prints it; a paste cut where the terminal wrapped it is too short, so paste the whole token as one line");
     const was = recorded(io.home, token);
     // An env token's age is unknown unless the pod says when it was minted; never today.
     const at = fromEnv ? (day("CLAUDE_CODE_OAUTH_TOKEN_MINTED", flow.env.CLAUDE_CODE_OAUTH_TOKEN_MINTED, "mint date as YYYY-MM-DD, not in the future", (at) => at <= now) ?? was?.minted) : (was?.minted ?? now);
