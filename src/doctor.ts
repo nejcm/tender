@@ -9,7 +9,7 @@ import { hubStatus } from "./ui/hub";
 import { cloned, nonoAuthProfile, nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo } from "./types";
 import { secretEnv } from "./trackers/registry";
-import { GIT, quote, read } from "./util";
+import { GIT, quote, read, SYSTEMD } from "./util";
 
 export interface Check {
   probe: string;
@@ -189,6 +189,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  say(platform === "linux" && SYSTEMD ? "sessions: each in its own systemd user scope" : "sessions: no systemd user manager, so no scopes: a stop kills only the session's tmux window");
   say(`manual checks (docs/setup.md, First-run checklist):\n${MANUAL.filter(([, box]) => boxed || !box).map(([m]) => `  - ${m}`).join("\n")}`);
   return ok;
 }
