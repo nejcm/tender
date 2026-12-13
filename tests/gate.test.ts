@@ -297,6 +297,29 @@ test("a PR closed unmerged on an open ticket blocks its task, out of maxInReview
   expect(start().attemptId).toBeGreaterThan(0);
 });
 
+for (const autoMerge of ["all", "intelligent", "shadow"] as const) {
+  test(`a PR closed unmerged on an open ticket under autoMerge ${autoMerge} blocks with one ticket comment and no gate refusal`, async () => {
+    const d = gateRig({ autoMerge });
+    d.gh.pr = prView({ state: "CLOSED" });
+    await d.round();
+    notifyOwners(d.db, d.clock.now);
+    await d.round();
+    expect(d.task().state).toBe("blocked");
+    expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was closed unmerged, so it is blocked; reopening or merging that PR puts it back in review, \`tender task reopen T-1\` starts it again, or, if the work is abandoned, \`tender task cancel T-1\``]);
+    expect(d.db.query("SELECT kind FROM events WHERE kind IN ('task.bounced', 'alert.gate_failed')").all()).toEqual([]);
+  });
+}
+
+test("a blocked worker task whose closed PR is reopened and merged, closing its ticket, during the gate's reads is done, not canceled", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  expect(d.task().state).toBe("blocked");
+  Object.defineProperty(d.views, d.t.id, { get: () => ((d.gh.pr = prView({ state: "MERGED", mergedAt: new Date(d.clock.now).toISOString() })), { open: false }) });
+  await d.round();
+  expect(d.task().state).toBe("done");
+});
+
 test("a worker task blocked on its closed PR is back in review once the PR reopens, done once it merges, and canceled if its ticket closes with the PR closed", async () => {
   const d = gateRig();
   const dep = propose(d.db, d.clock.now, 1, { repo: "acme/web", title: "Follow-up", needs: [1] }).task.id;

@@ -86,6 +86,8 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
   if (parked) return hub.step("back", "held for a human"), pr;
+  // The gate blocks a closed PR's task itself, with one comment.
+  if (pr.state === "closed") return hub.step("back", "PR is CLOSED"), pr;
   let a: Assessment | undefined;
   try {
     const raw = hub.merge;
@@ -314,9 +316,11 @@ async function dropRound(db: Database, now: () => number, io: Io, id: number, sl
 async function unpin(db: Database, now: () => number, io: Io, id: number, slug: string, attempt: number, url: string, ticketOpen: () => Promise<boolean>) {
   const forge = forgeOf(slug);
   const n = forge.numberOf(url);
+  // Ticket first, so a merge that closes it between the reads is seen as merged.
+  const open = await ticketOpen().catch((e) => (io.log(`gate T-${id}: ticket unread: ${e.message}`), true));
   const pr = n ? await forge.prState(io, slug, n).catch((e) => void io.log(`gate T-${id}: ${url} unread: ${e.message}`)) : undefined;
   if (pr?.state === "open" || pr?.state === "merged") return pinned(db, now(), id, url, undefined, attempt);
-  if (pr?.state === "closed" && !(await ticketOpen().catch((e) => (io.log(`gate T-${id}: ticket unread: ${e.message}`), true)))) move(db, now(), id, attempt, "canceled", { pr: url, reason: "ticket closed", by: "tracker" });
+  if (pr?.state === "closed" && !open) move(db, now(), id, attempt, "canceled", { pr: url, reason: "ticket closed", by: "tracker" });
   return false;
 }
 
