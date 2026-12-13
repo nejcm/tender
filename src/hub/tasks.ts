@@ -523,7 +523,7 @@ export function pinned(db: Database, at: number, taskId: number, pr: string, why
       const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause: "pr_unmergeable", pr, why };
       db.run("UPDATE tasks SET state = 'blocked', updated_at = ? WHERE id = ?", [at, taskId]);
       event(db, at, null, "task.blocked", taskId, { by: "hub", ...blocked });
-      alert(db, at, t.claimed_by, taskId, "pr_unmergeable", blocked, `T-${taskId}@${t.attempt_id}`);
+      alert(db, at, t.claimed_by, taskId, "pr_unmergeable", { ...blocked, session: sessionAttempt(db, t.attempt_id) }, `T-${taskId}@${t.attempt_id}`);
       return true;
     }
     if (why || t.attempt_id === null || !pinBlocked(db, taskId, t.attempt_id)) return false;
