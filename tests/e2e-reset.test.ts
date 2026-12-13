@@ -66,6 +66,18 @@ test("closes a PR listed past the first page", async () => {
   expect(cmds.filter((c) => c.startsWith("gh pr close"))).toEqual(["gh pr close 999 --repo e2e/api"]);
 });
 
+test("reads every repo's PRs and branches before the first write", async () => {
+  const { io, cmds } = fakeIo((argv) => (argv[3] === "repos/e2e/api/pulls?state=open&per_page=100" ? { code: 1, err: "HTTP 502" } : github(argv)));
+  await expect(reset(cfg, ALLOW, io)).rejects.toThrow("HTTP 502");
+  expect(cmds.filter((c) => !reads.test(c))).toEqual([]);
+});
+
+test("label names compare in any case, as GitHub's do", async () => {
+  const { io, cmds } = fakeIo((argv) => (argv[1] === "issue" && argv[2] === "view" ? { out: JSON.stringify({ state: "OPEN", labels: [{ name: "agent" }] }) } : github(argv)));
+  await reset(parseE2e({ repos: [], seeds: [{ repo: "e2e/web", issue: 1, labels: ["Agent"] }] }), ALLOW, io);
+  expect(cmds.filter((c) => !reads.test(c))).toEqual([]);
+});
+
 test("a failed seed write stops before the next seed", async () => {
   const { io, cmds } = fakeIo((argv) => (argv[1] === "issue" && argv[2] === "edit" && argv[3] === "1" ? { code: 1, err: "HTTP 500" } : github(argv)));
   await expect(reset(parseE2e({ repos: [], seeds: [{ repo: "e2e/web", issue: 1, labels: ["agent"] }, { repo: "e2e/web", issue: 2, labels: ["agent"] }] }), ALLOW, io)).rejects.toThrow("HTTP 500");
@@ -101,6 +113,18 @@ const withKey = async (fn: () => Promise<unknown>) => {
 };
 
 const seed = parseE2e({ repos: [], seeds: [{ linear: "E2E-7", labels: ["agent"] }] });
+
+test("a Linear seed without LINEAR_API_KEY stops before any call", async () => {
+  const { io, cmds } = fakeIo(github);
+  const key = process.env.LINEAR_API_KEY;
+  delete process.env.LINEAR_API_KEY;
+  try {
+    await expect(reset(parseE2e({ ...cfg, seeds: [...cfg.seeds, ...seed.seeds] }), [...ALLOW, "linear:E2E"], io)).rejects.toThrow("LINEAR_API_KEY not set");
+  } finally {
+    if (key !== undefined) process.env.LINEAR_API_KEY = key;
+  }
+  expect(cmds).toEqual([]);
+});
 
 test("a Linear seed gets its state and only its labels", async () => {
   const { io } = fakeIo();

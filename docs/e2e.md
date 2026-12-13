@@ -8,16 +8,17 @@ A failed row becomes a GitHub issue on tender, fixed in its own PR with a regres
 
 Never the real config, repos, trackers or logins.
 
-- **GitHub:** a test org (or account) with two small repos, each with CI that runs on PRs and a one-file change for an agent to make:
+- **GitHub:** a test org (or account) with two small public repos (branch protection on a private repo needs a paid plan: `403 Upgrade to GitHub Pro`), each with CI that runs on PRs and a one-file change for an agent to make:
   - one tracked by GitHub issues (a `github` source, labels as in [Setup](setup.md#3-tracker));
   - one tracked by a Linear test team (a `linear` source; its tickets name the repo with a `repo:owner/name` label, see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to)).
 - **Seed tickets:** a few small issues in each tracker, one per scenario that needs a fresh ticket, listed in the reset config below.
 - **`GH_TOKEN`:** a bot account's fine-grained token with access to the two test repos only.
 - **GitHub App:** a test App installed on the two test repos only, set as `hub.githubApp` ([GitHub App for cloud workers](deploying.md#github-app-for-cloud-workers)).
 - **Linear:** a personal API key of a test workspace as `LINEAR_API_KEY`.
-- **Agents:** real Claude and Codex logins ([Agent logins](auth.md)), stored under the test `HOME`; small tickets keep the spend low.
-- **Feedback authors:** the test reviewer's GitHub login and the Linear reply author's email in each repo's `feedbackAuthors`; `scripts/setup.sh` adds only the `gh` login, and comments from anyone else never reach a session.
-- **Own `HOME` and checkout:** a dedicated directory as `HOME` (it holds the agent config dirs, `agent-ws` and `agent-repos`) with a fresh clone of tender in it, `$HOME/tender`. Run every command, `scripts/setup.sh` included, from that clone with `HOME` set: setup writes `.env` and `tender.json` into the clone it runs from and runs doctor there, and Bun loads that clone's `.env`. Its `tender.json` `repos` and `hub.sources` name only the test repos and team; `e2e.json` sits next to it. Never run setup from your working checkout.
+- **Agents:** real Claude and Codex logins ([Agent logins](auth.md)), stored under the test `HOME`; small tickets keep the spend low. Tail the first session of each agent (`tender runner tail <ID>`): a token the API rejects passes doctor and leaves the session idle after an `API Error: 401`. Check that the `claude` and `codex` on the runner's `PATH`, and anything a wrapper there runs, sit in a dir the nono profiles read (the system bin dirs, `~/.local/share/mise`, `~/.bun`); otherwise every session exits at launch with no reason logged.
+- **Feedback authors:** the test reviewer's GitHub login and the Linear reply author's email in each repo's `feedbackAuthors`; `scripts/setup.sh` adds only the `gh` login, and comments from anyone else never reach a session. The reviewer must be another account than the one tender opens PRs as, since GitHub refuses a review of your own PR. A workflow running `gh pr review` works too, with the repo's Actions setting `can_approve_pull_request_reviews` on; list it as both `github-actions[bot]` (REST) and `github-actions` (GraphQL).
+- **Own `HOME` and checkout:** a dedicated directory as `HOME` (it holds the agent config dirs, `agent-ws` and `agent-repos`) with a fresh clone of tender in it, `$HOME/tender`. Run every command, `scripts/setup.sh` included, from that clone with `HOME` set: setup writes `.env` and `tender.json` into the clone it runs from and runs doctor there, and Bun loads that clone's `.env`. Its `tender.json` `repos` and `hub.sources` name only the test repos and team; `e2e.json` sits next to it. Never run setup from your working checkout. Set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` under the test `HOME` too, or unset them: `gh` and tender's token lock read them before `HOME`. Keep the test `HOME` (and with it `workspaceRoot`) and `TMUX_TMPDIR` short: a Unix socket path is at most 107 bytes, so a deep `TMUX_TMPDIR` fails tmux with `File name too long` and a deep `workspaceRoot` logs `shorten workspaceRoot` ([Clones, sandbox and cleanup](sandbox.md)).
+- **Hand pushes:** git under the test `HOME` has none of your credential helpers, so a row that pushes by hand uses `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push …`; tender's own pushes are unaffected.
 
 ## Environment
 
@@ -53,7 +54,7 @@ It uses `gh` with the environment's `GH_TOKEN` and `LINEAR_API_KEY` (only when a
 The baseline before replaying a phase; steps 1–4 run with no tender process up:
 1. Stop every tender process: runners, `tender node` and `hub serve`. Then on each runner host end its sessions, which outlive a stopped runner and would be resumed: `tmux kill-session -t =tender` (the `runner.tmuxSession`) and `systemctl --user kill --signal=KILL "tender-$(printf %s "$HOME/agent-ws" | sha256sum | cut -c1-8):*"` (the hash of the absolute `workspaceRoot` names that workspace's session scopes only).
 2. Delete each host's `workspaceRoot` (`~/agent-ws`), first moving aside any kept clone you want, and, when `hub.db` is set, that file, its `-wal` and `-shm`, and the hub's Codex login `<hub.db>.codex-login.json`. That removes the hub and node stores, whose tasks held `done` stay done when their tickets are reopened; the session clones, which a new claim would reuse, old work included; and the hub's Codex login, kept beside the hub store.
-3. Retire every ticket that must not run again: a seed whose PR merged or whose body a scenario edited, and each ready ticket intake, judge or a finding filed. Keep it in `seeds` with `"labels": []`, so the reset strips its ready label, and add a new seed for a new one-file change in place of a merged or edited one: the merged change is already on the base branch, and the reset leaves bodies alone. Intake and judge rows need a finding key never filed before: the tracker search for its `tender-intake:` marker finds a retired ticket in any state and adopts it instead of filing, and its `tender: judge` comment stops a new verdict.
+3. Retire every ticket that must not run again: a seed whose PR merged or whose body a scenario edited, and each ready ticket intake, judge or a finding filed. Keep it in `seeds` with `"labels": []`, so the reset strips its ready label (a GitHub one is also reopened and stays open, unlabelled; give a Linear one `"state": "Backlog"`), and add a new seed for a new one-file change in place of a merged or edited one: the merged change is already on the base branch, and the reset leaves bodies alone. Intake and judge rows need a finding key never filed before: the tracker search for its `tender-intake:` marker finds a retired ticket in any state and adopts it instead of filing, and its `tender: judge` comment stops a new verdict.
 4. Run the reset, dry run first.
 5. A local hub mints its owner and node tokens again when the runner starts. For a served hub, on the hub host: [Codex on the hub](auth.md#codex-on-the-hub) again when a runner uses `runner.auth.codex: "hub"`; [Install](deploying.md#install) steps 3–4; `tender agent new` for each named runner and developer node, `tender pool new` for each pool. Then start `hub serve`, `tender join <code>` on each named machine, start pool runners with the command in [Runner pools](deploying.md#runner-pools) step 2, and start the nodes and other runners. A runner started with its old token is refused and exits.
 
@@ -79,8 +80,8 @@ Single host, [local hub](config.md#local-hub), GitHub tracker repo, repo and hos
 | Auto-merge | PR from the row above | Remove `no-automerge` from the issue | PR merged, issue closed ([Auto-merge](auto-merge.md)) | | |
 | Cleanup | Merged PR, its clone clean: nothing uncommitted, untracked or unpushed, no tag, stash or nested repo | Wait one pass | Window gone, clone deleted; a kept one logs `left in place` with its reason ([Clones, sandbox and cleanup](sandbox.md)) | | |
 | Status | A live session | `tender status` | Sources, repos, one row per worktree ([Watching sessions](watching.md)) | | |
-| Watch | A live session | `tender watch` | Ticket list, phases, live transcript | | |
-| Dashboard | A live session, `bun install` done | `tender watch` in a terminal | TUI dashboard; plain view without `@opentui/core` | | |
+| Watch | A live session | `tender watch --plain` | The `status` output, redrawn every 2 s ([Watching sessions](watching.md)) | | |
+| Dashboard | A live session, `bun install` done | `tender watch` in a terminal | TUI dashboard: ticket list, phases, live transcript; plain view without `@opentui/core` | | |
 | Tail | A live session | `tender runner tail <ID>` | Transcript follows | | |
 | Hand-off | A live session | `tender runner open <ID>`, then `tender runner resume <ID>`, then remove `needs-human` by hand | Session taken over, then given back; the ticket stays parked until the label is removed ([Hand-off](hand-off.md)) | | |
 | Stats | After a merged PR | `tender stats` | Merge numbers per path ([Trust signals](stats.md)) | | |
@@ -98,15 +99,15 @@ Spend cap for agent runs: ____
 | PR feedback rounds | *Both agents*; open PR | Comments as the test reviewer until `feedback.maxRounds`, then one more batch | Each round delivered; the extra batch parks the ticket `needs-human` | | |
 | Changes requested | *Both agents*; open PR | Review with `CHANGES_REQUESTED` | Delivered; no Ready to merge until resolved | | |
 | Approval | Open PR | Approve | Ready to merge once green | | |
-| Give-back | Runner that cannot start the session | Let it claim | Task back open, no alert ([Hub API](hub-api.md#routes)) | | |
+| Give-back | A ready ticket in a repo of its own (in `tender.json`, `e2e.json` and the allow-list) whose `.tender/config.yaml` on its base branch is invalid | Let it claim | Task back open, no alert ([Hub API](hub-api.md#routes)) | | |
 | Blocked after give-backs | As above, kept failing | 10 consecutive give-backs spread over six clock-aligned 10-minute spans | Task blocked, `end_reason: "given_back"` | | |
 | Auto-merge `off` | Repo `autoMerge: "off"` | Reach Ready to merge | Not merged | | |
 | Auto-merge `shadow` | Repo `autoMerge: "shadow"` | Reach Ready to merge, then merge or close the PR by hand | Not merged by tender; a `tender: would auto-merge` or `not auto-merged` comment on the ticket; after the human merge or close, the verdict counts in `tender stats` | | |
-| Auto-merge `intelligent` | Repo `autoMerge: "intelligent"`, no `trust` rules | A small one-file change, then a medium one without `merge.json` | Small one merged; medium one not, with `tender: not auto-merged: medium change without a valid .tender/run/merge.json` | | |
+| Auto-merge `intelligent` | Repo `autoMerge: "intelligent"`, no `trust` rules | A small one-file change; then hand-push a 200-line file (medium: over 150 lines) to an open PR whose session wrote no `.tender/run/merge.json`, since a session writes its own | Small one merged; medium one not, with `tender: not auto-merged: medium change without a valid .tender/run/merge.json` | | |
 | Auto-merge `all` | Repo and host `autoMerge: "all"` | A green, eligible PR | Merged straight from In Review, ticket closed; no Ready to merge | | |
 | Trust per path | Repo `autoMerge: "off"`, a `trust` rule lifting `docs/**` to `all`, host `all` | Two tickets, one under `docs/`, one outside | Only the `docs/` one merges ([Auto-merge](auto-merge.md)) | | |
 | Critical paths | `criticalPaths` set | Ticket touching one | Never auto-merged | | |
-| Escape hatches | Repo `autoMerge: "all"` | One PR per hatch in [Auto-merge](auto-merge.md) | Each not merged, with `tender: not auto-merged: adds escape hatch` | | |
+| Escape hatches | Repo `autoMerge: "all"` | A sample of the hatches in [Auto-merge](auto-merge.md) (a comment directive, a skipped test, a bidi character, a repo `escapeHatches` regex), one hand push each to one open PR | Each not merged, with `tender: not auto-merged: adds escape hatch` | | |
 | Intake script | Repo intake rule enabled | `tender intake`, a sandboxed runner runs the scheduled task, `tender intake` again | First run schedules an `intake` task; the second files the deduped tickets, not ready until `autoLabel` ([Intake](intake.md)) | | |
 | Intake rules | Rule with `autoLabel` | Signal that meets it | Ticket filed ready | | |
 | Judge | `hub.judge` set, open intake tickets | `tender intake`, a runner answers the ask, `tender intake` again | Verdicts filed as ticket comments on the second run ([Judge](intake.md#judge)) | | |
@@ -176,7 +177,7 @@ Spend cap for agent runs: ____
 | Merge conflict | Open PR | Push a conflicting change to the base | Conflict goes back to the session | | |
 | Flaky CI | Check that fails then passes | Re-run | One feedback round at most | | |
 | CI never reports | Required check that never runs, branch protection on, `autoMerge: "all"` | Wait | Never merged nor Ready to merge; `tender prs` counts it among the open PRs but prints no line for it | | |
-| Invalid repo config | Break `.tender/config.yaml` | Next pass | Logged; the repo's tickets wait | | |
+| Invalid repo config | Break `.tender/config.yaml` on the base branch | Next pass, then about an hour | One `not started: … .tender/ at <sha> is invalid` comment; the claim given back every pass; then blocked with `end_reason: "given_back"` as in Phase 2 | | |
 | Two runners racing one ticket | Two runners, one ready ticket | Start both | One claim, the other gets nothing | | |
 | Session hangs | Session that stops producing output | Wait `stallMinutes` | Parked `needs-human` ([Parked](watching.md#parked)) | | |
 | Session exits early | Kill the agent process | Next pass | Ticket handled per [Restarts](lifecycle.md#restarts) | | |

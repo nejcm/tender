@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import type { Io } from "../src/types";
 import { validRepo } from "../src/config/config";
 import { canonical, sameRepo } from "../src/forges/github";
-import { read, write } from "../src/util";
+import { hasLabel, read, write } from "../src/util";
 import { spawnRun } from "../tender";
 
 type GitHubSeed = { repo: string; issue: number; labels: string[] };
@@ -25,9 +25,7 @@ export function parseE2e(raw: any): E2e {
 const target = (s: GitHubSeed | LinearSeed) => ("repo" in s ? s.repo : `linear:${s.linear.split("-")[0]}`);
 
 async function gql(io: Io, query: string, variables: object) {
-  const key = process.env.LINEAR_API_KEY;
-  if (!key) throw new Error("LINEAR_API_KEY not set");
-  const r = await io.fetch("https://api.linear.app/graphql", { method: "POST", headers: { "Content-Type": "application/json", Authorization: key }, body: JSON.stringify({ query, variables }) });
+  const r = await io.fetch("https://api.linear.app/graphql", { method: "POST", headers: { "Content-Type": "application/json", Authorization: process.env.LINEAR_API_KEY! }, body: JSON.stringify({ query, variables }) });
   const j: any = await r.json().catch(() => ({}));
   if (!r.ok || j.errors) throw new Error(`linear ${r.status}: ${JSON.stringify(j.errors ?? j).slice(0, 300)}`);
   return j.data;
@@ -59,7 +57,8 @@ async function resetLinear(io: Io, s: LinearSeed) {
 export async function reset(cfg: E2e, allow: string[], io: Io) {
   const targets = [...new Set([...cfg.repos, ...cfg.seeds.map(target)])];
   const refused = targets.filter((t) => !allow.includes(t));
-  if (!allow.length || refused.length) throw new Error(`refusing: not on TENDER_E2E_ALLOW: ${(refused.length ? refused : targets).join(", ")}`);
+  if (refused.length) throw new Error(`refusing: not on TENDER_E2E_ALLOW: ${refused.join(", ")}`);
+  if (cfg.seeds.some((s) => "linear" in s) && !process.env.LINEAR_API_KEY) throw new Error("LINEAR_API_KEY not set");
   // GitHub serves a renamed or transferred repo under its old name, so each must still resolve to itself before any write.
   for (const repo of targets.filter((t) => !t.startsWith("linear:"))) {
     const name = await canonical(io, repo, true);
@@ -85,7 +84,7 @@ export async function reset(cfg: E2e, allow: string[], io: Io) {
     const i = JSON.parse(await read(io, ["gh", "issue", "view", String(s.issue), "--repo", s.repo, "--json", "state,labels"]));
     if (i.state !== "OPEN") await write(io, ["gh", "issue", "reopen", String(s.issue), "--repo", s.repo]);
     const have: string[] = i.labels.map((l: any) => l.name);
-    const edits = [...have.filter((l) => !s.labels.includes(l)).flatMap((l) => ["--remove-label", l]), ...s.labels.filter((l) => !have.includes(l)).flatMap((l) => ["--add-label", l])];
+    const edits = [...have.filter((l) => !hasLabel(s.labels, l)).flatMap((l) => ["--remove-label", l]), ...s.labels.filter((l) => !hasLabel(have, l)).flatMap((l) => ["--add-label", l])];
     if (edits.length) await write(io, ["gh", "issue", "edit", String(s.issue), "--repo", s.repo, ...edits]);
   }
 }
