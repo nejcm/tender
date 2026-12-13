@@ -489,7 +489,7 @@ test("auth --device-auth refuses a selected source without a device login and le
 test("auth stores env secrets as private files on the host, never echoing them", async () => {
   const cfg = join(root, "tender.json");
   writeFileSync(cfg, JSON.stringify(raw({ runner: { auth: { codex: "api-key" } } })));
-  const token = "sk-ant-oat01-fake-env-token";
+  const token = `sk-ant-oat01-fake-env-token${"f".repeat(80)}`;
   const key = "sk-fake-openai-env-key";
   const run = async (agent: string, env: Record<string, string>, stdin?: string) => {
     const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", agent, "--config", cfg], { env: { ...process.env, HOME: root, ...env }, stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" });
@@ -531,7 +531,7 @@ test("auth --env imports each agent's selected source from env, never runs a log
   const bin = join(root, "bin");
   mkdirSync(bin);
   for (const cli of ["claude", "codex"]) writeFileSync(join(bin, cli), `#!/bin/sh\ntouch ${join(root, "ran")}\n`, { mode: 0o755 });
-  const token = "sk-ant-oat01-fake-env-token";
+  const token = `sk-ant-oat01-fake-env-token${"f".repeat(80)}`;
   const key = "sk-fake-openai-env-key";
   const empty = { CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN_MINTED: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" };
   const run = async (auth: Record<string, string>, env: Record<string, string>, runner = {}, agent?: string) => {

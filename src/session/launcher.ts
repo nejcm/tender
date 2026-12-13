@@ -127,7 +127,9 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
   const shim = hub ? ["env", quote(`TENDER_SESSION=${hub.file}`), `${quote(`PATH=${join(tmp, "bin")}:`)}"$PATH"`] : [];
-  const author = `export GIT_AUTHOR_NAME=${quote(`Tender ${agentLabel(l.agent, l.model)}`)} GIT_AUTHOR_EMAIL=tender@tender.invalid\n`;
+  const name = quote(`Tender ${agentLabel(l.agent, l.model)}`);
+  // The committer stays the host's identity, read from `/` outside the sandbox so the clone's own config cannot set it; a host with none commits as tender.
+  const author = `export GIT_AUTHOR_NAME=${name} GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo ${name})}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
   // From `/`, so bun reads no bunfig.toml or .env the agent wrote in the clone.
   const up = services ? `(cd / && exec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/session/needs.ts"))} ${quote(services)}) || exit 1\n` : "";
   const command = authCommand(auth?.sources ?? [], cmd, quote);

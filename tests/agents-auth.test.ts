@@ -16,7 +16,7 @@ const REFRESH = "host-refresh-fixture";
 const ACCESS = `x.${Buffer.from(JSON.stringify({ exp: EXPIRY / 1000 })).toString("base64url")}.x`;
 const ID_TOKEN = `x.${Buffer.from('{"sub":"fixture-user"}').toString("base64url")}.x`;
 const PHANTOM = "0123456789abcdef".repeat(4);
-const SETUP_TOKEN = "sk-ant-oat01-fixture-setup-token";
+const SETUP_TOKEN = `sk-ant-oat01-fixture-setup-token${"f".repeat(80)}`;
 const SECRETS = [ACCESS, REFRESH, FAKE_API_KEY, SETUP_TOKEN];
 const BASE_ROUTES = ["claude", "codex", "judge"].flatMap((p) => Object.keys(JSON.parse(readFileSync(join(TENDER_DIR, "nono", `tender-${p}.json`), "utf8")).network?.custom_credentials ?? {}));
 const fixtures = {

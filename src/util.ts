@@ -238,8 +238,9 @@ export const labelPriority = (labels: string[]) => {
   return ranks.length ? Math.min(...ranks) : undefined;
 };
 
-/** Sessions run in systemd scopes on Linux only; elsewhere the tmux window is the only handle. */
-export const SYSTEMD = process.platform === "linux";
+/** Sessions run in systemd scopes only on Linux with a user manager (absent in most containers); elsewhere the tmux window is the only handle. */
+// systemctl and systemd-run --user connect to this socket, and logind removes the runtime dir when the manager stops.
+export const SYSTEMD = process.platform === "linux" && !!process.env.XDG_RUNTIME_DIR && existsSync(join(process.env.XDG_RUNTIME_DIR, "systemd/private"));
 
 const WRAPPER = /\/mise\/(shims|command-wrappers)\//;
 const under = (p: string, dir: string) => p === dir || p.startsWith(`${dir}/`);

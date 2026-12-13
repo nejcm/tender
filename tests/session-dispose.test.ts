@@ -121,3 +121,20 @@ test("keeps a clone holding a nested repository, node_modules included, or a .gi
   expect(wts.map(existsSync)).toEqual([true, false, true, false, true, true, true]);
   expect(existsSync(join(base, "elsewhere/.git"))).toBe(true);
 });
+
+test("removes a clone whose commits a person built on before the PR merged and its branch was deleted, and keeps one with work beyond that PR", async () => {
+  const { origin, wts, outcomes } = await fixture([1, 2]);
+  const person = join(root, "person");
+  for (const [i, wt] of wts.entries()) {
+    git(wt, "commit", "-q", "--allow-empty", "-m", `session ${i + 1}`);
+    git(wt, "-c", "protocol.file.allow=always", "push", "-q", "-u", "origin", `HEAD:refs/heads/agent/gh-${i + 1}`);
+  }
+  expect(sh("git", "clone", "-q", "-b", "agent/gh-1", origin, person).exitCode).toBe(0);
+  git(person, "commit", "-q", "--allow-empty", "-m", "person");
+  git(person, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1", "HEAD:refs/pull/8/head", "HEAD:refs/pull/9/head");
+  git(origin, "update-ref", "-d", "refs/heads/agent/gh-1");
+  git(origin, "update-ref", "-d", "refs/heads/agent/gh-2");
+  writeFileSync(join(root, "acme/web/gh-1.pr"), "https://github.com/acme/web/pull/8");
+  writeFileSync(join(root, "acme/web/gh-2.pr"), "https://github.com/acme/web/pull/9");
+  expect(await outcomes()).toEqual(["removed", unpushed(wts[1]!)]);
+});

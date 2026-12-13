@@ -40,6 +40,9 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   const advertised = await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "ls-remote", "origin", "HEAD", "refs/heads/*", ...(prHead ? [prHead] : [])]);
   const remote = new Map(advertised.split("\n").map((l) => l.split("\t").reverse() as [string, string]));
   const known = await write(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]);
+  // A tip someone else pushed is missing here, and rev-list --ignore-missing would drop it; the clone reads the base's objects.
+  const others = [`refs/heads/${agentBranch(id)}`, prHead].filter((k): k is string => !!k && remote.has(k));
+  if (others.length) await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "--no-tags", "--refmap=", "origin", ...others], undefined, SLOW_SECS);
   const tips = ["HEAD", `refs/heads/${branch}`, `refs/heads/${agentBranch(id)}`, prHead].map((k) => (k && remote.get(k)) ?? "");
   const pushed = [...new Set([...tips, ...known.split("\n")])].filter((h) => /^[0-9a-f]{40,64}$/.test(h));
   // A remote-tracking ref counts as pushed only while origin advertises it at the same SHA.
