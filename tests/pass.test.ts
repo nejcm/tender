@@ -1283,6 +1283,7 @@ test("a session whose API rejected its login is stopped and requeued with Claude
   expect(AGENTS.claude.loginRejected!(rejected, Date.now() + 1000)).toBe(false);
   const token = join(root, ".claude-tender/oauth-token");
   writeFileSync(token, `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
+  utimesSync(token, new Date(old.getTime() - 60_000), new Date(old.getTime() - 60_000));
   const cfg = config();
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
@@ -1295,13 +1296,31 @@ test("a session whose API rejected its login is stopped and requeued with Claude
   try {
     setSystemTime(Date.now() + 3_600_000);
     expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
-    rejectAuth(cfg, { home: root }, "claude");
+    rejectAuth(cfg, { home: root }, "claude", Date.now());
     expect(authState(cfg, { home: root }, "claude").status).toBe("broken");
   } finally {
     setSystemTime();
   }
   rmSync(token);
   writeFileSync(token, `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+});
+
+test("a login stored after the rejected session started is not marked broken when that session is stopped", async () => {
+  worktree("gh-1");
+  const wt = join(root, "acme/web/gh-1");
+  const old = new Date(Date.now() - 60_000);
+  writeFileSync(`${wt}.sh`, "");
+  utimesSync(`${wt}.sh`, old, old);
+  writeFileSync(`${wt}.agent`, "claude");
+  claudeFile(wt, "s.jsonl", JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), isApiErrorMessage: true, error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login · API Error: 401 OAuth access token is invalid." }] } }));
+  writeFileSync(join(root, ".claude-tender/oauth-token"), `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  const cfg = config();
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(logs).toContain("[tender] stop gh-1: the claude API rejected its login");
+  expect(cmds).toContain("tmux kill-window -t @0");
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
 });
 

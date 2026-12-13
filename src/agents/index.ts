@@ -24,10 +24,10 @@ const stamp = (path: string) => {
   return st ? `${st.ino}:${st.mtimeMs}:${st.size}` : "";
 };
 const fileOf = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) => authSource(cfg, agent).file && join(io.home, authSource(cfg, agent).file!);
-/** Marks `agent`'s credential file broken in this process, as its API rejected it in a session. */
-export function rejectAuth(cfg: Config, io: Pick<Io, "home">, agent: AgentName) {
+/** Marks `agent`'s credential file broken in this process, as its API rejected it in a session started at `since`; a file stored since then is not the one rejected. */
+export function rejectAuth(cfg: Config, io: Pick<Io, "home">, agent: AgentName, since: number) {
   const path = fileOf(cfg, io, agent);
-  if (path) rejected.set(path, { stamp: stamp(path), until: Date.now() + 3_600_000 });
+  if (path && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) <= since) rejected.set(path, { stamp: stamp(path), until: Date.now() + 3_600_000 });
 }
 /** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), and an expiry the host renews itself reads ok. */
 export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, nono?: boolean): AuthState {

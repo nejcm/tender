@@ -168,7 +168,7 @@ function loginRejected(dir: string, id: string) {
   try {
     const agent = recordedAgent(dir, id);
     const since = mtime(`${wt}.sh`) ?? mtime(wt) ?? 0;
-    return agent && AGENTS[agent].loginRejected?.(lastSaid(wt, agent, since), since) ? agent : undefined;
+    return agent && AGENTS[agent].loginRejected?.(lastSaid(wt, agent, since), since) ? { agent, since } : undefined;
   } catch {
     return undefined;
   }
@@ -257,8 +257,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const rejected = !parked && wins.has(winName(key, t.id)) ? loginRejected(dir, t.id) : undefined;
         if (rejected) {
           // Its auth now reads broken, so the hub alerts and this host gives the task back instead of starting it until the login is stored again.
-          rejectAuth(cfg, io, rejected);
-          io.log(`stop ${t.id}: the ${rejected} API rejected its login`);
+          rejectAuth(cfg, io, rejected.agent, rejected.since);
+          io.log(`stop ${t.id}: the ${rejected.agent} API rejected its login`);
           await stopSession(cfg, io, key, t.id, wins);
         }
         const win = wins.get(winName(key, t.id));
