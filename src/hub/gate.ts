@@ -320,7 +320,7 @@ async function unpin(db: Database, now: () => number, io: Io, id: number, slug: 
   const open = await ticketOpen().catch((e) => (io.log(`gate T-${id}: ticket unread: ${e.message}`), true));
   const pr = n ? await forge.prState(io, slug, n).catch((e) => void io.log(`gate T-${id}: ${url} unread: ${e.message}`)) : undefined;
   if (pr?.state === "open" || pr?.state === "merged") return pinned(db, now(), id, url, undefined, attempt);
-  if (pr?.state === "closed" && !open) move(db, now(), id, attempt, "canceled", { pr: url, reason: "ticket closed", by: "tracker" });
+  if (pr?.state === "closed" && !open && move(db, now(), id, attempt, "canceled", { pr: url, reason: "ticket closed", by: "tracker" }).told) return "canceled";
   return false;
 }
 
@@ -371,8 +371,9 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       continue;
     }
     if (pin) {
-      if (!(await unpin(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open)))) continue;
-      steps++;
+      const u = await unpin(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open));
+      if (u) steps++;
+      if (u !== true) continue;
     } else if (!REVIEWING.includes(state)) {
       if (!(await dropRound(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open)))) continue;
       steps++;

@@ -320,6 +320,15 @@ test("a blocked worker task whose closed PR is reopened and merged, closing its 
   expect(d.task().state).toBe("done");
 });
 
+test("canceling a blocked worker task whose ticket closed with its PR closed counts as a gate step", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  d.views[d.t.id] = { open: false };
+  expect(await d.round()).toBe(1);
+  expect(d.task().state).toBe("canceled");
+});
+
 test("a worker task blocked on its closed PR is back in review once the PR reopens, done once it merges, and canceled if its ticket closes with the PR closed", async () => {
   const d = gateRig();
   const dep = propose(d.db, d.clock.now, 1, { repo: "acme/web", title: "Follow-up", needs: [1] }).task.id;
