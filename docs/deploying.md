@@ -97,7 +97,7 @@ Required for workers: without it the hub refuses a worker's `claim-next` for Git
    ```
 
    `hub serve` reads and parses the key at start and refuses to start with a bad one.
-5. For the `Co-authored-by` trailer, link each developer's GitHub login: `tender hub link <name> github <login> <trust>` (see [CLI](config.md#cli)). Unlinked developers get no trailer.
+5. For the `Co-authored-by` trailer, which only `commitAuthor: "agent"` repos get, link each developer's GitHub login: `tender hub link <name> github <login> <trust>` (see [CLI](config.md#cli)). Unlinked developers get no trailer.
 
 Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` stops workers from starting sessions; only a [local hub](config.md#local-hub) run, with no `runner.hub`, keeps the host's `gh` login.
 

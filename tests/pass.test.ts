@@ -94,7 +94,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
   const bare = await claudeToken.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
-  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", [], undefined, SYSTEMD, undefined, agent === "claude" && sandbox === "none" ? bare : undefined);
+  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", [], undefined, SYSTEMD, undefined, agent === "claude" && sandbox === "none" ? bare : undefined);
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY
 export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache'
@@ -1713,14 +1713,14 @@ test("a fresh start drops the last run's PR file and its record", async () => {
 
 test("launcher: session commits are authored as tender with the agent and model, in both sandbox modes", () => {
   for (const sandbox of ["nono", "none"]) {
-    const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox }], ...BARE });
+    const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE });
     expect(launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid ");
     expect(launcher(ses(c, "codex"), "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Codex' GIT_AUTHOR_EMAIL=tender@tender.invalid ");
   }
 });
 
 test("launcher: a session commits with the host's git identity as committer, or as tender when the host has none", () => {
-  const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE });
+  const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none", commitAuthor: "agent" }], ...BARE });
   const line = launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun").split("\n").find((l) => l.startsWith("export GIT_AUTHOR_NAME="))!;
   const home = join(root, "ident");
   const repo = join(home, "r");

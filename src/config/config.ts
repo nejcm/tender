@@ -45,7 +45,7 @@ export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repo
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
-export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile"];
+export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor"];
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
 export const SHARES: readonly Share[] = ["ticket-branch", "explicit"];
 export const validGlob = (v: unknown): v is string => typeof v === "string" && v.trim() === v && /[^/]/.test(v) && !/^!|[{}\\]|\/\/|(^|\/)\.\.?(\/|$)/.test(v);
@@ -170,6 +170,7 @@ export function parseConfig(raw: any, base: string): Config {
       feedbackAuthors: v.feedbackAuthors === undefined ? [] : v.feedbackAuthors,
       stallMinutes: or(v.stallMinutes, 30),
       feedbackRounds: v.feedback === undefined ? 3 : v.feedback?.maxRounds,
+      commitAuthor: or(v.commitAuthor, "host"),
     };
     check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
     check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
@@ -180,6 +181,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(Array.isArray(r.criticalPaths) && r.criticalPaths.every(validGlob), `${at}.criticalPaths: array of non-empty glob strings (${GLOB_RULES})`);
     check(Array.isArray(r.feedbackAuthors) && r.feedbackAuthors.every(str), `${at}.feedbackAuthors: array of non-empty strings (comment author names, e.g. GitHub logins or emails)`);
     check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
+    check(["host", "agent"].includes(r.commitAuthor), `${at}.commitAuthor: "host" | "agent"`);
     check(v.feedback === undefined || (obj(v.feedback) && Object.keys(v.feedback).every((k) => k === "maxRounds") && rounds(r.feedbackRounds)), `${at}.feedback: { maxRounds: integer 1-10 }`);
     return r;
   };

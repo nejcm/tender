@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { claim, LEASE, propose, report } from "../src/hub/tasks";
 import { idle } from "../src/pass";
+import { launcher } from "../src/session/launcher";
 import { INTAKE_KIND } from "../src/protocol";
-import { fakeTracker, useTempRoot, tenderFixture } from "./helpers";
+import { BARE, config, fakeTracker, root, useTempRoot, tenderFixture, web } from "./helpers";
 import { nodeSetup, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -282,4 +283,25 @@ test("an intake run holds a host slot: a window opened before the lock gives bac
   await idle(a.cfg, a.io, a.w, 0, tenderFixture(), opened);
   expect(state(second)).toBe("open");
   expect(a.logs.filter((l) => l.includes("gave back"))).toEqual([`[tender] gave back T-${work}: acme/web is at its cap`, `[tender] gave back T-${second}: this host is at its cap`]);
+});
+
+test("commitAuthor host exports the host's git identity as author and committer, tender's when the host has none; agent keeps tender's author", () => {
+  const script = (commitAuthor: string) => launcher({ ...web(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none", commitAuthor }], ...BARE })), agent: "claude", model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun");
+  const exported = (commitAuthor: string) => script(commitAuthor).split("\n").find((l) => l.startsWith("export GIT_AUTHOR_NAME="))!;
+  expect(exported("agent")).toStartWith("export GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME=");
+  const line = exported("host");
+  for (const v of ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) expect(line).toContain(` ${v}="\${${v}:-$(cd / && git config `);
+  const home = join(root, "ident");
+  const repo = join(home, "r");
+  const commit = () => {
+    const p = Bun.spawnSync(["bash", "-c", `${line}\ngit -c commit.gpgsign=false commit -q --allow-empty -m c && git log -1 --format='%an <%ae>|%cn <%ce>'`], { cwd: repo, env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } });
+    expect(p.exitCode).toBe(0);
+    return p.stdout.toString().trim();
+  };
+  expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+  expect(commit()).toBe("Tender Claude (claude-opus-5-5) <tender@tender.invalid>|Tender Claude (claude-opus-5-5) <tender@tender.invalid>");
+  writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Op\n\temail = op@example.com\n");
+  expect(commit()).toBe("Op <op@example.com>|Op <op@example.com>");
+  writeFileSync(join(repo, ".git", "config"), "[user]\n\tname = Agent\n\temail = agent@example.com\n", { flag: "a" });
+  expect(commit()).toBe("Op <op@example.com>|Op <op@example.com>");
 });

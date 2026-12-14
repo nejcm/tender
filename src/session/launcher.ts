@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authSource, authState, BrokenAuth, type AgentName, recordedAgentConfig } from "../agents";
 import { authCommand, authProfile, type AuthResolution, tmpHome, writeAuthFiles } from "../agents/agent";
@@ -9,7 +9,7 @@ import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
-import { agentBranch, findBun, GIT, inDir, inRun, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { agentBranch, findBun, GIT, inDir, inRun, readIn, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { historyFrame } from "./question";
@@ -17,7 +17,7 @@ import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLand
 
 export const render = (tpl: string, vars: Record<string, string>) => tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
 
-/** What a claim's PR must keep to, as the claim answered it: its declared area's globs, and the other tasks' active exclusive ones; `coAuthor`, the trailer its commits carry. */
+/** What a claim's PR must keep to, as the claim answered it: its declared area's globs, and the other tasks' active exclusive ones; `coAuthor`, the trailer its commits carry with `commitAuthor: agent`. */
 export type Bounds = { area?: string[]; taken: { task: string; paths: string[] }[]; coAuthor?: string };
 
 /** A session clone's pre-push hook that gives the gate's `trespass` answer before the push, from the areas known at claim time; advice only, since the session controls its `.git`. */
@@ -40,7 +40,21 @@ export function prePush(base: string, { area, taken: others }: Bounds) {
 }
 
 /** A session clone's prepare-commit-msg hook adding the `Co-authored-by` trailer once; advice only, like the pre-push hook. */
-const coAuthorHook = (trailer: string) => `#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer ${quote(trailer)} "$1"\n`;
+export const coAuthorHook = (trailer: string) => `#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer ${quote(trailer)} "$1"\n`;
+
+const [HOOK_HEAD, HOOK_TAIL] = coAuthorHook("").split(quote("")) as [string, string];
+const isCoAuthorHook = (text: string) => text.startsWith(HOOK_HEAD) && text.endsWith(HOOK_TAIL) && /^'Co-authored-by: (?:[^'\n]|'\\'')+'$/.test(text.slice(HOOK_HEAD.length, -HOOK_TAIL.length));
+
+function dropCoAuthorHook(wt: string, log: (s: string) => void) {
+  try {
+    inDir(join(wt, ".git"), (g) => {
+      const text = readIn(`${g}/hooks`, "prepare-commit-msg", 4096);
+      if (text !== undefined && isCoAuthorHook(text)) inDir(`${g}/hooks`, (d) => unlinkSync(`${d}/prepare-commit-msg`));
+    });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") log(`${wt}: co-author hook left in place: ${(e as Error).message}`);
+  }
+}
 
 const MAX_BODY = 24_000;
 // The prompt is one argv string, which Linux caps at 128 KiB.
@@ -116,7 +130,7 @@ const hubRule = (url: string) => {
 };
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[] }, exeGrant: [string, string][] = []) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[] }, exeGrant: [string, string][] = []) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
@@ -134,8 +148,9 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
   const shim = hub ? ["env", quote(`TENDER_SESSION=${hub.file}`), `${quote(`PATH=${join(tmp, "bin")}:`)}"$PATH"`] : [];
   const name = quote(`Tender ${agentLabel(l.agent, l.model)}`);
-  // The committer stays the host's identity, read from `/` outside the sandbox so the clone's own config cannot set it; a host with none commits as tender.
-  const author = `export GIT_AUTHOR_NAME=${name} GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo ${name})}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
+  // The host's identity is read from `/` outside the sandbox so the clone's own config cannot set it; a host with none commits as tender.
+  const hostIdentity = (role: "AUTHOR" | "COMMITTER") => `GIT_${role}_NAME="\${GIT_${role}_NAME:-$(cd / && git config user.name || echo ${name})}" GIT_${role}_EMAIL="\${GIT_${role}_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"`;
+  const author = `export ${l.commitAuthor === "agent" ? `GIT_AUTHOR_NAME=${name} GIT_AUTHOR_EMAIL=tender@tender.invalid` : hostIdentity("AUTHOR")} ${hostIdentity("COMMITTER")}\n`;
   // From `/`, so bun reads no bunfig.toml or .env the agent wrote in the clone.
   const up = services ? `(cd / && exec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/session/needs.ts"))} ${quote(services)}) || exit 1\n` : "";
   const command = authCommand(auth?.sources ?? [], cmd, quote);
@@ -451,12 +466,12 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".git", "hooks", "pre-push")}`);
     try {
       // A reused clone's .git is the last session's, so pinned like .tender/run.
-      const hooks: [string, string | undefined][] = [["pre-push", prePush(r.baseBranch, bounds)], ["prepare-commit-msg", bounds.coAuthor && coAuthorHook(bounds.coAuthor)]];
+      const hooks: [string, string | undefined][] = [["pre-push", prePush(r.baseBranch, bounds)], ["prepare-commit-msg", r.commitAuthor === "agent" && bounds.coAuthor ? coAuthorHook(bounds.coAuthor) : undefined]];
       if (!io.dry) inDir(join(wt, ".git"), (g) => (mkdirSync(`${g}/hooks`, { recursive: true }), inDir(`${g}/hooks`, (d) => hooks.forEach(([name, text]) => (rmSync(`${d}/${name}`, { recursive: true, force: true }), text && writeFileSync(`${d}/${name}`, text, { flag: "wx", mode: 0o755 }))))));
     } catch (e) {
       io.log(`${id}: pre-push hook not written, so only the gate checks its areas: ${(e as Error).message}`);
     }
-  }
+  } else if (r.commitAuthor === "host" && !io.dry) dropCoAuthorHook(wt, io.log);
   put(io, promptFile, text);
   const profile = nono ? `${wt}.nono.json` : undefined;
   const sources = Object.values(auth);

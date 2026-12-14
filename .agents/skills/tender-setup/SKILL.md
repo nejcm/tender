@@ -81,6 +81,8 @@ Get `owner/name` from `git remote get-url origin`, and print the entry for the u
 - `"owner/name"`, which takes the host's `defaults`; or
 - `{ "name": "owner/name", "autoMerge": "<mode>" }`, with the mode chosen in step 2, to set this repo's ceiling to that mode.
 
+Sessions commit as the host's git identity (`commitAuthor: "host"`, the default). `"commitAuthor": "agent"` on the entry makes tender's agent identity, `tender@tender.invalid`, the author instead; if the repo has a ruleset that restricts author emails or a CLA check, which reject that address, keep it on `host`, and set `"commitAuthor": "host"` on the entry when the host's `defaults` select `agent`.
+
 With no tracker, `tender.json` needs nothing more: a hub's `sources` default to none, and a runner of a remote hub has no `hub` section to add them to.
 
 Then tell the user to commit `.tender/` (and `.agents/skills/verify-*/`, if written) and push it to the base branch, through a PR if the branch is protected. tender never auto-merges changes to `.tender/**`.
