@@ -27,6 +27,7 @@ import { record, runs } from "./runs";
 import { inbox, status } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
+import { untasked, why } from "./why";
 import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { redact, redactEnv, redactLeaves } from "../redact";
@@ -598,6 +599,36 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id",
       action: "tasks:read",
       run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, ...holdsOf(db, c.at, c.caller.identityId, c.task, c.query), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
+    },
+    {
+      method: "GET",
+      path: "/v1/why",
+      action: "tasks:read",
+      run: async (c) => {
+        const ref = c.query.get("ref") ?? "";
+        if (!ref || ref.length > MAX_TASK_NAME) throw bad(`ref must be 1-${MAX_TASK_NAME} characters`);
+        // Out of scope reads as unknown, and is never read from its tracker, so a token cannot probe other repos' tickets.
+        const unknown = new HubError("not_found", 404, `no task ${ref}, and no tracker source of this hub routes it to a repo this token covers`);
+        const t = findTask(db, ref);
+        if (t) {
+          const repo = slug(t.repo_id);
+          if (!grants(c.caller.scopes.repos, repo)) throw unknown;
+          ownTask(c.caller, t.id);
+          return { task: `T-${t.id}`, repo, ...why(db, c.at, t, repo, { viewer: c.caller.identityId, pace: pace(repo), ticketHold }) };
+        }
+        const colon = ref.indexOf(":");
+        let hit: ReturnType<TicketRoute>;
+        try {
+          hit = colon > 0 && !/^(?:tender:)?T-\d+$/.test(ref) ? route(ref.slice(0, colon), ref.slice(colon + 1)) : undefined;
+        } catch (e) {
+          log(`why ${JSON.stringify(ref)}: its route failed: ${(e as Error).message}`);
+          throw unknown;
+        }
+        // A ticket that names no repo is read only for a token with no repo restriction.
+        if (!hit || !grants(c.caller.scopes.repos, hit.ticket.repo ?? "*")) throw unknown;
+        limit(bucket(c.caller), c.at);
+        return { task: null, ref, repo: hit.ticket.repo ?? null, reasons: await untasked(hit), runners: [] };
+      },
     },
     {
       method: "GET",

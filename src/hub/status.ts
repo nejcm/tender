@@ -8,7 +8,7 @@ import type { AuthState, HubStatus } from "../protocol";
 
 type Scope = ReturnType<typeof scoped>;
 // A broken credential's reason names files on its runner, so only that runner's owner reads it.
-const shown = (auth: Record<string, AuthState>, mine: boolean) => (mine ? auth : Object.fromEntries(Object.entries(auth).map(([a, { reason: _, ...s }]) => [a, s])));
+export const shown = (auth: Record<string, AuthState>, mine: boolean) => (mine ? auth : Object.fromEntries(Object.entries(auth).map(([a, { reason: _, ...s }]) => [a, s])));
 
 function current(db: Database, at: number, scope: Scope, holders: number[]) {
   const repoIds = db

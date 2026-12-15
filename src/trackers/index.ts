@@ -78,12 +78,12 @@ export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
   const tracker = (s: Source) => made.get(s) ?? made.set(s, makeTracker(s, io, repos)).get(s)!;
-  const route = (system: string, externalId: string, site?: string): { tracker: Tracker; ticket: Ticket; label: string; site?: string } | undefined => {
+  const route = (system: string, externalId: string, site?: string): { tracker: Tracker; ticket: Ticket; label: string; readyLabel: string; site?: string } | undefined => {
     const a = adapter(system);
     for (const s of a ? cfg.sources.filter((x) => x.tracker === system) : []) {
       const ticket = a!.ticket(s, externalId);
       if (!ticket || (site !== undefined && a!.site?.(s) !== site) || (ticket.repo !== undefined && !repos.includes(ticket.repo))) continue;
-      return { tracker: tracker(s), label: s.needsHumanLabel, site: a!.site?.(s), ticket };
+      return { tracker: tracker(s), label: s.needsHumanLabel, readyLabel: s.readyLabel, site: a!.site?.(s), ticket };
     }
   };
   return Object.assign(route, { sources: cfg.sources });

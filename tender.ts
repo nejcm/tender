@@ -18,7 +18,7 @@ import { hubEvents } from "./src/hub/runs";
 import { commitLogin, hubLogins, loginFile } from "./src/hub/logins";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
-import { asks, feed, flock, joinHub, say, thread, TOKEN_EXIT, task, tokenLock } from "./src/node/cli";
+import { asks, feed, flock, joinHub, say, thread, TOKEN_EXIT, task, tokenLock, why } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
@@ -30,7 +30,7 @@ import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS }
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
-import { cloned, cloneAll, resume } from "./src/session/launcher";
+import { cloned, cloneAll, resume, windows } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { idle, pass } from "./src/pass";
@@ -38,7 +38,7 @@ import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/node/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { hubLines, hubStatus, type HubView, inbox, team, teamLines } from "./src/ui/hub";
-import { agentLogins, authLines, dur, type ForgeLogin, forgeLogin, reviewLimit, snapshot, table } from "./src/ui/status";
+import { agentLogins, authLines, dur, type ForgeLogin, forgeLogin, hostWhy, reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
 import { pluginLines, said } from "./src/trackers/plugins";
@@ -247,6 +247,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   asks [answer <id> <answer> | release <id>]
   inbox [--after <n>]
   team [--json]
+  why <T-12 | system:id> [--json]
   node
   private | share
   hook ${AGENT_NAMES.join(" | ")} [--print]
@@ -280,6 +281,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   asks: [],
   inbox: ["--after"],
   team: ["--json"],
+  why: ["--json"],
   msg: ["--reply-to", "--mention"],
   "msg ls": [],
   node: [],
@@ -303,7 +305,7 @@ export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
 };
 export const flagsFor = (cmd: string, sub?: string) => CMD_FLAGS[`${cmd} ${sub}`] ?? CMD_FLAGS[cmd];
 const FLAGS = ["--config", "--no-plugins", ...Object.values(CMD_FLAGS).flat()];
-const TARGETED: Record<string, string> = { join: "a <code>" };
+const TARGETED: Record<string, string> = { join: "a <code>", why: "a <task>" };
 const TRUSTS = ["owner", "allowlisted", "other"];
 const USER_CONFIG = ".config/tender/tender.json";
 const REAP_MS = 60_000;
@@ -398,6 +400,7 @@ export function parseArgs(argv: string[]) {
     if (!count(vals.get("--attempt"), 1) || !count(vals.get("--fence"), 1)) return fail("--attempt and --fence must be positive integers");
   }
   if (cmd === "asks" && id !== undefined && !/^\d+$/.test(extra[0]!)) return fail(`${extra[0]}: an ask id is a number`);
+  if (cmd === "why" && !TASK_REF.test(id!)) return fail(`${id}: a task is T-<n> or <system>:<external id>`);
   if (cmd === "msg") {
     const all = pos.slice(id === "ls" ? 2 : 1);
     const max = id === "ls" ? 1 : 3;
@@ -597,7 +600,7 @@ async function main(argv: string[]) {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender runner run holds ${hubDb}.lock; stop it first`);
-      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, prs, status, watch, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, why, prs, status, watch, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
       for (const [what, lock] of [["runner run", ".lock"], ["prs", ".prs.lock"], ["runner open or runner resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
@@ -631,8 +634,8 @@ async function main(argv: string[]) {
     if (cmd === "pool") return note && console.error(note);
     return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
   }
-  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "private" || cmd === "share") {
-    const local = runsLocal(cfg) && (cmd === "task" || cmd === "asks" || cmd === "msg");
+  if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "why" || cmd === "private" || cmd === "share") {
+    const local = runsLocal(cfg) && (cmd === "task" || cmd === "asks" || cmd === "msg" || cmd === "why");
     if (local && !holdLock(`${hubDb}.admin.lock`, true)) {
       console.error(`hub restore is replacing ${hubDb}; run this again after it`);
       process.exit(1);
@@ -676,6 +679,10 @@ async function main(argv: string[]) {
       if (cmd === "asks") {
         const out = await asks({ fetch }, node, id, rest);
         return out && console.log(out);
+      }
+      if (cmd === "why") {
+        const wins = cfg.runner ? await windows(cfg, hio) : undefined;
+        return console.log(await why({ fetch }, node, id!, argv.includes("--json"), wins && ((repo) => hostWhy(cfg, wins, repo))));
       }
       if (cmd === "inbox") {
         const out = await inbox({ fetch }, node, Number(opts["--after"] ?? 0));

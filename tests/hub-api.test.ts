@@ -40,6 +40,7 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/propose": { repo: "acme/web", title: "Another" },
   "GET /v1/tasks": undefined,
   "GET /v1/tasks/:id": undefined,
+  "GET /v1/why": undefined,
   "GET /v1/tasks/:id/comments": undefined,
   "POST /v1/tasks/:id/refs": { system: "linear", external_id: "ENG-1" },
   "POST /v1/tasks/:id/claim": {},
@@ -102,6 +103,39 @@ test("every route refuses a missing, revoked or under-scoped token and accepts a
   const narrow = ownerToken(h.db, T0, "nejc");
   h.scoped(narrow, { repos: ["acme/api"], actions: ["tasks:read"] });
   expect((await h.call(narrow, "GET", "/v1/tasks")).body).toEqual({ tasks: [] });
+});
+
+test("GET /v1/why answers a task or ticket outside the caller's repos as not_found, with no tracker read", async () => {
+  const views: string[] = [];
+  const { tr } = fakeTracker({ views: { "gh-12": { labels: [] } } });
+  const tracker = { ...tr, view: async (t: Parameters<typeof tr.view>[0]) => (views.push(t.id), tr.view(t)) };
+  const route: Route = (system, id) => (system === "github" && id.startsWith("acme/") ? { tracker, ticket: { ...ticket(12, id.split("#")[0]) }, label: "needs-human", readyLabel: "agent" } : system === "linear" ? { tracker, ticket: { ...ticket(12), repo: undefined } } : undefined);
+  const h = setup(route);
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  const narrow = ownerToken(h.db, T0, "nejc");
+  h.scoped(narrow, { repos: ["acme/api"], actions: ["tasks:read"] });
+  const why = (token: string, ref: string) => h.call(token, "GET", `/v1/why?ref=${encodeURIComponent(ref)}`).then((r) => `${r.status} ${r.body.error ?? r.body.reasons.map((x: { code: string }) => x.code).join(",")}`);
+  expect(await why(h.owner, "T-1")).toBe("200 claimable");
+  expect(await why(narrow, "T-1")).toBe("404 not_found");
+  expect(await why(narrow, "github:acme/web#12")).toBe("404 not_found");
+  expect(await why(narrow, "linear:ENG-12")).toBe("404 not_found");
+  expect(await why(narrow, "github:other/x#1")).toBe("404 not_found");
+  expect(await why(narrow, "T-99")).toBe("404 not_found");
+  expect(views).toEqual([]);
+  expect(await why(narrow, "github:acme/api#12")).toBe("200 not_ready");
+  expect(await why(h.owner, "linear:ENG-12")).toBe("200 no_task");
+  expect(views).toEqual(["gh-12", "gh-12"]);
+  expect((await h.call(h.owner, "GET", "/v1/why")).body.error).toBe("bad_request");
+});
+
+test("GET /v1/why's tracker read counts against the caller's write limit", async () => {
+  const { tr } = fakeTracker({});
+  const h = setup(() => ({ tracker: tr, ticket: ticket(12), readyLabel: "agent" }));
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  for (let i = 0; i < WRITES_PER_MINUTE; i++) expect((await h.call(h.owner, "GET", "/v1/why?ref=github:acme/web%2312")).status).toBe(200);
+  const over = await h.call(h.owner, "GET", "/v1/why?ref=github:acme/web%2312");
+  expect([over.status, over.body.error]).toEqual([429, "rate_limited"]);
+  expect((await h.call(h.owner, "GET", "/v1/why?ref=T-1")).status).toBe(200);
 });
 
 test("the same Idempotency-Key replays the first answer; a different payload under it is 409", async () => {

@@ -19,8 +19,8 @@ const SKEW = 10 * 60_000;
 export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
-/** `label` is the needs-human label of the source the ref routes to. */
-export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined) & { sources?: Source[] };
+/** `label` and `readyLabel` are the needs-human and ready labels of the source the ref routes to. */
+export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; readyLabel?: string; site?: string } | undefined) & { sources?: Source[] };
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null; result: string | null; maybe_try: number | null };
 
 // Not a ref system (those are `[a-z][a-z0-9_-]*`), so no ticket ref ever reaches the PR sender.

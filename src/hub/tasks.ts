@@ -79,7 +79,7 @@ export const inSet = (states: readonly State[]) => `(${states.map((s) => `'${s}'
 export const CLAIMABLE = "(state = 'open' OR (state = 'orphaned' AND requeue_ok))";
 /** SQL: every task the task `id` (a column or parameter) needs is closed. */
 export const NEEDS_MET = (id: string) => `NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ${id} AND d.state NOT IN ${inSet(CLOSED)})`;
-const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
+export const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const exactRef = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
 /** The task with a `pr` ref to `url` in any spelling, since refs are stored as `prKey`s. */
@@ -337,8 +337,8 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
-  if (!claimable(seen)) throw new HubError("not_claimable", 409, `T-${taskId} is ${seen.state}`);
-  if (seen.paused) throw new HubError("paused", 409, `T-${taskId} is paused for a human`);
+  const [early] = refusals(seen);
+  if (early) throw early;
   const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
   if (seen.kind === INTAKE_KIND && (!intake || who?.kind === "human" || reservedOnly || session || reserve || area)) throw new HubError("intake_runner", 409, `T-${taskId} is an intake run; only a runner that asks claim-next for intake claims it, with no area`);
   const reserving = (reserve || (session && reservedOnly)) && seen.reserved_for === null;
@@ -348,8 +348,8 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   if (reservedFor !== null && (who?.owner !== reservedFor || (who.kind !== "human" && !reservedOnly))) throw new HubError("reserved", 409, `T-${taskId} is reserved for ${who?.owner === reservedFor ? "its owner's interactive sessions" : "another owner"}`);
   const runner = who?.kind !== "human" && !reservedOnly;
   const lease = session || who?.kind === "human" ? LEASE : START_LEASE;
-  if (runner && seen.blocked && seen.blocked !== UNREAD) throw new HubError("needs_open", 409, `T-${taskId} waits on its ticket: ${seen.blocked}`);
-  const held = runner && ticketHold?.(seen);
+  // Again after the caller's checks, so a reserved task still answers `reserved` before its ticket's hold.
+  const [held] = refusals(seen, runner, ticketHold);
   if (held) throw held;
   const out = db.transaction(() => {
     const won = db
@@ -391,10 +391,21 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   return out;
 }
 
+/** What refuses `t` to any claimer before `claim`'s CAS, in `claim`'s order: its state, a pause and, for a `runner`, its ticket's blockers and `ticketHold`. */
+export function refusals(t: Task, runner = false, ticketHold?: (t: Task) => HubError | undefined) {
+  const held = runner ? ticketHold?.(t) : undefined;
+  return [
+    !claimable(t) && new HubError("not_claimable", 409, `T-${t.id} is ${t.state}`),
+    !!t.paused && new HubError("paused", 409, `T-${t.id} is paused for a human`),
+    runner && !!t.blocked && t.blocked !== UNREAD && new HubError("needs_open", 409, `T-${t.id} waits on its ticket: ${t.blocked}`),
+    held,
+  ].filter((e): e is HubError => !!e);
+}
+
 /** SQL: the latest start of a sibling of task `?2` under parent `?1`, a give-back aside. */
 export const LAST_SIBLING = "SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? AND a.end_reason IS NOT 'given_back' ORDER BY a.started_at DESC LIMIT 1";
 // Under the claim's write lock, so two racing siblings never both start inside the stagger.
-function paced(db: Database, at: number, t: Task, pace: Pace) {
+export function paced(db: Database, at: number, t: Task, pace: Pace) {
   // A feedback round's task already has its PR, so it adds none to review; its PR still counts while the round runs, and so does each claim still held on its way to one.
   const open = pace.maxInReview === undefined || t.kind === INTAKE_KIND || t.feedback !== null ? 0 : db.query<{ n: number }, [number, number, string, string]>(`SELECT count(*) AS n FROM tasks WHERE repo_id = ? AND id <> ? AND ((state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM external_refs r WHERE r.task_id = tasks.id AND r.system = 'pr')) OR feedback IS NOT NULL OR ((state IN ${inSet(HOLDING)} OR ${AWAITING} OR (state = 'orphaned' AND requeue_ok = 0)) AND kind NOT IN (?, ?) AND reserved_for IS NULL)) AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id = tasks.attempt_id AND a.session = 1)`).get(t.repo_id, t.id, INTAKE_KIND, PLANNER)!.n;
   if (open >= (pace.maxInReview ?? Infinity)) throw new HubError("backpressure", 409, `T-${t.id}: its repo has ${open} agent PRs in review or on their way, its cap of ${pace.maxInReview}`);
@@ -673,7 +684,7 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
 export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ?1 WHERE id = ?2 AND ifnull(last_seen_at, 0) < ?1", [at, actor]);
 
 // The holder recorded a `stall` run event for the task after this attempt's claim, by event order, not clock.
-const stalled = (db: Database, t: Task) =>
+export const stalled = (db: Database, t: Task) =>
   db.query("SELECT 1 FROM events e JOIN attempts a ON a.id = ?1 WHERE e.kind = 'stall' AND e.subject_type = 'run' AND e.subject_id = a.task_id AND e.actor_id = a.agent_id AND e.id > (SELECT max(c.id) FROM events c WHERE c.kind = 'task.claimed' AND c.subject_type = 'task' AND c.subject_id = a.task_id AND json_extract(c.data, '$.attempt_id') = a.id)").get(t.attempt_id) !== null;
 
 /** A runner's startup: each claim of `actor` last taken or renewed under its token `tokenId` that it does not list in `holds` is requeued at once, one never reported `working` as a give-back, else as `session_dead`; one under another token (a replaced pod's), and an intake run, whose command may outlive its runner, keep their deadline. Answers the tasks moved. */

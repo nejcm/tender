@@ -1,0 +1,327 @@
+import type { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { memoryDb, tx } from "../src/db";
+import { hub } from "../src/hub/api";
+import { authenticate, type Grant, join, newAgent, ownerToken } from "../src/hub/auth";
+import { enqueue, type Route } from "../src/hub/outbox";
+import { type Pace, propose, reportAuth, UNREAD } from "../src/hub/tasks";
+import { enroll, GONE, newPool } from "../src/hub/pools";
+import { untasked } from "../src/hub/why";
+import { INTAKE_KIND, PLANNER } from "../src/protocol";
+import type { Tracker } from "../src/types";
+import { fakeTracker, ticket } from "./helpers";
+
+const T0 = Date.UTC(2026, 10, 1);
+
+const setup = (o: { pace?: Pace; route?: Route; needsApp?: boolean; log?: (m: string) => void } = {}) => {
+  let clock = T0;
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const agent = (name: string, g: Grant = {}, by = "nejc") => join(db, T0, newAgent(db, T0, name, by, g)).token;
+  const runner = agent("claude");
+  const api = hub(db, () => clock, [], o.log ?? (() => {}), undefined, undefined, () => o.pace ?? {}, o.route, undefined, undefined, o.needsApp);
+  let n = 0;
+  const call = async (token: string, method: string, url: string, body?: object) => {
+    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+    if (method === "POST") headers["idempotency-key"] = `k${++n}`;
+    const res = await api.fetch(new Request(`http://hub${url}`, { method, headers, body: body && JSON.stringify(body) }));
+    return { status: res.status, body: JSON.parse((await res.text()) || "{}") };
+  };
+  const claim = async (token: string, task = "T-1", body: object = {}) => (await call(token, "POST", `/v1/tasks/${task}/claim`, body)).body.error ?? "granted";
+  const why = async (ref = "T-1", token = owner) => (await call(token, "GET", `/v1/why?ref=${encodeURIComponent(ref)}`)).body;
+  const codes = (w: { reasons: { code: string }[] }) => w.reasons.map((r) => r.code);
+  const runnerCodes = (w: { runners: { name: string; reasons: { code: string }[] }[] }, name = "claude") => w.runners.find((r) => r.name === name)?.reasons.map((r) => r.code);
+  const task = (title = "Fix it", over: object = {}) => propose(db, clock, 1, { repo: "acme/web", title, ...over }).task.id;
+  return { db, owner, runner, agent, call, claim, why, codes, runnerCodes, task, step: (ms: number) => (clock += ms) };
+};
+
+const ticketed = (labels: string[] | null) => {
+  const { tr } = fakeTracker({});
+  const route: Route = (system, id) => (system === "github" && id === "acme/web#12" ? { tracker: { ...tr, blockers: undefined }, ticket: ticket(12), label: "needs-human", readyLabel: "agent" } : undefined);
+  const h = setup({ route });
+  const id = h.task("Ticketed", { refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  h.db.run("UPDATE tasks SET labels = ? WHERE id = ?", [labels && JSON.stringify(labels), id]);
+  return h;
+};
+
+test("an open task nothing holds back is claimable and lists the runners that may claim it", async () => {
+  const h = setup();
+  h.task();
+  const w = await h.why();
+  expect(w).toMatchObject({ task: "T-1", repo: "acme/web", state: "open" });
+  expect(h.codes(w)).toEqual(["claimable"]);
+  expect(w.runners).toMatchObject([{ name: "claude", owner: "nejc", reasons: [] }]);
+  expect(await h.claim(h.runner)).toBe("granted");
+});
+
+// Each case arranges a refusal and names the task it is on; `where` says whether why shows it for the task or for the runner.
+const AGREE: [string, (h: ReturnType<typeof setup>) => Promise<unknown>, "task" | "runner", string?][] = [
+  ["not_claimable", async (h) => (h.task(), await h.claim(h.owner)), "task"],
+  ["paused", async (h) => (h.task(), await h.call(h.owner, "POST", "/v1/tasks/T-1/park")), "task"],
+  ["needs_open", async (h) => h.db.run("UPDATE tasks SET blocked = 'blocked by #3' WHERE id = ?", [h.task()]), "task"],
+  ["needs_open", async (h) => h.task("Later", { needs: [h.task("First")] }), "task", "T-2"],
+  ["intake_runner", async (h) => h.task("Judge", { kind: INTAKE_KIND, body: "{}", dedupeKey: "intake:judge:a@1" }), "task"],
+  ["reserved", async (h) => (h.task(), await h.call(h.owner, "POST", "/v1/tasks/T-1/reserve")), "runner"],
+  ["scope_denied", async (h) => (h.task(), h.db.run("UPDATE tokens SET scopes = json_set(scopes, '$.kinds', json('[\"bug\"]')) WHERE id = ?", [authenticate(h.db, T0, h.runner).tokenId])), "runner"],
+];
+
+test("why shows each refusal claim gives, under the same code", async () => {
+  for (const [code, arrange, where, target = "T-1"] of AGREE) {
+    const h = setup();
+    await arrange(h);
+    expect([code, await h.claim(h.runner, target)]).toEqual([code, code]);
+    const w = await h.why(target);
+    expect([code, where === "task" ? h.codes(w) : h.runnerCodes(w)]).toEqual([code, expect.arrayContaining([code])]);
+    expect([code, h.codes(w).includes("claimable")]).toEqual([code, code === "intake_runner"]);
+  }
+});
+
+test("an interactive token is refused an unreserved task, in claim and in why", async () => {
+  const h = setup();
+  const dev = h.agent("dev", { interactive: true });
+  h.task();
+  expect(await h.claim(dev)).toBe("not_reserved");
+  expect(h.runnerCodes(await h.why(), "dev")).toEqual(["not_reserved"]);
+});
+
+test("the CAS-side refusals agree: backpressure, staggered and an area conflict", async () => {
+  const pressed = setup({ pace: { maxInReview: 0 } });
+  pressed.task();
+  expect(await pressed.claim(pressed.runner)).toBe("backpressure");
+  expect(pressed.codes(await pressed.why())).toContain("backpressure");
+
+  const staggered = setup({ pace: { staggerMs: 60_000 } });
+  const parent = staggered.task("Parent");
+  staggered.task("A", { parentId: parent });
+  staggered.task("B", { parentId: parent });
+  expect(await staggered.claim(staggered.runner, "T-2")).toBe("granted");
+  expect(await staggered.claim(staggered.runner, "T-3")).toBe("staggered");
+  expect(staggered.codes(await staggered.why("T-3"))).toContain("staggered");
+
+  const area = setup();
+  area.task("Holder");
+  area.task("Same paths", { paths: ["src/**"] });
+  area.task("Declares them");
+  expect(await area.claim(area.owner, "T-1", { paths: ["src/**"], session: true })).toBe("granted");
+  expect(area.codes(await area.why("T-2"))).toEqual(["claimable"]);
+  expect((await area.call(area.runner, "POST", "/v1/claim-next", {})).body.grants[0].task.id).toBe("T-2");
+  expect(await area.claim(area.owner, "T-3", { paths: ["src/**"], session: true })).toBe("scope_conflict");
+  const blocked = await area.why("T-3");
+  expect(blocked.state).toBe("blocked");
+  expect(blocked.reasons.find((r: { code: string }) => r.code === "scope_conflict").text).toContain("T-1");
+
+  const reserved = setup({ pace: { maxInReview: 0 } });
+  reserved.task();
+  await reserved.call(reserved.owner, "POST", "/v1/tasks/T-1/reserve");
+  expect(reserved.codes(await reserved.why())).not.toContain("backpressure");
+});
+
+test("ticket holds agree: a needs-human label, unread labels and no GitHub App", async () => {
+  const parked = ticketed(["needs-human"]);
+  expect(await parked.claim(parked.runner)).toBe("paused");
+  expect(parked.codes(await parked.why())).toContain("paused");
+
+  const unread = ticketed(null);
+  expect(await unread.claim(unread.runner)).toBe("needs_open");
+  expect((await unread.why()).reasons.find((r: { code: string }) => r.code === "needs_open").text).toContain(UNREAD);
+
+  const appless = setup({ needsApp: true });
+  appless.task();
+  expect(await appless.claim(appless.runner)).toBe("not_configured");
+  expect(appless.codes(await appless.why())).toContain("not_configured");
+});
+
+test("a held, reviewed or stopped task says where it stands; unsent tracker writes always show", async () => {
+  const h = setup();
+  h.task("Ticketed", { refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  const g = (await h.call(h.runner, "POST", "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.why()).reasons.map((r: { code: string }) => r.code)).toEqual(["not_claimable", "claimed"]);
+  expect((await h.why()).reasons[1].text).toMatch(/^held by claude since .*, attempt 1, lease until /);
+  await h.call(h.runner, "POST", "/v1/tasks/T-1/report", { attempt_id: g.attempt_id, fence: g.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" });
+  const review = await h.why();
+  expect(h.codes(review)).toEqual(["not_claimable", "in_review", "outbox"]);
+  expect(review.reasons[1].text).toContain("https://github.com/acme/web/pull/7");
+
+  h.task("Two");
+  await h.call(h.owner, "POST", "/v1/tasks/T-2/cancel");
+  expect((await h.why("T-2")).reasons.at(-1)).toEqual({ code: "stopped", text: expect.stringMatching(/^canceled by nejc at .*; it is closed for good/) });
+  const unsent = h.codes(await h.why()).filter((c) => c === "outbox").length;
+  tx(h.db, () => enqueue(h.db, T0, null, 1, { op: "comment", body: "hi" }, "k-extra"));
+  expect(h.codes(await h.why()).filter((c) => c === "outbox")).toHaveLength(unsent + 1);
+});
+
+test("an open task shows its last three give-backs, and no_runner when no live runner may claim it", async () => {
+  const h = setup();
+  h.task();
+  for (let i = 0; i < 4; i++) {
+    const g = (await h.call(h.runner, "POST", "/v1/tasks/T-1/claim", {})).body;
+    await h.call(h.runner, "POST", "/v1/tasks/T-1/release", { attempt_id: g.attempt_id, fence: g.fence, reason: `full ${i}` });
+  }
+  const w = await h.why();
+  expect(w.reasons.filter((r: { code: string }) => r.code === "given_back").map((r: { text: string }) => r.text.replace(/.*: /, ""))).toEqual(["full 3", "full 2", "full 1"]);
+  expect(h.codes(w)[0]).toBe("claimable");
+  h.db.run("UPDATE tokens SET revoked_at = ? WHERE id = ?", [T0, authenticate(h.db, T0, h.runner).tokenId]);
+  const none = await h.why();
+  expect(none.runners).toEqual([]);
+  expect(h.codes(none)).toContain("no_runner");
+});
+
+test("a runner's credential states show, with another owner's reason left out", async () => {
+  const h = setup();
+  ownerToken(h.db, T0, "ana");
+  h.agent("codex", {}, "ana");
+  const id = (name: string) => h.db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE name = ?").get(name)!.id;
+  const paused = { source: "token", status: "paused" as const, reason: "usage limit in /home/x/.claude", until: T0 + 3_600_000 };
+  reportAuth(h.db, T0, id("claude"), { claude: paused });
+  reportAuth(h.db, T0, id("codex"), { claude: paused });
+  h.task();
+  const w = await h.why();
+  expect(w.runners.find((r: { name: string }) => r.name === "claude").auth).toEqual({ claude: paused });
+  expect(w.runners.find((r: { name: string }) => r.name === "codex").auth).toEqual({ claude: { source: "token", status: "paused", until: T0 + 3_600_000 } });
+});
+
+const say = (db: Database, kind: string, subject: "task" | "run", id: number, actor: number | null, data: object = {}) =>
+  db.run("INSERT INTO events (at, host, repo, ticket, kind, actor_id, subject_type, subject_id, data) VALUES (?, 'hub', 'acme/web', 'gh-12', ?, ?, ?, ?, ?)", [new Date(T0 + 1).toISOString(), kind, actor, subject, id, JSON.stringify(data)]);
+const idOf = (db: Database, name: string) => db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE name = ?").get(name)!.id;
+
+test("a planner shows the runner it passes over; claim-next leaves it to a human", async () => {
+  const h = setup();
+  h.task("Plan it", { kind: PLANNER });
+  expect(h.runnerCodes(await h.why())).toEqual(["planner"]);
+  expect((await h.call(h.runner, "POST", "/v1/claim-next", {})).body.grants ?? []).toEqual([]);
+  await h.call(h.owner, "POST", "/v1/tasks/T-1/reserve");
+  expect([h.runnerCodes(await h.why()), await h.claim(h.runner)]).toEqual([["reserved"], "reserved"]);
+});
+
+test("runners whose tokens cover another repo, and pool instances gone past their grace, are not listed", async () => {
+  const h = setup();
+  h.agent("api-only", { repos: ["acme/api"] });
+  enroll(h.db, T0, newPool(h.db, T0, "pods", "nejc", { max: 2 }), "pod-1");
+  h.task();
+  expect((await h.why()).runners.map((r: { name: string }) => r.name).sort()).toEqual(["claude", "pod-1"]);
+  h.step(GONE + 60_000);
+  expect((await h.why()).runners.map((r: { name: string }) => r.name)).toEqual(["claude"]);
+  h.db.run("UPDATE tokens SET revoked_at = ? WHERE id = ?", [T0, authenticate(h.db, T0, h.runner).tokenId]);
+  expect(h.codes(await h.why())).toEqual(["no_runner"]);
+});
+
+test("an open ask shows its question only to the asker and the owner asked; anyone else sees that it waits", async () => {
+  const h = setup();
+  const ana = ownerToken(h.db, T0, "ana");
+  h.task();
+  const g = (await h.call(h.runner, "POST", "/v1/tasks/T-1/claim", {})).body;
+  await h.call(h.runner, "POST", "/v1/tasks/T-1/report", { attempt_id: g.attempt_id, fence: g.fence, outcome: "working" });
+  expect((await h.call(h.runner, "POST", "/v1/asks", { task: "T-1", attempt_id: g.attempt_id, fence: g.fence, question: "may I rotate the prod key?" })).status).toBe(200);
+  const mine = (await h.why()).reasons.find((r: { code: string }) => r.code === "ask_open");
+  expect(mine.text).toContain("may I rotate the prod key?");
+  expect(mine.text).toContain("tender asks answer 1");
+  const theirs = (await h.why("T-1", ana)).reasons.find((r: { code: string }) => r.code === "ask_open");
+  expect(theirs).toEqual({ code: "ask_open", text: "waits on its owner's answer to ask 1" });
+});
+
+test("held, stalled, feedback, gate, orphaned, verifying and done each say so", async () => {
+  const h = setup();
+  h.task("Ticketed", { refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  const g = (await h.call(h.runner, "POST", "/v1/tasks/T-1/claim", {})).body;
+  await h.call(h.runner, "POST", "/v1/tasks/T-1/report", { attempt_id: g.attempt_id, fence: g.fence, outcome: "working" });
+  expect(h.codes(await h.why())).toEqual(["not_claimable", "working"]);
+  expect((await h.why()).runners).toEqual([]);
+  say(h.db, "stall", "run", 1, idOf(h.db, "claude"));
+  h.db.run("UPDATE tasks SET feedback = '{}' WHERE id = 1");
+  expect(h.codes(await h.why())).toEqual(["not_claimable", "working", "feedback", "stalled"]);
+
+  h.db.run("UPDATE tasks SET state = 'in_review', feedback = NULL, feedback_cursor = ? WHERE id = 1", [JSON.stringify({ rounds: 2 })]);
+  say(h.db, "task.bounced", "task", 1, null, { reason: "checks failed" });
+  const review = await h.why();
+  expect(h.codes(review)).toEqual(["not_claimable", "in_review", "gate", "feedback"]);
+  expect(review.reasons[2].text).toContain("checks failed");
+  h.db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = 1", [JSON.stringify({ rounds: 3, capped: true })]);
+  expect((await h.why()).reasons[3].text).toContain("a human is needed");
+  h.db.run("UPDATE tasks SET state = 'verifying' WHERE id = 1");
+  expect(h.codes(await h.why())[1]).toBe("verifying");
+
+  h.db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 0 WHERE id = 1");
+  expect(h.codes(await h.why())).toEqual(["not_claimable", "orphaned"]);
+  h.db.run("UPDATE tasks SET state = 'done' WHERE id = 1");
+  expect(h.codes(await h.why())).toEqual(["not_claimable", "done"]);
+
+  h.task("Round");
+  h.db.run("UPDATE tasks SET feedback = '{}' WHERE id = 2");
+  expect(h.codes(await h.why("T-2"))).toEqual(["claimable", "feedback"]);
+});
+
+test("an unsent tracker write's error is redacted", async () => {
+  const h = setup();
+  h.task("Ticketed", { refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  tx(h.db, () => enqueue(h.db, T0, null, 1, { op: "comment", body: "hi" }, "k-1"));
+  h.db.run("UPDATE outbox SET attempts = 2, error = 'failed with ghp_1234567890abcdefghij1234567890abcdef'");
+  const sent = (await h.why()).reasons.find((r: { code: string }) => r.code === "outbox");
+  expect(sent.text).not.toContain("ghp_1234567890");
+});
+
+test("a ticket with no task: unreadable, closed, needs-human, not ready, or none of those", async () => {
+  const view = (v: Partial<Awaited<ReturnType<Tracker["view"]>>> | Error) => ({
+    tracker: { view: async () => (v instanceof Error ? Promise.reject(v) : { title: "t", body: "", labels: [], open: true, ...v }) },
+    ticket: ticket(12),
+    label: "needs-human",
+    readyLabel: "agent",
+  });
+  const codes = async (v: Parameters<typeof view>[0]) => (await untasked(view(v))).map((r) => r.code);
+  expect(await untasked(view(new Error("401 for ghp_1234567890abcdefghij1234567890abcdef")))).toEqual([{ code: "ticket_unread", text: expect.not.stringContaining("ghp_1234567890") }]);
+  expect(await codes({ open: false })).toEqual(["ticket_closed"]);
+  expect(await codes({ labels: ["agent", "needs-human"] })).toEqual(["paused"]);
+  expect(await codes({ labels: [] })).toEqual(["not_ready"]);
+  expect(await codes({ labels: ["agent"] })).toEqual(["no_task"]);
+});
+
+test("a ref whose route throws answers not_found and is logged; a T-<n> ref never reaches a route", async () => {
+  const logs: string[] = [];
+  const routed: string[] = [];
+  const h = setup({ log: (m) => logs.push(m), route: (system, id) => {
+    routed.push(`${system}:${id}`);
+    throw new Error("plugin broke");
+  } });
+  const res = await h.call(h.owner, "GET", "/v1/why?ref=github%3Aacme%2Fweb%2312");
+  expect([res.status, res.body.error]).toEqual([404, "not_found"]);
+  expect(logs.some((l) => l.includes("plugin broke"))).toBe(true);
+  expect((await h.call(h.owner, "GET", "/v1/why?ref=tender%3AT-99")).status).toBe(404);
+  expect(routed).toEqual(["github:acme/web#12"]);
+});
+
+test("a reserved task shows no ticket hold: only a runner's claim gets one, and a runner is refused reserved first", async () => {
+  const h = setup({ needsApp: true });
+  h.task();
+  await h.call(h.owner, "POST", "/v1/tasks/T-1/reserve");
+  h.db.run("UPDATE tasks SET blocked = 'blocked by #3' WHERE id = 1");
+  const w = await h.why();
+  expect(h.codes(w)).toEqual(["no_runner"]);
+  expect(h.runnerCodes(w)).toEqual(["reserved"]);
+  expect(await h.claim(h.runner)).toBe("reserved");
+  expect(await h.claim(h.owner)).toBe("granted");
+
+  h.task("Closed");
+  await h.call(h.owner, "POST", "/v1/tasks/T-2/cancel");
+  expect(h.codes(await h.why("T-2"))).toEqual(["not_claimable", "stopped"]);
+});
+
+test("a stopped task names its gate reason, its duplicates and how it reopens; a planner in review waits on its children", async () => {
+  const h = setup();
+  const dev = h.agent("dev", { interactive: true });
+  h.task("Judge", { kind: INTAKE_KIND, body: "{}", dedupeKey: "intake:judge:a@1" });
+  expect(h.runnerCodes(await h.why(), "dev")).toEqual(["intake_runner"]);
+  expect(await h.claim(dev, "T-1", { session: true })).toBe("intake_runner");
+
+  h.task("Ticketed", { refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  h.db.run("UPDATE tasks SET state = 'canceled' WHERE id = 2");
+  say(h.db, "task.canceled", "task", 2, null, { by: "tracker", reason: "ticket closed" });
+  expect((await h.why("T-2")).reasons.at(-1).text).toMatch(/^canceled by tracker at .*: ticket closed; make its ticket ready again to reopen it$/);
+
+  h.task("Twin");
+  h.db.run("UPDATE tasks SET state = 'blocked' WHERE id = 3");
+  say(h.db, "task.blocked", "task", 3, null, { by: "hub", cause: "possible_duplicate", duplicate_of: [2] });
+  expect((await h.why("T-3")).reasons.at(-1).text).toContain("possible_duplicate of T-2");
+
+  h.task("Plan", { kind: PLANNER });
+  h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = 4");
+  expect((await h.why("T-4")).reasons.find((r: { code: string }) => r.code === "in_review").text).toBe("waits for its child tasks to close");
+});

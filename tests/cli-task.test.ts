@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { memoryDb } from "../src/db";
+import { memoryDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
 import { serve } from "../src/hub/serve";
-import { exited } from "../src/hub/tasks";
+import { exited, reportAuth } from "../src/hub/tasks";
 import { parseConfig } from "../src/config/config";
-import { feed, joinHub, task, tokenLock } from "../src/node/cli";
+import { call, feed, joinHub, task, tokenLock, why } from "../src/node/cli";
+import { hostWhy } from "../src/ui/status";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
 import { parseArgs } from "../tender";
@@ -516,4 +517,46 @@ test("a bootstrap whose --config is the token file is refused unspent; a symlink
   release();
   expect(await first).toBeGreaterThan(0);
   expect(readFileSync(node.tokenFile, "utf8")).toStartWith("tdr_");
+});
+
+test("why prints the hub's reasons, each runner that may claim with what it would be refused, and this host's view; --json carries the same", async () => {
+  const { db, io, node, run } = setup();
+  await run("new", ["acme/web", "Fix login"]);
+  const at = Date.now();
+  const box = redeem(db, at - 120_000, newAgent(db, at - 120_000, "box", "nejc", { repos: ["acme/web"] })).token;
+  const host = (repo: string) => [{ code: "sessions", text: `0 running in ${repo}` }];
+  const lines = (await why(io, node, "T-1", false, host, at)).split("\n");
+  expect(lines.map((l) => l.replace(/^(  \w+):.*/, "$1"))).toEqual(["T-1 acme/web open", "  claimable", "runner box (nejc), seen 2 min ago", "this host:", "  sessions"]);
+  const json = JSON.parse(await why(io, node, "T-1", true, host, at));
+  expect(json).toMatchObject({ task: "T-1", repo: "acme/web", state: "open", runners: [{ name: "box", reasons: [] }], host: [{ code: "sessions" }] });
+  await expect(why(io, node, "T-9", false)).rejects.toThrow("hub: not_found");
+
+  const id = (name: string) => db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE name = ?").get(name)!.id;
+  redeem(db, at - 120_000, newAgent(db, at - 120_000, "pod", "nejc", { repos: ["acme/web"] }));
+  tx(db, () => reportAuth(db, at, id("box"), { claude: { source: "token", status: "paused", until: Date.UTC(2026, 10, 1, 1), reason: "usage\nlimit \x1b[31mhit" }, codex: { source: "login", status: "expiry", expires_at: Date.UTC(2026, 11, 20) } }));
+  reportAuth(db, at, id("pod"), {});
+  const runnerLines = (await why(io, node, "T-1", false, undefined, at)).split("\n").filter((l) => l.startsWith("runner "));
+  expect(runnerLines).toEqual(["runner box (nejc), seen 2 min ago: claude paused until 2026-11-01T01:00:00.000Z (usage limit hit), codex expiry 2026-12-20", "runner pod (nejc), seen 2 min ago"]);
+  const g = await call(io, node, "POST", "/v1/tasks/T-1/claim", {}, box);
+  await call(io, node, "POST", "/v1/tasks/T-1/release", { attempt_id: g.attempt_id, fence: g.fence, reason: "busy\x1b[2J\n  not_claimable: T-1 is done" }, box);
+  const given = (await why(io, node, "T-1", false, undefined, at)).split("\n");
+  expect(given.filter((l) => l.includes("busy"))).toEqual([expect.stringMatching(/^  given_back: given back by box at .*: busy not_claimable: T-1 is done$/)]);
+  expect(given.some((l) => l.startsWith("  not_claimable"))).toBe(false);
+  expect(parseArgs(["why"])).toEqual({ error: "why needs a <task>" });
+  expect(parseArgs(["why", "bogus"])).toEqual({ error: "bogus: a task is T-<n> or <system>:<external id>" });
+  expect(parseArgs(["why", "github:acme/web#12", "--json"])).toMatchObject({ cmd: "why", id: "github:acme/web#12", opts: {} });
+});
+
+test("hostWhy names a repo this host does not serve, its sessions against maxConcurrent and its last pass's in-review count against maxInReview", () => {
+  const cfg = config({ runner: { maxConcurrent: 2, maxInReview: 3 }, repos: [{ name: "acme/web", path: join(root, "src-web"), maxConcurrent: 1 }] });
+  const wins = (names: string[], listed = true) => Object.assign(new Map(names.map((n, i) => [n, `@${i}`])), { listed, absent: false, activity: new Map<string, number>() });
+  expect(hostWhy(cfg, wins([]), "acme/api")).toEqual([{ code: "not_served", text: "acme/api is not in this host's repos" }]);
+  expect(hostWhy(cfg, wins([]), "acme/web").map((r) => r.code)).toEqual(["sessions", "in_review"]);
+  writeFileSync(join(cfg.workspaceRoot, ".in-review"), JSON.stringify({ "acme/web": 3 }));
+  expect(hostWhy(cfg, wins(["acme/web/gh-1"]), "acme/web")).toEqual([
+    { code: "at_cap", text: "this host runs 1 sessions (maxConcurrent 2), 1 in acme/web (cap 1)" },
+    { code: "review_cap", text: "its last pass counted 3 in review, 3 in acme/web (host cap 3, repo no cap)" },
+  ]);
+  expect(hostWhy(cfg, wins([], false), "acme/web")[0]!.text).toContain("could not be listed");
+  expect(hostWhy(cfg, Object.assign(wins([], false), { absent: true }), "acme/web")[0]).toEqual({ code: "sessions", text: "this host runs 0 sessions (maxConcurrent 2), 0 in acme/web (cap 1)" });
 });
