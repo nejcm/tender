@@ -7,7 +7,6 @@ docs/improvements.md
 docs/ideas.md
 
 TODO.md
-.tender/config.yaml
 dist/
 docs/model/**/states/
 .repos/

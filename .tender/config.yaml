@@ -1,0 +1,11 @@
+autoMerge: "off"
+criticalPaths:
+  - "nono/**"
+  - "profile/**"
+  - "prompts/**"
+  - "src/review/**"
+  - "scripts/**"
+  - ".github/**"
+  - "tender.example.json"
+testPaths: ["tests/**"]
+feedback: { maxRounds: 3 }
