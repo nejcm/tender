@@ -40,8 +40,8 @@ test("launcher: nono reads the agent CLI that PATH finds, so a wrapper outside t
   expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
 });
 
-test("a nono start grants the agent CLI on PATH; a sandbox none start does not", async () => {
-  const bin = onPath("claude");
+test("a nono start grants every agent CLI on PATH, so a session can run the other agent; a sandbox none start does not", async () => {
+  const bin = onPath("claude", "codex");
   const start = async (sandbox: string) => {
     const { tr } = fakeTracker({ ready: [ticket(1)] });
     const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
@@ -50,7 +50,7 @@ test("a nono start grants the agent CLI on PATH; a sandbox none start does not",
     rmSync(join(root, "acme"), { recursive: true });
     return sh;
   };
-  expect(await start("nono")).toContain(` --read-file '${bin}/claude' --allow '${root}/acme/web/gh-1' `);
+  expect(await start("nono")).toContain(` --read-file '${bin}/claude' --read-file '${bin}/codex' --allow '${root}/acme/web/gh-1' `);
   expect(await start("none")).not.toContain("--read-file");
 });
 
