@@ -219,6 +219,18 @@ test("a local hub caps its runner's open claims at the host's maxConcurrent, not
   expect(got).toEqual([...Array(max).fill(200), 429]);
 });
 
+test("a hub-only host's local hub allows the hub's default open claims, as hub serve does", async () => {
+  const ws = join(root, "hub-only-cap-ws");
+  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [] }, runner: undefined });
+  const local = localHub(cfg, () => {}, fakeIo().io);
+  for (let i = 0; i <= OPEN_CLAIMS; i++) propose(local.db, Date.now(), 1, { repo: "acme/web", title: `t${i}` });
+  const token = readFileSync(join(ws, "owner.token"), "utf8").trim();
+  const claim = async (n: number) => (await local.route(fetch)(`${LOCAL_HUB}/v1/tasks/T-${n}/claim`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `c${n}` }, body: "{}" })).status;
+  const got: number[] = [];
+  for (let n = 1; n <= OPEN_CLAIMS + 1; n++) got.push(await claim(n));
+  expect(got).toEqual([...Array(OPEN_CLAIMS).fill(200), 429]);
+});
+
 test("a second start reuses the store and both tokens", async () => {
   const h = single();
   const tokens = () => [readFileSync(join(h.ws, "owner.token"), "utf8"), readFileSync(join(h.ws, "node.token"), "utf8")];
