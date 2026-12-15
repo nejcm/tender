@@ -276,7 +276,7 @@ export async function cloneSession(io: Io, r: Session, wt: string, branch: strin
 // The whole config, so a type that switches provider never inherits the repo's model or effort.
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
-/** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken here. */
+/** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken or paused here. */
 export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: RunnerTracker, io: Io, tenderDir: string, bounds: Bounds | undefined, held: Held, feedback?: string, notes?: string) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
@@ -302,7 +302,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   const picked = labelAgent({ name: typed.agent, model: typed.model, effort: typed.effort }, t.labels);
   const ses = withAgent(r, picked.agent);
   const auth = authState(cfg, io, ses.agent, host.sandbox === "nono");
-  if (auth.status === "broken") throw new BrokenAuth(ses.agent, auth.reason!);
+  if (auth.status === "broken" || auth.status === "paused") throw new BrokenAuth(ses.agent, auth.reason!, auth.until);
   const cs = await tr.comments(t, 0);
   const rerun = existsSync(join(dir, t.id)) || !!t.attempted;
   const history = rerun ? historyFrame(cs, t.id) : undefined;

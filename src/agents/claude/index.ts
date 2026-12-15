@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { type Agent, argSummary, jsonl, nodeHooks, textOf, tmpHome, UUID } from "../agent";
 import { CLAUDE_TOKEN, claudeConfig, claudeToken, CREDENTIALS } from "./auth";
 import { apiKey } from "../api-key";
+import { type Failure, resetAt, SAFEGUARDS, USAGE_LIMIT } from "../failure";
 import { codexHome } from "../codex";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
@@ -109,8 +110,7 @@ export const claude: Agent = {
     return out;
   },
   say: (o) => (o?.type === "assistant" ? textOf(o.message?.content) : ""),
-  // The message Claude shows for a 401 ("Please run /login"), after which it waits at the prompt.
-  loginRejected: (o, since) => o?.isApiErrorMessage === true && o.error === "authentication_failed" && Date.parse(o.timestamp) >= since,
+  failure: (o, since) => (o?.isApiErrorMessage === true && Date.parse(o.timestamp) >= since ? apiError(o.error, textOf(o.message?.content).slice(0, 2000), Date.parse(o.timestamp)) : undefined),
   transcriptId: new RegExp(`^[^/]+/(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["claude", "--resume", session] : ["claude", prompt]),
   inboxWaiter: INBOX_WAITER,
@@ -132,6 +132,14 @@ export const claude: Agent = {
   doctor: (home) => ({ deny: { probe: "writes to ~/.claude* and reads of Claude credential files are denied", write: [".claude/CLAUDE.md", ".claude/settings.json", ".claude-tender/settings.json", ".claude-tender/CLAUDE.md"].map((p) => join(home, p)), read: [CREDENTIALS, CLAUDE_TOKEN, API_KEY_FILE].map((p) => join(home, p)) } }),
   manual: [["your CLAUDE.md, AGENTS.md and skills load in a sandboxed session", true]],
 };
+
+// Claude records an API error as an assistant message and waits at the prompt; its `error` names the class, its text tells a usage limit from a rate limit.
+function apiError(error: unknown, text: string, at: number): Failure | undefined {
+  if (error === "authentication_failed") return { cause: "auth" };
+  if (error === "model_not_found") return { cause: "model" };
+  if (error === "rate_limit") return USAGE_LIMIT.test(text) ? { cause: "quota", until: resetAt(text, at) } : { cause: "rate_limit" };
+  if (error === "invalid_request" && SAFEGUARDS.test(text)) return { cause: "refused" };
+}
 
 const TEMPLATE = ["settings.json", "CLAUDE.md", "AGENTS.md", "skills", "plugins"];
 export function seedClaude(io: Io, dir: string, root: string) {

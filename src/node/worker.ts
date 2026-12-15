@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type AgentName, authState, hearHub } from "../agents";
 import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
-import { type AuthState, COMMENTS_PAGE, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, type FailureCause, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
 import type { Bounds } from "../session/launcher";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { handedOff, hubTokenFile, intakeRuns, stopSession, windows, winName } from "../session/launcher";
@@ -31,6 +31,7 @@ const RETRY_MS = 5_000;
 /** How long before the hub may requeue an unrenewed claim its session is stopped. */
 export const STOP_MS = 10_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
+const HELD: unknown[] = ["broken", "paused"];
 // A claim-next the hub may have run with no answer back: a timeout, a dropped connection or a 5xx.
 const unknown = (e: { status?: number }) => e.status === undefined || e.status >= 500;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -70,7 +71,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const grantOf = (g: Grant) => ({ task: g.task.id, attempt_id: g.attempt_id, fence: g.fence });
   // This host's agent credentials, as its last pass read them: sent with every renew.
   let auth: Record<string, AuthState> | undefined;
-  // Tasks this host gave back because their agent's credential is broken here, passed over until it is not.
+  // Tasks this host gave back because their agent's credential is broken or paused here, passed over until it is not.
   const waiting = new Map<string, string>();
   // The hub's own state of the agent logins it holds, which a `hub` source's health follows.
   const heard = (x: Wire) => {
@@ -511,12 +512,12 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     },
     /** Has this host's pulls pass over task `id` until `newPass`. */
     passOver: (id: string) => void passed.add(id),
-    /** Sets the agent credential states each renew reports; a task waiting on an agent no longer broken may be claimed again. */
+    /** Sets the agent credential states each renew reports; a task waiting on an agent no longer broken or paused may be claimed again. */
     auth: (states: Record<string, AuthState>) => {
       auth = states;
-      for (const [id, agent] of waiting) if (states[agent]?.status !== "broken") waiting.delete(id);
+      for (const [id, agent] of waiting) if (!HELD.includes(states[agent]?.status)) waiting.delete(id);
     },
-    /** Has this host's pulls pass over task `id` while `agent`'s credential stays broken, and tells the hub so before the give-back, which it then may leave uncounted. */
+    /** Has this host's pulls pass over task `id` while `agent`'s credential stays broken or paused, and tells the hub so before the give-back, which it then may leave uncounted. */
     waitFor: async (id: string, agent: AgentName) => {
       waiting.set(id, agent);
       auth = { ...auth, [agent]: authState(cfg, io, agent) };
@@ -630,8 +631,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     fresh,
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
-    /** Gives back a claim whose session did not start, because `broken`'s credential is, if set. */
-    release: (repo: string, ticket: string, reason: string, broken?: AgentName) => end(repo, ticket, "release", { reason, ...(broken && { broken }) }).finally(() => unloginLater({ repo, ticket })),
+    /** Gives back a claim whose session did not start, naming the agent whose credential is broken or that is paused, if that is why. */
+    release: (repo: string, ticket: string, reason: string, held?: { broken: AgentName } | { paused: AgentName }) => end(repo, ticket, "release", { reason, ...held }).finally(() => unloginLater({ repo, ticket })),
     /** "mine" while the hub counts this node's attempt on `t` current; a claim recorded but never started is given back, and a session of this node that is neither is stopped. */
     check,
     /** Whether a session is this node's and not lost; false for one started without a claim. */
@@ -674,7 +675,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return a?.state === "answered" ? { id: a.answer_ref ?? `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
     },
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
-    exited: (repo: string, ticket: string, note?: string) => end(repo, ticket, "exited", note ? { note } : {}),
+    /** Proof that the session is gone, with the provider error that stopped it, if one did. */
+    exited: (repo: string, ticket: string, note?: string, failure?: { cause: FailureCause; until?: number; agent: AgentName; model?: string }) => end(repo, ticket, "exited", { ...(note && { note }), ...failure }),
     /** The code of the hub's refusal of this node's token, once a call met one and no new join replaced it. */
     refusedToken: () => (dead as Wire | undefined)?.code as string | undefined,
     /** Halts until every stop is confirmed, a failed or thrown one retried every 5 seconds. */

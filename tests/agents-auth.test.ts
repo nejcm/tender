@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
-import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos } from "../src/agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos, pauseAgent } from "../src/agents";
+import { MAX_PAUSE } from "../src/protocol";
 import { authCommand, type AuthResolution } from "../src/agents/agent";
 import { CLAUDE_MINTED, CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { CODEX_AUTH } from "../src/agents/codex/login";
@@ -179,4 +180,115 @@ test("authTodos names each installed agent whose selected source is broken, and 
   expect(authTodos(runner, root, (a) => a === "claude")).toEqual([]);
   expect(authTodos({ ...runner, agentAuth: { codex: "hub" } }, root, all)).toEqual([]);
   expect(authTodos({ ...config(), runner: undefined }, root, all)).toEqual([]);
+});
+
+test("pauseAgent reads the agent paused until one end fixed when the pause starts, the parsed reset or the cause's default, held to 6 hours; a cause that pauses nothing reads ok", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    for (const cause of ["context", "refused", "model"] as const) expect(pauseAgent(cfg, io, "claude", cause, undefined, now - 1)).toBeUndefined();
+    expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+    expect(pauseAgent(cfg, io, "claude", "network", undefined, now - 1)).toBe(now + 120_000);
+    expect(pauseAgent(cfg, io, "claude", "rate_limit", undefined, now - 2)).toBe(now + 600_000);
+    expect(pauseAgent(cfg, io, "claude", "quota", now + 24 * 3_600_000, now - 3)).toBe(now + MAX_PAUSE);
+    expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "paused", reason: "usage limit", until: now + MAX_PAUSE });
+    setSystemTime(now + 3_600_000);
+    expect(pauseAgent(cfg, io, "claude", "quota", now + 24 * 3_600_000, now - 3)).toBe(now + MAX_PAUSE);
+    expect(pauseAgent(cfg, io, "claude", "network", undefined, now + 1)).toBe(now + MAX_PAUSE);
+    expect(authState(cfg, io, "claude")).toMatchObject({ status: "paused", until: now + MAX_PAUSE });
+    setSystemTime(now + MAX_PAUSE);
+    expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+    expect(pauseAgent(cfg, io, "claude", "quota", now + MAX_PAUSE, now + 2)).toBe(now + MAX_PAUSE + 3_600_000);
+    setSystemTime(now + MAX_PAUSE + 60_000);
+    expect(pauseAgent(cfg, io, "claude", "quota", undefined, now + 3)).toBe(now + MAX_PAUSE + 3_600_000);
+    expect(pauseAgent(cfg, io, "claude", "quota", undefined, now + 2)).toBe(now + MAX_PAUSE + 3_600_000);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a pause ends on a whole ms, a reset that is not a time ahead takes the default, and a rejected login wins over a running pause", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    expect(pauseAgent(cfg, io, "claude", "quota", now + 3_600_000.4567, now - 1)).toBe(now + 3_600_000);
+    expect(authState(cfg, io, "claude").until).toBe(now + 3_600_000);
+    for (const [i, until] of [NaN, Infinity, now - 1].entries()) expect(pauseAgent(cfg, { home: join(root, `h${i}`) }, "codex", "network", until, now - 1)).toBe(now + 120_000);
+    writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+    expect(pauseAgent(cfg, io, "claude", "auth", undefined, now + 1000)).toBe(now + 3_600_000);
+    expect(authState(cfg, io, "claude").status).toBe("broken");
+    expect(pauseAgent(cfg, io, "claude", "quota", now + 5 * 3_600_000, now - 3)).toBe(now + 3_600_000);
+    expect(authState(cfg, io, "claude").status).toBe("broken");
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("one session's exit retried after its pause ended answers the same end and pauses nothing again", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    expect(pauseAgent(cfg, io, "claude", "network", undefined, now - 1)).toBe(now + 120_000);
+    setSystemTime(now + 180_000);
+    expect(pauseAgent(cfg, io, "claude", "network", undefined, now - 1)).toBe(now + 120_000);
+    expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a running pause of the same cause is kept whatever reset another session's error names; one session's other cause replaces a shorter pause", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    expect(pauseAgent(cfg, io, "claude", "quota", now + 24 * 3_600_000, now - 1)).toBe(now + MAX_PAUSE);
+    expect(pauseAgent(cfg, io, "codex", "quota", now - 60_000, now - 1)).toBe(now + 3_600_000);
+    expect(pauseAgent(cfg, io, "codex", "network", undefined, now - 2)).toBe(now + 3_600_000);
+    setSystemTime(now + 60_000);
+    expect(pauseAgent(cfg, io, "claude", "quota", now + 24 * 3_600_000, now - 2)).toBe(now + MAX_PAUSE);
+    expect(pauseAgent(cfg, io, "claude", "quota", now + 3 * 3_600_000, now - 3)).toBe(now + MAX_PAUSE);
+    expect(pauseAgent(cfg, io, "codex", "quota", now - 60_000, now - 3)).toBe(now + 3_600_000);
+    expect(pauseAgent(cfg, io, "codex", "quota", now + 5 * 3_600_000, now - 4)).toBe(now + 3_600_000);
+    expect(pauseAgent(cfg, { home: join(root, "other") }, "claude", "network", undefined, now - 5)).toBe(now + 180_000);
+    expect(pauseAgent(cfg, { home: join(root, "other") }, "claude", "rate_limit", undefined, now - 5)).toBe(now + 660_000);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a Codex source with no credential file pauses too, and a rejected login reads broken for an hour", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  mkdirSync(dirname(join(root, CODEX_AUTH)), { recursive: true });
+  writeFileSync(join(root, CODEX_AUTH), fixtures.codex.contents, { mode: 0o600 });
+  expect(AGENTS.codex.auth.login!.file).toBeUndefined();
+  const now = Date.now();
+  expect(pauseAgent(cfg, io, "codex", "quota", now + 60_000, now)).toBe(now + 60_000);
+  expect(authState(cfg, io, "codex")).toEqual({ source: "login", status: "paused", reason: "usage limit", until: now + 60_000 });
+  expect(pauseAgent(cfg, io, "codex", "auth", undefined, now + 1)).toBeGreaterThan(now + 60_000);
+  expect(authState(cfg, io, "codex")).toEqual({ source: "login", status: "broken", reason: "the codex API rejected its login credential: run `tender auth codex`" });
+  expect(authState({ ...cfg, agentAuth: { codex: "api-key" } }, io, "codex").status).not.toBe("paused");
+});
+
+test("storing the credential again ends an auth pause, not a usage-limit one", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const token = join(root, CLAUDE_TOKEN);
+  const since = Date.now() + 1000;
+  expect(pauseAgent(cfg, io, "claude", "auth", undefined, since)).toBeDefined();
+  expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "broken", reason: `the claude API rejected ${token}: run \`tender auth claude\`` });
+  writeFileSync(token, `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+  expect(pauseAgent(cfg, io, "claude", "quota", undefined, since + 1)).toBeDefined();
+  writeFileSync(token, `sk-ant-oat01-${"m".repeat(95)}`, { mode: 0o600 });
+  expect(authState(cfg, io, "claude").status).toBe("paused");
+  expect(pauseAgent(cfg, io, "claude", "auth", undefined, 0)).toBeUndefined();
 });

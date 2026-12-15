@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings, unmention } from "./review/findings";
-import { AGENTS, type AgentName, agentLabel, agentSecrets, authState, BrokenAuth, recordedAgent, rejectAuth, recordedAgentConfig } from "./agents";
+import { AGENTS, type AgentName, agentLabel, agentSecrets, authState, BrokenAuth, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
@@ -15,7 +15,7 @@ import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose } from "./session/dispose";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion } from "./session/question";
-import { lastSaid, lastSay, transcript } from "./ui/tail";
+import { lastFailure, lastSay, transcript } from "./ui/tail";
 import { withoutTrackerSecrets } from "./trackers/registry";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -134,17 +134,20 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
   const bounds = await worker.hold(key, t.id, g);
   await step(io, `start ${t.id}`, async () => {
     let started = false;
-    let broken: AgentName | undefined;
+    let held: { broken: AgentName } | { paused: AgentName } | undefined;
     try {
       const coAuthor = await worker.github(key, t.id);
       const notes = t.attempted ? await worker.notes(key, t.id) : undefined;
       started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined, notes && notesFrame(notes, t.id));
     } catch (e) {
-      if (e instanceof BrokenAuth) await worker.waitFor(g.task.id, (broken = e.agent));
+      if (e instanceof BrokenAuth) {
+        await worker.waitFor(g.task.id, e.agent);
+        held = e.until === undefined ? { broken: e.agent } : { paused: e.agent };
+      }
       throw e;
     } finally {
       worker.started(key, t.id);
-      if (!started) await worker.release(key, t.id, "session not started", broken).catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
+      if (!started) await worker.release(key, t.id, "session not started", held).catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
     }
     if (!started) return;
     wins.set(winName(key, t.id), "new");
@@ -162,16 +165,24 @@ function lastMessage(dir: string, id: string) {
   }
 }
 
-// The agent whose API refused the session's credential as its last message: it waits at the prompt, holding its slot.
-function loginRejected(dir: string, id: string) {
+// The provider error the session's transcript ends on; its CLI then waits at the prompt, holding its slot, or has exited.
+function failureOf(dir: string, id: string) {
   const wt = join(dir, id);
   try {
-    const agent = recordedAgent(dir, id);
+    const a = recordedAgentConfig(dir, id);
     const since = mtime(`${wt}.sh`) ?? mtime(wt) ?? 0;
-    return agent && AGENTS[agent].loginRejected?.(lastSaid(wt, agent, since), since) ? { agent, since } : undefined;
+    const f = a && lastFailure(wt, a.name, since);
+    return f && { ...f, agent: a.name, model: a.model, since };
   } catch {
     return undefined;
   }
+}
+
+// Pauses the agent per its cause, so the hub hears it and this host gives that agent's tasks back until then; the exit sends the same end.
+function stopped(cfg: Config, io: Io, id: string, f: NonNullable<ReturnType<typeof failureOf>>) {
+  io.log(`stop ${id}: ${f.agent} ${f.cause}`);
+  const until = pauseAgent(cfg, io, f.agent, f.cause, f.until, f.since);
+  return { cause: f.cause, until, agent: f.agent, model: f.model };
 }
 
 // Agent-written: read pinned, stripped, and cut to the head so its JSON, at most 2 characters per one kept, fits the hub's cap.
@@ -254,13 +265,9 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           return io.event?.("review", key, t.id, { pr });
         }
         const ended = join(dir, `${t.id}.ended`);
-        const rejected = !parked && wins.has(winName(key, t.id)) ? loginRejected(dir, t.id) : undefined;
-        if (rejected) {
-          // Its auth now reads broken, so the hub alerts and this host gives the task back instead of starting it until the login is stored again.
-          rejectAuth(cfg, io, rejected.agent, rejected.since);
-          io.log(`stop ${t.id}: the ${rejected.agent} API rejected its login`);
-          await stopSession(cfg, io, key, t.id, wins);
-        }
+        const live = !parked && wins.has(winName(key, t.id)) ? failureOf(dir, t.id) : undefined;
+        const failure = live && stopped(cfg, io, t.id, live);
+        if (failure) await stopSession(cfg, io, key, t.id, wins);
         const win = wins.get(winName(key, t.id));
         if (win) {
           if (!parked) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
@@ -276,7 +283,9 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (parked || pending) return;
         if (existsSync(ended) || (await tr.closed(t.id, key))) return;
         await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
-        if (!(await worker.exited(key, t.id, excerpt(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`)))))) return;
+        const dead = failure ? undefined : failureOf(dir, t.id);
+        const ending = failure || (dead && stopped(cfg, io, t.id, dead));
+        if (!(await worker.exited(key, t.id, excerpt(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`))), ending))) return;
         // The hub comments from the exit (`alert.session_dead`).
         put(io, ended, new Date().toISOString());
       });

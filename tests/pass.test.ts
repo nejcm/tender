@@ -9,13 +9,15 @@ import { claudeToken } from "../src/agents/claude/auth";
 import { writeAuthFiles } from "../src/agents/agent";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
-import { AGENTS, type AgentName, authState, recordedAgentConfig, rejectAuth } from "../src/agents";
+import { AGENTS, type AgentName, authState, pauseAgent, recordedAgentConfig } from "../src/agents";
+import { MAX_PAUSE } from "../src/protocol";
+import { lastFailure } from "../src/ui/tail";
 import { pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture, fakeHeld } from "./helpers";
+import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E } from "./helpers";
 
 useTempRoot();
 
@@ -1302,7 +1304,7 @@ test("a session whose API rejected its login is stopped and requeued with Claude
   writeFileSync(`${wt}.agent`, "claude");
   const rejected = { type: "assistant", timestamp: new Date().toISOString(), isApiErrorMessage: true, error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login · API Error: 401 OAuth access token is invalid." }] } };
   claudeFile(wt, "s.jsonl", JSON.stringify(rejected));
-  expect(AGENTS.claude.loginRejected!(rejected, Date.now() + 1000)).toBe(false);
+  expect(AGENTS.claude.failure!(rejected, Date.now() + 1000, () => [])).toBeUndefined();
   const token = join(root, ".claude-tender/oauth-token");
   writeFileSync(token, `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
   utimesSync(token, new Date(old.getTime() - 60_000), new Date(old.getTime() - 60_000));
@@ -1311,14 +1313,14 @@ test("a session whose API rejected its login is stopped and requeued with Claude
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
   await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
-  expect(logs).toContain("[tender] stop gh-1: the claude API rejected its login");
+  expect(logs).toContain("[tender] stop gh-1: claude auth");
   expect(cmds).toContain("tmux kill-window -t @0");
-  expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try. Last message:\n\n```\nPlease run /login · API Error: 401 OAuth access token is invalid.\n```"]);
+  expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment gh-1 T-1: its session stopped: claude's login was rejected; run `tender auth claude` on box; it was requeued for another try. Last message:\n\n```\nPlease run /login · API Error: 401 OAuth access token is invalid.\n```"]);
   expect(authState(cfg, { home: root }, "claude")).toEqual({ source: "token", status: "broken", reason: `the claude API rejected ${token}: run \`tender auth claude\`` });
   try {
     setSystemTime(Date.now() + 3_600_000);
     expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
-    rejectAuth(cfg, { home: root }, "claude", Date.now());
+    pauseAgent(cfg, { home: root }, "claude", "auth", undefined, Date.now());
     expect(authState(cfg, { home: root }, "claude").status).toBe("broken");
   } finally {
     setSystemTime();
@@ -1341,9 +1343,82 @@ test("a login stored after the rejected session started is not marked broken whe
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
   await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
-  expect(logs).toContain("[tender] stop gh-1: the claude API rejected its login");
+  expect(logs).toContain("[tender] stop gh-1: claude auth");
   expect(cmds).toContain("tmux kill-window -t @0");
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+});
+
+const FAILING: [label: string, agent: AgentName, lines: object[], cause: string, paused: boolean][] = [
+  ["Claude usage limit", "claude", [E.claudeQuota], "quota", true],
+  ["Claude rate limit", "claude", [E.claudeRateLimit], "rate_limit", true],
+  ["Claude refusal", "claude", [E.claudeRefused], "refused", false],
+  ["Claude unknown model (live capture)", "claude", [E.live.claudeModel], "model", false],
+  ["Codex connect failure (live capture)", "codex", [E.live.codexNetwork], "network", true],
+  ["Codex unknown model (live capture)", "codex", [E.live.codexModel], "model", false],
+  ["Codex usage limit", "codex", [E.codexTokens(Math.trunc(Date.now() / 1000) + 30 * 86_400), E.codexQuota], "quota", true],
+  ["Codex usage limit with a fractional reset", "codex", [E.codexTokens(Date.now() / 1000 + 3600.1234567), E.codexQuota], "quota", true],
+  ["Codex rate limit", "codex", [E.codexRateLimit], "rate_limit", true],
+  ["Codex context overflow", "codex", [E.codexContext], "context", false],
+];
+
+function failingSession(agent: AgentName, lines: object[]) {
+  worktree("gh-1");
+  const wt = join(root, "acme/web/gh-1");
+  const old = new Date(Date.now() - 60_000);
+  writeFileSync(`${wt}.sh`, "");
+  utimesSync(`${wt}.sh`, old, old);
+  writeFileSync(`${wt}.agent`, JSON.stringify({ name: agent, model: "m-1" }));
+  const now = new Date().toISOString();
+  const stamped = lines.map((l) => JSON.stringify({ ...l, timestamp: now }));
+  if (agent === "claude") return void claudeFile(wt, "s.jsonl", ...stamped);
+  const sd = join(`${wt}.codex`, "sessions/2026/12/15");
+  mkdirSync(sd, { recursive: true });
+  writeFileSync(join(sd, "rollout.jsonl"), [JSON.stringify({ type: "session_meta", payload: { cwd: wt } }), ...stamped, ""].join("\n"));
+}
+
+test.each(FAILING.flatMap((f) => [[...f, true] as const, [...f, false] as const]))("%s stops its session and exits with its cause, from a live window and from a dead one", async (label, agent, lines, cause, paused, live) => {
+  failingSession(agent, lines);
+  fakeApiKey("codex");
+  const cfg = { ...config(), agentAuth: { codex: "api-key" } };
+  const { tr, db, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live ? ["acme/web/gh-1"] : []) : noPr(a)));
+  const before = Date.now();
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(logs).toContain(`[tender] stop gh-1: ${agent} ${cause}`);
+  expect(cmds.includes("tmux kill-window -t @0")).toBe(live);
+  expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: `agent_${cause}` }]);
+  const state = authState(cfg, { home: root }, agent);
+  expect(state.status).toBe(paused ? "paused" : "ok");
+  if (paused) expect(state.until! - before).toBeWithin(1, MAX_PAUSE + Date.now() - before + 1);
+  if (paused) expect(Number.isSafeInteger(state.until)).toBe(true);
+  if (label === "Codex usage limit") expect(state.until).toBeGreaterThanOrEqual(before + MAX_PAUSE);
+  if (cause === "model") expect(calls.find((c) => c.startsWith("comment"))).toContain("model m-1 was not found");
+});
+
+test("a provider error with assistant text or a tool call after it is not the session's end; a dead window's exit carries the same capped pause on a retry", async () => {
+  failingSession("claude", [E.claudeQuota, { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "ls" } }] } }]);
+  const wt = join(root, "acme/web/gh-1");
+  expect(lastFailure(wt, "claude", 0)).toBeUndefined();
+  failingSession("codex", [E.codexTokens(Math.trunc(Date.now() / 1000) + 86_400), E.codexQuota]);
+  expect(lastFailure(wt, "codex", 0)).toEqual({ cause: "quota", until: (Math.trunc(Date.now() / 1000) + 86_400) * 1000 });
+  fakeApiKey("codex");
+  const cfg = { ...config(), agentAuth: { codex: "api-key" } };
+  const { tr, db, wire } = fakeTracker({ inProgress: [ticket(1)] });
+  wire.cut = (r, go) => (new URL(r.url).pathname.endsWith("/exited") ? Promise.reject(new Error("connection refused")) : go());
+  const { io } = fakeIo(noPr);
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  const first = authState(cfg, { home: root }, "codex");
+  expect([first.status, typeof first.until]).toEqual(["paused", "number"]);
+  expect(db.query("SELECT end_reason FROM attempts WHERE end_reason IS NOT NULL").all()).toEqual([]);
+  try {
+    setSystemTime(Date.now() + 60_000);
+    wire.cut = undefined;
+    await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  } finally {
+    setSystemTime();
+  }
+  expect(authState(cfg, { home: root }, "codex").until).toBe(first.until);
+  expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "agent_quota" }]);
 });
 
 function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean } = {}) {

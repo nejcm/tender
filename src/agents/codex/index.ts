@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { codexHooksWarning, codexHubSource, codexSource, seedCodex } from "./login";
 import { apiKey } from "../api-key";
 import type { Deliverer } from "../../node/deliver";
+import type { FailureCause } from "../../protocol";
 import type { Session } from "../../node/registry";
 import type { Live } from "../../session/state";
 import { withoutTrackerSecrets } from "../../trackers/registry";
@@ -62,6 +63,13 @@ export const codex: Agent = {
     return (p?.type === "function_call" || p?.type === "custom_tool_call") && typeof p.name === "string" ? [[p.name, argSummary(p.arguments ?? p.input)]] : [];
   },
   say: (o) => (o?.type === "response_item" && o.payload?.type === "message" && o.payload.role === "assistant" ? textOf(o.payload.content) : ""),
+  failure: (o, since, earlier) => {
+    const info = o?.type === "event_msg" && o.payload?.type === "task_complete" ? o.payload.error?.codex_error_info : undefined;
+    const tag = typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] : undefined;
+    const cause = tag !== undefined && Object.hasOwn(CODEX_ERRORS, tag) ? CODEX_ERRORS[tag]! : undefined;
+    if (!cause || !(Date.parse(o.timestamp) >= since)) return undefined;
+    return cause === "quota" ? { cause, until: rateLimitReset(earlier()) } : { cause };
+  },
   transcriptId: new RegExp(`^\\d{4}/\\d{2}/\\d{2}/rollout-[\\dT-]+-(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["codex", "resume", session] : ["codex", prompt]),
   userHome: (env, home) => env.CODEX_HOME || join(home, ".codex"),
@@ -95,6 +103,22 @@ export const codex: Agent = {
   },
   manual: [["a Codex session is in the app history", false]],
 };
+
+// `task_complete.error.codex_error_info`, a string or a one-key object; any other value is not classified.
+const CODEX_ERRORS: Record<string, FailureCause> = { http_connection_failed: "network", model_not_found: "model", usage_limit_exceeded: "quota", rate_limit_exceeded: "rate_limit", context_window_exceeded: "context" };
+
+// A usage limit's reset is on the turn's last `token_count` line, written before its `task_complete`.
+function rateLimitReset(earlier: any[]) {
+  for (const o of earlier) {
+    const p = o?.type === "event_msg" ? o.payload : undefined;
+    if (p?.type === "task_complete") return undefined;
+    if (p?.type !== "token_count" || !p.rate_limits || typeof p.rate_limits !== "object") continue;
+    const windows = [p.rate_limits.primary, p.rate_limits.secondary].filter((w) => typeof w?.resets_at === "number" && Number.isFinite(w.resets_at));
+    const full = windows.filter((w) => typeof w.used_percent === "number" && w.used_percent >= 100);
+    const at = Math.max(...(full.length ? full : windows).map((w) => w.resets_at * 1000));
+    return Number.isFinite(at) ? at : undefined;
+  }
+}
 
 // Plain transport and model features; every other enabled one is off, so a feature a new Codex adds starts disabled.
 const JUDGE_KEEP = new Set(["enable_request_compression", "unbounded_connection_retries", "system_proxy_fallback", "api_key_model_discovery", "reasoning_effort_override", "concurrent_reasoning_summaries"]);

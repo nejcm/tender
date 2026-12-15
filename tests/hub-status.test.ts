@@ -13,6 +13,7 @@ import type { AuthState } from "../src/protocol";
 import { header, palette } from "../src/ui/dash-view";
 import { teamPane } from "../src/ui/dash";
 import { hubChip, hubLines, hubStatus, team, teamLines, teamScreen } from "../src/ui/hub";
+import { authLines } from "../src/ui/status";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -405,4 +406,17 @@ test("a runner's merged auth report holds at most 8 agents: one past that replac
   expect((await renew(agents(8, 1))).status).toBe(200);
   expect(Object.keys(JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE auth IS NOT NULL").get()!.auth))).toEqual(["a8"]);
   expect((await renew(agents(0, 9))).status).toBe(400);
+});
+
+test("a paused agent shows its end in status, and a pause stored with no end, which the hub drops once past, still reads paused", async () => {
+  const h = hubWithWork();
+  const api = hub(h.db, () => T0);
+  const renew = (auth: object) => api.fetch(new Request("http://hub.test/v1/renew", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ holds: [], auth }) }));
+  const mine = () => status(h.db, T0, { identityId: h.ownerId, scopes: { repos: ["*"], actions: ["*"] } }, new Set());
+  expect((await renew({ claude: { source: "token", status: "paused", reason: "usage limit", until: Date.UTC(2026, 10, 1, 2, 30) } })).status).toBe(200);
+  expect(hubLines("http://tender.local", mine(), T0)[1]).toEndWith("  auth claude paused until 2026-11-01 02:30 UTC (usage limit)");
+  expect((await renew({ claude: { source: "token", status: "paused", reason: "usage limit", until: T0 } })).status).toBe(200);
+  expect(mine().nodes[0]!.auth).toEqual({ claude: { source: "token", status: "paused", reason: "usage limit" } });
+  expect(hubLines("http://tender.local", mine(), T0)[1]).toEndWith("  auth claude paused (usage limit)");
+  expect(authLines({ agents: { claude: { source: "token", status: "paused", reason: "usage limit" } }, forge: { name: "github", ok: true } })[0]).toBe("auth claude token  paused (usage limit)");
 });

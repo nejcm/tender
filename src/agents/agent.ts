@@ -2,6 +2,7 @@ import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Spec } from "../intake-protocol";
 import type { Deliverer } from "../node/deliver";
+import type { Failure } from "./failure";
 import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live } from "../session/state";
 import type { Io } from "../types";
@@ -94,8 +95,8 @@ export interface Agent {
   events(o: any): [kind: string, detail: string][];
   /** One transcript line's assistant text; "" for any other shape. */
   say(o: any): string;
-  /** Whether an assistant message is the API refusing the session's credential, written at or after `since` (ms). */
-  loginRejected?(o: any, since: number): boolean;
+  /** The provider error one transcript line written at or after `since` (ms) reports; `earlier` gives the lines before it in the transcript's tail, newest first. */
+  failure?(o: any, since: number, earlier: () => any[]): Failure | undefined;
   /** A transcript path relative to the store's subdir; the capture is the session id `resume` takes. */
   transcriptId: RegExp;
   /** What continues `session` in the person's own CLI, or starts one told `prompt`. */

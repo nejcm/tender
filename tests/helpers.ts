@@ -766,3 +766,27 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
   const task = () => db.query<{ state: string; feedback: string | null; attempt_id: number; fence: number; claimed_by: number | null }, []>("SELECT state, feedback, attempt_id, fence, claimed_by FROM tasks WHERE id = 1").get()!;
   return { db, gh, f, t, views, cmds, logs, events, rounds, clock, runner, round, task, url: GATE_PR };
 }
+
+const codexDone = (timestamp: string, message: string, codex_error_info: unknown) => ({ timestamp, type: "event_msg", payload: { type: "task_complete", last_agent_message: null, error: { message, codex_error_info } } });
+const claudeError = (timestamp: string, error: string, text: string, apiErrorStatus?: number) => ({ type: "assistant", timestamp, message: { model: "<synthetic>", role: "assistant", type: "message", content: [{ type: "text", text }] }, error, isApiErrorMessage: true, ...(apiErrorStatus && { apiErrorStatus }) });
+/** Provider error lines as each CLI writes them: `live` from the owner's own runs (ids and usage dropped), the rest shaped from the CLI's source or this host's transcripts. */
+export const PROVIDER_ERRORS = {
+  live: {
+    codexNetwork: { timestamp: "2026-12-15T06:04:00.671Z", ordinal: 15, type: "event_msg", payload: { type: "task_complete", last_agent_message: null, error: { message: "Connection failed: error sending request", codex_error_info: { http_connection_failed: { http_status_code: null } } }, started_at: 1797314609, completed_at: 1797314640, duration_ms: 31103 } },
+    codexModel: { timestamp: "2026-12-15T06:04:11.413Z", ordinal: 10, type: "event_msg", payload: { type: "task_complete", last_agent_message: null, error: { message: "The 'gpt-bogus-0' model is not supported when using Codex with a ChatGPT account.", codex_error_info: "model_not_found" }, started_at: 1797314650, completed_at: 1797314651, duration_ms: 1366 } },
+    claudeModel: { type: "assistant", timestamp: "2026-12-15T06:06:04.953Z", message: { model: "<synthetic>", role: "assistant", stop_reason: "stop_sequence", type: "message", content: [{ type: "text", text: "There's an issue with the selected model (claude-bogus-0). It may not exist or you may not have access to it. Run /model to pick a different model." }] }, error: "model_not_found", isApiErrorMessage: true, apiErrorStatus: 404, apiErrorType: "not_found_error" },
+  },
+  codexQuota: codexDone("2026-12-15T06:10:00.000Z", "You’ve hit your usage limit. Upgrade to Pro, or try again at 3:04 PM.", "usage_limit_exceeded"),
+  codexRateLimit: codexDone("2026-12-15T06:10:00.000Z", "rate limit exceeded: slow down", "rate_limit_exceeded"),
+  codexContext: codexDone("2026-12-15T06:10:00.000Z", "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.", "context_window_exceeded"),
+  codexStream: codexDone("2026-12-15T06:10:00.000Z", "stream disconnected before completion: error decoding response body", "other"),
+  codexRetries: codexDone("2026-12-15T06:10:00.000Z", "exceeded retry limit, last status: 429 Too Many Requests", { response_too_many_failed_attempts: { http_status_code: 429 } }),
+  codexTokens: (resetsAt: number, used = 100) => ({ timestamp: "2026-12-15T06:09:59.000Z", type: "event_msg", payload: { type: "token_count", info: null, rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: resetsAt }, secondary: { used_percent: 40, window_minutes: 10080, resets_at: resetsAt + 86_400 } } } }),
+  claudeAuth: claudeError("2026-12-15T06:10:00.000Z", "authentication_failed", "Please run /login · API Error: 401 OAuth access token is invalid.", 401),
+  claudeQuota: claudeError("2026-12-15T06:10:00.000Z", "rate_limit", "You've hit your session limit · resets 2am (Asia/Singapore)"),
+  claudeWeekly: claudeError("2026-12-15T06:10:00.000Z", "rate_limit", "You've hit your weekly limit · resets Oct 12, 11pm (Asia/Singapore)"),
+  claudeCredits: claudeError("2026-12-15T06:10:00.000Z", "rate_limit", "Opus requires usage credits"),
+  claudeRateLimit: claudeError("2026-12-15T06:10:00.000Z", "rate_limit", "API Error: Request rejected (429) · rate limited", 429),
+  claudeRefused: claudeError("2026-12-15T06:10:00.000Z", "invalid_request", "API Error: Opus's safeguards flagged this message"),
+  claudeUnknown: claudeError("2026-12-15T06:10:00.000Z", "unknown", "API Error: 400 bad request"),
+};

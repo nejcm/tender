@@ -10,7 +10,8 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { cancel, claim, LEASE, ORPHAN_GRACE, propose, sweep, unpark } from "../src/hub/tasks";
-import { type FeedEvent, INTAKE_KIND, START_LEASE } from "../src/protocol";
+import { type FeedEvent, INTAKE_KIND, MAX_PAUSE, START_LEASE } from "../src/protocol";
+import { pauseAgent } from "../src/agents";
 import { deliverEvent } from "../src/node/deliver";
 import { LOCAL_HUB, NODE_DB } from "../src/node/client";
 import { RENEW_MS, STOP_MS, worker } from "../src/node/worker";
@@ -380,6 +381,35 @@ test("a runner with broken Claude auth gives a Claude task back once, passes ove
   writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
   await a.run(fakeTracker({ ready: [t1(), t2()] }).tr);
   expect([a.starts(), h.state()]).toEqual([1, "working"]);
+});
+
+test("a runner that paused an agent re-sends the pause's one capped end on every renew, gives that agent's task back once uncounted and passes over it until the pause ends", async () => {
+  setSystemTime(T0);
+  try {
+    const h = setup();
+    const a = h.node("a");
+    expect(pauseAgent(config(), { home: root }, "claude", "quota", T0 + 24 * 3_600_000, T0 - 1)).toBe(T0 + MAX_PAUSE);
+    const reported = () => JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE name = 'a'").get()!.auth).claude;
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    expect([a.starts(), h.state(), h.count("task.released")]).toEqual([0, "open", 1]);
+    expect(a.logs.some((l) => l.includes(`claude is paused until ${new Date(T0 + MAX_PAUSE).toISOString()}: usage limit`))).toBe(true);
+    expect(h.db.query("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released'").all()).toEqual([{ g: "agent_paused" }]);
+    expect(reported()).toEqual({ source: "token", status: "paused", reason: "usage limit", until: T0 + MAX_PAUSE });
+    for (const step of [3_600_000, 3_600_000]) {
+      h.step(step);
+      setSystemTime(Date.now() + step);
+      await a.run(fakeTracker({ ready: [t1()] }).tr);
+      await a.w.tick();
+      expect([a.starts(), h.count("task.claimed"), h.count("alert.auth_broken"), reported().until]).toEqual([0, 1, 0, T0 + MAX_PAUSE]);
+    }
+    h.step(4 * 3_600_000);
+    setSystemTime(T0 + MAX_PAUSE);
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    await a.w.tick();
+    expect([a.starts(), h.state(), reported().status]).toEqual([1, "working", "ok"]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("a claimed session's clone gets a pre-push hook naming the areas other tasks hold", async () => {
