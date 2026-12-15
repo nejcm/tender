@@ -159,7 +159,7 @@ test("redactEnv also drops NAME=value secrets in machine output; redact leaves t
   expect(redactEnv("API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----")).toBe("API_KEY=[redacted]");
   const v = "FAKEKEY0".repeat(8);
   const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
-  for (const raw of [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, `SECRET=Authorization: Bearer ${v}`, `BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, `BUILD_tdj_20261215_release_TOKEN=${pem}`, `[env]BUILD_tdj_20261215_release_TOKEN=${v}`, `x=1 [env]BUILD_tdj_20261215_release_TOKEN=${v}`]) expect(redactEnv(raw)).not.toContain(v);
+  for (const raw of [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, `SECRET=Authorization: Bearer ${v}`, `BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, `BUILD_tdj_20261215_release_TOKEN=${pem}`, `[env]BUILD_tdj_20261215_release_TOKEN=${v}`, `x=1 [env]BUILD_tdj_20261215_release_TOKEN=${v}`, `BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, `[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`]) expect(redactEnv(raw)).not.toContain(v);
 });
 
 test("a long run of near-matches is redacted in linear time", () => {

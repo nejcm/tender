@@ -1303,12 +1303,12 @@ test("ended without a PR: the hand-off file is stored as notes, and the hub's co
 
 test("a session that died at launch: its pane lines and exit status go to the hub's comment and, redacted, to the runner log", async () => {
   worktree("gh-1");
-  writeFileSync(join(root, "acme/web/gh-1.exit"), "FAKE_PRIVATE_VALUE\nTOKEN=abc123\n[env]BUILD_tdj_20261215_release_TOKEN=hunter2\n/usr/bin/codex: /nope: bad interpreter: No such file or directory\n\n\n\nexit status 126\n");
+  writeFileSync(join(root, "acme/web/gh-1.exit"), "FAKE_PRIVATE_VALUE\nTOKEN=abc123\n[env]BUILD_tdj_20261215_release_TOKEN=hunter2\nBUILD_tdj_20261215_release_CREDENTIALS=\"--password hunter3 --api-key=abc\"\n/usr/bin/codex: /nope: bad interpreter: No such file or directory\n\n\n\nexit status 126\n");
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
   const { io, logs } = fakeIo(noPr);
   await pass(config(), io, () => tr, tenderFixture());
-  expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try. Last message:\n\n```\nTOKEN=[redacted]\n[env]BUILD_[redacted]=[redacted]\n/usr/bin/codex: /nope: bad interpreter: No such file or directory\nexit status 126\n```"]);
-  expect(logs).toContain("[tender] gh-1: session ended before its agent said anything: TOKEN=[redacted] [env]BUILD_[redacted]=[redacted] /usr/bin/codex: /nope: bad interpreter: No such file or directory exit status 126");
+  expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try. Last message:\n\n```\nTOKEN=[redacted]\n[env]BUILD_[redacted]=[redacted]\nBUILD_[redacted]=[redacted]\n/usr/bin/codex: /nope: bad interpreter: No such file or directory\nexit status 126\n```"]);
+  expect(logs).toContain("[tender] gh-1: session ended before its agent said anything: TOKEN=[redacted] [env]BUILD_[redacted]=[redacted] BUILD_[redacted]=[redacted] /usr/bin/codex: /nope: bad interpreter: No such file or directory exit status 126");
 });
 
 test("a launch note, from <ID>.exit or a compose error, is redacted before it is cut, so a secret whose name the 1500-character cut drops does not reach the comment or the log", async () => {

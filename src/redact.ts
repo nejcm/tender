@@ -24,17 +24,15 @@ export const TOKEN_SHAPES = [
   atWord(/Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|Basic)[ \t]+[^\s"'`]+/gi),
 ];
 
-// Only where no name character precedes, so each name is searched for a keyword once.
-const ENV_SECRET = /(?<![\w.-])(?=[\w.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))([\w.-]+[ \t]*=(?!=)[ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)/gi;
-
-// A glued token shape can take a name's KEY or TOKEN, so a name the token rules cut is treated as secret too.
-const REDACTED_NAME = /(?<![\w.-])(?<!\[redacted\])([\w.-]*(?:\[redacted\][\w.-]*)+[ \t]*=(?!=)[ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)/g;
+// Only where no name character or placeholder precedes, so each name is searched once; a name a glued token shape cut (`BUILD_[redacted]`) is secret too.
+// One pass, so an outer quoted value is taken whole before an assignment inside it.
+const ENV_SECRET = /(?<![\w.-])(?<!\[redacted\])((?:(?=[\w.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))[\w.-]+|[\w.-]*(?:\[redacted\][\w.-]*)+)[ \t]*=(?!=)[ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)/gi;
 
 /** `s` with every known token shape replaced by `[redacted]`; unknown formats pass. */
 export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), s);
 
 /** `redact`, plus the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
-export const redactEnv = (s: string) => redact(s).replace(ENV_SECRET, `$1${REDACTED}`).replace(REDACTED_NAME, `$1${REDACTED}`);
+export const redactEnv = (s: string) => redact(s).replace(ENV_SECRET, `$1${REDACTED}`);
 
 /** A session note as `excerpt` cuts it: stripped, then `redactEnv`, then cut, so neither an escape code nor the cut can split a secret from its name. */
 export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
