@@ -264,13 +264,13 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const win = wins.get(winName(key, t.id));
         if (win) {
           if (!parked) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
-          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (hash) => worker.answer(key, t.id, hash)));
+          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId)));
           const unit = scopeUnit(cfg, key, t.id);
           let sent = false;
           await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id))));
           // The inbox holds one line: an answer waits a pass behind a message.
           if (sent) return;
-          return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (hash) => worker.answer(key, t.id, hash)));
+          return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId)));
         }
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked || pending) return;

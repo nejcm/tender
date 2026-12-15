@@ -1,10 +1,21 @@
 import type { Io, Repo, Ticket, TicketComment } from "../types";
+import { redact } from "../redact";
 import { agentBranch } from "../util";
 import type { Forge, Pr } from "./forge";
 import { githubForge } from "./github";
 
-/** The forge hosting `repo`; GitHub until a second forge exists. */
-export const forgeOf = (_repo?: string): Forge => githubForge;
+const redacting = (f: Forge): Forge => ({
+  ...f,
+  openPr: (io, dir, p) => f.openPr(io, dir, { ...p, title: redact(p.title), body: redact(p.body) }),
+  closePr: (io, repo, n, comment, secs) => f.closePr(io, repo, n, redact(comment), secs),
+  comment: (io, repo, n, body) => f.comment(io, repo, n, redact(body)),
+  editIssueBody: (io, repo, n, body) => f.editIssueBody(io, repo, n, redact(body)),
+});
+// Made on first use: the forge modules import this one, so `githubForge` is not set while it loads.
+let github: Forge | undefined;
+
+/** The forge hosting `repo`, its writes redacted; GitHub until a second forge exists. */
+export const forgeOf = (_repo?: string): Forge => (github ??= redacting(githubForge));
 
 /** Whether `pr` is not the PR at the reported `url` of ticket `id`: the URL is the agent's claim, so only the ticket's own branch, or the `branch` the hub linked the PR by, in the same repo and no fork, counts. */
 export const foreignPr = (pr: Pick<Pr, "url" | "fork" | "head">, url: string, id: string, branch?: string | null) => !forgeOf().sameRepo(pr.url, url) || pr.fork || (pr.head !== agentBranch(id) && (branch == null || pr.head !== branch));

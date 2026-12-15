@@ -6,7 +6,7 @@ import { canonCache, canonical, prFeed } from "../src/forges/github";
 import { toFile, toPr as mapPr } from "../src/forges/github/pr";
 import { forgeOf } from "../src/forges";
 import { prItems } from "../src/hub/feedback";
-import { fakeIo } from "./helpers";
+import { FAKE_TOKEN, fakeIo } from "./helpers";
 
 const toPr = (raw: unknown) => mapPr(raw)!;
 const states = (rollup: unknown) => toPr({ statusCheckRollup: rollup }).checks!.map((c) => c.state);
@@ -160,6 +160,24 @@ test("gitAuth: tender's own git drops a host credential helper and asks gh, whic
     const fill = (args: string[]) => Bun.spawnSync(["git", ...args, "credential", "fill"], { env: { HOME: dir, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" }, stdin: Buffer.from("protocol=https\nhost=github.com\n") }).stdout.toString();
     expect(fill([])).toContain("password=from-host\n");
     expect(fill(forgeOf().gitAuth)).toContain("password=from-gh\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("every forge write redacts its text: PR open, PR comment, PR close comment and issue body", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-"));
+  const text = `see ${FAKE_TOKEN} here`;
+  const { io, cmds } = fakeIo((a) => (a[1] === "api" && a[2] === "-X" ? { out: JSON.stringify({ html_url: "https://github.com/acme/web/pull/7" }) } : undefined));
+  try {
+    const f = forgeOf();
+    await f.openPr(io, dir, { repo: "acme/web", id: "gh-1", base: "main", title: text, body: text });
+    await f.comment(io, "acme/web", "7", text);
+    await f.closePr(io, "acme/web", 7, text, 60);
+    await f.editIssueBody(io, "acme/web", "9", text);
+    expect(cmds).toHaveLength(4);
+    expect(cmds.join("\n")).not.toContain(FAKE_TOKEN);
+    expect(cmds.filter((c) => c.includes("see [redacted] here"))).toHaveLength(4);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

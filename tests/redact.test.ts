@@ -1,0 +1,145 @@
+import { expect, test } from "bun:test";
+import { redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
+
+const SHORTEST = [
+  `ghp_${"a".repeat(20)}`,
+  `github_pat_${"a".repeat(20)}`,
+  `sk-${"a".repeat(19)}1`,
+  `AKIA${"A".repeat(16)}`,
+  "xoxb-1234567890",
+  `lin_api_${"a".repeat(20)}`,
+  "eyJhbGciOi.e3.abcdefg",
+  `tdr_${"a".repeat(20)}`,
+  "-----BEGIN PRIVATE KEY-----",
+  "Authorization: Basic x",
+];
+
+test("each token shape is replaced, and its shortest match is at least as long as the replacement", () => {
+  expect(SHORTEST).toHaveLength(TOKEN_SHAPES.length);
+  for (const [i, s] of SHORTEST.entries()) {
+    expect(s.length).toBeGreaterThanOrEqual("[redacted]".length);
+    expect(redact(`a ${s}`)).toBe("a [redacted]");
+    expect(s.slice(0, -1).match(TOKEN_SHAPES[i]!)).toBeNull();
+  }
+});
+
+test("real-looking tokens of each family are redacted", () => {
+  const samples = [
+    `ghs_${"Ab1".repeat(12)}`,
+    `gho_${"Ab1".repeat(12)}`,
+    `github_pat_11ABCDEFG0_${"x".repeat(40)}`,
+    `sk-ant-api03-${"Ab1_-".repeat(10)}`,
+    `sk-proj-${"Ab1".repeat(15)}`,
+    "ASIAIOSFODNN7EXAMPLE",
+    "xoxp-123456789012-123456789012-abcdef",
+    `lin_api_${"Ab1".repeat(14)}`,
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    `tdj_${"Ab1-_".repeat(4)}`,
+    `tdp_${"Ab1-".repeat(8)}`,
+    "authorization: Bearer abc.def-ghi",
+    `sk-ant-${"AbCdEf".repeat(4)}`,
+    "sk-12345678901234567890",
+    `sk-ant-${"abcdef".repeat(4)}`,
+    "sk-4f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f",
+    `sk-or-v1-${"0123456789abcdef".repeat(4)}`,
+    `eyJhbGciOiJIUzI1NiJ9.e30.${"Ab1_-".repeat(9)}`,
+    "sk-ant-api03-abcdefghij-klmnopqrst-uvwxyz1234",
+    "sk-learn-pipeline-builder-for-everything-v2",
+  ];
+  for (const s of samples) expect(redact(`x ${s} y`)).toBe("x [redacted] y");
+  expect(redact(`{"Authorization": "Bearer ${"Ab1".repeat(5)}"}`)).toBe('{"[redacted]"}');
+  expect(redact("key: sk-ant-api03-abcdefghij-klmnopqrst-uvwxyz1234.")).toBe("key: [redacted].");
+  expect(redact(`{"m":"failed\\n${"ghp_" + "a".repeat(20)}\\tAKIA${"A".repeat(16)}"}`)).toBe('{"m":"failed\\n[redacted]\\t[redacted]"}');
+});
+
+test("a key block is redacted whole across lines, and to the end when cut before its end line", () => {
+  const block = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nIBAAK\n-----END RSA PRIVATE KEY-----";
+  expect(redact(`key:\n${block}\nafter`)).toBe("key:\n[redacted]\nafter");
+  expect(redact(`Authorization: Bearer ${block}\nafter`)).toBe("[redacted]\nafter");
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+  expect(redact(`the -----BEGIN PRIVATE KEY-----\n${jwt}\nnext`)).toBe("the [redacted]\n[redacted]\nnext");
+  expect(redact(`OPENAI_API_KEY=sk-ant-api03-${"Ab1_-".repeat(10)}${block}\nafter`)).toBe("OPENAI_API_KEY=[redacted][redacted]\nafter");
+  expect(redact(`${jwt}${block}`)).toBe("[redacted][redacted]");
+  expect(redact(`xoxb-1234567890-abc${block}`)).toBe("[redacted][redacted]");
+  expect(redact(`tdr_${"Zz9-".repeat(8)}${block}`)).toBe("[redacted][redacted]");
+  expect(redact(`SLACK_BOT_TOKEN=xoxb-${block}`)).toBe("SLACK_BOT_TOKEN=xoxb-[redacted]");
+  expect(redact(`sk-ant-api03-${block}`)).toBe("sk-ant-api03-[redacted]");
+  expect(redact(`eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.${block}`)).toBe("eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.[redacted]");
+  expect(redact(`tdr_abcdefghijkl${block}`)).toBe("tdr_abcdefghijkl[redacted]");
+  expect(redact(`token-${jwt}`)).toBe("token-[redacted]");
+  expect(redact(`key:\n-----BEGIN OPENSSH PRIVATE KEY-----\n${"b3BlbnNzaC1rZXktdjEAAAAA".repeat(3)}\n${"Ab+/".repeat(10)}`)).toBe("key:\n[redacted]");
+  expect(redact("paste the -----BEGIN PRIVATE KEY----- line, then the rest.")).toBe("paste the [redacted] line, then the rest.");
+  expect(redact("look for -----BEGIN OPENSSH PRIVATE KEY----- in the file\n\nAnd then a lot of important text follows here. More.")).toBe("look for [redacted] in the file\n\nAnd then a lot of important text follows here. More.");
+});
+
+test("SHAs, idempotency keys, ordinary words and already-redacted text are left alone", () => {
+  const plain = [
+    "a".repeat(40),
+    "0123456789abcdef".repeat(4),
+    crypto.randomUUID(),
+    "ask:12:0f3c",
+    "task-management-service-for-everyone",
+    "risk-assessment-and-mitigation-plan2",
+    "the desk-sk-thing",
+    "src/sk-learn-pipeline-for-models-2024.ts",
+    "docs/sk-migration-plan-2026-12-14-final.md",
+    "sk-learn-pipeline-for-models-2024.ts",
+    "src/sk-learn-pipeline-builder/index.ts",
+    "packages/sk-loading-placeholder-card/**",
+    "tender-hub: T-1 gate:1",
+    "x [redacted] y",
+    "API_KEY=[redacted]",
+  ];
+  for (const s of plain) expect(redact(s)).toBe(s);
+  for (const s of plain) expect(redactEnv(s)).toBe(s);
+});
+
+test("redactEnv also drops NAME=value secrets in machine output; redact leaves them for prose", () => {
+  const out = "+ GH_TOKEN=abc123 gh api user\nexport DB_PASSWORD='p w'\napi_key = hunter2\nPATH=/usr/bin\nif key == x";
+  expect(redactEnv(out)).toBe("+ GH_TOKEN=[redacted] gh api user\nexport DB_PASSWORD=[redacted]\napi_key = [redacted]\nPATH=/usr/bin\nif key == x");
+  expect(redactEnv(redactEnv(out))).toBe(redactEnv(out));
+  expect(redact("Set API_KEY=your-key-here in .env")).toBe("Set API_KEY=your-key-here in .env");
+  expect(redactEnv("TOKEN=hunter2 PASSWORD=x KEY='a b' TOKEN_VALUE=y --token=z")).toBe("TOKEN=[redacted] PASSWORD=[redacted] KEY=[redacted] TOKEN_VALUE=[redacted] --token=[redacted]");
+  const long = `DB_PASSWORD_${"A".repeat(80)}`;
+  expect(redactEnv(`${long}=hunter2 ${"B".repeat(200)}_TOKEN=x`)).toBe(`${long}=[redacted] ${"B".repeat(200)}_TOKEN=[redacted]`);
+  const nested = [
+    ["DEBUG= TOKEN=hunter2", "DEBUG= TOKEN=[redacted]"],
+    ["docker build --build-arg=NPM_TOKEN=abc123 .", "docker build --build-arg=NPM_TOKEN=[redacted] ."],
+    ["GET url=https://x?a=1&access_token=abc123", "GET url=https://x?a=1&access_token=[redacted]"],
+    ["OPTS=--password=hunter2", "OPTS=--password=[redacted]"],
+    ['cmd="PASSWORD=hunter2 ./run"', 'cmd="PASSWORD=[redacted] ./run"'],
+  ];
+  for (const [raw, want] of nested) expect(redactEnv(raw!)).toBe(want!);
+  for (const s of ["TOKEN+=v", "key==1", "PATH=/a:/b"]) expect(redactEnv(s)).toBe(s);
+});
+
+test("a long run of near-matches is redacted in linear time", () => {
+  const start = performance.now();
+  for (const s of ["KEY".repeat(350_000), "a=".repeat(520_000), "TOKEN= ".repeat(150_000), "a&".repeat(520_000), `sk-${"a-".repeat(520_000)}.md`, `tdr_${"a-".repeat(520_000)}`, `xoxb-${"1-".repeat(520_000)}`, `eyJabcdefg.ab.${"a-".repeat(520_000)}`, `sk-A${"a-".repeat(520_000)}-----BEGI`, `${"sk-".repeat(350_000)}.md`, `${"TOKEN".repeat(200_000)} =`, "\\n".repeat(520_000), "sk-".repeat(100_000), `sk-${"a".repeat(300_000)}`, "eyJ".repeat(100_000), "-----BEGIN PRIVATE KEY-----".repeat(40_000), "a".repeat(300_000), "a=\"".repeat(100_000), "-a".repeat(150_000)]) redactEnv(s);
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
+test("a 1 MiB run of any prefixed shape's prefix, alone or joined by a separator, is redacted in linear time", () => {
+  const prefixes = ["ghp_", "github_pat_", "sk-", "AKIA", "xoxb-", "lin_api_", "eyJ", "tdr_", "Authorization: Bearer "];
+  const runs = prefixes.flatMap((p) => ["", "-", "_", ".", "a-", "Aa1_-"].map((sep) => (p + sep).repeat(Math.ceil(2 ** 20 / (p + sep).length))));
+  const start = performance.now();
+  for (const s of [...runs, "eyJ-".repeat(260_000), `eyJabcdefg.${"eyJ-".repeat(260_000)}`]) redactEnv(s);
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
+test("one key header followed by over 1 MiB with no END line is redacted fast, and a whole block after it still goes", () => {
+  const start = performance.now();
+  const got = redact(`-----BEGIN PRIVATE KEY----- ${"word ".repeat(280_000)}-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----`);
+  expect(performance.now() - start).toBeLessThan(2000);
+  expect(got).toEndWith(" [redacted]");
+  expect(got).not.toContain("MIIEow");
+});
+
+test("redactLeaves redacts each string of a parsed value and keeps its shape; a key holding a token throws without naming it", () => {
+  const token = `ghp_${"a".repeat(36)}`;
+  const v = { title: token, n: 3, ok: true, none: null, list: [{ deep: `x ${token}` }, 2], "[redacted]": "kept" };
+  const got = redactLeaves(v);
+  expect(got).toEqual({ title: "[redacted]", n: 3, ok: true, none: null, list: [{ deep: "x [redacted]" }, 2], "[redacted]": "kept" });
+  expect(() => redactLeaves({ a: [{ [token]: 1 }] })).toThrow(/^a key of body\.a\[0\] holds a token shape$/);
+  expect(JSON.parse(JSON.stringify(got))).toEqual(got);
+});

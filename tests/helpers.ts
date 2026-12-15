@@ -83,6 +83,7 @@ export const refusal = (f: () => unknown) => {
 };
 export const plan = (db: Database, sql: string) => db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join("\n");
 export const greenCheck = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
+export const FAKE_TOKEN = `ghp_${"A1b2".repeat(9)}`;
 
 // Node stores the hub fakes open, closed after each test so their fds never pile up until a GC.
 const closers: (() => void)[] = [];

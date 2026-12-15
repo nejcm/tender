@@ -2,8 +2,10 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { GLOB_RULES, validGlob, validRepo } from "../config/config";
 import { tx } from "../db";
-import { MAX_MERGE_BYTES } from "../review/merge";
-import { parsePhases } from "../review/phases";
+import { MAX_MERGE_BYTES, parseAssessment } from "../review/merge";
+import { type Phase, parsePhases } from "../review/phases";
+import { parseVerdict } from "../judge";
+import { parseProposal } from "../guardrail";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { clean, excerpt, has, hasLabel } from "../util";
@@ -25,8 +27,9 @@ import { record, runs } from "./runs";
 import { inbox, status } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
-import { type AuthState, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, PLANNER, STATES } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
+import { redact, redactEnv, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
 
 export const WRITES_PER_MINUTE = 120;
@@ -63,6 +66,19 @@ const str = (b: Body, k: string) => {
   return v;
 };
 const optStr = (b: Body, k: string) => (b[k] === undefined ? undefined : str(b, k));
+const optText = (b: Body, k: string) => (b[k] === undefined ? undefined : redact(str(b, k)));
+// Identifiers, paths and URLs are refused, not redacted: other text would change what they name.
+const refuseTokens = (vs: unknown[], at: (i: number) => string) => {
+  const i = vs.findIndex((v) => typeof v === "string" && redact(v) !== v);
+  if (i >= 0) throw bad(`${at(i)} holds a token shape`);
+};
+const leaves = <T>(v: T, at?: string): T => {
+  try {
+    return redactLeaves(v, at);
+  } catch (e) {
+    throw bad((e as Error).message);
+  }
+};
 const int = (b: Body, k: string) => {
   const v = b[k];
   if (typeof v !== "number" || !Number.isSafeInteger(v)) throw bad(`${k} must be an integer`);
@@ -105,12 +121,14 @@ const ref = (v: unknown): Ref => {
   const kind = optStr(r, "kind");
   if (!SYSTEM.test(system)) throw bad(`system ${JSON.stringify(system)} must be lowercase letters, digits, '_' or '-'`);
   if (kind !== undefined && !REF_KINDS.includes(kind)) throw bad(`kind must be one of ${REF_KINDS.join(", ")}`);
-  return checkRef({ system, externalId: str(r, "external_id"), kind: kind as Ref["kind"], url: optStr(r, "url") });
+  const [externalId, url] = [str(r, "external_id"), optStr(r, "url")];
+  refuseTokens([externalId, url], (i) => `a ref's ${["external_id", "url"][i]}`);
+  return checkRef({ system, externalId, kind: kind as Ref["kind"], url });
 };
 const note = (b: Body, k: string) => {
   const v = str(b, k);
   if (!v.trim() || v.length > MAX_NOTE) throw bad(`${k} must be 1-${MAX_NOTE} characters`);
-  return v;
+  return redact(v);
 };
 const trackerOp = (b: Body): Op => {
   const op = str(b, "op");
@@ -124,6 +142,7 @@ const trackerOp = (b: Body): Op => {
   if (op !== "link_pr") throw bad("op must be one of comment, park, claim, to_review, to_ready, link_pr");
   const url = str(b, "url");
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
+  refuseTokens([url], () => "url");
   return { op, url };
 };
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
@@ -136,17 +155,41 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const { task: _, ...wire } = s;
   return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, standing: { ...wire, pr: undefined } };
 };
-// A session's own last words for its owner alert: untrusted, kept as text and quoted when posted.
-const sessionNote = (v: unknown) => (typeof v === "string" ? excerpt(v) : undefined);
+// A session's own last words for its owner alert: untrusted, kept as text and quoted when posted. Stripped before redacting, so an escape code cannot split a token.
+const sessionNote = (v: unknown) => (typeof v === "string" ? excerpt(redactEnv(excerpt(v, Infinity) ?? "")) : undefined);
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
   if (v !== undefined && !/^https:\/\/\S{1,2000}$/.test(v)) throw bad("pr must be an https URL");
+  refuseTokens([v], () => "pr");
   return v;
 };
 const mergeFile = (b: Body) => {
   const v = optStr(b, "merge");
   if (v !== undefined && v.length > MAX_MERGE_BYTES) throw bad(`merge must be at most ${MAX_MERGE_BYTES} characters`);
-  return v;
+  if (v === undefined) return v;
+  // Checked before redacting, which could shorten a reason the gate would refuse to within its cap.
+  return usable(v) ? JSON.stringify(redactLeaves(parseAssessment(v))) : UNUSABLE_MERGE;
+};
+const passes = (check: () => unknown) => {
+  try {
+    return check(), true;
+  } catch {
+    return false;
+  }
+};
+const usable = (merge: string) => passes(() => parseAssessment(merge));
+const redactResult = (r: IntakeResult): IntakeResult => {
+  if ("findings" in r) for (const [i, f] of r.findings.entries()) refuseTokens([f.key, f.fixes], (j) => `result.findings[${i}].${["key", "fixes"][j]}`);
+  refuseTokens(r.rechecks.map((x) => x.key), (i) => `result.rechecks[${i}].key`);
+  // The rule's state is opaque base64, kept as sent.
+  return { ...leaves(r, "result"), ...("state" in r && r.state !== undefined && { state: r.state }) };
+};
+const UNUSABLE_MERGE = JSON.stringify({ invalid: true });
+// Checked raw against both reply schemas, so redaction cannot shorten an invalid reply into a valid one; an invalid one holding a token becomes an error, which the judge retries as it would the reply.
+const checkedVerdict = (v: JudgeResult): JudgeResult => {
+  if (!("reply" in v) || passes(() => parseVerdict(v.reply, [])) || passes(() => parseProposal(v.reply))) return leaves(v, "verdict");
+  const tokenless = passes(() => redactLeaves(v)) && JSON.stringify(redactLeaves(v)) === JSON.stringify(v);
+  return tokenless ? v : { error: "reply: invalid" };
 };
 const forMe = (c: Caller, v: unknown) => {
   if (v === undefined || v === null) return undefined;
@@ -173,6 +216,7 @@ const area = (c: Ctx): Area | undefined => {
   if (mode !== "exclusive" && mode !== "shared") throw bad("mode must be exclusive or shared");
   for (const n of names) if (typeof n !== "string" || !c.named || !Object.hasOwn(c.named, n)) throw bad(c.named ? `no area ${JSON.stringify(n)} in the repo's .tender/ scopes` : "the repo's named areas could not be read; declare paths");
   if (!paths.every(validGlob)) throw bad(`paths must be globs (${GLOB_RULES})`);
+  refuseTokens(paths, (i) => `paths[${i}]`);
   const all = [...new Set([...names.flatMap((n) => c.named![n as string]!), ...(paths as string[])])];
   if (all.length > MAX_AREA_PATHS) throw bad(`an area is at most ${MAX_AREA_PATHS} globs`);
   return all.length ? { paths: all, mode } : undefined;
@@ -212,7 +256,7 @@ const message = (b: Body): Post => {
   if (!body.trim() || body.length > MAX_MESSAGE) throw bad(`body must be 1-${MAX_MESSAGE} characters`);
   const mentions = list(b, "mentions");
   if (!mentions.every((m) => MENTIONS.includes(m as never))) throw bad(`mentions may name only ${MENTIONS.join(" and ")}`);
-  return { kind: oneOf(b, "kind", MESSAGE_KINDS), body, replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
+  return { kind: oneOf(b, "kind", MESSAGE_KINDS), body: redact(body), replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
 };
 const artifact = (b: Body) => {
   const body = obj(b.body, "body");
@@ -242,13 +286,15 @@ const artifact = (b: Body) => {
       throw bad((e as Error).message);
     }
   }
-  return { kind, body };
+  if (kind === "phases") refuseTokens((body.phases as Phase[]).map((p) => p.key), (i) => `phases[${i}].key`);
+  return { kind, body: leaves(body) };
 };
-const child = (v: unknown): Child => {
+const child = (v: unknown, n: number): Child => {
   const c = obj(v, "a child");
   const paths = list(c, "paths");
   const needs = list(c, "needs");
   if (paths.length > MAX_AREA_PATHS || !paths.every(validGlob)) throw bad(`a child's paths must be at most ${MAX_AREA_PATHS} globs (${GLOB_RULES})`);
+  refuseTokens(paths, (i) => `children[${n}].paths[${i}]`);
   if (!needs.every(Number.isSafeInteger)) throw bad("a child's needs must be indexes of earlier children");
   return { title: str(c, "title"), body: optStr(c, "body"), paths: paths as string[], needs: needs as number[] };
 };
@@ -286,7 +332,8 @@ const decode = (s: string) => {
   }
 };
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
-const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
+// Kept in the idempotency table: a message may echo the refused input.
+const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message) });
 const HOUR = 3_600_000;
 
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; `notify` wakes feed waiters after a write made outside it. */
@@ -481,7 +528,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (parent && parent.parent_id !== null) throw new HubError("scope_denied", 403, `T-${parent.id} is a child task; only a top-level task's session proposes children`);
         if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
         if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
-        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
         for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
         if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
         if (native) {
@@ -668,13 +715,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           if (["outcome", "pr", "merge", "plan", "result", "verdict"].some((x) => x !== k && c.body[x] !== undefined)) throw bad(`a ${k} is reported alone, with no outcome, pr, merge, plan or ${k === "result" ? "verdict" : "result"}`);
           let got;
           try {
-            got = k === "result" ? { result: parseResult(c.body.result) } : { verdict: parseJudgeResult(c.body.verdict) };
+            got = k === "result" ? { result: redactResult(parseResult(c.body.result)) } : { verdict: checkedVerdict(parseJudgeResult(c.body.verdict)) };
           } catch (e) {
             throw bad((e as Error).message);
           }
           return reportResult(db, c.at, c.caller.identityId, { ...hold(c), ...got });
         }
-        if (c.body.plan !== undefined) return plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) });
+        if (c.body.plan !== undefined) {
+          const raw = planned(c.body);
+          return plan(db, c.at, c.caller.identityId, { ...hold(c), plan: leaves(raw, "plan"), raw });
+        }
         const [outcome, pr] = [str(c.body, "outcome"), prUrl(c.body)];
         // The ticket moves with the report, in its transaction, so a lost answer cannot strand it in progress.
         return tx(db, () => {
@@ -686,7 +736,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         });
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }, releaseOutage(c.caller.identityId, c.at, c.body.broken)) },
+    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: redact(str(c.body, "reason")) }, releaseOutage(c.caller.identityId, c.at, c.body.broken)) },
     { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at)) },
     {
       method: "POST",
@@ -900,7 +950,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         ownTask(c.caller, t.id);
         const kind = optStr(c.body, "kind") ?? "question";
         if (kind !== "question" && kind !== "hold") throw bad("kind must be question or hold");
-        const question = bounded(c.body, "question", kind === "hold" ? MAX_HOLD : MAX_ASK);
+        const question = redact(bounded(c.body, "question", kind === "hold" ? MAX_HOLD : MAX_ASK));
         if (kind === "question") return ask(db, c.at, c.caller.identityId, { ...hold(c, t.id), question });
         const session = str(c.body, "session");
         if (!SESSION_REF.test(session)) throw bad("session must be 1-160 letters, digits, '_', '.', ':' or '-'");

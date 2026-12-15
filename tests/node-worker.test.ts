@@ -20,7 +20,7 @@ import { INTAKE_OWNER } from "../src/session/launcher";
 import type { Ticket, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
-import { config, fakeApiKey, fakeApp, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
+import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -240,16 +240,32 @@ test("a worker sends its merge file with its report; once in review it holds no 
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   const run = join(root, "a/acme/web/gh-1/.tender/run");
   mkdirSync(run, { recursive: true });
-  writeFileSync(join(run, "merge.json"), "first");
+  const assessment = (reason: string) => JSON.stringify({ confidence: "high", critical: false, reviewed: true, reviewer: "gpt-5", reason });
+  writeFileSync(join(run, "merge.json"), assessment("first"));
   a.live.wins = ["acme/web/gh-1"];
   a.live.pr = "https://github.com/acme/web/pull/1";
   await a.run(fakeTracker({ inProgress: [t1()] }).tr);
   const sent = () => h.db.query<{ m: string | null }, []>("SELECT json_extract(data, '$.merge') AS m FROM events WHERE kind = 'task.in_review' ORDER BY id").all().map((e) => e.m);
-  writeFileSync(join(run, "merge.json"), "second");
+  writeFileSync(join(run, "merge.json"), assessment("second"));
   await a.run(fakeTracker({ inReview: [t1()] }).tr);
   await a.run(fakeTracker({ inReview: [t1()] }).tr);
-  expect([h.state(), sent()]).toEqual(["in_review", ["first"]]);
+  expect([h.state(), sent()]).toEqual(["in_review", [assessment("first")]]);
 });
+
+for (const file of ["first", `{"confidence":"high","critical":false,"reason":"first\\n${FAKE_TOKEN}"`, `{"reason":"a\\t${FAKE_TOKEN}",}`])
+  test(`a malformed merge file reaches the hub only as the unusable marker, with no token: ${file.slice(0, 40)}`, async () => {
+    const h = setup();
+    const a = h.node("a");
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    const run = join(root, "a/acme/web/gh-1/.tender/run");
+    mkdirSync(run, { recursive: true });
+    writeFileSync(join(run, "merge.json"), file);
+    a.live.wins = ["acme/web/gh-1"];
+    a.live.pr = "https://github.com/acme/web/pull/1";
+    await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+    expect(h.db.query<{ m: string }, []>("SELECT json_extract(data, '$.merge') AS m FROM events WHERE kind = 'task.in_review'").get()!.m).toBe('{"invalid":true}');
+    expect(JSON.stringify(h.db.query("SELECT data FROM events").all())).not.toContain(FAKE_TOKEN);
+  });
 
 test("a parked in-progress ticket whose task was requeued is not restarted", async () => {
   const h = setup();
@@ -860,6 +876,20 @@ test("a working report refused for now (429) is sent again; a restarted worker r
   expect((await h.send(h.owner, "/v1/asks/1/answer", { answer: "Postgres" })).status).toBe(200);
   await b.tick();
   expect([h.state(), h.count("task.working")]).toEqual(["working", 2]);
+});
+
+test("an ask returns its hub id, the same for a replayed round, and the answer to a question holding a token is found by that id", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const question = `Is ${FAKE_TOKEN} the right key?`;
+  const id = await a.w.ask("acme/web", "gh-1", question, "1");
+  expect(id).toBe(1);
+  expect(await a.w.ask("acme/web", "gh-1", question, "1")).toBe(id);
+  expect(h.db.query<{ question: string }, []>("SELECT question FROM asks").get()).toEqual({ question: "Is [redacted] the right key?" });
+  expect(await a.w.answer("acme/web", "gh-1", id!)).toBeUndefined();
+  expect((await h.send(h.owner, `/v1/asks/${id}/answer`, { answer: "Postgres" })).status).toBe(200);
+  expect(await a.w.answer("acme/web", "gh-1", id!)).toMatchObject({ id: `ask:${id}`, body: "Postgres", author: "nejc" });
 });
 
 test("a session whose working report never landed is stopped after a start lease unrenewed, as the hub requeues it then", async () => {

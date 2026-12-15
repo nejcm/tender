@@ -13,7 +13,7 @@ export type Child = { title: string; body?: string; paths?: string[]; needs?: nu
 export type Plan = { summary?: string; children: Child[] };
 
 /** A planner attempt's report: each child becomes a task through `propose`, with the parent and its `needs`, the plan one `plan` artifact listing them, and the parent goes `in_review` (handoff `plan_ready`) with its areas released, for the gate to close once every child is done. */
-export function plan(db: Database, at: number, actor: number, h: Hold & { plan: Plan }) {
+export function plan(db: Database, at: number, actor: number, h: Hold & { plan: Plan; raw?: Plan }) {
   const { children } = h.plan;
   if (!children.length || children.length > MAX_CHILDREN) throw new HubError("bad_plan", 400, `a plan has 1-${MAX_CHILDREN} children`);
   children.forEach((c, i) => {
@@ -27,7 +27,7 @@ export function plan(db: Database, at: number, actor: number, h: Hold & { plan: 
     for (const c of children) ids.push(propose(db, at, actor, { repo, title: c.title, body: c.body, paths: c.paths, needs: (c.needs ?? []).map((n) => ids[n]!), parentId: t.id, reservedFor: t.reserved_for ?? undefined }).task.id);
     const tasks = ids.map((id) => `T-${id}`);
     const body = { ...h.plan, tasks };
-    if (JSON.stringify(body).length > MAX_ARTIFACT) throw new HubError("bad_plan", 400, `a plan with its task ids is at most ${MAX_ARTIFACT} characters of JSON`);
+    if (JSON.stringify({ ...(h.raw ?? h.plan), tasks }).length > MAX_ARTIFACT) throw new HubError("bad_plan", 400, `a plan with its task ids is at most ${MAX_ARTIFACT} characters of JSON`);
     const { artifact_id } = attach(db, at, actor, { ...h, kind: "plan", body });
     db.run("UPDATE tasks SET state = 'in_review', handoff_state = 'plan_ready', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
     endAttempt(db, at, h.attemptId, "completed");

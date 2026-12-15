@@ -4,7 +4,7 @@ import { fromHub, hubMarker } from "../src/hub/outbox";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config/config";
-import { adapter, makeTracker, refRouter, register, secretEnv, withoutTrackerSecrets } from "../src/trackers";
+import { adapter, invalidTracker, makeTracker, refRouter, register, secretEnv, withoutTrackerSecrets } from "../src/trackers";
 import { loadPlugins } from "../src/trackers/plugins";
 import { github } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
@@ -13,7 +13,7 @@ import { plane, type PlaneSource } from "../src/trackers/plane";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
-import { clickupWorld, config, CU_LIST, CU_SPACE, CU_TEAM, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, src, two, useTempRoot } from "./helpers";
+import { clickupWorld, config, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, src, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -293,6 +293,79 @@ describe("odd", () => {
   beforeEach(() => void (off = register(oddAdapter())));
   afterEach(() => off());
   adapterContract("odd", () => ({ system: "odd", s: { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" }, externalId: "ODD-7", id: "odd-7", url: "https://odd.example/t?key=ODD-7", repo: "acme/web", label: "ODD-7", foreign: "acme/web#7" }));
+});
+
+test("a made tracker redacts the title, body and note of every write; an optional write it lacks stays absent", async () => {
+  const odd = { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" };
+  const f = fakeTracker({ readyToMerge: true });
+  const t = { id: "odd-7", ref: "r7", title: "", body: "", url: "", repo: "acme/web" };
+  const text = `see ${FAKE_TOKEN} here`;
+  let off = register(oddAdapter(f.tr));
+  try {
+    const tr = makeTracker(odd as Source, fakeIo().io, ["acme/web"]);
+    await tr.comment(t, text);
+    await tr.toReview(t, text);
+    await tr.toReadyToMerge!(t, text);
+    await tr.createPhase!(t, text, text);
+    await tr.createTicket!(t, text, text);
+    await tr.fileTicket!({ repo: "acme/web" }, text, text, ["agent"]);
+    expect(f.calls).toHaveLength(6);
+    expect(f.calls.join("\n")).not.toContain(FAKE_TOKEN);
+    expect(f.calls[0]).toBe("comment odd-7 see [redacted] here");
+    expect(f.subs[0]).toMatchObject({ title: "see [redacted] here", body: "see [redacted] here" });
+  } finally {
+    off();
+  }
+  off = register(oddAdapter());
+  try {
+    expect(makeTracker(odd as Source, fakeIo().io, ["acme/web"]).createPhase).toBeUndefined();
+  } finally {
+    off();
+  }
+});
+
+test("a made tracker that is frozen or keeps #private fields still works, its writes redacted", async () => {
+  const odd = { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" };
+  const t = { id: "odd-7", ref: "r7", title: "", body: "", url: "", repo: "acme/web" };
+  class Private {
+    #said: string[] = [];
+    describe = () => "private";
+    async comment(_t: unknown, body: string) {
+      this.#said.push(body);
+    }
+    said() {
+      return this.#said;
+    }
+  }
+  const f = fakeTracker({});
+  const inner = new Private();
+  for (const made of [Object.freeze({ ...f.tr }), Object.assign(inner, { ...f.tr, comment: inner.comment, describe: inner.describe })]) {
+    const off = register(oddAdapter(made as Tracker));
+    try {
+      const tr = makeTracker(odd as Source, fakeIo().io, ["acme/web"]);
+      expect(invalidTracker(tr)).toBeUndefined();
+      await tr.comment(t, `see ${FAKE_TOKEN}`);
+    } finally {
+      off();
+    }
+  }
+  expect(f.calls).toEqual(["comment odd-7 see [redacted]"]);
+  expect(inner.said()).toEqual(["see [redacted]"]);
+});
+
+test("making a tracker reads none of its getters", () => {
+  const odd = { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" };
+  let reads = 0;
+  const made = Object.defineProperty({ ...fakeTracker({}).tr }, "client", { get: () => ++reads });
+  const off = register(oddAdapter(made as Tracker));
+  try {
+    const tr = makeTracker(odd as Source, fakeIo().io, ["acme/web"]);
+    expect(invalidTracker(tr)).toBeUndefined();
+    expect(reads).toBe(0);
+    expect((tr as unknown as { client: number }).client).toBe(1);
+  } finally {
+    off();
+  }
 });
 
 describe("files example plugin, loaded from beside a --config file", () => {

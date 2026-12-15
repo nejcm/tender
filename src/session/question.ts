@@ -20,6 +20,8 @@ export const HUB_POINTER = "New messages on this task: read .tender/run/message.
 export interface QuestionSidecar {
   hash: string;
   postedAt: number;
+  mtime?: number;
+  askId?: number;
   answerId?: string;
 }
 
@@ -35,7 +37,7 @@ export const fromOperator = (c: TicketComment) => (c.trust === "owner" || c.trus
 export function readQuestionSidecar(file: string): QuestionSidecar | undefined {
   if (!existsSync(file)) return undefined;
   const o = JSON.parse(readFileSync(file, "utf8"));
-  if (!o || typeof o.hash !== "string" || !Number.isFinite(o.postedAt) || (o.answerId !== undefined && typeof o.answerId !== "string")) throw new Error(`${file}: invalid`);
+  if (!o || typeof o.hash !== "string" || !Number.isFinite(o.postedAt) || (o.askId !== undefined && !Number.isSafeInteger(o.askId)) || (o.mtime !== undefined && !Number.isFinite(o.mtime)) || (o.answerId !== undefined && typeof o.answerId !== "string")) throw new Error(`${file}: invalid`);
   return o;
 }
 
@@ -59,7 +61,7 @@ export function openQuestion(dir: string, id: string) {
 }
 
 // The hub `ask` goes first, under a key that replays, and the hub comments it on the ticket; the sidecar then marks it sent.
-export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<unknown>, answered: (hash: string) => Promise<unknown>) {
+export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<number | undefined>, answered: (askId: number) => Promise<unknown>) {
   let text: string | undefined;
   try {
     text = readQuestion(wt);
@@ -76,12 +78,13 @@ export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: st
   const file = join(dir, `${t.id}.question`);
   const prev = readQuestionSidecar(file);
   if (prev?.hash === hash && prev.answerId === undefined) return;
-  // A rewrite after the hub took an answer would hide it from deliverAnswer, which looks it up by the sidecar's hash.
-  if (prev && prev.answerId === undefined && (await answered(prev.hash))) return;
-  await ask(text, String(prev?.postedAt ?? ""));
-  // Never moves back, however many rewrites, so a round stays one key on the hub.
+  // A rewrite after the hub took an answer would hide it from deliverAnswer, which looks it up by the sidecar's ask id.
+  if (prev?.askId !== undefined && prev.answerId === undefined && (await answered(prev.askId))) return;
+  // The round is the file's generation, its mtime, so a lost sidecar asks again under the same key; the same file asked again after its answer adds that answer.
+  const at = mtime(join(wt, ".tender/run/question.md"));
+  const askId = await ask(text, `${at}${prev?.mtime === at && prev?.answerId ? `:${prev.answerId}` : ""}`);
   const postedAt = Math.max(Date.now(), prev?.postedAt ?? 0);
-  put(io, file, JSON.stringify({ hash, postedAt } satisfies QuestionSidecar));
+  put(io, file, JSON.stringify({ hash, postedAt, ...(at !== undefined && { mtime: at }), ...(askId !== undefined && { askId }) } satisfies QuestionSidecar));
   io.event?.("question", t.repo!, t.id, { round: postedAt }, String(postedAt));
 }
 
@@ -173,11 +176,11 @@ export function notesFrame(n: { handoff: string }, id: string) {
 }
 
 // answerId is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys. Only the hub's answer counts: the owner's, or the ticket reply it took as one.
-export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub: (hash: string) => Promise<TicketComment | undefined>) {
+export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>) {
   const file = join(dir, `${t.id}.question`);
   const q = readQuestionSidecar(file);
-  if (!q || q.answerId !== undefined || !/^@\d+$/.test(win)) return;
-  const a = await hub(q.hash);
+  if (!q || q.askId === undefined || q.answerId !== undefined || !/^@\d+$/.test(win)) return;
+  const a = await hub(q.askId);
   if (!a || (await state()) !== "idle") return;
   const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
   if (pane === undefined) return;

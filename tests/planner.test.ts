@@ -10,7 +10,7 @@ import { plan } from "../src/hub/planner";
 import { claim, claimNext, findTask, follow, propose } from "../src/hub/tasks";
 import { PLANNER } from "../src/protocol";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+import { config, FAKE_TOKEN, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -157,6 +157,17 @@ test("a plan's size limit counts the children's ids it is stored with", async ()
   const { claimed_by } = h.db.query<{ claimed_by: number }, []>("SELECT claimed_by FROM tasks WHERE id = 1").get()!;
   expect(() => plan(h.db, T0, claimed_by, { taskId: 1, attemptId: c.body.attempt_id, fence: c.body.fence, plan: { summary: "x".repeat(pad), children } })).toThrow("with its task ids");
   expect(h.db.query("SELECT count(*) AS n FROM tasks").get()).toEqual({ n: 1 });
+  expect(h.state(1)).toBe("claimed");
+});
+
+test("a plan over its size limit as sent is refused, however much redaction would shorten it", async () => {
+  const h = setup();
+  const c = await h.call("/v1/tasks/T-1/claim", {});
+  const summary = `${FAKE_TOKEN} `.repeat(400);
+  expect(summary.length).toBe(16_400);
+  const r = await h.call("/v1/tasks/T-1/report", { attempt_id: c.body.attempt_id, fence: c.body.fence, outcome: "in_review", plan: { summary, children: [{ title: "x" }] } });
+  expect([r.status, r.body.error]).toEqual([400, "bad_plan"]);
+  expect(h.db.query("SELECT (SELECT count(*) FROM tasks) AS tasks, (SELECT count(*) FROM artifacts) AS artifacts").get()).toEqual({ tasks: 1, artifacts: 0 });
   expect(h.state(1)).toBe("claimed");
 });
 

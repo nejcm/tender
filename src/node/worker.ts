@@ -651,22 +651,26 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     },
     /** The task messages `tender node` queued for the ticket's session. */
     inbox: (repo: string, ticket: string) => ticketInbox(db, repo, ticket),
-    /** Opens the session's question as a hub ask, once per `round`, which blocks its task `awaiting_human` until the owner answers; a lost attempt asks nothing. */
+    /** Opens the session's question as a hub ask, once per `round`, which blocks its task `awaiting_human` until the owner answers; the hub's ask id, none when a lost attempt asks nothing. */
     ask: (repo: string, ticket: string, question: string, round = "") =>
-      serial(async () => {
+      serial(async (): Promise<number | undefined> => {
         const r = row(repo, ticket);
         if (r?.state !== "held") return;
-        await post("/v1/asks", { task: r.task, question, ...hold(r) }, `ask:${r.attempt_id}:${sha(`${round}\n${question}`)}`).catch((e) => {
+        const got = await post("/v1/asks", { task: r.task, question, ...hold(r) }, `ask:${r.attempt_id}:${sha(`${round}\n${question}`)}`).catch((e) => {
           if (!refused(e)) throw e;
           io.log(`ask ${r.task}: not opened: ${(e as Error).message}`);
         });
+        return got?.ask_id;
       }),
-    /** The owner's hub answer to the latest ask of the session's question with sha256 `hash`, as the comment `deliverAnswer` takes. */
-    answer: async (repo: string, ticket: string, hash: string): Promise<TicketComment | undefined> => {
+    /** The owner's hub answer to question ask `askId`, as the comment `deliverAnswer` takes; once that ask is answered, the task's latest question ask's instead when it asks the same question, as one asked again after a failed answer.md write does. */
+    answer: async (repo: string, ticket: string, askId: number): Promise<TicketComment | undefined> => {
       const r = row(repo, ticket);
       if (!r) return;
       const { asks } = await send("GET", `/v1/asks?${new URLSearchParams({ task: r.task })}`);
-      const a = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number; answer_ref: string | null }[]).findLast((a) => a.kind === "question" && sha(a.question) === hash);
+      const questions = (asks as { id: number; kind: string; question: string; state: string; answer: string; answered_by: string; answered_at: number; answer_ref: string | null }[]).filter((a) => a.kind === "question");
+      const own = questions.find((a) => a.id === askId);
+      const latest = questions.at(-1);
+      const a = own?.state === "answered" && latest?.question === own.question ? latest : own;
       return a?.state === "answered" ? { id: a.answer_ref ?? `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
     },
     report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
