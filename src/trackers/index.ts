@@ -1,5 +1,6 @@
 import { forgeOf } from "../forges";
 import type { Watch } from "../hub/intake";
+import { redact } from "../redact";
 import type { Config, Io, Source, Ticket, Tracker } from "../types";
 import type { Context } from "./adapter";
 import { adapter, adapters } from "./registry";
@@ -16,8 +17,31 @@ export { adapter, adapters, branchTicket, register, secretEnv, sourceSystems, ti
 export function makeTracker(s: Source, io: Io, repos: string[], repoTargets: Context["repoTargets"] = async () => [], bases: Record<string, string> = {}): Tracker {
   const a = adapter(s.tracker);
   if (!a?.make) throw new Error(`source ${s.name}: tracker ${s.tracker} is not registered`);
-  return a.make(s, { io, repos, bases, repoTargets });
+  return redacting(a.make(s, { io, repos, bases, repoTargets }));
 }
+
+const PUBLISHED_ARGS: Partial<Record<keyof Tracker, number[]>> = { comment: [1], toReview: [1], toReadyToMerge: [1], createPhase: [1, 2], createTicket: [1, 2], fileTicket: [1, 2] };
+
+// A new object reading the real one on each use, not a proxy: a frozen plugin or one with #private fields breaks under a proxy.
+const redacting = (t: Tracker): Tracker => {
+  if (!t || typeof t !== "object") return t;
+  const keys = new Set<string>();
+  for (let o: object | null = t; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (k !== "constructor") keys.add(k);
+  const call = (k: string, f: Function) => {
+    const at = PUBLISHED_ARGS[k as keyof Tracker] ?? [];
+    return (...args: unknown[]) => f.apply(t, args.map((x, i) => (at.includes(i) && typeof x === "string" ? redact(x) : x)));
+  };
+  const wrapper = {};
+  for (const k of keys)
+    Object.defineProperty(wrapper, k, {
+      enumerable: true,
+      get: () => {
+        const v = (t as any)[k];
+        return typeof v === "function" ? call(k, v) : v;
+      },
+    });
+  return wrapper as Tracker;
+};
 
 const CORE = ["describe", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"] as const;
 
@@ -54,12 +78,12 @@ export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
   const tracker = (s: Source) => made.get(s) ?? made.set(s, makeTracker(s, io, repos)).get(s)!;
-  const route = (system: string, externalId: string, site?: string): { tracker: Tracker; ticket: Ticket; label: string; site?: string } | undefined => {
+  const route = (system: string, externalId: string, site?: string): { tracker: Tracker; ticket: Ticket; label: string; readyLabel: string; site?: string } | undefined => {
     const a = adapter(system);
     for (const s of a ? cfg.sources.filter((x) => x.tracker === system) : []) {
       const ticket = a!.ticket(s, externalId);
       if (!ticket || (site !== undefined && a!.site?.(s) !== site) || (ticket.repo !== undefined && !repos.includes(ticket.repo))) continue;
-      return { tracker: tracker(s), label: s.needsHumanLabel, site: a!.site?.(s), ticket };
+      return { tracker: tracker(s), label: s.needsHumanLabel, readyLabel: s.readyLabel, site: a!.site?.(s), ticket };
     }
   };
   return Object.assign(route, { sources: cfg.sources });

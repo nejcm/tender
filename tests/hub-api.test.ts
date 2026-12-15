@@ -10,7 +10,7 @@ import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, ty
 import type { Route } from "../src/hub/outbox";
 import { LEASE, propose, REVOKED_SESSION_KEEP, sweep, UNREAD } from "../src/hub/tasks";
 import { COMMENTS_PAGE, INTAKE_KIND, START_LEASE } from "../src/protocol";
-import { fakeTracker, ticket } from "./helpers";
+import { FAKE_TOKEN, fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 
@@ -40,6 +40,7 @@ const SAMPLE: Record<string, object | undefined> = {
   "POST /v1/tasks/propose": { repo: "acme/web", title: "Another" },
   "GET /v1/tasks": undefined,
   "GET /v1/tasks/:id": undefined,
+  "GET /v1/why": undefined,
   "GET /v1/tasks/:id/comments": undefined,
   "POST /v1/tasks/:id/refs": { system: "linear", external_id: "ENG-1" },
   "POST /v1/tasks/:id/claim": {},
@@ -102,6 +103,39 @@ test("every route refuses a missing, revoked or under-scoped token and accepts a
   const narrow = ownerToken(h.db, T0, "nejc");
   h.scoped(narrow, { repos: ["acme/api"], actions: ["tasks:read"] });
   expect((await h.call(narrow, "GET", "/v1/tasks")).body).toEqual({ tasks: [] });
+});
+
+test("GET /v1/why answers a task or ticket outside the caller's repos as not_found, with no tracker read", async () => {
+  const views: string[] = [];
+  const { tr } = fakeTracker({ views: { "gh-12": { labels: [] } } });
+  const tracker = { ...tr, view: async (t: Parameters<typeof tr.view>[0]) => (views.push(t.id), tr.view(t)) };
+  const route: Route = (system, id) => (system === "github" && id.startsWith("acme/") ? { tracker, ticket: { ...ticket(12, id.split("#")[0]) }, label: "needs-human", readyLabel: "agent" } : system === "linear" ? { tracker, ticket: { ...ticket(12), repo: undefined } } : undefined);
+  const h = setup(route);
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  const narrow = ownerToken(h.db, T0, "nejc");
+  h.scoped(narrow, { repos: ["acme/api"], actions: ["tasks:read"] });
+  const why = (token: string, ref: string) => h.call(token, "GET", `/v1/why?ref=${encodeURIComponent(ref)}`).then((r) => `${r.status} ${r.body.error ?? r.body.reasons.map((x: { code: string }) => x.code).join(",")}`);
+  expect(await why(h.owner, "T-1")).toBe("200 claimable");
+  expect(await why(narrow, "T-1")).toBe("404 not_found");
+  expect(await why(narrow, "github:acme/web#12")).toBe("404 not_found");
+  expect(await why(narrow, "linear:ENG-12")).toBe("404 not_found");
+  expect(await why(narrow, "github:other/x#1")).toBe("404 not_found");
+  expect(await why(narrow, "T-99")).toBe("404 not_found");
+  expect(views).toEqual([]);
+  expect(await why(narrow, "github:acme/api#12")).toBe("200 not_ready");
+  expect(await why(h.owner, "linear:ENG-12")).toBe("200 no_task");
+  expect(views).toEqual(["gh-12", "gh-12"]);
+  expect((await h.call(h.owner, "GET", "/v1/why")).body.error).toBe("bad_request");
+});
+
+test("GET /v1/why's tracker read counts against the caller's write limit", async () => {
+  const { tr } = fakeTracker({});
+  const h = setup(() => ({ tracker: tr, ticket: ticket(12), readyLabel: "agent" }));
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  for (let i = 0; i < WRITES_PER_MINUTE; i++) expect((await h.call(h.owner, "GET", "/v1/why?ref=github:acme/web%2312")).status).toBe(200);
+  const over = await h.call(h.owner, "GET", "/v1/why?ref=github:acme/web%2312");
+  expect([over.status, over.body.error]).toEqual([429, "rate_limited"]);
+  expect((await h.call(h.owner, "GET", "/v1/why?ref=T-1")).status).toBe(200);
 });
 
 test("the same Idempotency-Key replays the first answer; a different payload under it is 409", async () => {
@@ -884,4 +918,115 @@ test("a mint whose runner token is revoked before the write lock changes nothing
   const res = await api.fetch(new Request("http://hub/v1/tasks/T-1/session-token", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "m" }, body: JSON.stringify(h.held) }));
   expect(res.status).toBe(401);
   expect(h.db.query("SELECT id, revoked_at FROM tokens WHERE attempt_id IS NOT NULL").all()).toEqual(before);
+});
+
+test("a token in any ingress text field is stored redacted, and a structured artifact or merge file stays valid JSON", async () => {
+  const h = setup();
+  const T = FAKE_TOKEN;
+  const ok = async (url: string, body: object) => {
+    const r = await h.call(h.agent, "POST", url, body);
+    expect([url, r.status, r.body.message]).toEqual([url, 200, undefined]);
+    return r.body;
+  };
+  const claimed = async (id: string) => {
+    const c = await ok(`/v1/tasks/${id}/claim`, {});
+    return { attempt_id: c.attempt_id, fence: c.fence };
+  };
+  for (const kind of [undefined, undefined, undefined, "plan"]) await ok("/v1/tasks/propose", { repo: "acme/web", title: `Fix ${T}`, body: `body ${T}`, ...(kind && { kind }) });
+  h.db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (1, 'github', 'ticket', 'acme/web#1', '', 'origin', 0)");
+  const one = await claimed("T-1");
+  await ok("/v1/events", { kind: "stall", repo: "acme/web", ticket: "gh-1", task: "T-1", attempt_id: one.attempt_id, data: { quietMinutes: 31, note: `pane GH_TOKEN=abc123 ${T} ${T.slice(0, 10)}\x1b[0m${T.slice(10)}` } });
+  await ok("/v1/tasks/T-1/tracker", { ...one, op: "comment", body: `comment ${T}` });
+  await ok("/v1/tasks/T-1/messages", { kind: "status", body: `message ${T}` });
+  await ok("/v1/tasks/T-1/artifacts", { ...one, kind: "finding", body: { title: `finding ${T}`, body: `nested ${T}` } });
+  await ok("/v1/tasks/T-1/artifacts", { ...one, kind: "notes", body: { handoff: `notes ${T}` } });
+  await ok("/v1/asks", { task: "T-1", kind: "hold", question: `held ${T}`, session: "claude:s1" });
+  await ok("/v1/tasks/T-1/report", { ...one, outcome: "in_review", pr: "https://github.com/acme/web/pull/7", merge: JSON.stringify({ confidence: "high", critical: false, reason: `merge ${T}` }) });
+  const two = await claimed("T-2");
+  await ok("/v1/asks", { ...two, task: "T-2", question: `question ${T}` });
+  await ok("/v1/tasks/T-2/exited", { ...two, note: `last words API_KEY=hunter2 ${T}` });
+  await ok("/v1/tasks/T-3/release", { ...(await claimed("T-3")), reason: `reason ${T}` });
+  await ok("/v1/tasks/T-4/report", { ...(await claimed("T-4")), outcome: "in_review", plan: { summary: `summary ${T}`, children: [{ title: `child ${T}`, body: `child body ${T}` }] } });
+  const tables = h.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+  const stored = tables.map((t) => JSON.stringify(h.db.query(`SELECT * FROM "${t}"`).all())).join("\n");
+  expect(stored).not.toContain(T);
+  for (const s of ["hunter2", "abc123", T.slice(10)]) expect(stored).not.toContain(s);
+  for (const s of ["Fix [redacted]", "comment [redacted]", "message [redacted]", "held [redacted]", "question [redacted]", "reason [redacted]", "child [redacted]", "summary [redacted]", "notes [redacted]", "pane GH_TOKEN=[redacted]", "last words API_KEY=[redacted]"]) expect(stored).toContain(s);
+  const finding = h.db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'finding'").get()!.body;
+  expect(JSON.parse(finding)).toEqual({ title: "finding [redacted]", body: "nested [redacted]" });
+  const merge = h.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.in_review' AND json_extract(data, '$.merge') IS NOT NULL").get()!.data;
+  expect(JSON.parse(JSON.parse(merge).merge)).toMatchObject({ reason: "merge [redacted]" });
+});
+
+test("an exit's model and a pause's reason are stored redacted, even with a token split by an escape or a zero-width space; an agent that is no agent name is refused", async () => {
+  const h = setup();
+  const T = FAKE_TOKEN;
+  await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it" });
+  const c = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const held = { attempt_id: c.attempt_id, fence: c.fence };
+  for (const agent of ["x` && sh", "Claude"]) expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/exited", { ...held, cause: "model", agent })).body.error).toBe("bad_request");
+  const split = (at: number, by: string) => `${T.slice(0, at)}${by}${T.slice(at)}`;
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/exited", { ...held, cause: "model", agent: "x", model: `${T} ${split(10, "\x1b[0m")} ${split(14, "​")}` })).status).toBe(200);
+  expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [], auth: { x: { source: "token", status: "paused", until: T0 + 1, reason: `limit ${split(10, "\x1b[0m")}` } } })).status).toBe(200);
+  const tables = h.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+  const stored = tables.map((t) => JSON.stringify(h.db.query(`SELECT * FROM "${t}"`).all())).join("\n");
+  for (const s of [T.slice(10), T.slice(14)]) expect(stored).not.toContain(s);
+  expect(stored).toContain("limit [redacted]");
+});
+
+test("an exit's model is cut to 100 characters and a blank one dropped, an agent holding a token shape is refused, and a pause's reason is cut to 500", async () => {
+  const h = setup();
+  for (let i = 0; i < 2; i++) await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: `Fix ${i}` });
+  const claimed = async (id: string) => {
+    const c = (await h.call(h.agent, "POST", `/v1/tasks/${id}/claim`, {})).body;
+    return (body: object) => h.call(h.agent, "POST", `/v1/tasks/${id}/exited`, { attempt_id: c.attempt_id, fence: c.fence, cause: "network", ...body });
+  };
+  const one = await claimed("T-1");
+  for (const agent of [`sk-${"a".repeat(28)}`, "xoxb-1234567890-abcdefghij"]) expect((await one({ agent })).body).toEqual({ error: "bad_request", message: "agent holds a token shape" });
+  await one({ model: "m".repeat(150) });
+  await (await claimed("T-2"))({ model: " \x1b[0m " });
+  const models = h.db.query<{ m: string | null }, []>("SELECT json_extract(data, '$.model') AS m FROM events WHERE kind = 'alert.session_dead' ORDER BY id").all().map((r) => r.m);
+  expect(models).toEqual(["m".repeat(100), null]);
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], auth: { x: { source: "token", status: "paused", until: T0 + 1, reason: "r".repeat(600) } } });
+  const auth = h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE auth IS NOT NULL").get()!.auth;
+  expect(JSON.parse(auth).x.reason).toBe("r".repeat(500));
+});
+
+test("a token in a path, URL, identifier or object key is refused, and the stored refusal never echoes it", async () => {
+  const h = setup();
+  const T = FAKE_TOKEN;
+  for (let i = 0; i < 2; i++) await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it", ...(i && { kind: "plan" }) });
+  h.db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (1, 'github', 'ticket', 'acme/web#1', '', 'origin', 0)");
+  const claimed = async (id: string) => {
+    const c = (await h.call(h.agent, "POST", `/v1/tasks/${id}/claim`, {})).body;
+    return { attempt_id: c.attempt_id, fence: c.fence };
+  };
+  const [one, two] = [await claimed("T-1"), await claimed("T-2")];
+  const refused = [
+    ["/v1/tasks/T-1/tracker", { ...one, op: "link_pr", url: `https://example.test/pr?token=${T}` }],
+    ["/v1/tasks/T-1/artifacts", { ...one, kind: "finding", body: { title: "t", [T]: "x" } }],
+    ["/v1/tasks/T-1/artifacts", { ...one, kind: "contract", body: { [T]: 1 } }],
+    ["/v1/tasks/T-1/artifacts", { ...one, kind: "phases", body: { phases: [{ key: "xoxb-1234567890", title: "t", status: "todo" }] } }],
+    ["/v1/tasks/T-1/report", { ...one, outcome: "in_review", pr: `https://github.com/acme/web/pull/7?t=${T}` }],
+    ["/v1/tasks/propose", { repo: "acme/web", title: "x", paths: [`src/${T}.ts`] }],
+    ["/v1/tasks/propose", { repo: "acme/web", title: "x", refs: [{ system: "github", external_id: "acme/web#9", url: `https://x.test/?k=${T}` }] }],
+    ["/v1/tasks/T-2/report", { ...two, outcome: "in_review", plan: { children: [{ title: "c", paths: [`src/${T}.ts`] }] } }],
+  ] as const;
+  for (const [url, body] of refused) {
+    const r = await h.call(h.agent, "POST", url, body);
+    expect([url, r.status, /token|\[redacted\]/.test(r.body.message)]).toEqual([url, 400, true]);
+  }
+  const tables = h.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+  const stored = tables.map((t) => JSON.stringify(h.db.query(`SELECT * FROM "${t}"`).all())).join("\n");
+  expect(stored).not.toContain(T);
+  expect(stored).not.toContain("xoxb-1234567890");
+  expect(h.db.query<{ n: number }, []>("SELECT count(*) AS n FROM idempotency WHERE status = 400").get()!.n).toBe(refused.length);
+});
+
+test("a path through an sk- directory is proposed as sent; an sk- key in a title is redacted", async () => {
+  const h = setup();
+  const key = "sk-ant-api03-abcdefghij-klmnopqrst-uvwxyz1234";
+  const r = await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: `rotate ${key}`, paths: ["src/sk-learn-pipeline-builder/index.ts"] });
+  expect(r.status).toBe(200);
+  expect(h.db.query("SELECT title, paths FROM tasks").get()).toEqual({ title: "rotate [redacted]", paths: '["src/sk-learn-pipeline-builder/index.ts"]' });
 });

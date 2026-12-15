@@ -19,8 +19,8 @@ const SKEW = 10 * 60_000;
 export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
-/** `label` is the needs-human label of the source the ref routes to. */
-export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; site?: string } | undefined) & { sources?: Source[] };
+/** `label` and `readyLabel` are the needs-human and ready labels of the source the ref routes to. */
+export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; readyLabel?: string; site?: string } | undefined) & { sources?: Source[] };
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null; result: string | null; maybe_try: number | null };
 
 // Not a ref system (those are `[a-z][a-z0-9_-]*`), so no ticket ref ever reaches the PR sender.
@@ -242,21 +242,43 @@ function failed(db: Database, at: number, r: Row, error: string, outcome?: "unco
 }
 
 type Alert = { task?: string; thread?: { pr: string; branch?: string }; [k: string]: unknown };
+// Year 10000: past it `toISOString` throws or prints a six-digit year.
+const MAX_DATE = 253_402_300_800_000;
+const agent = (p: Alert) => (typeof p.agent === "string" ? p.agent : "the agent");
+const utc = (ms: unknown) => (typeof ms === "number" && ms >= 0 && ms < MAX_DATE ? `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC` : undefined);
+const CAUSES: Record<string, (p: Alert) => string> = {
+  auth: (p) => `${agent(p)}'s login was rejected; run \`tender auth ${p.agent ?? "<agent>"}\` on ${p.runner ?? "its runner"}`,
+  quota: (p) => `${agent(p)} hit its usage limit, so ${p.runner ?? "its runner"} starts no ${p.agent ? `${p.agent} ` : ""}session until ${utc(p.until) ?? "it resets"}`,
+  rate_limit: (p) => `the provider rate limited ${agent(p)} or was overloaded`,
+  network: (p) => `${agent(p)} could not reach its provider`,
+  context: () => "the conversation overflowed the model's context",
+  refused: () => "the provider's safeguards refused the conversation",
+  model: (p) => `model ${p.model ?? "(unnamed)"} was not found or is not available to this login; fix \`agent.model\`, then \`tender task reopen ${p.task}\``,
+};
+const stopped = (p: Alert) => (Object.hasOwn(CAUSES, String(p.cause)) ? CAUSES[String(p.cause)]!(p) : undefined);
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
-  retries_exhausted: (p) => `it ran out of retries (last end: ${p.end_reason}), so it stays blocked until \`tender task reopen ${p.task}\``,
+  retries_exhausted: (p) => {
+    const why = stopped({ ...p, cause: String(p.end_reason).replace(/^agent_/, "") });
+    return `it ran out of retries (last end: ${p.end_reason}${why ? `, ${why}` : ""}), so it stays blocked until \`tender task reopen ${p.task}\``;
+  },
   pr_unmergeable: (p) =>
     p.session === false
       ? `its PR ${p.pr} was ${p.why}, so it is blocked; reopening or merging that PR puts it back in review, \`tender task reopen ${p.task}\` starts it again, or, if the work is abandoned, \`tender task cancel ${p.task}\``
       : `its PR ${p.pr} was ${p.why}, so it is blocked; fix that PR and it goes back to review, or, for a new PR, \`tender task reopen ${p.task}\` then \`tender task claim ${p.task}\` in the session on its branch; if the work is abandoned, \`tender task cancel ${p.task}\``,
-  session_dead: () => "its session ended without a PR or a report; it was requeued for another try",
+  session_dead: (p) => {
+    const why = stopped(p);
+    if (!why) return "its session ended without a PR or a report; it was requeued for another try";
+    if (p.cause === "model") return `its session stopped and it is blocked: ${why}`;
+    return `its session stopped: ${why}; it was requeued for another try${p.cause === "context" ? ", which starts fresh with the run notes" : ""}`;
+  },
   need_closed: (p) => `it was claimed though ${(p.needs as { task: string; state: string }[]).map((n) => `${n.task} (${n.state})`).join(", ")}, which it needs, will not be done`,
   merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,
   sync_failed: (p) => (p.outcome === "unconfirmed" ? `a tracker write (${p.op}) may have landed and is not retried: ${p.error}` : `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`),
 };
 // The label of a session's own words an alert quotes.
-const NOTES: Record<string, string> = { stall: "Last pane lines", session_dead: "Last message" };
+const NOTES: Record<string, string> = { stall: "Last pane lines", session_dead: "Last message", retries_exhausted: "Last message" };
 /** `. <label>:` and untrusted `text`, its mentions on tracker `to` neutralized, fenced so it cannot close the fence; empty when there is none. */
 export function quoted(label: string, text: string | undefined, to?: string) {
   const cut = excerpt(text);

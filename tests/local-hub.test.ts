@@ -584,3 +584,20 @@ test("hub serve with a bad hub.githubApp key exits with one line naming the key 
   expect(p.exitCode).toBe(1);
   expect(p.stderr.toString()).toMatch(new RegExp(`^hub\\.githubApp\\.keyFile ${key}: [^\\n]+\\n$`));
 }, 15_000);
+
+test("a hub-only host's local hub refuses a runner's claim with no GitHub App, as hub serve does, and why says so; with one it grants", async () => {
+  const at = Date.now();
+  const verdicts = async (over: object, ws: string) => {
+    const local = localHub(config({ workspaceRoot: join(root, ws), hub: { sources: [] }, ...over }), () => {}, fakeIo().io);
+    const runner = redeem(local.db, at, newAgent(local.db, at, "box-runner", "owner", { repos: ["acme/web"] })).token;
+    propose(local.db, at, 1, { repo: "acme/web", title: "Fix it" });
+    const send = async (token: string, method: string, url: string) =>
+      (await (await local.api.fetch(new Request(`http://local${url}`, { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": "k" } }))).json()) as { reasons: { code: string }[]; error?: string };
+    const owner = readFileSync(local.owner.tokenFile, "utf8").trim();
+    const why = (await send(owner, "GET", "/v1/why?ref=T-1")).reasons.map((r) => r.code);
+    return { why, claim: (await send(runner, "POST", "/v1/tasks/T-1/claim")).error ?? "granted" };
+  };
+  expect(await verdicts({ runner: undefined }, "hub-only")).toEqual({ why: ["not_configured"], claim: "not_configured" });
+  expect(await verdicts({ runner: undefined, hub: { sources: [], githubApp: { id: 1, key: `file:${join(root, "app.pem")}` } } }, "hub-app")).toEqual({ why: ["claimable"], claim: "granted" });
+  expect(await verdicts({}, "solo")).toEqual({ why: ["claimable"], claim: "granted" });
+});

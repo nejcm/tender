@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
-import { repoDir } from "../config/config";
+import { allowedRepo, repoDir } from "../config/config";
 import { forgeOf } from "../forges";
-import { handedOff, windows, winName } from "../session/launcher";
+import { handedOff, running, windows, winName } from "../session/launcher";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
 import { readParked } from "../session/parked";
 import { WOULD } from "../review/merge";
@@ -145,18 +145,41 @@ export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked
 
 export const prLabel = (r: Row) => [r.pr && `#${/\d+$/.exec(r.pr)![0]}`, r.merge].filter(Boolean).join(" ") || "-";
 
+const inReviewCounts = (cfg: Config): Record<string, unknown> => {
+  try {
+    return JSON.parse(readFileSync(join(cfg.workspaceRoot, IN_REVIEW_FILE), "utf8"));
+  } catch {
+    return {};
+  }
+};
+
 /** Each `maxInReview` the last pass found reached, as one line; undefined when none is. */
 export function reviewLimit(cfg: Config) {
-  let counts: Record<string, unknown> = {};
-  try {
-    counts = JSON.parse(readFileSync(join(cfg.workspaceRoot, IN_REVIEW_FILE), "utf8"));
-  } catch {}
+  const counts = inReviewCounts(cfg);
   const n = (k?: string) => (k === undefined ? Object.values(counts) : [counts[k]]).reduce((a: number, b) => a + (Number(b) || 0), 0);
   const full = [
     ...(cfg.maxInReview !== undefined && n() >= cfg.maxInReview ? [`${n()}/${cfg.maxInReview} on this host`] : []),
     ...Object.values(cfg.repos).flatMap((r) => (r.maxInReview !== undefined && n(r.key) >= r.maxInReview ? [`${n(r.key)}/${r.maxInReview} in ${r.key}`] : [])),
   ];
   return full.length ? `maxInReview reached, no new starts: ${full.join(", ")}` : undefined;
+}
+
+/** What this runner host alone knows about starting a task in `repo`: whether it serves the repo, its running sessions against `maxConcurrent`, and its last pass's in-review count against `maxInReview`. */
+export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, repo: string) {
+  const key = allowedRepo(cfg, repo);
+  if (!key) return [{ code: "not_served", text: `${repo} is not in this host's repos` }];
+  const r = cfg.repos[key]!;
+  const cap = (n?: number) => (n === undefined ? "no cap" : `cap ${n}`);
+  const counts = inReviewCounts(cfg);
+  const reviewing = Object.values(counts).reduce((a: number, b) => a + (Number(b) || 0), 0);
+  // No tmux session at all runs nothing; any other listing failure leaves the count unknown.
+  const [all, here] = wins.listed || wins.absent ? [running(wins), running(wins, key)] : [];
+  const full = all !== undefined && (all >= cfg.maxConcurrent || here! >= (r.maxConcurrent ?? Infinity));
+  const reviewFull = (Number(counts[key]) || 0) >= (r.maxInReview ?? Infinity) || reviewing >= (cfg.maxInReview ?? Infinity);
+  return [
+    all === undefined ? { code: "sessions", text: "this host's tmux windows could not be listed, so its running sessions are unknown" } : { code: full ? "at_cap" : "sessions", text: `this host runs ${all} sessions (maxConcurrent ${cfg.maxConcurrent}), ${here} in ${key} (${cap(r.maxConcurrent)})` },
+    { code: reviewFull ? "review_cap" : "in_review", text: `its last pass counted ${reviewing} in review, ${Number(counts[key]) || 0} in ${key} (host ${cap(cfg.maxInReview)}, repo ${cap(r.maxInReview)})` },
+  ];
 }
 
 export function table(rs: Row[]) {
@@ -191,7 +214,11 @@ export async function forgeLogin(cfg: Config, io: Io): Promise<ForgeLogin> {
 export const agentLogins = (cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(a), heard = true) =>
   Object.fromEntries(AGENT_NAMES.filter((a) => cfg.agentAuth?.[a] || installed(a)).map((a) => [a, authState(cfg, { home }, a)] as const).filter(([, x]) => heard || x.source !== "hub")) as LocalAuth["agents"];
 
+// A hub drops a pause's `until` once it is past, so a stored `paused` may have none.
+const pausedUntil = (until: unknown) => (typeof until === "number" && Number.isFinite(until) ? ` until ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` : "");
+/** One agent's credential state as `tender status` prints it. */
+export const authWord = (x: AuthState) => `${x.status === "expiry" ? `expires ${new Date(x.expires_at!).toISOString().slice(0, 10)}` : x.status === "paused" ? `paused${pausedUntil(x.until)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`;
 export const authLines = ({ agents, forge }: LocalAuth) => [
-  ...Object.entries(agents).map(([a, x]) => `auth ${a} ${x.source}  ${x.status === "expiry" ? `expires ${new Date(x.expires_at!).toISOString().slice(0, 10)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`),
+  ...Object.entries(agents).map(([a, x]) => `auth ${a} ${x.source}  ${authWord(x)}`),
   `forge ${forge.name}  ${forge.ok ? "logged in" : `not logged in (${clean(forge.error!, 200)})`}${forge.app ? `  App ${forge.app}` : ""}`,
 ];

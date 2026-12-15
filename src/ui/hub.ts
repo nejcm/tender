@@ -3,7 +3,7 @@ import { call, token, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean } from "../util";
 import { clip, GLYPH, type Line, type Look, type Palette, s, scroll, type Span, TONE } from "./dash-view";
-import { dur } from "./status";
+import { authWord, dur } from "./status";
 
 export type HubView = (HubStatus & { local?: true }) | { error: string };
 type Inbox = { items: Wire[]; next: number | null };
@@ -106,7 +106,7 @@ export function hubLines(url: string, h: HubView, now = Date.now(), t?: Team | {
 }
 
 const authLine = (auth: HubStatus["nodes"][number]["auth"]) =>
-  !auth || !Object.keys(auth).length ? "" : `  auth ${Object.entries(auth).map(([a, x]) => `${clean(a, 32)} ${x.status === "expiry" ? `expires ${new Date(x.expires_at!).toISOString().slice(0, 10)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`).join(", ")}`;
+  !auth || !Object.keys(auth).length ? "" : `  auth ${Object.entries(auth).map(([a, x]) => `${clean(a, 32)} ${authWord(x)}`).join(", ")}`;
 
 type Overlap = NonNullable<HubStatus["overlaps"]>[number];
 const overlapLine = (o: Overlap) => `overlap ${clean(o.repo, 80)}  ${clean(o.session, 160)}  ${o.task ?? "-"} ~ ${o.other ?? "-"} (${clean(o.by ?? "no owner", 64)})  ${o.files ? `${o.files} files` : "dirs"}  ${clean(o.dirs.join(", "), 160)}`;

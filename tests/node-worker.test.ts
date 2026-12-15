@@ -10,7 +10,8 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { cancel, claim, LEASE, ORPHAN_GRACE, propose, sweep, unpark } from "../src/hub/tasks";
-import { type FeedEvent, INTAKE_KIND, START_LEASE } from "../src/protocol";
+import { type FeedEvent, INTAKE_KIND, MAX_PAUSE, START_LEASE } from "../src/protocol";
+import { pauseAgent } from "../src/agents";
 import { deliverEvent } from "../src/node/deliver";
 import { LOCAL_HUB, NODE_DB } from "../src/node/client";
 import { RENEW_MS, STOP_MS, worker } from "../src/node/worker";
@@ -20,7 +21,7 @@ import { INTAKE_OWNER } from "../src/session/launcher";
 import type { Ticket, Tracker } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
-import { config, fakeApiKey, fakeApp, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
+import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -240,16 +241,32 @@ test("a worker sends its merge file with its report; once in review it holds no 
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   const run = join(root, "a/acme/web/gh-1/.tender/run");
   mkdirSync(run, { recursive: true });
-  writeFileSync(join(run, "merge.json"), "first");
+  const assessment = (reason: string) => JSON.stringify({ confidence: "high", critical: false, reviewed: true, reviewer: "gpt-5", reason });
+  writeFileSync(join(run, "merge.json"), assessment("first"));
   a.live.wins = ["acme/web/gh-1"];
   a.live.pr = "https://github.com/acme/web/pull/1";
   await a.run(fakeTracker({ inProgress: [t1()] }).tr);
   const sent = () => h.db.query<{ m: string | null }, []>("SELECT json_extract(data, '$.merge') AS m FROM events WHERE kind = 'task.in_review' ORDER BY id").all().map((e) => e.m);
-  writeFileSync(join(run, "merge.json"), "second");
+  writeFileSync(join(run, "merge.json"), assessment("second"));
   await a.run(fakeTracker({ inReview: [t1()] }).tr);
   await a.run(fakeTracker({ inReview: [t1()] }).tr);
-  expect([h.state(), sent()]).toEqual(["in_review", ["first"]]);
+  expect([h.state(), sent()]).toEqual(["in_review", [assessment("first")]]);
 });
+
+for (const file of ["first", `{"confidence":"high","critical":false,"reason":"first\\n${FAKE_TOKEN}"`, `{"reason":"a\\t${FAKE_TOKEN}",}`])
+  test(`a malformed merge file reaches the hub only as the unusable marker, with no token: ${file.slice(0, 40)}`, async () => {
+    const h = setup();
+    const a = h.node("a");
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    const run = join(root, "a/acme/web/gh-1/.tender/run");
+    mkdirSync(run, { recursive: true });
+    writeFileSync(join(run, "merge.json"), file);
+    a.live.wins = ["acme/web/gh-1"];
+    a.live.pr = "https://github.com/acme/web/pull/1";
+    await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+    expect(h.db.query<{ m: string }, []>("SELECT json_extract(data, '$.merge') AS m FROM events WHERE kind = 'task.in_review'").get()!.m).toBe('{"invalid":true}');
+    expect(JSON.stringify(h.db.query("SELECT data FROM events").all())).not.toContain(FAKE_TOKEN);
+  });
 
 test("a parked in-progress ticket whose task was requeued is not restarted", async () => {
   const h = setup();
@@ -364,6 +381,35 @@ test("a runner with broken Claude auth gives a Claude task back once, passes ove
   writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
   await a.run(fakeTracker({ ready: [t1(), t2()] }).tr);
   expect([a.starts(), h.state()]).toEqual([1, "working"]);
+});
+
+test("a runner that paused an agent re-sends the pause's one capped end on every renew, gives that agent's task back once uncounted and passes over it until the pause ends", async () => {
+  setSystemTime(T0);
+  try {
+    const h = setup();
+    const a = h.node("a");
+    expect(pauseAgent(config(), { home: root }, "claude", "quota", T0 + 24 * 3_600_000, T0 - 1)).toBe(T0 + MAX_PAUSE);
+    const reported = () => JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE name = 'a'").get()!.auth).claude;
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    expect([a.starts(), h.state(), h.count("task.released")]).toEqual([0, "open", 1]);
+    expect(a.logs.some((l) => l.includes(`claude is paused until ${new Date(T0 + MAX_PAUSE).toISOString()}: usage limit`))).toBe(true);
+    expect(h.db.query("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released'").all()).toEqual([{ g: "agent_paused" }]);
+    expect(reported()).toEqual({ source: "token", status: "paused", reason: "usage limit", until: T0 + MAX_PAUSE });
+    for (const step of [3_600_000, 3_600_000]) {
+      h.step(step);
+      setSystemTime(Date.now() + step);
+      await a.run(fakeTracker({ ready: [t1()] }).tr);
+      await a.w.tick();
+      expect([a.starts(), h.count("task.claimed"), h.count("alert.auth_broken"), reported().until]).toEqual([0, 1, 0, T0 + MAX_PAUSE]);
+    }
+    h.step(4 * 3_600_000);
+    setSystemTime(T0 + MAX_PAUSE);
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    await a.w.tick();
+    expect([a.starts(), h.state(), reported().status]).toEqual([1, "working", "ok"]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("a claimed session's clone gets a pre-push hook naming the areas other tasks hold", async () => {
@@ -860,6 +906,20 @@ test("a working report refused for now (429) is sent again; a restarted worker r
   expect((await h.send(h.owner, "/v1/asks/1/answer", { answer: "Postgres" })).status).toBe(200);
   await b.tick();
   expect([h.state(), h.count("task.working")]).toEqual(["working", 2]);
+});
+
+test("an ask returns its hub id, the same for a replayed round, and the answer to a question holding a token is found by that id", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const question = `Is ${FAKE_TOKEN} the right key?`;
+  const id = await a.w.ask("acme/web", "gh-1", question, "1");
+  expect(id).toBe(1);
+  expect(await a.w.ask("acme/web", "gh-1", question, "1")).toBe(id);
+  expect(h.db.query<{ question: string }, []>("SELECT question FROM asks").get()).toEqual({ question: "Is [redacted] the right key?" });
+  expect(await a.w.answer("acme/web", "gh-1", id!)).toBeUndefined();
+  expect((await h.send(h.owner, `/v1/asks/${id}/answer`, { answer: "Postgres" })).status).toBe(200);
+  expect(await a.w.answer("acme/web", "gh-1", id!)).toMatchObject({ id: `ask:${id}`, body: "Postgres", author: "nejc" });
 });
 
 test("a session whose working report never landed is stopped after a start lease unrenewed, as the hub requeues it then", async () => {

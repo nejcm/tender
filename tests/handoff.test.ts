@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
 import { handoff, nodePark, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
-import { intakeRoot, resume, scopeUnit } from "../src/session/launcher";
+import { coAuthorHook, intakeRoot, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
 import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, fakePark, fakeHeld } from "./helpers";
@@ -185,6 +185,29 @@ test("resume starts a new window in the same clone with a continue note before t
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
   await expect(resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld)).rejects.toThrow("ENOENT");
   expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(true);
+});
+
+test("resume keeps an agent clone's hooks; a host resume drops only tender's own co-author hook, never a human's", async () => {
+  clone();
+  writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "Original task\n");
+  const hooks = join(wt(), ".git", "hooks");
+  mkdirSync(hooks, { recursive: true });
+  const resumeAs = async (commitAuthor: string) => {
+    writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
+    await resume(config({ defaults: { sandbox: "nono", commitAuthor } }), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
+  };
+  const ours = coAuthorHook("Co-authored-by: o'neil <42+oneil@users.noreply.github.com>");
+  writeFileSync(join(hooks, "pre-push"), "#!/bin/sh\n");
+  writeFileSync(join(hooks, "prepare-commit-msg"), ours);
+  await resumeAs("agent");
+  expect(["pre-push", "prepare-commit-msg"].map((h) => existsSync(join(hooks, h)))).toEqual([true, true]);
+  await resumeAs("host");
+  expect(["pre-push", "prepare-commit-msg"].map((h) => existsSync(join(hooks, h)))).toEqual([true, false]);
+  for (const custom of ["#!/bin/sh\necho mine >> \"$1\"\n", `${ours}echo mine >> "$1"\n`, coAuthorHook("Signed-off-by: Pat <pat@example.org>"), coAuthorHook("")]) {
+    writeFileSync(join(hooks, "prepare-commit-msg"), custom);
+    await resumeAs("host");
+    expect(readFileSync(join(hooks, "prepare-commit-msg"), "utf8")).toBe(custom);
+  }
 });
 
 test("a handed-off ticket listed Ready is not started again", async () => {

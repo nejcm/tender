@@ -3,7 +3,7 @@ import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, ope
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Config, Io } from "../types";
-import { quote, save } from "../util";
+import { clean, quote, save } from "../util";
 import { ticketArg, ticketRefs } from "../trackers/registry";
 
 // `token`: a session's own token, read from its file by the caller.
@@ -139,6 +139,27 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "renew") return show(renewed((await call(io, node, "POST", "/v1/renew", { holds: [{ task: id, ...hold }] })).leases?.[0]));
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
   throw new Error(`unknown task command ${sub}`);
+}
+
+type Reason = { code: string; text: string };
+const ago = (at: number, ms: number) => `${Math.max(0, Math.round((at - ms) / 60_000))} min ago`;
+const authLine = (auth: Record<string, Wire> | undefined) =>
+  Object.entries(auth ?? {})
+    .map(([a, s]) => `${a} ${s.status}${s.expires_at ? ` ${new Date(s.expires_at).toISOString().slice(0, 10)}` : ""}${s.until ? ` until ${new Date(s.until).toISOString()}` : ""}${s.reason ? ` (${clean(s.reason, 160)})` : ""}`)
+    .join(", ");
+
+/** Runs `tender why <ref>`: the hub's reasons for the task or ticket, one `code: text` line each, then each live runner that may claim it with what it would be refused; `host` adds what this runner host alone knows about the repo. */
+export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: boolean, host?: (repo: string) => Reason[], now = Date.now()) {
+  const r = await call(io, node, "GET", `/v1/why?${new URLSearchParams({ ref })}`);
+  const here = host && r.repo ? host(r.repo) : undefined;
+  if (json) return show({ ...r, ...(here && { host: here }) });
+  const line = (x: Reason) => `  ${x.code}: ${clean(x.text, 1000)}`;
+  return [
+    r.task ? `${r.task} ${r.repo} ${r.state}` : `${r.ref}${r.repo ? ` ${r.repo}` : ""}: no task`,
+    ...(r.reasons as Reason[]).map(line),
+    ...(r.runners as Wire[]).flatMap((x) => [`runner ${clean(x.name)}${x.owner ? ` (${clean(x.owner)})` : ""}, seen ${ago(now, x.last_seen_at)}${authLine(x.auth) ? `: ${authLine(x.auth)}` : ""}`, ...(x.reasons as Reason[]).map(line)]),
+    ...(here ? ["this host:", ...here.map(line)] : []),
+  ].join("\n");
 }
 
 /** Posts a `kind` message with `body` on task `id` (`tender msg`, and `tender task status` for a status). */

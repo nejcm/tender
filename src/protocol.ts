@@ -33,8 +33,13 @@ export const ID_GAP = 1_000_000_000;
 
 export type FeedEvent = { id: number; at: string; kind: string; actor_id: number | null; subject_type: string; subject_id: number; payload: unknown };
 
-/** A runner's report of one agent's credential: `expires_at` (ms) only with `expiry`, `reason` only with `broken`. */
-export type AuthState = { source: string; status: "ok" | "expiry" | "broken"; expires_at?: number; reason?: string };
+/** Why a runner stopped an agent session on a provider error. */
+export const FAILURE_CAUSES = ["auth", "quota", "rate_limit", "context", "model", "network", "refused"] as const;
+export type FailureCause = (typeof FAILURE_CAUSES)[number];
+/** The longest a runner pauses an agent after a provider error: its transcript, which says until when, is agent-writable. */
+export const MAX_PAUSE = 6 * 3_600_000;
+/** A runner's report of one agent's credential: `expires_at` (ms) only with `expiry`, `reason` with `broken` and `paused`, `until` (ms) only with `paused` (the runner starts none of that agent's sessions until then). */
+export type AuthState = { source: string; status: "ok" | "expiry" | "broken" | "paused"; expires_at?: number; reason?: string; until?: number };
 /** The hub's half of an agent login it holds for its runners: whether a stored login is due a refresh, the refresh, and what a claim is served (`expires_at` in ms). */
 export type LoginBroker = { due(login: string, now: number): boolean; refresh(login: string, io: { fetch: typeof fetch }, now: number): Promise<string>; serve(login: string, now: number): { login: string; expires_at: number } };
 /** The state of an agent login the hub holds, as every `POST /v1/renew` answers it. */

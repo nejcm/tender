@@ -103,12 +103,12 @@ test("a developer session's claim gets no App token, before GitHub is asked", as
 
 const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
 
-const node = (app?: Omit<GithubApp, "id" | "key">, name = "a") => {
+const node = (app?: Omit<GithubApp, "id" | "key">, name = "a", commitAuthor = "host") => {
   const h = setup(app, true);
   const ws = join(root, name);
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), h.token);
-  const cfg = config({ workspaceRoot: ws, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+  const cfg = config({ workspaceRoot: ws, defaults: { sandbox: "nono", commitAuthor }, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const live = { wins: [] as string[] };
   const f = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   f.io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
@@ -119,13 +119,22 @@ const node = (app?: Omit<GithubApp, "id" | "key">, name = "a") => {
 
 test("on a fresh workspace a worker's first start writes its claim's App token beside the clone (mode 600) and a co-author hook into it", async () => {
   const gh = fakeGithub();
-  const n = node({ fetch: gh.fetch });
+  const n = node({ fetch: gh.fetch }, "a", "agent");
   expect(existsSync(n.dir)).toBe(false);
   await n.run();
   expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
   expect(readFileSync(n.file, "utf8")).toBe("ghs_1");
   expect(statSync(n.file).mode & 0o777).toBe(0o600);
   expect(readFileSync(join(n.dir, "gh-1", ".git", "hooks", "prepare-commit-msg"), "utf8")).toContain("--trailer 'Co-authored-by: alice <42+alice@users.noreply.github.com>'");
+});
+
+test("with commitAuthor host a start still writes the App token but no co-author hook", async () => {
+  const gh = fakeGithub();
+  const n = node({ fetch: gh.fetch });
+  await n.run();
+  expect(readFileSync(n.file, "utf8")).toBe("ghs_1");
+  expect(existsSync(join(n.dir, "gh-1", ".git", "hooks", "prepare-commit-msg"))).toBe(false);
+  expect(existsSync(join(n.dir, "gh-1", ".git", "hooks", "pre-push"))).toBe(true);
 });
 
 test("a live session's App token is minted again before it expires, and not while it has long to live", async () => {

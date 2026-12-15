@@ -15,7 +15,7 @@ import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, gateRig, prView, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck } from "./helpers";
+import { config, FAKE_TOKEN, fakeIo, fakeTracker, gateRig, prView, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck } from "./helpers";
 
 useTempRoot();
 
@@ -390,6 +390,39 @@ test("a merge file sent again from the reporting attempt is what the gate judges
   await h.round();
   expect(h.state()).toBe("done");
   expect(() => report(h.db, T0, 1, { ...hold, outcome: "in_review", merge: critical })).toThrow("no longer holds");
+});
+
+test("a merge file whose reason holds a token reaches the bounce and its tracker comment redacted", async () => {
+  const h = setup("intelligent");
+  h.gh.pr = facts({ additions: 200, deletions: 100, changedFiles: 8 });
+  h.gh.files = Array.from({ length: 8 }, (_, i) => ({ filename: `src/${i}.ts`, status: "added", additions: 30, deletions: 0 }));
+  const held = h.db.query<{ attempt_id: number; fence: number }, []>("SELECT attempt_id, fence FROM tasks WHERE id = 1").get()!;
+  const owner = ownerToken(h.db, T0, "nejc");
+  const merge = JSON.stringify({ ...JSON.parse(assessment), critical: true, reason: `uses ${FAKE_TOKEN}` });
+  const res = await hub(h.db, () => T0).fetch(new Request("http://hub/v1/tasks/T-1/report", { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": "k1" }, body: JSON.stringify({ ...held, outcome: "in_review", pr: PR, merge }) }));
+  expect(res.status).toBe(200);
+  await h.round();
+  expect(h.steps()).toEqual([["task.bounced", "agent marked it critical: uses [redacted]"]]);
+  expect(h.f.calls.some((c) => c.includes("uses [redacted]"))).toBe(true);
+  expect(h.f.calls.join("\n")).not.toContain(FAKE_TOKEN);
+});
+
+test("a merge file over its reason cap stays unusable however much redaction would shorten it, so a medium change does not merge", async () => {
+  const merged = async (reason: string) => {
+    const h = setup("intelligent");
+    h.gh.pr = facts({ additions: 200, deletions: 100, changedFiles: 8 });
+    h.gh.files = Array.from({ length: 8 }, (_, i) => ({ filename: `src/${i}.ts`, status: "added", additions: 30, deletions: 0 }));
+    const held = h.db.query<{ attempt_id: number; fence: number }, []>("SELECT attempt_id, fence FROM tasks WHERE id = 1").get()!;
+    const merge = JSON.stringify({ ...JSON.parse(assessment), reason });
+    const res = await hub(h.db, () => T0).fetch(new Request("http://hub/v1/tasks/T-1/report", { method: "POST", headers: { authorization: `Bearer ${ownerToken(h.db, T0, "nejc")}`, "idempotency-key": "k1" }, body: JSON.stringify({ ...held, outcome: "in_review", pr: PR, merge }) }));
+    expect(res.status).toBe(200);
+    await h.round();
+    expect(JSON.stringify(h.db.query("SELECT data FROM events").all())).not.toContain(FAKE_TOKEN);
+    return h.merges().length > 0;
+  };
+  expect(await merged(`${"a".repeat(250)} ${FAKE_TOKEN}`)).toBe(true);
+  expect(await merged(`${"a".repeat(270)} ${FAKE_TOKEN}`)).toBe(false);
+  expect(await merged(`first\n${FAKE_TOKEN}`)).toBe(false);
 });
 
 test("checks or labels the forge left unread, or a state it does not name, never merge", async () => {

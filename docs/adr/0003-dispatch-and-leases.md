@@ -7,7 +7,7 @@
 - A lapsed `working` claim gets an orphan grace (`ORPHAN_GRACE`) before the hub requeues it. Until then its holder may renew it, so a short hub outage costs no session. Runner and hub stop on the same deadline, the hub's `requeue_ms`.
 - At startup a runner reports the tasks it holds, and the hub requeues its other claims at once, except intake runs.
 - An intake run stops early enough (`INTAKE_CMD_MS`) that its commands end before its claim does. A process that escapes the command's process group is not contained, but the fence still refuses its writes.
-- Each attempt records why it failed. Infrastructure deaths retry more often than agent faults; then the task blocks (an intake task fails) and alerts its owner.
+- Each attempt records why it failed. Infrastructure deaths retry more often than agent faults, and provider errors (a usage or rate limit, an unreachable provider) more often still; then the task blocks (an intake task fails) and alerts its owner. A model the login cannot use blocks at once.
 
 ## Why
 
@@ -17,6 +17,7 @@
 - One batched renew per runner keeps renewals from eating the hub's per-identity write limit, which would otherwise cap how many claims a runner can hold.
 - A hub or laptop that comes back inside the grace loses no work.
 - A crash says nothing about the agent, so it should not use up the agent's retries.
+- A provider error passes with time, and the runner pauses that agent meanwhile, so its retries are cheap; a retry cannot fix a model name.
 
 ## Options considered
 

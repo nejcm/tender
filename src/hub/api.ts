@@ -2,11 +2,13 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { GLOB_RULES, validGlob, validRepo } from "../config/config";
 import { tx } from "../db";
-import { MAX_MERGE_BYTES } from "../review/merge";
-import { parsePhases } from "../review/phases";
+import { MAX_MERGE_BYTES, parseAssessment } from "../review/merge";
+import { type Phase, parsePhases } from "../review/phases";
+import { parseVerdict } from "../judge";
+import { parseProposal } from "../guardrail";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
-import { clean, excerpt, has, hasLabel } from "../util";
+import { clean, excerpt, has, hasLabel, strip } from "../util";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
@@ -23,10 +25,12 @@ import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
+import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
-import { type AuthState, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, PLANNER, STATES } from "../protocol";
+import { untasked, why } from "./why";
+import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
+import { redact, redactEnv, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
 
 export const WRITES_PER_MINUTE = 120;
@@ -63,6 +67,19 @@ const str = (b: Body, k: string) => {
   return v;
 };
 const optStr = (b: Body, k: string) => (b[k] === undefined ? undefined : str(b, k));
+const optText = (b: Body, k: string) => (b[k] === undefined ? undefined : redact(str(b, k)));
+// Identifiers, paths and URLs are refused, not redacted: other text would change what they name.
+const refuseTokens = (vs: unknown[], at: (i: number) => string) => {
+  const i = vs.findIndex((v) => typeof v === "string" && redact(v) !== v);
+  if (i >= 0) throw bad(`${at(i)} holds a token shape`);
+};
+const leaves = <T>(v: T, at?: string): T => {
+  try {
+    return redactLeaves(v, at);
+  } catch (e) {
+    throw bad((e as Error).message);
+  }
+};
 const int = (b: Body, k: string) => {
   const v = b[k];
   if (typeof v !== "number" || !Number.isSafeInteger(v)) throw bad(`${k} must be an integer`);
@@ -72,8 +89,12 @@ const obj = (v: unknown, what: string) => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad(`${what} must be a JSON object`);
   return v as Body;
 };
-const AUTH_STATUS = ["ok", "expiry", "broken"];
-const authIn = (v: unknown) => {
+const AUTH_STATUS = ["ok", "expiry", "broken", "paused"];
+const pauseEnd = (b: Body, at: number) => {
+  const until = int(b, "until");
+  return until > at ? Math.min(until, at + MAX_PAUSE) : undefined;
+};
+const authIn = (v: unknown, at: number) => {
   const all = Object.entries(obj(v, "auth"));
   if (all.length > MAX_AUTH_AGENTS) throw bad(`auth names at most ${MAX_AUTH_AGENTS} agents`);
   return Object.fromEntries(
@@ -85,6 +106,7 @@ const authIn = (v: unknown) => {
       if (!AUTH_STATUS.includes(status)) throw bad(`auth.${agent}.status must be one of ${AUTH_STATUS.join(", ")}`);
       if (status === "expiry") return [agent, { source, status, expires_at: int(a, "expires_at") }];
       if (status === "broken") return [agent, { source, status, reason: clean(str(a, "reason"), 500) }];
+      if (status === "paused") return [agent, { source, status, reason: clean(redact(strip(str(a, "reason"))), 500), until: pauseEnd(a, at) }];
       return [agent, { source, status }];
     }),
   ) as Record<string, AuthState>;
@@ -105,12 +127,14 @@ const ref = (v: unknown): Ref => {
   const kind = optStr(r, "kind");
   if (!SYSTEM.test(system)) throw bad(`system ${JSON.stringify(system)} must be lowercase letters, digits, '_' or '-'`);
   if (kind !== undefined && !REF_KINDS.includes(kind)) throw bad(`kind must be one of ${REF_KINDS.join(", ")}`);
-  return checkRef({ system, externalId: str(r, "external_id"), kind: kind as Ref["kind"], url: optStr(r, "url") });
+  const [externalId, url] = [str(r, "external_id"), optStr(r, "url")];
+  refuseTokens([externalId, url], (i) => `a ref's ${["external_id", "url"][i]}`);
+  return checkRef({ system, externalId, kind: kind as Ref["kind"], url });
 };
 const note = (b: Body, k: string) => {
   const v = str(b, k);
   if (!v.trim() || v.length > MAX_NOTE) throw bad(`${k} must be 1-${MAX_NOTE} characters`);
-  return v;
+  return redact(v);
 };
 const trackerOp = (b: Body): Op => {
   const op = str(b, "op");
@@ -124,6 +148,7 @@ const trackerOp = (b: Body): Op => {
   if (op !== "link_pr") throw bad("op must be one of comment, park, claim, to_review, to_ready, link_pr");
   const url = str(b, "url");
   if (!/^https:\/\/\S{1,2000}$/.test(url)) throw bad("url must be an https URL");
+  refuseTokens([url], () => "url");
   return { op, url };
 };
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
@@ -136,17 +161,51 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const { task: _, ...wire } = s;
   return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, standing: { ...wire, pr: undefined } };
 };
-// A session's own last words for its owner alert: untrusted, kept as text and quoted when posted.
-const sessionNote = (v: unknown) => (typeof v === "string" ? excerpt(v) : undefined);
+// A session's own last words for its owner alert: untrusted, kept as text and quoted when posted. Stripped before redacting, so an escape code cannot split a token.
+const sessionNote = (v: unknown) => (typeof v === "string" ? excerpt(redactEnv(excerpt(v, Infinity) ?? "")) : undefined);
+const failureIn = (b: Body, at: number): Exit | undefined => {
+  const cause = optStr(b, "cause");
+  if (cause === undefined) return undefined;
+  if (!FAILURE_CAUSES.includes(cause as FailureCause)) throw bad(`cause must be one of ${FAILURE_CAUSES.join(", ")}`);
+  const agent = optStr(b, "agent");
+  if (agent !== undefined && !AGENT.test(agent)) throw bad("agent must be an agent name");
+  refuseTokens([agent], () => "agent");
+  const model = optStr(b, "model");
+  return { cause: cause as FailureCause, until: b.until === undefined ? undefined : pauseEnd(b, at), agent, model: model === undefined ? undefined : clean(redact(strip(model)), 100) || undefined };
+};
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
   if (v !== undefined && !/^https:\/\/\S{1,2000}$/.test(v)) throw bad("pr must be an https URL");
+  refuseTokens([v], () => "pr");
   return v;
 };
 const mergeFile = (b: Body) => {
   const v = optStr(b, "merge");
   if (v !== undefined && v.length > MAX_MERGE_BYTES) throw bad(`merge must be at most ${MAX_MERGE_BYTES} characters`);
-  return v;
+  if (v === undefined) return v;
+  // Checked before redacting, which could shorten a reason the gate would refuse to within its cap.
+  return usable(v) ? JSON.stringify(redactLeaves(parseAssessment(v))) : UNUSABLE_MERGE;
+};
+const passes = (check: () => unknown) => {
+  try {
+    return check(), true;
+  } catch {
+    return false;
+  }
+};
+const usable = (merge: string) => passes(() => parseAssessment(merge));
+const redactResult = (r: IntakeResult): IntakeResult => {
+  if ("findings" in r) for (const [i, f] of r.findings.entries()) refuseTokens([f.key, f.fixes], (j) => `result.findings[${i}].${["key", "fixes"][j]}`);
+  refuseTokens(r.rechecks.map((x) => x.key), (i) => `result.rechecks[${i}].key`);
+  // The rule's state is opaque base64, kept as sent.
+  return { ...leaves(r, "result"), ...("state" in r && r.state !== undefined && { state: r.state }) };
+};
+const UNUSABLE_MERGE = JSON.stringify({ invalid: true });
+// Checked raw against both reply schemas, so redaction cannot shorten an invalid reply into a valid one; an invalid one holding a token becomes an error, which the judge retries as it would the reply.
+const checkedVerdict = (v: JudgeResult): JudgeResult => {
+  if (!("reply" in v) || passes(() => parseVerdict(v.reply, [])) || passes(() => parseProposal(v.reply))) return leaves(v, "verdict");
+  const tokenless = passes(() => redactLeaves(v)) && JSON.stringify(redactLeaves(v)) === JSON.stringify(v);
+  return tokenless ? v : { error: "reply: invalid" };
 };
 const forMe = (c: Caller, v: unknown) => {
   if (v === undefined || v === null) return undefined;
@@ -173,6 +232,7 @@ const area = (c: Ctx): Area | undefined => {
   if (mode !== "exclusive" && mode !== "shared") throw bad("mode must be exclusive or shared");
   for (const n of names) if (typeof n !== "string" || !c.named || !Object.hasOwn(c.named, n)) throw bad(c.named ? `no area ${JSON.stringify(n)} in the repo's .tender/ scopes` : "the repo's named areas could not be read; declare paths");
   if (!paths.every(validGlob)) throw bad(`paths must be globs (${GLOB_RULES})`);
+  refuseTokens(paths, (i) => `paths[${i}]`);
   const all = [...new Set([...names.flatMap((n) => c.named![n as string]!), ...(paths as string[])])];
   if (all.length > MAX_AREA_PATHS) throw bad(`an area is at most ${MAX_AREA_PATHS} globs`);
   return all.length ? { paths: all, mode } : undefined;
@@ -212,7 +272,7 @@ const message = (b: Body): Post => {
   if (!body.trim() || body.length > MAX_MESSAGE) throw bad(`body must be 1-${MAX_MESSAGE} characters`);
   const mentions = list(b, "mentions");
   if (!mentions.every((m) => MENTIONS.includes(m as never))) throw bad(`mentions may name only ${MENTIONS.join(" and ")}`);
-  return { kind: oneOf(b, "kind", MESSAGE_KINDS), body, replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
+  return { kind: oneOf(b, "kind", MESSAGE_KINDS), body: redact(body), replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
 };
 const artifact = (b: Body) => {
   const body = obj(b.body, "body");
@@ -242,13 +302,15 @@ const artifact = (b: Body) => {
       throw bad((e as Error).message);
     }
   }
-  return { kind, body };
+  if (kind === "phases") refuseTokens((body.phases as Phase[]).map((p) => p.key), (i) => `phases[${i}].key`);
+  return { kind, body: leaves(body) };
 };
-const child = (v: unknown): Child => {
+const child = (v: unknown, n: number): Child => {
   const c = obj(v, "a child");
   const paths = list(c, "paths");
   const needs = list(c, "needs");
   if (paths.length > MAX_AREA_PATHS || !paths.every(validGlob)) throw bad(`a child's paths must be at most ${MAX_AREA_PATHS} globs (${GLOB_RULES})`);
+  refuseTokens(paths, (i) => `children[${n}].paths[${i}]`);
   if (!needs.every(Number.isSafeInteger)) throw bad("a child's needs must be indexes of earlier children");
   return { title: str(c, "title"), body: optStr(c, "body"), paths: paths as string[], needs: needs as number[] };
 };
@@ -286,15 +348,17 @@ const decode = (s: string) => {
   }
 };
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
-const failure = (e: HubError) => JSON.stringify({ error: e.code, message: e.message });
+// Kept in the idempotency table: a message may echo the refused input.
+const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message) });
 const HOUR = 3_600_000;
 
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; `notify` wakes feed waiters after a write made outside it. */
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false, logins?: HubLogins) {
+  const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
     if (!logins) return false;
-    const mine = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
+    const mine = authOf(id);
     const out = Object.keys(mine).filter((a) => (only === undefined || a === only) && mine[a]?.source === "hub" && mine[a]?.status === "broken");
     if (!out.length) return false;
     const held = logins.states(at);
@@ -304,6 +368,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (broken === undefined) return false;
     if (typeof broken !== "string" || !AGENT.test(broken)) throw bad("broken must be an agent name");
     return loginOutage(id, at, broken);
+  };
+  // A runner learns a task's agent only once it claims it, so each task of a paused agent is given back once per pause.
+  const releasePaused = (id: number, at: number, paused: unknown) => {
+    if (paused === undefined) return false;
+    if (typeof paused !== "string" || !AGENT.test(paused)) throw bad("paused must be an agent name");
+    const s = authOf(id)[paused];
+    return s?.status === "paused" && s.until! > at;
   };
   const waiters = new Set<Waiter>();
   const pulls = new Set<() => void>();
@@ -481,7 +552,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (parent && parent.parent_id !== null) throw new HubError("scope_denied", 403, `T-${parent.id} is a child task; only a top-level task's session proposes children`);
         if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
         if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
-        const p = { repo, title: str(c.body, "title"), body: optStr(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
         for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
         if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
         if (native) {
@@ -528,6 +599,36 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id",
       action: "tasks:read",
       run: (c) => ({ task: { ...wire(c.task), ...(awaiting(db, c.task) && { awaiting_human: true }) }, ...holdsOf(db, c.at, c.caller.identityId, c.task, c.query), refs: db.query("SELECT system, kind, external_id, url, role, linked_at FROM external_refs WHERE task_id = ? ORDER BY rowid").all(c.task.id), artifacts: artifacts(db, c.task.id) }),
+    },
+    {
+      method: "GET",
+      path: "/v1/why",
+      action: "tasks:read",
+      run: async (c) => {
+        const ref = c.query.get("ref") ?? "";
+        if (!ref || ref.length > MAX_TASK_NAME) throw bad(`ref must be 1-${MAX_TASK_NAME} characters`);
+        // Out of scope reads as unknown, and is never read from its tracker, so a token cannot probe other repos' tickets.
+        const unknown = new HubError("not_found", 404, `no task ${ref}, and no tracker source of this hub routes it to a repo this token covers`);
+        const t = findTask(db, ref);
+        if (t) {
+          const repo = slug(t.repo_id);
+          if (!grants(c.caller.scopes.repos, repo)) throw unknown;
+          ownTask(c.caller, t.id);
+          return { task: `T-${t.id}`, repo, ...why(db, c.at, t, repo, { viewer: c.caller.identityId, pace: pace(repo), ticketHold }) };
+        }
+        const colon = ref.indexOf(":");
+        let hit: ReturnType<TicketRoute>;
+        try {
+          hit = colon > 0 && !/^(?:tender:)?T-\d+$/.test(ref) ? route(ref.slice(0, colon), ref.slice(colon + 1)) : undefined;
+        } catch (e) {
+          log(`why ${JSON.stringify(ref)}: its route failed: ${(e as Error).message}`);
+          throw unknown;
+        }
+        // A ticket that names no repo is read only for a token with no repo restriction.
+        if (!hit || !grants(c.caller.scopes.repos, hit.ticket.repo ?? "*")) throw unknown;
+        limit(bucket(c.caller), c.at);
+        return { task: null, ref, repo: hit.ticket.repo ?? null, reasons: await untasked(hit), runners: [] };
+      },
     },
     {
       method: "GET",
@@ -642,7 +743,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       run: (c) => {
         const holds = holdsIn(c.body);
-        if (c.body.auth !== undefined) reportAuth(db, c.at, c.caller.identityId, authIn(c.body.auth));
+        if (c.body.auth !== undefined) reportAuth(db, c.at, c.caller.identityId, authIn(c.body.auth, c.at));
         const leases = holds.map((h) => {
           try {
             const t = findTask(db, h.task);
@@ -668,13 +769,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           if (["outcome", "pr", "merge", "plan", "result", "verdict"].some((x) => x !== k && c.body[x] !== undefined)) throw bad(`a ${k} is reported alone, with no outcome, pr, merge, plan or ${k === "result" ? "verdict" : "result"}`);
           let got;
           try {
-            got = k === "result" ? { result: parseResult(c.body.result) } : { verdict: parseJudgeResult(c.body.verdict) };
+            got = k === "result" ? { result: redactResult(parseResult(c.body.result)) } : { verdict: checkedVerdict(parseJudgeResult(c.body.verdict)) };
           } catch (e) {
             throw bad((e as Error).message);
           }
           return reportResult(db, c.at, c.caller.identityId, { ...hold(c), ...got });
         }
-        if (c.body.plan !== undefined) return plan(db, c.at, c.caller.identityId, { ...hold(c), plan: planned(c.body) });
+        if (c.body.plan !== undefined) {
+          const raw = planned(c.body);
+          return plan(db, c.at, c.caller.identityId, { ...hold(c), plan: leaves(raw, "plan"), raw });
+        }
         const [outcome, pr] = [str(c.body, "outcome"), prUrl(c.body)];
         // The ticket moves with the report, in its transaction, so a lost answer cannot strand it in progress.
         return tx(db, () => {
@@ -686,8 +790,17 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         });
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: str(c.body, "reason") }, releaseOutage(c.caller.identityId, c.at, c.body.broken)) },
-    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at)) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/release",
+      action: "tasks:claim",
+      run: (c) => {
+        const outage = releaseOutage(c.caller.identityId, c.at, c.body.broken);
+        const paused = releasePaused(c.caller.identityId, c.at, c.body.paused);
+        return release(db, c.at, c.caller.identityId, { ...hold(c), reason: redact(str(c.body, "reason")) }, outage ? "login_outage" : paused && "agent_paused");
+      },
+    },
+    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at), failureIn(c.body, c.at)) },
     {
       method: "POST",
       path: "/v1/tasks/:id/github-token",
@@ -900,7 +1013,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         ownTask(c.caller, t.id);
         const kind = optStr(c.body, "kind") ?? "question";
         if (kind !== "question" && kind !== "hold") throw bad("kind must be question or hold");
-        const question = bounded(c.body, "question", kind === "hold" ? MAX_HOLD : MAX_ASK);
+        const question = redact(bounded(c.body, "question", kind === "hold" ? MAX_HOLD : MAX_ASK));
         if (kind === "question") return ask(db, c.at, c.caller.identityId, { ...hold(c, t.id), question });
         const session = str(c.body, "session");
         if (!SESSION_REF.test(session)) throw bad("session must be 1-160 letters, digits, '_', '.', ':' or '-'");

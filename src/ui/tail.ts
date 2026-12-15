@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentName, AGENTS, recordedAgent } from "../agents";
 import type { Agent } from "../agents/agent";
+import type { Failure } from "../agents/failure";
 import { repoDir, validRepo } from "../config/config";
 import type { Config } from "../types";
 import { clean, diskRepos, mtime, SAFE_ID } from "../util";
@@ -83,12 +84,21 @@ const sayText = (o: any) => Object.values(AGENTS).map((a) => a.say(o)).find(Bool
 
 /** Raw, untrusted text of the last non-empty assistant message in `wt`'s newest transcript (since `since` ms). */
 export function lastSay(wt: string, agent: AgentName, since = 0) {
-  const o = lastSaid(wt, agent, since);
+  const o = tailRecords(wt, agent, since)?.find((o) => sayText(o).trim());
   return o && sayText(o);
 }
 
-/** The transcript record of that message. */
-export function lastSaid(wt: string, agent: AgentName, since = 0): any {
+/** The provider error `wt`'s newest transcript (since `since` ms) ends on: a line that reports one with no assistant text or tool call after it. */
+export function lastFailure(wt: string, agent: AgentName, since: number): Failure | undefined {
+  const rs = tailRecords(wt, agent, since) ?? [];
+  for (let i = 0; i < rs.length; i++) {
+    const f = AGENTS[agent].failure?.(rs[i], since, () => rs.slice(i + 1));
+    if (f) return f;
+    if (AGENTS[agent].events(rs[i]).length) return undefined;
+  }
+}
+
+function tailRecords(wt: string, agent: AgentName, since: number): any[] | undefined {
   const p = transcript(wt, agent, "", since);
   if (!p) return undefined;
   const [home, sub] = AGENTS[agent].store(wt);
@@ -101,12 +111,17 @@ export function lastSaid(wt: string, agent: AgentName, since = 0): any {
     const b = buf.subarray(0, readSync(fd, buf, 0, buf.length, from));
     const nl = from > 0 ? b.indexOf(10) : -1;
     if (from > 0 && nl < 0) return undefined;
-    const ls = b.toString("utf8", nl + 1).split("\n");
-    for (let i = ls.length - 1; i >= 0; i--)
-      try {
-        const o = JSON.parse(ls[i]!);
-        if (sayText(o).trim()) return o;
-      } catch {}
+    return b
+      .toString("utf8", nl + 1)
+      .split("\n")
+      .reverse()
+      .flatMap((l) => {
+        try {
+          return [JSON.parse(l)];
+        } catch {
+          return [];
+        }
+      });
   });
 }
 

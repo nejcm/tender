@@ -12,7 +12,7 @@ import { ticketInbox } from "../src/node/registry";
 import { agentPane, answerFrame, historyFrame, HUB_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
-import { config, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
+import { config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -262,7 +262,7 @@ test("answer: nothing without an answer, nothing until idle, then delivered once
   expect(existsSync(answered())).toBe(false);
   d.setState("idle");
   await d.run();
-  expect(d.sidecar()).toEqual({ hash: expect.any(String), postedAt, answerId: "ask:1" });
+  expect(d.sidecar()).toEqual({ hash: expect.any(String), postedAt, mtime: expect.any(Number), askId: 1, answerId: "ask:1" });
   expect(readFileSync(answered(), "utf8")).toBe('<answer from="nejc" ticket="gh-1">\nUse Postgres\n</answer>\n');
   expect(d.keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${POINTER}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"]);
   expect(existsSync(question())).toBe(false);
@@ -380,6 +380,139 @@ test("answer: a new question after delivery starts a new round", async () => {
   expect(d.keys()).toHaveLength(6);
 });
 
+test("answer: the same question asked again and answered, its sidecar then lost, gets that round's answer, not the first's", async () => {
+  const d = deliver();
+  const asks = () => d.db.query<{ id: number; state: string }, []>("SELECT id, state FROM asks WHERE kind = 'question' ORDER BY id").all();
+  ask("Which DB?");
+  await d.run();
+  d.answer("Postgres");
+  await d.run();
+  ask("Which DB?");
+  utimesSync(question(), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+  d.setState("working");
+  await d.run();
+  d.answer("MySQL");
+  rmSync(sidecar());
+  rmSync(answered());
+  d.setState("idle");
+  await d.run();
+  expect(readFileSync(answered(), "utf8")).toContain("MySQL");
+  expect(asks()).toEqual([{ id: 1, state: "answered" }, { id: 2, state: "answered" }]);
+  expect(d.sidecar()).toMatchObject({ askId: 2, answerId: "ask:2" });
+});
+
+test("answer: after a failed answer.md write the question is asked again; its sidecar then lost, the first answer is never delivered over the open round", async () => {
+  const d = deliver();
+  ask("Which DB?");
+  await d.run();
+  d.answer("Postgres");
+  writeFileSync(join(root, "outside"), "keep");
+  symlinkSync(join(root, "outside"), answered());
+  await d.run();
+  await d.run();
+  expect(d.calls).toHaveLength(2);
+  rmSync(sidecar());
+  rmSync(answered());
+  await d.run();
+  await d.run();
+  expect(existsSync(answered())).toBe(false);
+  expect(d.calls).toHaveLength(2);
+  d.answer("MySQL");
+  await d.run();
+  expect(readFileSync(answered(), "utf8")).toContain("MySQL");
+});
+
+const rewrite = (text: string) => {
+  ask(text);
+  utimesSync(question(), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+};
+
+test("answer: a rewritten question whose ask reply was lost, then answered, is asked again for its id and delivered once", async () => {
+  const d = deliver();
+  ask("Which DB?");
+  await d.run();
+  rewrite("Which port?");
+  const real = d.w.ask;
+  d.w.ask = async (...a) => {
+    await real(...a);
+    d.w.ask = real;
+    throw new Error("socket closed");
+  };
+  await d.run();
+  expect(d.sidecar().askId).toBe(1);
+  d.answer("8080");
+  for (let i = 0; i < 3; i++) await d.run();
+  expect(readFileSync(answered(), "utf8")).toContain("8080");
+  expect(d.sidecar()).toMatchObject({ askId: 2, answerId: "ask:2" });
+  expect(d.keys()).toHaveLength(3);
+});
+
+test("answer: a rewritten question whose sidecar write was lost, then answered, is delivered once", async () => {
+  const d = deliver();
+  ask("Which DB?");
+  await d.run();
+  const round1 = readFileSync(sidecar(), "utf8");
+  rewrite("Which port?");
+  await d.run();
+  expect(d.sidecar().askId).toBe(2);
+  writeFileSync(sidecar(), round1);
+  d.answer("8080");
+  for (let i = 0; i < 3; i++) await d.run();
+  expect(readFileSync(answered(), "utf8")).toContain("8080");
+  expect(d.keys()).toHaveLength(3);
+});
+
+test("answer: a rewrite answered while its ask reply is lost never takes the dismissed ask's place, though both redact alike", async () => {
+  const d = deliver();
+  ask(`Is ${FAKE_TOKEN} the key?`);
+  await d.run();
+  rewrite(`Is ghp_${"B2c3".repeat(9)} the key?`);
+  const real = d.w.ask;
+  d.w.ask = async (...a) => {
+    const got = await real(...a);
+    d.answer("yes");
+    d.w.ask = real;
+    throw new Error(`socket closed after ask ${got}`);
+  };
+  for (let i = 0; i < 4; i++) await d.run();
+  expect(readFileSync(answered(), "utf8")).toContain("yes");
+  expect(d.sidecar()).toMatchObject({ askId: 2, answerId: "ask:2" });
+  expect(d.keys()).toHaveLength(3);
+});
+
+test("answer: after a failed answer.md write and a lost sidecar, a rewrite is still asked, and its answer delivered once", async () => {
+  const d = deliver();
+  ask("Which DB?");
+  await d.run();
+  d.answer("Postgres");
+  writeFileSync(join(root, "outside"), "keep");
+  symlinkSync(join(root, "outside"), answered());
+  await d.run();
+  await d.run();
+  rmSync(sidecar());
+  rmSync(answered());
+  await d.run();
+  rewrite("Which port?");
+  await d.run();
+  expect(d.calls.at(-1)).toBe("comment gh-1 question from agent:\n\nWhich port?");
+  d.answer("8080");
+  for (let i = 0; i < 3; i++) await d.run();
+  expect(readFileSync(answered(), "utf8")).toContain("8080");
+  expect(d.keys()).toHaveLength(3);
+});
+
+test("answer: a question holding a token is stored and posted redacted, and its answer still reaches the session", async () => {
+  const d = deliver();
+  ask(`Is ${FAKE_TOKEN} the key?`);
+  await d.run();
+  expect(d.db.query<{ question: string }, []>("SELECT question FROM asks").get()).toEqual({ question: "Is [redacted] the key?" });
+  expect(d.calls.join("\n")).not.toContain(FAKE_TOKEN);
+  d.answer("rotate it");
+  await d.run();
+  expect(readFileSync(answered(), "utf8")).toBe('<answer from="nejc" ticket="gh-1">\nrotate it\n</answer>\n');
+  expect(d.sidecar()).toMatchObject({ askId: 1, answerId: "ask:1" });
+});
+
 test("answer: a hub answer is delivered without feedbackAuthors, never reading comments", async () => {
   const none = deliver({ authors: [] });
   ask("Which DB?");
@@ -398,7 +531,7 @@ test("answer: window gone or dry-run delivers nothing", async () => {
   expect(existsSync(sidecar())).toBe(false);
   const dry = deliver({ dry: true });
   await dry.run();
-  writeFileSync(sidecar(), JSON.stringify({ hash: new Bun.CryptoHasher("sha256").update("Which DB?").digest("hex"), postedAt: 1 }));
+  writeFileSync(sidecar(), JSON.stringify({ hash: new Bun.CryptoHasher("sha256").update("Which DB?").digest("hex"), postedAt: 1, askId: 1 }));
   dry.answer();
   await dry.run();
   expect(dry.keys()).toEqual([]);

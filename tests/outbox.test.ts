@@ -7,7 +7,8 @@ import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, quoted, readyHead, type Route, trackerWrite } from "../src/hub/outbox";
 import { serve } from "../src/hub/serve";
-import { alert, claim, LEASE, propose, release, report } from "../src/hub/tasks";
+import { alert, claim, exited, LEASE, propose, release, report } from "../src/hub/tasks";
+import type { FailureCause } from "../src/protocol";
 import type { Ticket, TicketComment } from "../src/types";
 import { refRouter } from "../src/trackers";
 import { loadPlugins } from "../src/trackers/plugins";
@@ -309,6 +310,73 @@ test("an owner alert is escaped by the tracker of the ticket it is posted to, an
     await drain(db, () => T0, (system) => ({ tracker: tr, ticket: system === "odd" ? { ...TICKET, id: "odd-7", repo: "acme/web" } : TICKET }), () => {});
     expect(calls.map((c) => c.split("\n")[0])).toEqual(["comment odd-7 T-1: the gate refused p: [odd escaped]", "comment gh-12 T-2: the gate refused p: NEEDLE"]);
   }, tr);
+});
+
+test("an exit's cause picks its alert comment's sentence, and the exhausting exit's comment names it with the last message", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const { agentId } = join(db, T0, newAgent(db, T0, "r1"));
+  let n = 0;
+  const exit = (cause: FailureCause | undefined, until?: number) => {
+    const { task } = propose(db, T0, agentId, { repo: "acme/web", title: String(cause), refs: [{ system: "github", externalId: `acme/web#${++n}`, kind: "ticket" }] });
+    const c = claim(db, T0, agentId, task.id);
+    report(db, T0, agentId, { taskId: task.id, ...c, outcome: "working" });
+    exited(db, T0, agentId, { taskId: task.id, ...c }, undefined, false, cause && { cause, until, agent: "x", model: "m-0" });
+    return task.id;
+  };
+  const causes = ["auth", "quota", "rate_limit", "network", "context", "refused", "model", undefined] as const;
+  causes.forEach((c) => exit(c, c === "quota" ? Date.UTC(2026, 10, 1, 14, 30) : undefined));
+  const again = exit("refused");
+  db.run("UPDATE tasks SET blocked = NULL WHERE id = ?", [again]);
+  const c = claim(db, T0, agentId, again);
+  exited(db, T0, agentId, { taskId: again, ...c }, "I cannot help with that", false, { cause: "refused" });
+  expect(notifyOwners(db, T0)).toBe(causes.length + 2);
+  expect(db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox ORDER BY id").all().map((r) => r.body)).toEqual([
+    "T-1: its session stopped: x's login was rejected; run `tender auth x` on r1; it was requeued for another try",
+    "T-2: its session stopped: x hit its usage limit, so r1 starts no x session until 2026-11-01 14:30 UTC; it was requeued for another try",
+    "T-3: its session stopped: the provider rate limited x or was overloaded; it was requeued for another try",
+    "T-4: its session stopped: x could not reach its provider; it was requeued for another try",
+    "T-5: its session stopped: the conversation overflowed the model's context; it was requeued for another try, which starts fresh with the run notes",
+    "T-6: its session stopped: the provider's safeguards refused the conversation; it was requeued for another try",
+    "T-7: its session stopped and it is blocked: model m-0 was not found or is not available to this login; fix `agent.model`, then `tender task reopen T-7`",
+    "T-8: its session ended without a PR or a report; it was requeued for another try",
+    "T-9: its session stopped: the provider's safeguards refused the conversation; it was requeued for another try",
+    "T-9: it ran out of retries (last end: agent_refused, the provider's safeguards refused the conversation), so it stays blocked until `tender task reopen T-9`. Last message:\n\n```\nI cannot help with that\n```",
+  ]);
+});
+
+test("an alert's until past Date's range or before 1970 prints no time and stalls no later alert", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const { agentId } = join(db, T0, newAgent(db, T0, "r1"));
+  const ids = [1, 2, 3].map((n) => propose(db, T0, agentId, { repo: "acme/web", title: `t${n}`, refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }] }).task.id);
+  tx(db, () => {
+    alert(db, T0, agentId, ids[0]!, "session_dead", { cause: "quota", until: Number.MAX_SAFE_INTEGER }, "a");
+    alert(db, T0, agentId, ids[1]!, "session_dead", { cause: "quota", until: -1 }, "b");
+    alert(db, T0, agentId, ids[2]!, "gate_failed", { pr: "p", reason: "red" }, "c");
+  });
+  expect(notifyOwners(db, T0)).toBe(3);
+  expect(db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox ORDER BY id").all().map((r) => r.body)).toEqual([
+    "T-1: its session stopped: the agent hit its usage limit, so its runner starts no session until it resets; it was requeued for another try",
+    "T-2: its session stopped: the agent hit its usage limit, so its runner starts no session until it resets; it was requeued for another try",
+    "T-3: the gate refused p: red",
+  ]);
+});
+
+test("an alert whose cause or end_reason names an inherited key gets the plain sentence", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const { agentId } = join(db, T0, newAgent(db, T0, "r1"));
+  const ids = [1, 2].map((n) => propose(db, T0, agentId, { repo: "acme/web", title: `t${n}`, refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }] }).task.id);
+  tx(db, () => {
+    alert(db, T0, agentId, ids[0]!, "session_dead", { cause: "__proto__" }, "a");
+    alert(db, T0, agentId, ids[1]!, "retries_exhausted", { end_reason: "agent_constructor" }, "b");
+  });
+  expect(notifyOwners(db, T0)).toBe(2);
+  expect(db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox ORDER BY id").all().map((r) => r.body)).toEqual([
+    "T-1: its session ended without a PR or a report; it was requeued for another try",
+    "T-2: it ran out of retries (last end: agent_constructor), so it stays blocked until `tender task reopen T-2`",
+  ]);
 });
 
 test("to_ready on a tracker with no Ready to merge status sends nothing and ends the row unsupported", async () => {

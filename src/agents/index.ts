@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Agent } from "./agent";
 import { claude } from "./claude";
 import { codex } from "./codex";
-import type { AuthState, HubLoginState } from "../protocol";
+import { type AuthState, type FailureCause, type HubLoginState, MAX_PAUSE } from "../protocol";
 import type { AgentConfig, Config, Io } from "../types";
 
 export const AGENT_NAMES = ["claude", "codex"] as const;
@@ -17,28 +17,51 @@ export const EXPIRES = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).s
 export const agentSecrets = () => [...new Set(Object.values(AGENTS).flatMap((a) => Object.values(a.auth).flatMap((s) => s.secretEnv)))];
 export const authName = (cfg: Pick<Config, "agentAuth">, agent: AgentName) => cfg.agentAuth?.[agent] ?? Object.keys(AGENTS[agent].auth)[0]!;
 export const authSource = (cfg: Config, agent: AgentName) => AGENTS[agent].auth[authName(cfg, agent)]!;
-// Credential file → the stamp it had when the agent's API rejected it; storing it again changes the stamp, and the next start after an hour tests it again.
-const rejected = new Map<string, { stamp: string; until: number }>();
 const stamp = (path: string) => {
   const st = statSync(path, { throwIfNoEntry: false });
   return st ? `${st.ino}:${st.mtimeMs}:${st.size}` : "";
 };
 const fileOf = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) => authSource(cfg, agent).file && join(io.home, authSource(cfg, agent).file!);
-/** Marks `agent`'s credential file broken in this process, as its API rejected it in a session started at `since`; a file stored since then is not the one rejected. */
-export function rejectAuth(cfg: Config, io: Pick<Io, "home">, agent: AgentName, since: number) {
+const PAUSE: Partial<Record<FailureCause, { ms: number; reason?: string }>> = {
+  auth: { ms: 3_600_000 },
+  quota: { ms: 3_600_000, reason: "usage limit" },
+  rate_limit: { ms: 600_000, reason: "rate limited or overloaded" },
+  network: { ms: 120_000, reason: "provider unreachable" },
+};
+// Per agent and auth source, not credential file: Codex's `login` and `hub` have none, and a Codex refresh rewrites auth.json. An `auth` pause keeps the stamp its file had, so storing it again ends the pause.
+const pauses = new Map<string, { cause: FailureCause; until: number; since: number; stamp?: string }>();
+const pauseKey = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) => `${io.home}\0${agent}\0${authName(cfg, agent)}`;
+const activePause = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) => {
+  const p = pauses.get(pauseKey(cfg, io, agent));
+  return p && Date.now() < p.until && (p.stamp === undefined || p.stamp === stamp(fileOf(cfg, io, agent)!)) ? p : undefined;
+};
+/** Stops `agent`'s starts in this process after a provider error ended its session started at `since` (ms): until `until` when it is ahead, else the cause's default, at most `MAX_PAUSE` from now; a running pause is kept when it is of the same cause or a rejected login's; otherwise this one replaces it when it is a rejected login or ends later. Answers the pause's end, the same one for the same session; none when the cause pauses nothing, or for `auth` when the credential was stored after that session started. */
+export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, cause: FailureCause, until: number | undefined, since: number) {
+  const pause = PAUSE[cause];
+  if (!pause) return undefined;
+  const key = pauseKey(cfg, io, agent);
+  const was = pauses.get(key);
+  if (was?.since === since && was.cause === cause) return was.until;
   const path = fileOf(cfg, io, agent);
-  if (path && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) <= since) rejected.set(path, { stamp: stamp(path), until: Date.now() + 3_600_000 });
+  if (cause === "auth" && path && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > since) return undefined;
+  const now = Date.now();
+  // The hub takes only an integer `until`; the transcript is agent-written.
+  const end = Math.floor(Math.min(Number.isFinite(until) && until! > now ? until! : now + pause.ms, now + MAX_PAUSE));
+  const active = activePause(cfg, io, agent);
+  if (active && (active.cause === cause || active.cause === "auth" || (cause !== "auth" && active.until >= end))) return active.until;
+  pauses.set(key, { cause, until: end, since, ...(cause === "auth" && path && { stamp: stamp(path) }) });
+  return end;
 }
-/** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), and an expiry the host renews itself reads ok. */
+/** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), else paused while a provider error's pause lasts (a rejected login reads broken), and an expiry the host renews itself reads ok. */
 export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, nono?: boolean): AuthState {
   const modes = nono === undefined ? [...new Set(Object.values(cfg.repos).map((r) => r.sandbox === "nono"))] : [nono];
   const all = (modes.length ? modes : [true]).map((m) => authSource(cfg, agent).health(io, m));
   const h = all.find((x) => x.status === "broken") ?? all[0]!;
   const source = authName(cfg, agent);
-  const path = fileOf(cfg, io, agent);
-  const rej = path ? rejected.get(path) : undefined;
-  if (h.status !== "broken" && rej && rej.stamp === stamp(path!) && Date.now() < rej.until) return { source, status: "broken", reason: `the ${agent} API rejected ${path}: run \`tender auth ${agent}\`` };
   if (h.status === "broken") return { source, status: "broken", reason: h.reason };
+  const p = activePause(cfg, io, agent);
+  if (p?.cause === "auth") return { source, status: "broken", reason: `the ${agent} API rejected ${fileOf(cfg, io, agent) || `its ${source} credential`}: run \`tender auth ${agent}\`` };
+  if (p) return { source, status: "paused", reason: PAUSE[p.cause]!.reason, until: p.until };
   return h.status === "expiry" && !h.renews ? { source, status: "expiry", expires_at: h.expiresAt } : { source, status: "ok" };
 }
 /** `scripts/setup.sh`'s login TODOs: one per installed agent whose source is broken, none on a hub-only host, which runs no sessions. */
@@ -51,9 +74,10 @@ const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" 
 export const hearHub = (logins: any) => {
   for (const n of AGENT_NAMES) for (const s of Object.values(AGENTS[n].auth)) s.hubState?.(hubLogin(logins?.[n]));
 };
+/** An agent this host starts no session of: its credential is broken, or, with `until`, a provider error paused it. */
 export class BrokenAuth extends Error {
-  constructor(readonly agent: AgentName, reason: string) {
-    super(`${agent} auth is broken: ${reason}`);
+  constructor(readonly agent: AgentName, reason: string, readonly until?: number) {
+    super(until === undefined ? `${agent} auth is broken: ${reason}` : `${agent} is paused until ${new Date(until).toISOString()}: ${reason}`);
   }
 }
 export const agentPrefixes = () => Object.values(AGENTS).flatMap((a) => a.envPrefixes);

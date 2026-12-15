@@ -13,7 +13,7 @@ import { INTAKE_CMD_MS } from "../src/session/intake";
 import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseResult } from "../src/intake-protocol";
 import { answerOf } from "../src/judge";
 import { INTAKE_KIND } from "../src/protocol";
-import { config, fakeIo, fakeTracker, repoFiles, root, setBaseSha, useTempRoot, refusal } from "./helpers";
+import { config, FAKE_TOKEN, fakeIo, fakeTracker, repoFiles, root, setBaseSha, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
 
@@ -150,6 +150,54 @@ const api = (db: Database, at = T0) => {
     return { status: res.status, body: JSON.parse((await res.text()) || "{}") };
   };
 };
+
+test("a result's and a verdict's text is stored redacted, the rule's state kept as sent; a token-shaped key is refused without being echoed", async () => {
+  const db = memoryDb();
+  const agent = agentToken(db, T0);
+  const call = api(db);
+  const AWS = "AKIAABCDEFGHIJKLMNOP";
+  const run = propose(db, T0, 1, { repo: "acme/web", title: "intake", body: JSON.stringify({ rule: "acme/web:errs", rechecks: [] }), kind: INTAKE_KIND, dedupeKey: "intake:x" }).task.id;
+  db.run("INSERT INTO intake_runs (rule, ran_at, task_id) VALUES ('acme/web:errs', '', ?)", [run]);
+  propose(db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: "verdict", agent: "claude", model: "sonnet", prompt: "p", candidates: [] }), kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1" }).task.id;
+  const report = async (body: { result?: object; verdict?: object }) => {
+    const g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
+    const send = (b: object) => call(agent, "POST", `/v1/tasks/${g.task.id}/report`, { attempt_id: g.attempt_id, fence: g.fence, ...b });
+    if (body.result) {
+      const refused = await send({ result: { findings: [{ key: AWS, title: "t", body: "" }], rechecks: [] } });
+      expect([refused.status, refused.body.message]).toEqual([400, "result.findings[0].key holds a token shape"]);
+      const keyed = await send({ result: { findings: [{ key: "k0", title: "t", body: "", facts: { [FAKE_TOKEN]: 1 } }], rechecks: [] } });
+      expect([keyed.status, keyed.body.message]).toEqual([400, "a key of result.findings[0].facts holds a token shape"]);
+    }
+    return (await send(body)).status;
+  };
+  expect(await report({ result: { findings: [{ key: "k1", title: `leak ${FAKE_TOKEN}`, body: `body ${FAKE_TOKEN}`, facts: { n: `x ${FAKE_TOKEN}` } }], state: AWS, rechecks: [] } })).toBe(200);
+  expect(await report({ verdict: { reply: { worth: 1, fixable: 1, size: "s", duplicateOf: null, reason: `because ${FAKE_TOKEN}` } } })).toBe(200);
+  const stored = ["artifacts", "events", "idempotency"].map((t) => JSON.stringify(db.query(`SELECT * FROM ${t}`).all())).join("\n");
+  expect(stored).not.toContain(FAKE_TOKEN);
+  expect(stored).toContain("because [redacted]");
+  const result = JSON.parse(db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'result'").get()!.body);
+  expect(result).toMatchObject({ findings: [{ key: "k1", title: "leak [redacted]", body: "body [redacted]", facts: { n: "x [redacted]" } }] });
+  expect(db.query("SELECT pending_state FROM intake_runs").get()).toEqual({ pending_state: AWS });
+});
+
+test("a judge or guardrail reply is checked before redaction: one over a cap stays unusable however much redaction would shorten it", async () => {
+  const db = memoryDb();
+  const agent = agentToken(db, T0);
+  const call = api(db);
+  const pad = (n: number) => `${"a".repeat(n)} ${FAKE_TOKEN}`;
+  const verdict = (reason: string) => ({ worth: 1, fixable: 1, size: "s", duplicateOf: null, reason });
+  const proposal = (title: string) => ({ propose: true, kind: "lint", title, body: "b", reason: "r" });
+  const replies = [verdict(pad(250)), verdict(pad(270)), proposal(pad(70)), proposal(pad(90))];
+  const stored = [];
+  for (const [i, reply] of replies.entries()) {
+    const id = propose(db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: i < 2 ? "verdict" : "proposal", agent: "claude", model: "sonnet", prompt: "p" }), kind: INTAKE_KIND, dedupeKey: `intake:judge:x@${i}` }).task.id;
+    const g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
+    expect((await call(agent, "POST", `/v1/tasks/${g.task.id}/report`, { attempt_id: g.attempt_id, fence: g.fence, verdict: { reply } })).status).toBe(200);
+    stored.push(answerOf(db, findTask(db, `T-${id}`)!));
+  }
+  expect(stored).toEqual([{ reply: verdict(`${"a".repeat(250)} [redacted]`) }, { error: "reply: invalid" }, { reply: proposal(`${"a".repeat(70)} [redacted]`) }, { error: "reply: invalid" }]);
+  expect(JSON.stringify(db.query("SELECT * FROM artifacts").all())).not.toContain(FAKE_TOKEN);
+});
 
 test("intake runs and the intake: key namespace are the scheduler's: the propose API refuses both", async () => {
   const db = memoryDb();

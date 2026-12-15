@@ -24,6 +24,8 @@ export interface Repo {
   stallMinutes: number;
   /** PR feedback rounds before the ticket is parked; the repo's `feedback.maxRounds` overrides it. */
   feedbackRounds: number;
+  /** Who session commits name as author: the host's git identity, or tender's agent identity with the agent and model. */
+  commitAuthor: "host" | "agent";
   profile: Profile;
 }
 
