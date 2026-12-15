@@ -283,7 +283,7 @@ const HELP: [string, string][] = [
   ["→ ←", "intake: open error / back"],
   ["w", "team: sessions and claims"],
   ["?  esc", "close this help"],
-  ["q  ctrl-c", "quit"],
+  ["q", "quit"],
 ];
 
 const TREE_HELP: [string, string][] = [
