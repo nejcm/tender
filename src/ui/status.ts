@@ -217,7 +217,7 @@ export const agentLogins = (cfg: Config, home: string, installed = (a: AgentName
 // A hub drops a pause's `until` once it is past, so a stored `paused` may have none.
 const pausedUntil = (until: unknown) => (typeof until === "number" && Number.isFinite(until) ? ` until ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` : "");
 /** One agent's credential state as `tender status` prints it. */
-export const authWord = (x: AuthState) => `${x.status === "expiry" ? `expires ${new Date(x.expires_at!).toISOString().slice(0, 10)}` : x.status === "paused" ? `paused${pausedUntil(x.until)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`;
+export const authWord = (x: AuthState) => `${x.status === "expiry" ? `expires ${new Date(x.expires_at!).toISOString().split("T")[0]}` : x.status === "paused" ? `paused${pausedUntil(x.until)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`;
 export const authLines = ({ agents, forge }: LocalAuth) => [
   ...Object.entries(agents).map(([a, x]) => `auth ${a} ${x.source}  ${authWord(x)}`),
   `forge ${forge.name}  ${forge.ok ? "logged in" : `not logged in (${clean(forge.error!, 200)})`}${forge.app ? `  App ${forge.app}` : ""}`,

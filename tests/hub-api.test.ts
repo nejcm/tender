@@ -670,6 +670,18 @@ test("POST /v1/renew renews every listed claim in one write and answers each in 
   expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [{ task: "T-1", attempt_id: one!.attempt_id, fence: one!.fence }] })).body.leases[0].error).toBe("scope_denied");
 });
 
+test("POST /v1/renew refuses an auth expires_at outside the Date range and stores one at its limit", async () => {
+  const h = setup();
+  const stored = () => h.db.query<{ auth: string | null }, []>("SELECT auth FROM identities WHERE name = 'claude'").get()!.auth;
+  const renew = (expires_at: number) => h.call(h.agent, "POST", "/v1/renew", { holds: [], auth: { claude: { source: "token", status: "expiry", expires_at } } });
+  for (const out of [8.64e15 + 1, -8.64e15 - 1, Number.MAX_SAFE_INTEGER]) expect((await renew(out)).status).toBe(400);
+  expect(stored()).toBeNull();
+  for (const edge of [8.64e15, -8.64e15]) {
+    expect((await renew(edge)).status).toBe(200);
+    expect(JSON.parse(stored()!).claude.expires_at).toBe(edge);
+  }
+});
+
 test("renew and startup take at most MAX_HOLDS holds, or twice the open claims if more, each naming its task in at most 256 characters", async () => {
   const h = setup(undefined, 80);
   const holds = (n: number, task = "T-1") => ({ holds: Array.from({ length: n }, () => ({ task, attempt_id: 1, fence: 1 })) });

@@ -85,6 +85,12 @@ const int = (b: Body, k: string) => {
   if (typeof v !== "number" || !Number.isSafeInteger(v)) throw bad(`${k} must be an integer`);
   return v;
 };
+const DATE_RANGE = 8.64e15;
+const dateMs = (b: Body, k: string) => {
+  const v = int(b, k);
+  if (Math.abs(v) > DATE_RANGE) throw bad(`${k} must be within ±${DATE_RANGE} ms`);
+  return v;
+};
 const obj = (v: unknown, what: string) => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad(`${what} must be a JSON object`);
   return v as Body;
@@ -104,7 +110,7 @@ const authIn = (v: unknown, at: number) => {
       const status = str(a, "status") as AuthState["status"];
       if (!AGENT.test(agent) || !AGENT.test(source)) throw bad("an auth agent and its source must be lowercase names");
       if (!AUTH_STATUS.includes(status)) throw bad(`auth.${agent}.status must be one of ${AUTH_STATUS.join(", ")}`);
-      if (status === "expiry") return [agent, { source, status, expires_at: int(a, "expires_at") }];
+      if (status === "expiry") return [agent, { source, status, expires_at: dateMs(a, "expires_at") }];
       if (status === "broken") return [agent, { source, status, reason: clean(redact(strip(str(a, "reason"))), 500) }];
       if (status === "paused") return [agent, { source, status, reason: clean(redact(strip(str(a, "reason"))), 500), until: pauseEnd(a, at) }];
       return [agent, { source, status }];
