@@ -121,6 +121,14 @@ test("budget: past maxPerRun only a valid verdict costs tracker reads; failed an
   expect([reads, s.verdicts().map((v) => v.ticket)]).toEqual([2, ["gh-1"]]);
 });
 
+test("labels: a failed label write is logged with the labels to add by hand", async () => {
+  const s = setup({ rows: [1] });
+  s.tr.addLabels = async () => { throw new Error("HTTP 403"); };
+  await s.go();
+  expect(s.logs).toContain(`judge ${ID} gh-1: labeling failed, add agent by hand: HTTP 403`);
+  s.db.close();
+});
+
 test("labels: only with the rule's judge block, both floors met, size not l and no SECURITY fact", async () => {
   const cases: [IntakeRule["judge"] | null, object, object, boolean][] = [
     [{ minWorth: 0.5, minFixable: 0.5 }, {}, {}, true],
@@ -135,7 +143,7 @@ test("labels: only with the rule's judge block, both floors met, size not l and 
     const s = setup({ rows: [1], judge, reply: () => verdict(v), facts: { 1: facts } });
     await s.go();
     expect(s.calls.filter((c) => c.startsWith("label "))).toEqual(labelled ? ["label gh-1 [agent]"] : []);
-    expect(s.logs.includes(`judge ${ID} gh-1: labelled agent`)).toBe(labelled);
+    expect(s.logs.includes(`judge ${ID} gh-1: labeled agent`)).toBe(labelled);
     expect(s.calls[0]).toStartWith("comment gh-1 judge (claude sonnet): worth 0.80, fixable 0.70");
     s.db.close();
   }

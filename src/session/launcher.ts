@@ -326,7 +326,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
 
 const MIRROR = "A tool outside this session mirrors each phase as a sub-ticket of {{id}}, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. ";
 const NO_MIRROR = "Nothing mirrors them to the tracker; do not touch the tracker yourself. ";
-const FILING = "A tool outside this session files each one once as a new,\nunlabelled ticket and links them from {{id}}; nobody works on them automatically. ";
+const FILING = "A tool outside this session files each one once as a new,\nunlabeled ticket and links them from {{id}}; nobody works on them automatically. ";
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
 const HUB = "The `tender` command in this session reaches the coordination hub for {{id}} only, while this claim holds: `tender task show`, `tender task status <text>`, `tender msg <kind> <body>`, `tender msg ls`, `tender asks`, `tender ask <question>` (the same as writing `.tender/run/question.md`), `tender artifact <kind> <json>`, and `tender task new <repo> <title> --body <text>` to propose a follow-up task under {{id}} (refused when {{id}} is itself a follow-up or a planning task). The `.tender/run/` files below stay the way to report phases and findings and open the PR.\n\n";
 

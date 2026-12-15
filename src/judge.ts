@@ -142,7 +142,7 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
         await tr.comment(t, `judge (${run.agent} ${clean(run.model, 100)}): worth ${v.worth.toFixed(2)}, fixable ${v.fixable.toFixed(2)}, size ${v.size}. ${safeReason(v.reason, s.tracker)}${dup}\n\n${why}`);
         io.event?.("judge", r.key, t.id, { rule: id, ...v, labels }, "verdict");
         io.log(`judge ${id} ${t.id}: worth ${v.worth}, fixable ${v.fixable}, size ${v.size}`);
-        if (labels.length) await tr.addLabels(t, labels).then(() => io.log(`judge ${id} ${t.id}: labelled ${labels.join(", ")}`), (e) => io.log(`judge ${id} ${t.id}: labelling failed, add ${labels.join(", ")} by hand: ${e.message}`));
+        if (labels.length) await tr.addLabels(t, labels).then(() => io.log(`judge ${id} ${t.id}: labeled ${labels.join(", ")}`), (e) => io.log(`judge ${id} ${t.id}: labeling failed, add ${labels.join(", ")} by hand: ${e.message}`));
         continue;
       }
       if (spent()) continue;

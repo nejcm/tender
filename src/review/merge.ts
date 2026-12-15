@@ -83,7 +83,7 @@ export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session
   if (pr.base !== s.baseBranch) return no(`PR targets ${pr.base}, not ${s.baseBranch}`);
   if (pr.state !== "open") return no(`PR is ${pr.state.toUpperCase()}`);
   if (pr.draft) return no("PR is a draft");
-  if ([...prField(pr.labels, "labels"), ...ticketLabels].some((x) => x.toLowerCase() === OPT_OUT)) return no(`labelled ${OPT_OUT}`);
+  if ([...prField(pr.labels, "labels"), ...ticketLabels].some((x) => x.toLowerCase() === OPT_OUT)) return no(`labeled ${OPT_OUT}`);
   if (pr.mergeable === "no") return no("PR has merge conflicts");
   if (pr.review === "changes") return no("changes requested in review");
   const checks = prField(pr.checks, "checks").map((c) => c.state);

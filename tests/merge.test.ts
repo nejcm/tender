@@ -40,8 +40,8 @@ test("merge decision: hard blockers hold back any size and any mode but off", ()
     expect(m({ base: "release" }, undefined, s).reason).toBe("PR targets release, not main");
     expect(m({ mergeable: "no" }, undefined, s).reason).toBe("PR has merge conflicts");
     expect(m({ review: "changes" }, undefined, s).reason).toBe("changes requested in review");
-    expect(m({ labels: ["No-AutoMerge"] }, undefined, s).reason).toBe("labelled no-automerge");
-    expect(m({}, undefined, s, ["no-automerge"]).reason).toBe("labelled no-automerge");
+    expect(m({ labels: ["No-AutoMerge"] }, undefined, s).reason).toBe("labeled no-automerge");
+    expect(m({}, undefined, s, ["no-automerge"]).reason).toBe("labeled no-automerge");
     expect(m({ checks: [ok, chk("failed")] }, undefined, s).reason).toBe("1 check(s) failed");
     expect(m({ checks: [chk("failed")] }, undefined, s).merge).toBe(false);
     expect(m({ checks: [ok, chk("pending")] }, undefined, s).merge).toBe("wait");

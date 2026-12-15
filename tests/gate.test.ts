@@ -228,7 +228,7 @@ test("a PR merged by hand closes the task even with auto-merge off; a parked or 
   expect([parked.state(), parked.f.calls, parked.merges()]).toEqual(["in_review", [], []]);
   const opted = setup("all", undefined, ["no-automerge"]);
   await opted.round();
-  expect([opted.state(), opted.steps(), opted.merges()]).toEqual(["in_review", [["task.bounced", "labelled no-automerge"]], []]);
+  expect([opted.state(), opted.steps(), opted.merges()]).toEqual(["in_review", [["task.bounced", "labeled no-automerge"]], []]);
 });
 
 test("a PR merged by hand from Ready to merge reaches done through the hub, parked or not", async () => {

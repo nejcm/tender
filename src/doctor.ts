@@ -30,7 +30,7 @@ const PROBE = {
 // [check, applies only with the sandbox]
 const MANUAL: [string, boolean][] = [
   ...Object.values(AGENTS).flatMap((a) => a.manual),
-  ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labelled tender", false],
+  ["`git push -u origin agent/<ID>` works, also with an SSH origin, and tender opens the PR from .tender/run/pr.md, labeled tender", false],
   [`writing under the repos root or another session's clone fails; commit, fetch, rebase and push -u work; ${forgeOf().sandboxProbe}`, true],
   ["a ticket that names a repo not in repos gets no task and no worktree; the hub logs why", false],
   ["issue → PR → in-review; closing the issue removes the window and the session clone", false],
