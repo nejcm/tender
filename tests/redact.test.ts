@@ -157,11 +157,14 @@ test("redactEnv also drops NAME=value secrets in machine output; redact leaves t
   for (const s of ["TOKEN+=v", "key==1", "PATH=/a:/b"]) expect(redactEnv(s)).toBe(s);
   expect(redactEnv("BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE")).toBe("BUILD_[redacted]=[redacted]");
   expect(redactEnv("API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----")).toBe("API_KEY=[redacted]");
+  const v = "FAKEKEY0".repeat(8);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
+  for (const raw of [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, `SECRET=Authorization: Bearer ${v}`, `BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, `BUILD_tdj_20261215_release_TOKEN=${pem}`]) expect(redactEnv(raw)).not.toContain(v);
 });
 
 test("a long run of near-matches is redacted in linear time", () => {
   const start = performance.now();
-  for (const s of ["KEY".repeat(350_000), "a=".repeat(520_000), "TOKEN= ".repeat(150_000), "a&".repeat(520_000), `sk-${"a-".repeat(520_000)}.md`, `tdr_${"a-".repeat(520_000)}`, `xoxb-${"1-".repeat(520_000)}`, `eyJabcdefg.ab.${"a-".repeat(520_000)}`, `sk-A${"a-".repeat(520_000)}-----BEGI`, `${"sk-".repeat(350_000)}.md`, `${"TOKEN".repeat(200_000)} =`, "\\n".repeat(520_000), "sk-".repeat(100_000), `sk-${"a".repeat(300_000)}`, "eyJ".repeat(100_000), "-----BEGIN PRIVATE KEY-----".repeat(40_000), "a".repeat(300_000), "a=\"".repeat(100_000), "-a".repeat(150_000)]) redactEnv(s);
+  for (const s of ["KEY".repeat(350_000), "a=".repeat(520_000), "TOKEN= ".repeat(150_000), "a&".repeat(520_000), `sk-${"a-".repeat(520_000)}.md`, `tdr_${"a-".repeat(520_000)}`, `xoxb-${"1-".repeat(520_000)}`, `eyJabcdefg.ab.${"a-".repeat(520_000)}`, `sk-A${"a-".repeat(520_000)}-----BEGI`, `${"sk-".repeat(350_000)}.md`, `${"TOKEN".repeat(200_000)} =`, "\\n".repeat(520_000), "sk-".repeat(100_000), `sk-${"a".repeat(300_000)}`, "eyJ".repeat(100_000), "-----BEGIN PRIVATE KEY-----".repeat(40_000), "a".repeat(300_000), "a=\"".repeat(100_000), "-a".repeat(150_000), "[redacted]a".repeat(100_000), "[redacted] ".repeat(100_000)]) redactEnv(s);
   expect(performance.now() - start).toBeLessThan(2000);
 });
 
