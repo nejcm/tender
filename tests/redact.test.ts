@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { exitLines, redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
+import { FAKE_TOKEN } from "./helpers";
 
 const SHORTEST = [
   `ghp_${"a".repeat(20)}`,
@@ -92,6 +93,49 @@ test("SHAs, idempotency keys, ordinary words and already-redacted text are left 
   ];
   for (const s of plain) expect(redact(s)).toBe(s);
   for (const s of plain) expect(redactEnv(s)).toBe(s);
+});
+
+test("a GitHub, Slack, Linear or tender token glued to a word character is redacted at full length with a digit; sk- and eyJ stay anchored", () => {
+  const glued = [
+    FAKE_TOKEN,
+    `github_pat_${"A1b2c".repeat(4)}AB_${"x1".repeat(29)}y`,
+    `lin_api_${"Ab1".repeat(13)}x`,
+    `xoxb-1234567890-1234567890-${"Ab1".repeat(8)}`,
+    `tdr_${"Ab1-_".repeat(8)}abc`,
+    `tdj_${"Ab1-_".repeat(4)}`,
+    `tdp_${"Ab1-".repeat(8)}`,
+  ];
+  for (const t of glued) for (const before of ["x", "key", "TOKEN_", "9"]) expect(redact(`a ${before}${t} b`)).toBe(`a ${before}[redacted] b`);
+  const kept = [
+    `keyghp_${"handler".repeat(6)}`,
+    "myghp_cache2",
+    `xghp_${"A1b2".repeat(8)}`,
+    `xgithub_pat_${"A1b2".repeat(20)}`,
+    `alin_api_${"loader".repeat(7)}`,
+    "slackxoxb-handler-config-loader",
+    "ROLLOUT_tdr_window_size_2",
+    `ask-ant-api03-${"Ab1_-".repeat(10)}`,
+    "heyJhbGciOiJIUzI1NiJ9.e30.abcdefghij1",
+  ];
+  for (const s of kept) expect(redact(s)).toBe(s);
+});
+
+test("a glued token is redacted at its full length and kept one character short, for every prefix variant", () => {
+  const floors: [string[], number][] = [
+    [["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], 36],
+    [["github_pat_"], 82],
+    [["lin_api_"], 40],
+    [["xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"], 20],
+    [["tdr_"], 43],
+    [["tdj_"], 20],
+    [["tdp_"], 32],
+  ];
+  for (const [prefixes, n] of floors) {
+    for (const p of prefixes) {
+      expect(redact(`x${p}1${"a".repeat(n - 1)}`)).toBe("x[redacted]");
+      expect(redact(`x${p}1${"a".repeat(n - 2)}`)).toBe(`x${p}1${"a".repeat(n - 2)}`);
+    }
+  }
 });
 
 test("redactEnv also drops NAME=value secrets in machine output; redact leaves them for prose", () => {
