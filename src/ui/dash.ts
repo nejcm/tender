@@ -50,7 +50,7 @@ const KEYS = new Map<string, Action>([
 ]);
 
 export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?: boolean }): Action | undefined {
-  if (k.ctrl) return k.name === "c" ? "quit" : undefined;
+  if (k.ctrl) return undefined;
   if (k.meta) return undefined;
   if (k.name === "g") return k.shift ? "last" : "first";
   if (k.name === "tab" && k.shift) return "prev";
@@ -246,7 +246,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let child: Bun.Subprocess | undefined;
   if (!installed()) throw new Error("@opentui/core is not installed (run bun install)");
   const { RGBA, StyledText, TextAttributes: A, TextRenderable, createCliRenderer } = await import("@opentui/core");
-  const r = await createCliRenderer({ exitOnCtrlC: true, exitSignals: [], targetFps: 30, onDestroy: () => void exit(0) });
+  const r = await createCliRenderer({ exitOnCtrlC: false, exitSignals: [], targetFps: 30, onDestroy: () => void exit(0) });
 
   async function exit(code: number, err?: unknown) {
     if (exiting) return;

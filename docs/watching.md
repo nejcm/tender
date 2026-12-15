@@ -36,7 +36,7 @@ Colours are truecolor; `NO_COLOR` (set and non-empty) switches to bold, dim and 
 | `o` | open the PR with `xdg-open` (only `https://github.com/<owner>/<repo>/pull/<n>` links) |
 | `r` | refresh now |
 | `?` | key help overlay |
-| `q`, `Ctrl-C` | quit; the terminal is restored on every exit (also `SIGTERM`, `SIGHUP`, crashes) |
+| `q` | quit (`Ctrl-C` does nothing, so a terminal copy shortcut that passes it through cannot close the dashboard); the terminal is restored on every exit (also `SIGTERM`, `SIGHUP`, crashes) |
 
 Everything shown is stripped of control, escape, bidi and invisible characters (zero-width joiner and non-joiner are kept for emoji and Persian/Indic text) and cut to the column width. Codex rows show `unknown` without tender's hooks in the template (see [Live state](#live-state)).
 

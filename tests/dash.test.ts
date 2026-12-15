@@ -10,10 +10,10 @@ const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: fals
 
 test("keys map to actions; unknown, ctrl and meta combos do nothing", () => {
   const k = (name: string, o = {}) => action({ name, ...o });
-  expect([k("j"), k("down"), k("k"), k("up"), k("g"), k("g", { shift: true }), k("return"), k("tab"), k("escape"), k("a"), k("o"), k("r"), k("?"), k("q"), k("c", { ctrl: true })]).toEqual([
-    "down", "down", "up", "up", "first", "last", "focus", "tab", "back", "attach", "open", "refresh", "help", "quit", "quit",
+  expect([k("j"), k("down"), k("k"), k("up"), k("g"), k("g", { shift: true }), k("return"), k("tab"), k("escape"), k("a"), k("o"), k("r"), k("?"), k("q")]).toEqual([
+    "down", "down", "up", "up", "first", "last", "focus", "tab", "back", "attach", "open", "refresh", "help", "quit",
   ]);
-  expect([k("x"), k("toString"), k("__proto__"), k("j", { ctrl: true }), k("q", { meta: true })]).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  expect([k("x"), k("toString"), k("__proto__"), k("j", { ctrl: true }), k("c", { ctrl: true }), k("q", { meta: true })]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
   expect([k("t"), k("left"), k("right")]).toEqual(["tree", "left", "right"]);
 });
 
