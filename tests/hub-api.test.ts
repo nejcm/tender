@@ -19,7 +19,7 @@ const setup = (route?: Route, openClaims?: number) => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims);
+  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims === undefined ? undefined : { claims: openClaims, is: () => true });
   let n = 0;
   const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`) => {
     const headers: Record<string, string> = {};

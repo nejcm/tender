@@ -231,6 +231,54 @@ test("a hub-only host's local hub allows the hub's default open claims, as hub s
   expect(got).toEqual([...Array(OPEN_CLAIMS).fill(200), 429]);
 });
 
+for (const max of [2, OPEN_CLAIMS + 4])
+  test(`on a run host with maxConcurrent ${max} the local hub caps only its runner's node at it, and the owner at the hub's default`, async () => {
+    const ws = join(root, `per-identity-cap-${max}-ws`);
+    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], runner: { maxConcurrent: max }, hub: { sources: [] } });
+    const local = localHub(cfg, () => {}, fakeIo().io, { node: true });
+    for (let i = 0; i < max + OPEN_CLAIMS + 2; i++) propose(local.db, Date.now(), 1, { repo: "acme/web", title: `t${i}` });
+    const claims = async (file: string, first: number, n: number) => {
+      const token = readFileSync(join(ws, file), "utf8").trim();
+      const got: number[] = [];
+      for (let id = first; id < first + n; id++) got.push((await local.route(fetch)(`${LOCAL_HUB}/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `c${id}` }, body: "{}" })).status);
+      return got;
+    };
+    expect(await claims("node.token", 1, max + 1)).toEqual([...Array(max).fill(200), 429]);
+    expect(await claims("owner.token", max + 2, OPEN_CLAIMS + 1)).toEqual([...Array(OPEN_CLAIMS).fill(200), 429]);
+  });
+
+test("a runner on a renamed host keeps its maxConcurrent through the node token it re-mints under the new name", async () => {
+  const ws = join(root, "renamed-ws");
+  const clock = { at: T0 };
+  const now = () => clock.at;
+  const cfgOf = (host: string) => config({ host, workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], runner: { maxConcurrent: OPEN_CLAIMS + 4 }, hub: { sources: [] } });
+  localHub(cfgOf("old"), () => {}, fakeIo().io, { node: true, now }).db.close();
+  const local = localHub(cfgOf("new"), () => {}, fakeIo().io, { node: true, now });
+  const old = readFileSync(join(ws, "node.token"), "utf8").trim();
+  clock.at += SESSION_LIFE.ttl + 1;
+  const max = OPEN_CLAIMS + 4;
+  for (let i = 0; i <= max; i++) propose(local.db, clock.at, 1, { repo: "acme/web", title: `t${i}` });
+  const got: number[] = [];
+  for (let n = 1; n <= max + 1; n++) got.push((await local.route(fetch)(`${LOCAL_HUB}/v1/tasks/T-${n}/claim`, { method: "POST", headers: { authorization: `Bearer ${old}`, "content-type": "application/json", "idempotency-key": `c${n}` }, body: "{}" })).status);
+  expect(readFileSync(join(ws, "node.token"), "utf8").trim()).not.toBe(old);
+  expect(got).toEqual([...Array(max).fill(200), 429]);
+});
+
+test("renew and startup take twice the runner's maxConcurrent in holds from every identity of a local run", async () => {
+  const ws = join(root, "holds-ws");
+  const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], runner: { maxConcurrent: 80 }, hub: { sources: [] } });
+  const local = localHub(cfg, () => {}, fakeIo().io, { node: true });
+  let key = 0;
+  const send = async (file: string, path: string, n: number) => {
+    const token = readFileSync(join(ws, file), "utf8").trim();
+    const holds = Array.from({ length: n }, () => ({ task: "T-1", attempt_id: 1, fence: 1 }));
+    return (await local.route(fetch)(`${LOCAL_HUB}${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `h${++key}` }, body: JSON.stringify({ holds }) })).status;
+  };
+  const got: string[] = [];
+  for (const file of ["node.token", "owner.token"]) for (const path of ["/v1/renew", "/v1/startup"]) got.push(`${file} ${path} ${await send(file, path, 160)} ${await send(file, path, 161)}`);
+  expect(got).toEqual(["node.token /v1/renew 200 400", "node.token /v1/startup 200 400", "owner.token /v1/renew 200 400", "owner.token /v1/startup 200 400"]);
+});
+
 test("a second start reuses the store and both tokens", async () => {
   const h = single();
   const tokens = () => [readFileSync(join(h.ws, "owner.token"), "utf8"), readFileSync(join(h.ws, "node.token"), "utf8")];

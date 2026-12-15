@@ -359,7 +359,7 @@ const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact
 const HOUR = 3_600_000;
 
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false, logins?: HubLogins) {
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, nodeCap?: { claims: number; is: (identityId: number) => boolean }, needsApp = false, logins?: HubLogins) {
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -411,7 +411,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
   const holdsIn = (b: Body) => {
     const all = list(b, "holds");
-    const max = Math.max(MAX_HOLDS, 2 * openClaims);
+    const max = Math.max(MAX_HOLDS, 2 * Math.max(OPEN_CLAIMS, nodeCap?.claims ?? 0));
     if (all.length > max) throw bad(`at most ${max} holds`);
     return all.map((v) => {
       const h = obj(v, "a hold");
@@ -491,8 +491,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
 
   const room = (c: Ctx) => {
     const open = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ${inSet(HOLDING)}`).get(c.caller.identityId)!.n;
-    if (open >= openClaims) throw new Limited(60, `${open} open claims; report or release one first`);
-    return openClaims - open;
+    const cap = nodeCap?.is(c.caller.identityId) ? nodeCap.claims : OPEN_CLAIMS;
+    if (open >= cap) throw new Limited(60, `${open} open claims; report or release one first`);
+    return cap - open;
   };
   // Read inside the write: a poll or webhook may change the task's labels at any time.
   const covered = (c: Ctx) => {
