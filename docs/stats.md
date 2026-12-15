@@ -31,7 +31,7 @@ From this host's store's events. A host with a hub URL (`runner.hub` or `dev.hub
 
 Per repo, also from events:
 
-- `judge`: each verdict (not one adopted from a comment) against what happened next. *Worked*: the ticket had a `start` event after the verdict. *Closed*: no start, and intake last saw the ticket `closed` or `done` (a `reopened` or `reopening` ticket is not closed). Agreed: the judge added the ready label and it was worked, or held it in shadow and it was closed. Disagreed: labelled but closed without work, or held but labelled by hand and worked. Neither is *not acted on*, outside the ratio.
+- `judge`: each verdict (not one adopted from a comment) against what happened next. *Worked*: the ticket had a `start` event after the verdict. *Closed*: no start, and intake last saw the ticket `closed` or `done` (a `reopened` or `reopening` ticket is not closed). Agreed: the judge added the ready label and it was worked, or held it in shadow and it was closed. Disagreed: labeled but closed without work, or held but labeled by hand and worked. Neither is *not acted on*, outside the ratio.
 - `recheck`: reopens out of rechecks, from the `recheck` event intake records per ticket: `gone` when the recheck closes it, `still` only once the reopen has landed (or a later sweep finds the ticket open again after a reopen that reported failure), so a failed or dropped reopen is not counted.
 
 ## By task type
