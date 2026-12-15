@@ -33,14 +33,14 @@ test("real-looking tokens of each family are redacted", () => {
     "ASIAIOSFODNN7EXAMPLE",
     "xoxp-123456789012-123456789012-abcdef",
     `lin_api_${"Ab1".repeat(14)}`,
-    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"].join("."),
     `tdj_${"Ab1-_".repeat(4)}`,
     `tdp_${"Ab1-".repeat(8)}`,
     "authorization: Bearer abc.def-ghi",
     `sk-ant-${"AbCdEf".repeat(4)}`,
     "sk-12345678901234567890",
     `sk-ant-${"abcdef".repeat(4)}`,
-    "sk-4f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f",
+    `sk-${"4f1c2d3e".repeat(4)}`,
     `sk-or-v1-${"0123456789abcdef".repeat(4)}`,
     `eyJhbGciOiJIUzI1NiJ9.e30.${"Ab1_-".repeat(9)}`,
     "sk-ant-api03-abcdefghij-klmnopqrst-uvwxyz1234",
@@ -56,7 +56,7 @@ test("a key block is redacted whole across lines, and to the end when cut before
   const block = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nIBAAK\n-----END RSA PRIVATE KEY-----";
   expect(redact(`key:\n${block}\nafter`)).toBe("key:\n[redacted]\nafter");
   expect(redact(`Authorization: Bearer ${block}\nafter`)).toBe("[redacted]\nafter");
-  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"].join(".");
   expect(redact(`the -----BEGIN PRIVATE KEY-----\n${jwt}\nnext`)).toBe("the [redacted]\n[redacted]\nnext");
   expect(redact(`OPENAI_API_KEY=sk-ant-api03-${"Ab1_-".repeat(10)}${block}\nafter`)).toBe("OPENAI_API_KEY=[redacted][redacted]\nafter");
   expect(redact(`${jwt}${block}`)).toBe("[redacted][redacted]");
