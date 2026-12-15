@@ -354,3 +354,29 @@ test("text after a key block, a header or an escaped quote in a secret value is 
       expect(out).toEndWith("\nnext");
     }
 });
+
+test("an escaped quote after a header, a CR or space before a key block's newline, an escaped newline before a header or in a cut key, and text glued after a closing quote are hidden", () => {
+  const v = "FAKEKEY0".repeat(8);
+  const pemCrlf = `-----BEGIN PRIVATE KEY-----\r\n${v}\r\n-----END PRIVATE KEY-----\r\n`;
+  const hidden = [
+    'CURL_SECRET_ARGS="-H \\"Authorization: Bearer abc123\\" --data FAKE_PRIVATE_VALUE"',
+    'API_KEY="Authorization: Bearer abc\\"FAKE_PRIVATE_VALUE"',
+    `API_KEY='${pemCrlf}FAKE_PRIVATE_VALUE'`,
+    `API_KEY="-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY----- \n FAKE_PRIVATE_VALUE"`,
+    `API_KEY=\\"${pemCrlf} FAKE_PRIVATE_VALUE`,
+    'TOKEN="abc"FAKE_PRIVATE_VALUE next',
+  ];
+  for (const raw of hidden) {
+    expect(redactEnv(raw)).not.toContain("FAKE_PRIVATE_VALUE");
+    expect(redactEnv(`${raw}\nnext`)).toEndWith("\nnext");
+  }
+  expect(redact('{"h":"Authorization: Bearer abc\\nAuthorization: Bearer FAKE_PRIVATE_VALUE"}')).toBe('{"h":"[redacted]\\n[redacted]"}');
+  expect(redact(`{"k":"-----BEGIN PRIVATE KEY-----\\r\\n${v}\\r\\n${v}"}`)).toBe('{"k":"[redacted]"}');
+  for (const [raw, want] of [
+    ['export TOKEN="x"; next', "export TOKEN=[redacted] next"],
+    [`{"cmd":"OPTS=app.token=--password='two FAKE_PRIVATE_VALUE'"}`, '{"cmd":"OPTS=app.token=[redacted]'],
+  ]) {
+    expect(redactEnv(raw!)).toBe(want!);
+    expect(redactEnv(want!)).toBe(want!);
+  }
+});

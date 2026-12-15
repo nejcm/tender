@@ -20,8 +20,9 @@ export const TOKEN_SHAPES = [
   atWord(/eyJ[A-Za-z0-9_]{7,}\.[A-Za-z0-9_-]{2,}\.(?![A-Za-z0-9_-]{0,6}-----BEGIN )(?:[A-Za-z0-9_-]{7,}?(?=-----BEGIN )|[A-Za-z0-9_-]{7,})/g),
   atWord(/td[rjp]_(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g, `td(?:r_${fullBody("[A-Za-z0-9_-]", 43)}|j_${fullBody("[A-Za-z0-9_-]", 20)}|p_${fullBody("[A-Za-z0-9_-]", 32)})`),
   // After the prefixed shapes, whose tokens a cut block's base64-like runs would split, and before the header rule, which would take the BEGIN line; the END scan is bounded and stops at the next header, so a long text stays fast.
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,65536}?-----END [A-Z ]*PRIVATE KEY-----|(?:[\s\\]*[A-Za-z0-9+/=]{20,})*)/g,
-  atWord(/Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|Basic)[ \t]+[^\s"'`]+/gi),
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,65536}?-----END [A-Z ]*PRIVATE KEY-----|(?:(?:\s|\\[nrt]?)*[A-Za-z0-9+/=]{20,})*)/g,
+  // The credential stops at an escaped \n, \r or \t, where printed JSON may start the next header.
+  atWord(/Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|Basic)[ \t]+(?:(?!\\[nrt])[^\s"'`])+/gi),
 ];
 
 // Only where no name character precedes, so each name is searched for a keyword once.
@@ -32,14 +33,21 @@ const isSpace = (s: string, i: number) => {
   return c <= 0x7f ? c === 0x20 || (c >= 0x09 && c <= 0x0d) : /\s/.test(s[i]!);
 };
 
-// `cover[i]` is the end of a token shape that covers `i`, or 0: a scan jumps it whole, since a key block holds spaces, newlines and quotes;
-// the newline right after a shape (a key block's own) does not end a quoted value.
+// The newline ending a token shape's line (a key block's own), after any trailing spaces or \r, does not end a quoted value.
+function endsShapeLine(s: string, cover: Int32Array, nl: number) {
+  let k = nl - 1;
+  while (k >= 0 && !cover[k] && (s[k] === " " || s[k] === "\t" || s[k] === "\r")) k--;
+  return k >= 0 && cover[k] !== 0;
+}
+
+// `cover[i]` is the end of a token shape that covers `i`, or 0: a scan jumps it whole, since a key block holds spaces, newlines and quotes.
 function quotedEnd(s: string, start: number, cover: Int32Array): number {
   const q = s[start];
   if (q !== '"' && q !== "'") return -1;
   for (let j = start + 1; j < s.length; j++) {
-    if (cover[j]) j = cover[j] - 1;
-    else if (s[j] === "\n" && !cover[j - 1]) return -1;
+    // A header's credential can end in the backslash of an escaped quote, which then still escapes it.
+    if (cover[j]) j = cover[j] - (q === '"' && s[cover[j] - 1] === "\\" && s[cover[j]] !== "\n" ? 0 : 1);
+    else if (s[j] === "\n" && !endsShapeLine(s, cover, j)) return -1;
     else if (q === '"' && s[j] === "\\" && j + 1 < s.length && s[j + 1] !== "\n") j++;
     else if (s[j] === q) {
       if (q === "'" && s[j + 1] === "\\" && s[j + 2] === "'" && s[j + 3] === "'") j += 3;
@@ -68,6 +76,11 @@ export function redactEnv(s: string): string {
   ENV_NAME.lastIndex = 0;
   let wsEnd = 0;
   let lineCovered = 0;
+  const wordEnd = (i: number) => {
+    if (i < wsEnd) return wsEnd;
+    while (i < s.length && (cover[i] || !isSpace(s, i))) i = cover[i] || i + 1;
+    return (wsEnd = i);
+  };
   for (let m; (m = ENV_NAME.exec(s)); ) {
     const start = m.index + m[0].length;
     if (start >= s.length || isSpace(s, start) || start < lineCovered) continue;
@@ -75,16 +88,11 @@ export function redactEnv(s: string): string {
     // A quote opened but not reliably closed, as in a cut line, hides the rest of the line: its words may all be the value.
     if (end < 0 && (s[start] === '"' || s[start] === "'" || (s[start] === "\\" && s[start + 1] === '"'))) {
       let eol = start;
-      while (eol < s.length && (cover[eol] || s[eol] !== "\n" || cover[eol - 1])) eol = cover[eol] || eol + 1;
+      while (eol < s.length && (cover[eol] || s[eol] !== "\n" || endsShapeLine(s, cover, eol))) eol = cover[eol] || eol + 1;
       end = lineCovered = eol;
-    }
-    if (end < 0) {
-      if (start >= wsEnd) {
-        let i = start;
-        while (i < s.length && (cover[i] || !isSpace(s, i))) i = cover[i] || i + 1;
-        wsEnd = i;
-      }
-      end = wsEnd;
+    } else {
+      // A closed quote runs on to the next space, as a shell word does: `"a"b` and `'a'"}` are one value.
+      end = wordEnd(end < 0 ? start : end);
     }
     spans.push([start, end]);
   }
