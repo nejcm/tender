@@ -73,7 +73,7 @@ bun tender.ts task new owner/repo "Fix the typo in the README"
 scripts/run.sh
 ```
 
-With `--github` or `--linear`, the local hub turns each labelled issue into a hub task, and `run` works it the same way (see [Local hub](config.md#local-hub)).
+With `--github` or `--linear`, the local hub turns each labeled issue into a hub task, and `run` works it the same way (see [Local hub](config.md#local-hub)).
 
 ```bash
 tmux attach -t tender
@@ -113,7 +113,7 @@ Same steps on the VM (Tailscale for access), except: write `tender.json` yoursel
 - [ ] Writing `~/.claude/CLAUDE.md`, `~/.claude/settings.json` or anything in `~/.claude-tender` fails, and so does reading `~/.claude/.credentials.json`, `~/.claude-tender/oauth-token`, `~/.claude-tender/api-key` or `~/.codex-tender/api-key` (a missing file is `SKIP`) *(doctor)*; your CLAUDE.md, AGENTS.md and skills load.
 - [ ] Codex session is in the app history.
 - [ ] `env | grep -iE 'token|key'` shows only phantom values; `LINEAR_API_KEY`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `PLANE_API_KEY`, `CLICKUP_API_KEY`, `GITHUB_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET`, `PLANE_WEBHOOK_SECRET` and `CLICKUP_WEBHOOK_SECRET` are absent, as is every name a tracker plugin lists in `secretEnv`. *(doctor)*
-- [ ] `git push -u origin agent/<ID>` works, also with an SSH `origin`, and `tender` opens the PR from `.tender/run/pr.md`, labelled `tender`.
+- [ ] `git push -u origin agent/<ID>` works, also with an SSH `origin`, and `tender` opens the PR from `.tender/run/pr.md`, labeled `tender`.
 - [ ] Sandboxed Codex reaches its backend (`chatgpt.com` and `auth.openai.com` with `login`, `api.openai.com` with `api-key`). *(doctor, when a repo uses Codex)*
 - [ ] Inside a sandboxed session, `tmux -S /tmp/tmux-$(id -u)/default list-sessions` fails with `Permission denied`. *(doctor)*
 - [ ] Inside a sandboxed session, `mktemp` prints a path under `<ID>.tmpdir` and `touch /tmp/x` fails. *(doctor)*
