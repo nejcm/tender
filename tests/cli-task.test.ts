@@ -536,7 +536,7 @@ test("why prints the hub's reasons, each runner that may claim with what it woul
   tx(db, () => reportAuth(db, at, id("box"), { claude: { source: "token", status: "paused", until: Date.UTC(2026, 10, 1, 1), reason: "usage\nlimit \x1b[31mhit" }, codex: { source: "login", status: "expiry", expires_at: Date.UTC(2026, 11, 20) } }));
   reportAuth(db, at, id("pod"), {});
   const runnerLines = (await why(io, node, "T-1", false, undefined, at)).split("\n").filter((l) => l.startsWith("runner "));
-  expect(runnerLines).toEqual(["runner box (nejc), seen 2 min ago: claude paused until 2026-11-01T01:00:00.000Z (usage limit hit), codex expiry 2026-12-20", "runner pod (nejc), seen 2 min ago"]);
+  expect(runnerLines).toEqual(["runner box (nejc), seen 2 min ago: claude paused until 2026-11-01 01:00 UTC (usage limit hit), codex expires 2026-12-20", "runner pod (nejc), seen 2 min ago"]);
   const g = await call(io, node, "POST", "/v1/tasks/T-1/claim", {}, box);
   await call(io, node, "POST", "/v1/tasks/T-1/release", { attempt_id: g.attempt_id, fence: g.fence, reason: "busy\x1b[2J\n  not_claimable: T-1 is done" }, box);
   const given = (await why(io, node, "T-1", false, undefined, at)).split("\n");
@@ -545,6 +545,15 @@ test("why prints the hub's reasons, each runner that may claim with what it woul
   expect(parseArgs(["why"])).toEqual({ error: "why needs a <task>" });
   expect(parseArgs(["why", "bogus"])).toEqual({ error: "bogus: a task is T-<n> or <system>:<external id>" });
   expect(parseArgs(["why", "github:acme/web#12", "--json"])).toMatchObject({ cmd: "why", id: "github:acme/web#12", opts: {} });
+});
+
+test("why on a ticket with no task prints the ref, and flattens and cuts each reason at 1000 characters", async () => {
+  const answer = { ref: "github:acme/web#12", repo: null, reasons: [{ code: "ticket_unread", text: `line\n${"x".repeat(1200)}` }], runners: [] };
+  const io = { fetch: (async () => Response.json(answer)) as unknown as typeof fetch };
+  const [head, reason, ...rest] = (await why(io, { hub: "http://h", tokenFile: "", token: "t" }, "github:acme/web#12", false)).split("\n");
+  expect([head, rest]).toEqual(["github:acme/web#12: no task", []]);
+  expect(reason).toStartWith("  ticket_unread: line x");
+  expect(reason!.length).toBeLessThanOrEqual("  ticket_unread: ".length + 1000);
 });
 
 test("hostWhy names a repo this host does not serve, its sessions against maxConcurrent and its last pass's in-review count against maxInReview", () => {

@@ -105,7 +105,7 @@ const authIn = (v: unknown, at: number) => {
       if (!AGENT.test(agent) || !AGENT.test(source)) throw bad("an auth agent and its source must be lowercase names");
       if (!AUTH_STATUS.includes(status)) throw bad(`auth.${agent}.status must be one of ${AUTH_STATUS.join(", ")}`);
       if (status === "expiry") return [agent, { source, status, expires_at: int(a, "expires_at") }];
-      if (status === "broken") return [agent, { source, status, reason: clean(str(a, "reason"), 500) }];
+      if (status === "broken") return [agent, { source, status, reason: clean(redact(strip(str(a, "reason"))), 500) }];
       if (status === "paused") return [agent, { source, status, reason: clean(redact(strip(str(a, "reason"))), 500), until: pauseEnd(a, at) }];
       return [agent, { source, status }];
     }),
