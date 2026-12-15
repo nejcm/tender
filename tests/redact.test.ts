@@ -334,3 +334,21 @@ test("a quoted value cut before its closing quote hides the rest of its line, an
   redactEnv('a_key="'.repeat(200_000));
   expect(performance.now() - start).toBeLessThan(2000);
 });
+
+test("text glued after a key block, a header or an escaped quote in an unquoted secret value is hidden", () => {
+  const v = "FAKEKEY0".repeat(8);
+  const pemJ = JSON.stringify(`-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`).slice(1, -1);
+  for (const name of ["SERVICE_CREDENTIALS", "BUILD_tdj_20261215_release_CREDENTIALS"])
+    for (const value of [
+      `{"private_key":"${pemJ}","client_secret":"FAKE_PRIVATE_VALUE"}`,
+      `{"private_key":"-----BEGIN PRIVATE KEY-----\\n${v}\\nFAKE_PRIVATE_VALUE`,
+      `-----BEGIN OPENSSH PRIVATE KEY-----${v}-----END OPENSSH PRIVATE KEY-----:FAKE_PRIVATE_VALUE`,
+      `Authorization: Bearer ${v}:FAKE_PRIVATE_VALUE`,
+      '\\"abc\\"FAKE_PRIVATE_VALUE',
+    ]) {
+      const out = redactEnv(`${name}=${value}\nnext`);
+      expect(out).not.toContain("FAKE_PRIVATE_VALUE");
+      expect(out).toEndWith("\nnext");
+    }
+});
+

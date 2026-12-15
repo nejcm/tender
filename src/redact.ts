@@ -50,23 +50,6 @@ function quotedEnd(s: string, start: number): number {
     }
     return -1;
   }
-  if (q === "\\" && s[start + 1] === '"') {
-    for (let j = start + 2; j < s.length && s[j] !== "\n"; j++) {
-      if (s[j] === '"') return -1;
-      if (s[j] !== "\\") continue;
-      let k = j;
-      while (s[k] === "\\") k++;
-      const bs = k - j;
-      if (s[k] === '"') {
-        if (bs === 1) return k + 1;
-        if (bs % 2 === 0) return -1;
-        j = k;
-      } else {
-        j = bs % 2 === 1 && k < s.length && s[k] !== "\n" ? k : k - 1;
-      }
-    }
-    return -1;
-  }
   return -1;
 }
 
@@ -76,11 +59,14 @@ export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re
 /** `redact`, plus the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
 export function redactEnv(s: string): string {
   // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
-  const spans: [number, number][] = [];
+  const shapes: [number, number][] = [];
   for (const re of TOKEN_SHAPES) {
     re.lastIndex = 0;
-    for (let m; (m = re.exec(s)); ) spans.push([m.index, m.index + m[0].length]);
+    for (let m; (m = re.exec(s)); ) shapes.push([m.index, m.index + m[0].length]);
   }
+  shapes.sort((a, b) => a[0] - b[0]);
+  const spans = [...shapes];
+  let shape = 0;
   ENV_NAME.lastIndex = 0;
   let wsEnd = 0;
   let lineCovered = 0;
@@ -96,7 +82,13 @@ export function redactEnv(s: string): string {
     if (end < 0) {
       if (start >= wsEnd) {
         let i = start;
-        while (i < s.length && !isSpace(s, i)) i++;
+        // A shape's own spaces (a key header, `Authorization: Bearer`) do not end the value.
+        while (i < s.length) {
+          while (shape < shapes.length && shapes[shape]![1] <= i) shape++;
+          if (shape < shapes.length && shapes[shape]![0] <= i) i = shapes[shape]![1];
+          else if (isSpace(s, i)) break;
+          else i++;
+        }
         wsEnd = i;
       }
       end = wsEnd;
