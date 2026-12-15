@@ -155,6 +155,8 @@ test("redactEnv also drops NAME=value secrets in machine output; redact leaves t
   ];
   for (const [raw, want] of nested) expect(redactEnv(raw!)).toBe(want!);
   for (const s of ["TOKEN+=v", "key==1", "PATH=/a:/b"]) expect(redactEnv(s)).toBe(s);
+  expect(redactEnv("BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE")).toBe("BUILD_[redacted]=[redacted]");
+  expect(redactEnv("API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----")).toBe("API_KEY=[redacted]");
 });
 
 test("a long run of near-matches is redacted in linear time", () => {

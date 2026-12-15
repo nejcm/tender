@@ -31,7 +31,9 @@ const ENV_SECRET = /(?<![\w.-])(?=[\w.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CR
 export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), s);
 
 /** `redact`, plus the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
-export const redactEnv = (s: string) => redact(s).replace(ENV_SECRET, `$1${REDACTED}`);
+// Names first too: a glued token shape can take a name's KEY or TOKEN and leave its value bare. A key block's value is left whole for the key rule.
+export const redactEnv = (s: string) =>
+  redact(s.replace(ENV_SECRET, (m, name: string, value: string) => (/^["']?-----BEGIN\b/.test(value) ? m : redact(name) + REDACTED))).replace(ENV_SECRET, `$1${REDACTED}`);
 
 /** A session note as `excerpt` cuts it: stripped, then `redactEnv`, then cut, so neither an escape code nor the cut can split a secret from its name. */
 export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
