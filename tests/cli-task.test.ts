@@ -158,6 +158,63 @@ test("feed prints visible events as JSON lines, resumes after a cursor and stops
   await expect(feed(io, node, next + 100, false)).rejects.toThrow("hub: cursor_unknown");
 });
 
+test("a following feed retries a hub that went down from its cursor with backoff; a fatal refusal, --no-follow and --task still end it", async () => {
+  const { io, node, run } = setup();
+  await run("new", ["acme/web", "One"]);
+  let down = 0;
+  const polls: string[] = [];
+  const logs: string[] = [];
+  const refused = () => Promise.reject(Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionRefused" }));
+  const flaky = { fetch: ((r: Request) => (r.url.includes("/v1/feed") && (polls.push(r.url), down > 0) ? (down--, refused()) : io.fetch(r))) as typeof fetch, log: (m: string) => logs.push(m) };
+  const waits: number[] = [];
+  const wait = async (ms: number) => {
+    if (!waits.length) await run("new", ["acme/web", "Two"]);
+    waits.push(ms);
+  };
+  const lines: string[] = [];
+  const done = new Error("done");
+  const print = (l: string) => {
+    lines.push(l);
+    if (lines.length === 3) down = 2;
+    if (lines.length === 4) throw done;
+  };
+  await expect(feed(flaky, node, undefined, true, print, undefined, wait)).rejects.toBe(done);
+  const events = lines.map((l) => JSON.parse(l));
+  expect(events.map((e) => e.kind)).toEqual(["identity.created", "token.issued", "task.created", "task.created"]);
+  expect(new Set(events.map((e) => e.id)).size).toBe(4);
+  expect(waits).toEqual([1000, 2000]);
+  expect(logs).toEqual(["feed: Unable to connect. Is the computer able to access the url?; retrying in 1s", "feed: Unable to connect. Is the computer able to access the url?; retrying in 2s"]);
+  expect(polls.slice(1).map((u) => new URL(u).searchParams.get("after"))).toEqual(Array(3).fill(String(events[2].id)));
+
+  const cut = () => new Response(new ReadableStream({ pull: (c) => c.error(new Error("connection reset while reading body")) }), { status: 200 });
+  const pages = [() => Response.json({ events: [{ id: 1 }], next: 1 }), cut, () => Response.json({ events: [{ id: 2 }], next: 2 })];
+  const afters: (string | null)[] = [];
+  const resets = { fetch: (async (r: Request) => (afters.push(new URL(r.url).searchParams.get("after")), pages.shift()!())) as typeof fetch, log: (m: string) => logs.push(m) };
+  const ids: number[] = [];
+  waits.length = 0;
+  logs.length = 0;
+  const printId = (l: string) => {
+    ids.push(JSON.parse(l).id);
+    if (ids.length === 2) throw done;
+  };
+  await expect(feed(resets, node, 0, true, printId, undefined, wait)).rejects.toBe(done);
+  expect(ids).toEqual([1, 2]);
+  expect(afters).toEqual(["0", "1", "1"]);
+  expect(waits).toEqual([1000]);
+  expect(logs).toEqual(["feed: hub: the feed page was cut off; retrying in 1s"]);
+
+  waits.length = 0;
+  await expect(feed(flaky, node, events[3].id + 100, true, () => {}, undefined, wait)).rejects.toThrow("hub: cursor_unknown");
+  const dead = { ...node, tokenFile: join(root, "dead.token") };
+  writeFileSync(dead.tokenFile, "tdr_bogus");
+  await expect(feed(flaky, dead, undefined, true, () => {}, undefined, wait)).rejects.toThrow("hub: token_invalid");
+  down = 1;
+  await expect(feed(flaky, node, 0, false, () => {}, undefined, wait)).rejects.toThrow("Unable to connect");
+  down = 1;
+  await expect(feed(flaky, node, 0, true, () => {}, "T-1", wait)).rejects.toThrow("Unable to connect");
+  expect(waits).toEqual([]);
+});
+
 test("an interactive token claims only tasks reserved for its owner; --for me reserves a new task and filters ls", async () => {
   const { db, io, node, run } = setup();
   const as = (name: string, token: string) => {

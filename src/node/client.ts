@@ -2,10 +2,10 @@ import type { Database } from "bun:sqlite";
 import { HUB_BUSY_MS, openDb, type Schema } from "../db";
 import { type FeedEvent, ID_GAP } from "../protocol";
 import type { Config, EventKind, Io } from "../types";
-import { call, FEED_WAIT, token } from "./cli";
+import { call, fatal, FEED_WAIT, MAX_RETRY_MS, RETRY_MS, type Sleep, sleep, token } from "./cli";
 
+export { fatal, type Sleep };
 type Node = NonNullable<Config["node"]>;
-export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
 export const NODE_DB = "node.db";
 /** The URL a local hub answers on, in-process only. */
@@ -23,8 +23,6 @@ const NODE_SCHEMA: Schema = {
   ],
 };
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
-const RETRY_MS = 1000;
-const MAX_RETRY_MS = 60_000;
 
 // The hub's wait, not the recorder's: hooks, the node and workers share it, and its claims must not be dropped.
 export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_SCHEMA);
@@ -32,18 +30,6 @@ export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_SCHEM
 /** The last event this node delivered, or undefined before its first page. */
 export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;
 const save = (db: Database, eventId: number) => db.run("INSERT INTO feed_cursor VALUES (1, ?) ON CONFLICT DO UPDATE SET event_id = excluded.event_id", [eventId]);
-
-const sleep: Sleep = (ms, signal) =>
-  new Promise((done) => {
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
-  });
-
-/** A refusal that retrying will not fix: a 4xx other than 408/429 (bad token, revoked, unknown cursor). */
-export const fatal = (e: unknown) => {
-  const status = (e as { status?: number }).status;
-  return status !== undefined && status < 500 && status !== 408 && status !== 429;
-};
 
 /** Hands each feed event to `deliver` in order, from the cursor in `db`, until `stop` aborts; the cursor is saved and acked only after delivery, and a refused, silent or failed step is retried with backoff, and a cursor the hub no longer knows is dropped for the hub's read position. */
 export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Database, deliver: (e: FeedEvent) => unknown, stop = new AbortController().signal, wait: Sleep = sleep) {
