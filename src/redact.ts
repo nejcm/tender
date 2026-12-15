@@ -1,4 +1,4 @@
-import { excerpt } from "./util";
+import { excerpt, strip } from "./util";
 
 const REDACTED = "[redacted]";
 
@@ -24,15 +24,104 @@ export const TOKEN_SHAPES = [
   atWord(/Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|Basic)[ \t]+[^\s"'`]+/gi),
 ];
 
-// Only where no name character or placeholder precedes, so each name is searched once; a name a glued token shape cut (`BUILD_[redacted]`) is secret too.
-// One pass, so an outer quoted value is taken whole before an assignment inside it.
-const ENV_SECRET = /(?<![\w.-])(?<!\[redacted\])((?:(?=[\w.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))[\w.-]+|[\w.-]*(?:\[redacted\][\w.-]*)+)[ \t]*=(?!=)[ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)/gi;
+// Only where no name character precedes, so each name is searched for a keyword once.
+const ENV_NAME = /(?<![\w.-])(?=[\w.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))[\w.-]+[ \t]*=(?!=)[ \t]*/gi;
+
+const isSpace = (s: string, i: number) => {
+  const c = s.charCodeAt(i);
+  return c <= 0x7f ? c === 0x20 || (c >= 0x09 && c <= 0x0d) : /\s/.test(s[i]!);
+};
+
+function quotedEnd(s: string, start: number): number {
+  const q = s[start];
+  if (q === '"') {
+    for (let j = start + 1; j < s.length && s[j] !== "\n"; j++) {
+      if (s[j] === "\\" && j + 1 < s.length && s[j + 1] !== "\n") j++;
+      else if (s[j] === '"') return j + 1;
+    }
+    return -1;
+  }
+  if (q === "'") {
+    for (let j = start + 1; j < s.length && s[j] !== "\n"; j++) {
+      if (s[j] === "'") {
+        if (s[j + 1] === "\\" && s[j + 2] === "'" && s[j + 3] === "'") j += 3;
+        else return j + 1;
+      }
+    }
+    return -1;
+  }
+  if (q === "\\" && s[start + 1] === '"') {
+    for (let j = start + 2; j < s.length && s[j] !== "\n"; j++) {
+      if (s[j] === '"') return -1;
+      if (s[j] !== "\\") continue;
+      let k = j;
+      while (s[k] === "\\") k++;
+      const bs = k - j;
+      if (s[k] === '"') {
+        if (bs === 1) return k + 1;
+        if (bs % 2 === 0) return -1;
+        j = k;
+      } else {
+        j = bs % 2 === 1 && k < s.length && s[k] !== "\n" ? k : k - 1;
+      }
+    }
+    return -1;
+  }
+  return -1;
+}
 
 /** `s` with every known token shape replaced by `[redacted]`; unknown formats pass. */
 export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), s);
 
 /** `redact`, plus the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
-export const redactEnv = (s: string) => redact(s).replace(ENV_SECRET, `$1${REDACTED}`);
+export function redactEnv(s: string): string {
+  // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
+  const spans: [number, number][] = [];
+  for (const re of TOKEN_SHAPES) {
+    re.lastIndex = 0;
+    for (let m; (m = re.exec(s)); ) spans.push([m.index, m.index + m[0].length]);
+  }
+  ENV_NAME.lastIndex = 0;
+  let wsEnd = 0;
+  let lineCovered = 0;
+  for (let m; (m = ENV_NAME.exec(s)); ) {
+    const start = m.index + m[0].length;
+    if (start >= s.length || isSpace(s, start) || start < lineCovered) continue;
+    let end = quotedEnd(s, start);
+    // A quote opened but not reliably closed, as in a cut line, hides the rest of the line: its words may all be the value.
+    if (end < 0 && (s[start] === '"' || s[start] === "'" || (s[start] === "\\" && s[start + 1] === '"'))) {
+      const eol = s.indexOf("\n", start);
+      end = lineCovered = eol < 0 ? s.length : eol;
+    }
+    if (end < 0) {
+      if (start >= wsEnd) {
+        let i = start;
+        while (i < s.length && !isSpace(s, i)) i++;
+        wsEnd = i;
+      }
+      end = wsEnd;
+    }
+    spans.push([start, end]);
+  }
+  if (!spans.length) return s;
+  if (spans.length > 1) spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const parts: string[] = [];
+  let pos = 0;
+  let [start, end] = spans[0]!;
+  for (let i = 1; i < spans.length; i++) {
+    const [a, b] = spans[i]!;
+    if (a <= end) {
+      if (b > end) end = b;
+    } else {
+      parts.push(s.slice(pos, start), REDACTED);
+      pos = end;
+      start = a;
+      end = b;
+    }
+  }
+  parts.push(s.slice(pos, start), REDACTED, s.slice(end));
+  return parts.join("");
+}
 
 /** A session note as `excerpt` cuts it: stripped, then `redactEnv`, then cut, so neither an escape code nor the cut can split a secret from its name. */
 export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
@@ -43,7 +132,8 @@ const KEY_MARK = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g;
 export function exitLines(raw: string) {
   const at = raw.search(/(?:^|\n)exit status \d+\n$/);
   if (at < 0) return "";
-  const pane = raw.slice(0, at);
+  // Stripped per line first, so an invisible character cannot hide a name from redaction; the first-line drop needs the lines kept.
+  const pane = raw.slice(0, at).split("\n").map(strip).join("\n");
   const lineEnd = (i: number) => pane.indexOf("\n", i) + 1 || pane.length;
   // Markers in order, as the key rule pairs them: an END whose BEGIN is not kept (lost history, the dropped first line) goes with all before it, and a BEGIN not closed by the next marker runs to the end.
   const marks = [...pane.matchAll(KEY_MARK)];

@@ -245,3 +245,92 @@ test("exitLines: a megabyte of BEGIN markers on one line takes linear time", () 
   expect(exitLines(`\n${KEY[0].repeat(40_000)}${KEY.at(-1)}\nerr\nexit status 7\n`)).toBe("exit status 7");
   expect(performance.now() - start).toBeLessThan(2000);
 });
+
+test("redactEnv matches shapes and assignments on the original text, including nested quotes, glued pairs, unmatched quotes, quoted keys and repeated passes", () => {
+  const v = "FAKEKEY0".repeat(8);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
+  const hidden: [string, string][] = [
+    ["BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE"],
+    [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, v],
+    [`SECRET=Authorization: Bearer ${v}`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=${pem}`, v],
+    [`[env]BUILD_tdj_20261215_release_TOKEN=${v}`, v],
+    [`x=1 [env]BUILD_tdj_20261215_release_TOKEN=${v}`, v],
+    [`BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
+    [`[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
+    [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, v],
+    [`API_KEY="outer 'inner ${v}' tail"`, v],
+    [`API_KEY='outer "inner ${v}" tail'`, v],
+    [`API_KEY="outer \\"inner ${v}\\" tail"`, v],
+    [`DB_PASSWORD='p'\\''w ${v}'`, v],
+    [`{"cmd":"DB_PASSWORD=\\"two ${v}\\" ./run"}`, v],
+    [`{"cmd":"DB_PASSWORD=\\"two \\\\\\"${v}\\\\\\"\\" ./run"}`, v],
+    [`OUTER_TOKEN="foo INNER_PASSWORD="two ${v}" bar"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=--password="two ${v}"`, v],
+    [`cmd="PASSWORD=${v}" SECRET="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=prefix${FAKE_TOKEN}suffix`, FAKE_TOKEN.slice(4)],
+    [`Authorization: Bearer BUILD_tdj_20261215_release_TOKEN="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=${FAKE_TOKEN}${pem}`, v],
+    [`SECRET="unmatched_${v} next`, v],
+    [`SECRET='unmatched_${v} next`, v],
+    [`SECRET="unmatched --password="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN="unclosed_${v}\nnext`, v],
+    [`API_KEY="-----BEGIN PRIVATE KEY-----\\n${v}\\n-----END PRIVATE KEY-----\\n"`, v],
+    [`API_KEY="${pem}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN='${pem}'`, v],
+    [`API_KEY="key: ${pem}"`, v],
+    [`[redacted]TOKEN=${v}`, v],
+    [`BUILD_[redacted]_TOKEN=${v}`, v],
+    [`TOKEN=[redacted]${v}`, v],
+    [`[redacted]_ARGS=--password="two ${v}"`, v],
+  ];
+  for (const [raw, secret] of hidden) {
+    const once = redactEnv(raw);
+    const twice = redactEnv(once);
+    expect(once).not.toContain(secret);
+    expect(twice).not.toContain(secret);
+  }
+  const exact: [string, string][] = [
+    ["API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "API_KEY=[redacted]"],
+    [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, "BUILD_[redacted]=--password=[redacted]"],
+    [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, "BUILD_[redacted]=DB_PASSWORD=[redacted]"],
+    [`cmd="PASSWORD=${v}" next="hello world"`, `cmd="PASSWORD=[redacted] next="hello world"`],
+    ["BUILD_tdj_20261215_release_ARGS=plain", "BUILD_[redacted]=plain"],
+  ];
+  for (const [raw, want] of exact) {
+    expect(redactEnv(raw)).toBe(want);
+    expect(redactEnv(redactEnv(raw))).toBe(want);
+  }
+});
+
+test("redactEnv stays linear on repeated secret assignments and unclosed quotes", () => {
+  const start = performance.now();
+  for (const s of [
+    "TOKEN=".repeat(100_000),
+    `TOKEN="${"TOKEN=a".repeat(50_000)}"`,
+    `TOKEN="${'TOKEN=" '.repeat(50_000)}`,
+    `TOKEN='${"TOKEN=' ".repeat(50_000)}`,
+    `TOKEN=\\"${'TOKEN=\\" '.repeat(50_000)}`,
+    `TOKEN=" ${'TOKEN=\\" '.repeat(50_000)}`,
+    `TOKEN=\\" ${'TOKEN=" '.repeat(50_000)}`,
+    `TOKEN="${"a".repeat(500_000)}`,
+    `TOKEN='${"a".repeat(500_000)}`,
+    `TOKEN=\\"${"a".repeat(500_000)}`,
+    `TOKEN=\\"${"\\\\".repeat(250_000)}`,
+  ]) redactEnv(s);
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
+test("a quoted value cut before its closing quote hides the rest of its line, and a pane line's invisible characters cannot hide a name", () => {
+  for (const raw of ['DB_PASSWORD="two FAKE_PRIVATE_VALUE\\"', 'BUILD_tdj_20261215_release_TOKEN="two FAKE_PRIVATE_VALUE\\"', "DB_PASSWORD='two FAKE_PRIVATE_VALUE'\\''"]) {
+    expect(redactEnv(raw)).not.toContain("FAKE_PRIVATE_VALUE");
+    expect(redactEnv(`${raw}\nnext line`)).toEndWith("\nnext line");
+  }
+  for (const line of ["BUILD_tdj_20261215_release_TOKEN\u200b=FAKE_PRIVATE_VALUE", 'DB_PASSWORD=\u200b"two FAKE_PRIVATE_VALUE"', "SECRET=Authori\u200bzation: Bearer FAKE_PRIVATE_VALUE"])
+    expect(exitLines(`\n${line}\nexit status 126\n`)).not.toContain("FAKE_PRIVATE_VALUE");
+  const start = performance.now();
+  redactEnv('a_key="'.repeat(200_000));
+  expect(performance.now() - start).toBeLessThan(2000);
+});
