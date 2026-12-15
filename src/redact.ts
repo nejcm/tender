@@ -5,7 +5,7 @@ const REDACTED = "[redacted]";
 // After a word boundary or an escaped \n, \r or \t, so a token on a new line of printed JSON is still found; or inside a word where `glued` matches.
 const atWord = (re: RegExp, glued?: string) => new RegExp(String.raw`(?:\b|(?<=\\[nrt])${glued ? `|(?=${glued})` : ""})` + re.source, re.flags);
 
-// A token's documented length with a digit in it, which an identifier like `keyghp_handler` lacks.
+// A token body of at least `n` characters with a digit in it, which an identifier like `keyghp_handler` lacks.
 const fullBody = (chars: string, n: number) => `(?=${chars}{0,${n - 1}}\\d)${chars}{${n}}`;
 
 // Each shape's shortest match is at least REDACTED's length, so redacting never lengthens text past a cap.
@@ -28,7 +28,7 @@ export const TOKEN_SHAPES = [
 const ENV_SECRET = /(?<![\w.-])(?=[\w.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))([\w.-]+[ \t]*=(?!=)[ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)/gi;
 
 // A glued token shape can take a name's KEY or TOKEN, so a name the token rules cut is treated as secret too.
-const REDACTED_NAME = /(?<![\w.\]-])([\w.-]*(?:\[redacted\][\w.-]*)+[ \t]*=(?!=)[ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)/g;
+const REDACTED_NAME = /(?<![\w.-])(?<!\[redacted\])([\w.-]*(?:\[redacted\][\w.-]*)+[ \t]*=(?!=)[ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)/g;
 
 /** `s` with every known token shape replaced by `[redacted]`; unknown formats pass. */
 export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), s);
