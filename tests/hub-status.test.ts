@@ -419,4 +419,8 @@ test("a paused agent shows its end in status, and a pause stored with no end, wh
   expect(mine().nodes[0]!.auth).toEqual({ claude: { source: "token", status: "paused", reason: "usage limit" } });
   expect(hubLines("http://tender.local", mine(), T0)[1]).toEndWith("  auth claude paused (usage limit)");
   expect(authLines({ agents: { claude: { source: "token", status: "paused", reason: "usage limit" } }, forge: { name: "github", ok: true } })[0]).toBe("auth claude token  paused (usage limit)");
+
+  const secret = `ghp_${"a".repeat(36)}`;
+  expect((await renew({ claude: { source: "token", status: "broken", reason: `rejected ${secret}` }, codex: { source: "login", status: "paused", reason: `limit ${secret}`, until: T0 + 60_000 } })).status).toBe(200);
+  expect(JSON.stringify(mine().nodes[0]!.auth)).not.toContain(secret);
 });

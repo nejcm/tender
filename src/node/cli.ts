@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import type { AuthState } from "../protocol";
 import type { Config, Io } from "../types";
+import { authWord } from "../ui/status";
 import { clean, quote, save } from "../util";
 import { ticketArg, ticketRefs } from "../trackers/registry";
 
@@ -143,9 +145,9 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
 
 type Reason = { code: string; text: string };
 const ago = (at: number, ms: number) => `${Math.max(0, Math.round((at - ms) / 60_000))} min ago`;
-const authLine = (auth: Record<string, Wire> | undefined) =>
+const authLine = (auth: Record<string, AuthState> | undefined) =>
   Object.entries(auth ?? {})
-    .map(([a, s]) => `${a} ${s.status}${s.expires_at ? ` ${new Date(s.expires_at).toISOString().slice(0, 10)}` : ""}${s.until ? ` until ${new Date(s.until).toISOString()}` : ""}${s.reason ? ` (${clean(s.reason, 160)})` : ""}`)
+    .map(([a, s]) => `${clean(a, 32)} ${authWord(s)}`)
     .join(", ");
 
 /** Runs `tender why <ref>`: the hub's reasons for the task or ticket, one `code: text` line each, then each live runner that may claim it with what it would be refused; `host` adds what this runner host alone knows about the repo. */

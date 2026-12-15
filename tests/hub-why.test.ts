@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { memoryDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
-import { authenticate, type Grant, join, newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, type Grant, issue, join, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
 import { enqueue, type Route } from "../src/hub/outbox";
 import { type Pace, propose, reportAuth, UNREAD } from "../src/hub/tasks";
 import { enroll, GONE, newPool } from "../src/hub/pools";
@@ -180,6 +180,13 @@ test("a runner's credential states show, with another owner's reason left out", 
   expect(w.runners.find((r: { name: string }) => r.name === "codex").auth).toEqual({ claude: { source: "token", status: "paused", until: T0 + 3_600_000 } });
 });
 
+test("a runner with several live tokens is listed once, with its least refused token and its latest use", async () => {
+  const h = setup();
+  h.task();
+  issue(h.db, T0 + 60_000, idOf(h.db, "claude"), SESSION_LIFE, null, { repos: ["acme/web"], actions: ["*"], kinds: ["docs"] });
+  expect((await h.why()).runners).toMatchObject([{ name: "claude", last_seen_at: T0 + 60_000, reasons: [] }]);
+});
+
 const say = (db: Database, kind: string, subject: "task" | "run", id: number, actor: number | null, data: object = {}) =>
   db.run("INSERT INTO events (at, host, repo, ticket, kind, actor_id, subject_type, subject_id, data) VALUES (?, 'hub', 'acme/web', 'gh-12', ?, ?, ?, ?, ?)", [new Date(T0 + 1).toISOString(), kind, actor, subject, id, JSON.stringify(data)]);
 const idOf = (db: Database, name: string) => db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE name = ?").get(name)!.id;
@@ -255,7 +262,9 @@ test("an unsent tracker write's error is redacted", async () => {
   h.task("Ticketed", { refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
   tx(h.db, () => enqueue(h.db, T0, null, 1, { op: "comment", body: "hi" }, "k-1"));
   h.db.run("UPDATE outbox SET attempts = 2, error = 'failed with ghp_1234567890abcdefghij1234567890abcdef'");
-  const sent = (await h.why()).reasons.find((r: { code: string }) => r.code === "outbox");
+  const w = await h.why();
+  expect(h.codes(w)).toEqual(["claimable", "outbox"]);
+  const sent = w.reasons.find((r: { code: string }) => r.code === "outbox");
   expect(sent.text).not.toContain("ghp_1234567890");
 });
 
@@ -321,7 +330,12 @@ test("a stopped task names its gate reason, its duplicates and how it reopens; a
   say(h.db, "task.blocked", "task", 3, null, { by: "hub", cause: "possible_duplicate", duplicate_of: [2] });
   expect((await h.why("T-3")).reasons.at(-1).text).toContain("possible_duplicate of T-2");
 
+  h.task("Model");
+  h.db.run("UPDATE tasks SET state = 'blocked' WHERE id = 4");
+  say(h.db, "task.blocked", "task", 4, null, { by: "hub", cause: "agent_model", end_reason: "agent_model" });
+  expect((await h.why("T-4")).reasons.at(-1).text).toMatch(/^blocked by hub at .*: agent_model; reopen: tender task reopen T-4$/);
+
   h.task("Plan", { kind: PLANNER });
-  h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = 4");
-  expect((await h.why("T-4")).reasons.find((r: { code: string }) => r.code === "in_review").text).toBe("waits for its child tasks to close");
+  h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = 5");
+  expect((await h.why("T-5")).reasons.find((r: { code: string }) => r.code === "in_review").text).toBe("waits for its child tasks to close");
 });
