@@ -99,7 +99,8 @@ test("an A→B→A reply chain stops at hub.limits.hopLimit", async () => {
   };
   const short = await chain(setup(2));
   expect(short.replies).toBe(2);
-  expect([short.refused.status, short.refused.body.error]).toEqual([409, "hop_limit"]);
+  expect(short.refused.body).toEqual({ error: "hop_limit", message: "T-1: this reply chain is full (at most 2 replies); stop replying and ask a person" });
+  expect(short.refused.status).toBe(409);
   expect((await chain(setup())).replies).toBe(HOP_LIMIT);
 
   const h = setup();

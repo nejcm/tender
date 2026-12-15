@@ -38,7 +38,7 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   const parent = p.replyTo === undefined ? undefined : db.query<{ task_id: number; hops: number }, [number]>("SELECT task_id, hops FROM messages WHERE id = ?").get(p.replyTo);
   if (p.replyTo !== undefined && parent?.task_id !== task.id) throw new HubError("bad_request", 400, `reply_to ${p.replyTo} is not a message on T-${task.id}`);
   const hops = parent ? parent.hops + 1 : 0;
-  if (hops > hopLimit) throw new HubError("hop_limit", 409, `T-${task.id}: a reply chain holds at most ${hopLimit} replies; start a new message`);
+  if (hops > hopLimit) throw new HubError("hop_limit", 409, `T-${task.id}: this reply chain is full (at most ${hopLimit} replies); stop replying and ask a person`);
   const hash = createHash("sha256").update(`${c.identityId}\n${p.replyTo ?? ""}\n${p.kind}\n${p.body}`).digest("hex");
   const dupe = db.query<{ id: number }, [number, string]>("SELECT id FROM messages WHERE task_id = ? AND payload_hash = ?").get(task.id, hash);
   if (dupe) return { message_id: dupe.id, dropped: "duplicate" };
