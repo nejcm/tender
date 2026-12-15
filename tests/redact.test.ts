@@ -164,7 +164,7 @@ test("redactEnv also drops NAME=value secrets in machine output; redact leaves t
 
 test("a long run of near-matches is redacted in linear time", () => {
   const start = performance.now();
-  for (const s of ["KEY".repeat(350_000), "a=".repeat(520_000), "TOKEN= ".repeat(150_000), "a&".repeat(520_000), `sk-${"a-".repeat(520_000)}.md`, `tdr_${"a-".repeat(520_000)}`, `xoxb-${"1-".repeat(520_000)}`, `eyJabcdefg.ab.${"a-".repeat(520_000)}`, `sk-A${"a-".repeat(520_000)}-----BEGI`, `${"sk-".repeat(350_000)}.md`, `${"TOKEN".repeat(200_000)} =`, "\\n".repeat(520_000), "sk-".repeat(100_000), `sk-${"a".repeat(300_000)}`, "eyJ".repeat(100_000), "-----BEGIN PRIVATE KEY-----".repeat(40_000), "a".repeat(300_000), "a=\"".repeat(100_000), "-a".repeat(150_000), "[redacted]a".repeat(100_000), "[redacted] ".repeat(100_000)]) redactEnv(s);
+  for (const s of ["KEY".repeat(350_000), "a=".repeat(520_000), "TOKEN= ".repeat(150_000), "a&".repeat(520_000), `sk-${"a-".repeat(520_000)}.md`, `tdr_${"a-".repeat(520_000)}`, `xoxb-${"1-".repeat(520_000)}`, `eyJabcdefg.ab.${"a-".repeat(520_000)}`, `sk-A${"a-".repeat(520_000)}-----BEGI`, `${"sk-".repeat(350_000)}.md`, `${"TOKEN".repeat(200_000)} =`, "\\n".repeat(520_000), "sk-".repeat(100_000), `sk-${"a".repeat(300_000)}`, "eyJ".repeat(100_000), "-----BEGIN PRIVATE KEY-----".repeat(40_000), "a".repeat(300_000), "a=\"".repeat(100_000), "-a".repeat(150_000), "[redacted]a".repeat(100_000), "[redacted] ".repeat(100_000), `A_KEY="-----BEGIN PRIVATE KEY-----\n${"a".repeat(30)}\n-----END PRIVATE KEY-----\nx `.repeat(15_000)]) redactEnv(s);
   expect(performance.now() - start).toBeLessThan(2000);
 });
 
@@ -335,7 +335,7 @@ test("a quoted value cut before its closing quote hides the rest of its line, an
   expect(performance.now() - start).toBeLessThan(2000);
 });
 
-test("text glued after a key block, a header or an escaped quote in an unquoted secret value is hidden", () => {
+test("text after a key block, a header or an escaped quote in a secret value is hidden", () => {
   const v = "FAKEKEY0".repeat(8);
   const pemJ = JSON.stringify(`-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`).slice(1, -1);
   for (const name of ["SERVICE_CREDENTIALS", "BUILD_tdj_20261215_release_CREDENTIALS"])
@@ -345,10 +345,12 @@ test("text glued after a key block, a header or an escaped quote in an unquoted 
       `-----BEGIN OPENSSH PRIVATE KEY-----${v}-----END OPENSSH PRIVATE KEY-----:FAKE_PRIVATE_VALUE`,
       `Authorization: Bearer ${v}:FAKE_PRIVATE_VALUE`,
       '\\"abc\\"FAKE_PRIVATE_VALUE',
+      `"-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n FAKE_PRIVATE_VALUE"`,
+      `'-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY----- FAKE_PRIVATE_VALUE`,
+      `"-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n FAKE_PRIVATE_VALUE`,
     ]) {
       const out = redactEnv(`${name}=${value}\nnext`);
       expect(out).not.toContain("FAKE_PRIVATE_VALUE");
       expect(out).toEndWith("\nnext");
     }
 });
-

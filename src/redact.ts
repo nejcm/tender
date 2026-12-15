@@ -32,23 +32,19 @@ const isSpace = (s: string, i: number) => {
   return c <= 0x7f ? c === 0x20 || (c >= 0x09 && c <= 0x0d) : /\s/.test(s[i]!);
 };
 
-function quotedEnd(s: string, start: number): number {
+// `cover[i]` is the end of a token shape that covers `i`, or 0: a scan jumps it whole, since a key block holds spaces, newlines and quotes;
+// the newline right after a shape (a key block's own) does not end a quoted value.
+function quotedEnd(s: string, start: number, cover: Int32Array): number {
   const q = s[start];
-  if (q === '"') {
-    for (let j = start + 1; j < s.length && s[j] !== "\n"; j++) {
-      if (s[j] === "\\" && j + 1 < s.length && s[j + 1] !== "\n") j++;
-      else if (s[j] === '"') return j + 1;
+  if (q !== '"' && q !== "'") return -1;
+  for (let j = start + 1; j < s.length; j++) {
+    if (cover[j]) j = cover[j] - 1;
+    else if (s[j] === "\n" && !cover[j - 1]) return -1;
+    else if (q === '"' && s[j] === "\\" && j + 1 < s.length && s[j + 1] !== "\n") j++;
+    else if (s[j] === q) {
+      if (q === "'" && s[j + 1] === "\\" && s[j + 2] === "'" && s[j + 3] === "'") j += 3;
+      else return j + 1;
     }
-    return -1;
-  }
-  if (q === "'") {
-    for (let j = start + 1; j < s.length && s[j] !== "\n"; j++) {
-      if (s[j] === "'") {
-        if (s[j + 1] === "\\" && s[j + 2] === "'" && s[j + 3] === "'") j += 3;
-        else return j + 1;
-      }
-    }
-    return -1;
   }
   return -1;
 }
@@ -59,36 +55,33 @@ export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re
 /** `redact`, plus the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
 export function redactEnv(s: string): string {
   // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
-  const shapes: [number, number][] = [];
+  const spans: [number, number][] = [];
+  const cover = new Int32Array(s.length);
   for (const re of TOKEN_SHAPES) {
     re.lastIndex = 0;
-    for (let m; (m = re.exec(s)); ) shapes.push([m.index, m.index + m[0].length]);
+    for (let m; (m = re.exec(s)); ) {
+      const end = m.index + m[0].length;
+      spans.push([m.index, end]);
+      for (let i = m.index; i < end; i++) cover[i] = Math.max(cover[i]!, end);
+    }
   }
-  shapes.sort((a, b) => a[0] - b[0]);
-  const spans = [...shapes];
-  let shape = 0;
   ENV_NAME.lastIndex = 0;
   let wsEnd = 0;
   let lineCovered = 0;
   for (let m; (m = ENV_NAME.exec(s)); ) {
     const start = m.index + m[0].length;
     if (start >= s.length || isSpace(s, start) || start < lineCovered) continue;
-    let end = quotedEnd(s, start);
+    let end = quotedEnd(s, start, cover);
     // A quote opened but not reliably closed, as in a cut line, hides the rest of the line: its words may all be the value.
     if (end < 0 && (s[start] === '"' || s[start] === "'" || (s[start] === "\\" && s[start + 1] === '"'))) {
-      const eol = s.indexOf("\n", start);
-      end = lineCovered = eol < 0 ? s.length : eol;
+      let eol = start;
+      while (eol < s.length && (cover[eol] || s[eol] !== "\n" || cover[eol - 1])) eol = cover[eol] || eol + 1;
+      end = lineCovered = eol;
     }
     if (end < 0) {
       if (start >= wsEnd) {
         let i = start;
-        // A shape's own spaces (a key header, `Authorization: Bearer`) do not end the value.
-        while (i < s.length) {
-          while (shape < shapes.length && shapes[shape]![1] <= i) shape++;
-          if (shape < shapes.length && shapes[shape]![0] <= i) i = shapes[shape]![1];
-          else if (isSpace(s, i)) break;
-          else i++;
-        }
+        while (i < s.length && (cover[i] || !isSpace(s, i))) i = cover[i] || i + 1;
         wsEnd = i;
       }
       end = wsEnd;
