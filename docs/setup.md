@@ -101,6 +101,19 @@ On the hub host, `bun scripts/service.ts hub` installs `tender-hub.service` (`te
 
 On Linux with a user manager `tender` starts the tmux server in its own scope (`systemd-run --user --scope`), and each agent runs in its own scope too (see [Sandbox](sandbox.md)): tmux 3.7 and later, built with systemd, make every pane `PartOf=` the unit its server started in. So `tender-run.service` keeps systemd's default `KillMode=control-group`, and a stop or restart kills whatever the runner left in its cgroup, such as an [intake](intake.md) command or a [`runner.notify`](config.md#runner) command still delivering (not sent again). Only a tmux server `tender` starts has its own scope: one already running in the unit's cgroup (started by a custom launch, or by a unit from before the scope) stays there, and a restart kills it with its sessions. On macOS the launchd job sets `AbandonProcessGroup`, so the tmux sessions outlive it. `bun tender.ts status` lists sources, repos (with their `autoMerge` and `maxInReview`), a line when a `maxInReview` is reached, and one row per worktree; see [Watching sessions](watching.md#watching-sessions).
 
+### Upgrading
+
+A runner runs the checkout it was started from, and its prompts, profile and sandbox files come from there, so merges to `main` change nothing until you move it. Keep it on a tag (`git checkout <tag>`, detached) in its own clone, apart from the clone you develop in. The store is not migrated between versions while tender is alpha. To move it:
+
+1. `git fetch --tags`, then read `git log <current>..<tag>` for config or store changes.
+2. `bun tender.ts hub backup` (writes `<store>.bak`; `bun scripts/service.ts backup` installs an hourly timer for it).
+3. `systemctl --user stop tender-run`; sessions end, and clones stay.
+4. `git checkout <tag>` and `bun install`.
+5. `bun tender.ts runner doctor`.
+6. `systemctl --user start tender-run`.
+
+Never delete `tender.db` or `hub.db`: the store is the only copy of tasks, attempts and tokens. `runner.notify` in `tender.json` runs a command per `park`, `question` and `ready-to-merge` event, for example `["sh", "-c", "notify-send \"tender: $(jq -r '.kind + \" \" + .ticket')\""]`.
+
 ## On a VM
 
 Same steps on the VM (Tailscale for access), except: write `tender.json` yourself as the config `scripts/setup.sh --sandbox=none owner/repo` prints (`"sandbox": "none"` in `defaults`, or per repo, `runner.hub`, `runner.token` and `runner.maxConcurrent: 1`, no `hub` section; name it with `host`, e.g. `"host": "vm"`), then run that command again. With `sandbox: "none"` the VM must be a [runner](config.md#runner) of a served hub (`tender join <code>`): config load refuses `none` on a host with no `runner.hub`, with a `hub` section, or with `runner.maxConcurrent` other than `1`, since a hub's store and tokens would sit on the VM, where the session could read them. With no `nono` repo, setup skips installing nono and `scripts/run.sh` does not require it, unless the VM runs intake scripts. By default Claude needs the token from `claude setup-token` in `~/.claude-tender/oauth-token`, as on every runner: `bun tender.ts auth claude` stores it (setup prints the TODO); with `runner.auth.claude: "api-key"` it reads `~/.claude-tender/api-key` instead, and the session sees the real key (see [API keys](auth.md#api-keys)). To send it only some tickets, scope its token, e.g. `tender agent new vm --labels vm`. Connect your editor with Remote-SSH to `~/agent-ws/<owner>/<name>/<ID>`.
