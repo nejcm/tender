@@ -51,6 +51,11 @@ export function intakeRunner(
   // Answers not yet recorded by the hub, sent again by the tick until it records them or no longer lets this host hold the task.
   const unsent = new Map<Grant, { answer: object; key: string; fallback?: true }>();
   const intakeReport = (g: Grant, body: object, key?: string) => post(`/v1/tasks/${g.task.id}/report`, { attempt_id: g.attempt_id, fence: g.fence, ...body }, key);
+  // The hub stores no answer for a typed timeout: it requeues the task or fails it.
+  const reported = (answer: object) => {
+    const kind = "verdict" in answer ? "verdict" : "result";
+    return (answer as Record<string, { timeout?: boolean }>)[kind]?.timeout ? "intake run timed out" : `intake ${kind} recorded`;
+  };
   const finish = (g: Grant) => {
     unsent.delete(g);
     clearTimeout(intakes.get(g)?.timer);
@@ -67,7 +72,7 @@ export function intakeRunner(
     const p = unsent.get(g);
     if (!p) return;
     const e = await intakeReport(g, p.answer, p.key).then(() => undefined, (x: Wire) => x);
-    if (!e) return finish(g);
+    if (!e) return io.log(`reported ${g.task.id}: ${reported(p.answer)}${p.fallback ? " in place of the refused answer" : ""}`), finish(g);
     if (e.status === 400 && !p.fallback) {
       const error = `the hub refused the answer: ${e.message}`.slice(0, 500);
       unsent.set(g, { answer: "verdict" in p.answer ? { verdict: { error } } : { result: { error, rechecks: [] } }, key: `${p.key}:refused`, fallback: true });
@@ -114,6 +119,7 @@ export function intakeRunner(
     }
     const run: IntakeRun = { stop: new AbortController(), wall: Infinity, mono: Infinity };
     intakes.set(g, run);
+    io.log(`claimed ${g.task.id}: intake run, attempt ${g.attempt_id}`);
     void (async () => {
       // A run starts only once the hub has it `working`, whose requeue waits out the grace its commands need.
       const usable = (w: unknown) => lease(w) && w.state === "working" && w.requeue_ms > INTAKE_CMD_MS;

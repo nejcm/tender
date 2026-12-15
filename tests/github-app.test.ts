@@ -14,7 +14,7 @@ import { claim, propose, release } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { APP_REFRESH_MS } from "../src/node/claim-files";
 import { worker } from "../src/node/worker";
-import { pass } from "../src/pass";
+import { idle, pass } from "../src/pass";
 import type { Ticket } from "../src/types";
 import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
@@ -114,7 +114,7 @@ const node = (app?: Omit<GithubApp, "id" | "key">, name = "a", commitAuthor = "h
   f.io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
   const w = worker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
   const dir = join(ws, "acme", "web");
-  return { ...h, ...f, w, live, dir, file: appTokenFile(dir, "gh-1"), run: async () => (await readBlockers(h.db, Date.now, h.route, () => {}), pass(cfg, f.io, w, tenderFixture())) };
+  return { ...h, ...f, cfg, w, live, dir, file: appTokenFile(dir, "gh-1"), run: async () => (await readBlockers(h.db, Date.now, h.route, () => {}), pass(cfg, f.io, w, tenderFixture())) };
 };
 
 test("on a fresh workspace a worker's first start writes its claim's App token beside the clone (mode 600) and a co-author hook into it", async () => {
@@ -161,6 +161,15 @@ test("a remote hub with no App refuses a runner's claim of a GitHub repo's task,
   expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(0);
   expect(n.logs.filter((l) => /not claimed: .*has no GitHub App/.test(l))).toHaveLength(2);
   expect(n.db.query("SELECT state, attempt_id, fence FROM tasks WHERE id = 1").get()).toEqual({ state: "open", attempt_id: null, fence: 0 });
+});
+
+test("a refused claim is logged once per pass, however many pulls between passes it answers", async () => {
+  const n = node();
+  await n.run();
+  await idle(n.cfg, n.io, n.w, 0, tenderFixture());
+  await idle(n.cfg, n.io, n.w, 0, tenderFixture());
+  await n.run();
+  expect(n.logs.filter((l) => l.startsWith("not claimed: hub: not_configured:"))).toHaveLength(2);
 });
 
 const prIo = () => {

@@ -179,14 +179,16 @@ async function schedule(cfg: Config, io: Io, db: Database, save: Save, id: strin
   const slot = force ? `${new Date(now).toISOString()} (forced)` : new Date(slotOf(now, rule.every)).toISOString();
   const by = adapterIdentity(db, now, "intake");
   // The pointer is read again under the write lock, so two passes never both schedule.
-  tx(db, () => {
+  const made = tx(db, () => {
     const live = db.query<{ id: number; state: string }, [string]>("SELECT t.id, t.state FROM intake_runs r JOIN tasks t ON t.id = r.task_id WHERE r.rule = ?").get(id);
-    if (live) return io.log(`intake ${id}: T-${live.id} is ${live.state}; the rule waits for it`);
+    if (live) return void io.log(`intake ${id}: T-${live.id} is ${live.state}; the rule waits for it`);
     const p = propose(db, now, by, { repo: r.key, title: `intake ${id}`, body: JSON.stringify(body), kind: INTAKE_KIND, dedupeKey: `intake:${id}@${slot}` });
     if (p.result === "existing" && (p.task.kind !== INTAKE_KIND || p.task.created_by !== by)) throw new Error(`the run key for ${slot} is T-${p.task.id}'s, which the scheduler did not create`);
-    if (p.result === "existing") return io.log(`intake ${id}: the run for ${slot} is T-${p.task.id} already`);
+    if (p.result === "existing") return void io.log(`intake ${id}: the run for ${slot} is T-${p.task.id} already`);
     db.run("UPDATE intake_runs SET task_id = ?, filed = 0 WHERE rule = ?", [p.task.id, id]);
+    return p.task.id;
   });
+  if (made !== undefined) io.log(`intake ${id}: scheduled T-${made}`);
 }
 
 /** An intake task's report: an intake run's `result` artifact, checked against the rechecks the task asked (all of them unless the run failed), and the rule's next state, or a judge task's `verdict`; after it the task is done for the hub's next `tender intake` to file. A typed timeout is an agent fault instead, which requeues the task once. */
