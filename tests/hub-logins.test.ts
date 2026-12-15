@@ -509,6 +509,13 @@ test("during the hub login's outage a give-back counts unless the runner reporte
   expect((await h.send("/v1/tasks/T-1/release", { ...held, reason: "x", broken: "Codex!" })).body.error).toBe("bad_request");
 });
 
+test("a release naming both an agent in the hub login's outage and an agent its runner paused is a login_outage give-back", async () => {
+  const h = routeSetup(false);
+  await h.send("/v1/renew", { holds: [], auth: { codex: { source: "hub", status: "broken", reason: "no login" }, x: { source: "token", status: "paused", reason: "usage limit", until: T0 + 60_000 } } });
+  expect((await h.send("/v1/tasks/T-1/release", { ...h.held, reason: "session not started", broken: "codex", paused: "x" })).status).toBe(200);
+  expect(h.db.query("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released'").all()).toEqual([{ g: "login_outage" }]);
+});
+
 test("a release the hub took is not logged as failed when its claim file will not go", async () => {
   const { h, a, file } = hubRunner();
   mkdirSync(join(file, "x"), { recursive: true });

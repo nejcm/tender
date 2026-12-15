@@ -9,7 +9,7 @@ import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
 import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, propose, RETRIES, release, renew, reopen, report, startup, sweep, unpark } from "../src/hub/tasks";
-import { START_LEASE } from "../src/protocol";
+import { type FailureCause, MAX_PAUSE, START_LEASE } from "../src/protocol";
 import { root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
@@ -523,7 +523,7 @@ test("a runner's claim holds a start lease until it reports working; one never s
 });
 
 test("infrastructure ends requeue a task 3 times and agent faults once, then it blocks with one owner alert; a human's reopen resets both", () => {
-  expect(RETRIES).toEqual({ infra: 3, agent: 1 });
+  expect(RETRIES).toEqual({ infra: 3, agent: 1, provider: 5 });
   const { db, owner, agent } = hub();
   const id = task(db, owner);
   const run = (at: number) => {
@@ -578,6 +578,143 @@ test("exit proof after the holder's stall event ends the attempt stalled, an age
   report(db, T0 + 5, agent, { ...third, outcome: "working" });
   exited(db, T0 + 6, agent, third);
   expect(ends(db).at(-1)).toBe("session_dead");
+});
+
+test("an exit's cause ends the attempt agent_<cause> on its class's budget: provider 5, agent 1, auth as infra; model blocks at once", () => {
+  expect(RETRIES.provider).toBe(5);
+  const { db, owner, agent } = hub();
+  const exits = (id: number, causes: (FailureCause | undefined)[]) =>
+    causes.forEach((cause, i) => {
+      const c = { taskId: id, ...claim(db, T0 + i, agent, id) };
+      report(db, T0 + i, agent, { ...c, outcome: "working" });
+      exited(db, T0 + i, agent, c, undefined, false, cause && { cause });
+    });
+  const blocked = (id: number) => db.query("SELECT json_extract(data, '$.cause') AS cause, json_extract(data, '$.end_reason') AS end_reason FROM events WHERE kind = 'task.blocked' AND subject_id = ?").get(id);
+  const ended = (id: number) => db.query<{ r: string }, [number]>("SELECT end_reason AS r FROM attempts WHERE task_id = ? ORDER BY id").all(id).map((a) => a.r);
+
+  const provider = task(db, owner, "Provider");
+  exits(provider, ["quota", "rate_limit", "network", "quota", "network"]);
+  expect(state(db, provider)).toBe("orphaned");
+  exits(provider, ["rate_limit"]);
+  expect([state(db, provider), blocked(provider)]).toEqual(["blocked", { cause: "retries_exhausted", end_reason: "agent_rate_limit" }]);
+  expect(ended(provider)).toEqual(["agent_quota", "agent_rate_limit", "agent_network", "agent_quota", "agent_network", "agent_rate_limit"]);
+
+  const faults = task(db, owner, "Agent fault");
+  exits(faults, ["context"]);
+  expect(state(db, faults)).toBe("orphaned");
+  exits(faults, ["refused"]);
+  expect([state(db, faults), blocked(faults)]).toEqual(["blocked", { cause: "retries_exhausted", end_reason: "agent_refused" }]);
+
+  const login = task(db, owner, "Login");
+  exits(login, ["auth", undefined, "auth"]);
+  expect(state(db, login)).toBe("orphaned");
+  exits(login, ["auth"]);
+  expect([state(db, login), ended(login)]).toEqual(["blocked", ["agent_auth", "session_dead", "agent_auth", "agent_auth"]]);
+
+  const model = task(db, owner, "Model");
+  const before = alerts(db, "retries_exhausted");
+  const c = { taskId: model, ...claim(db, T0, agent, model) };
+  exited(db, T0 + 1, agent, c, "no such model", false, { cause: "model", agent: "x", model: "m-0" });
+  expect([state(db, model), ended(model), blocked(model), alerts(db, "retries_exhausted") - before]).toEqual(["blocked", ["agent_model"], { cause: "agent_model", end_reason: "agent_model" }, 0]);
+  expect(JSON.parse(db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'alert.session_dead' ORDER BY id DESC LIMIT 1").get()!.data)).toEqual({ task: `T-${model}`, attempt_id: c.attemptId, fence: c.fence, cause: "model", agent: "x", model: "m-0", runner: "claude", note: "no such model" });
+});
+
+test("an exit's cause beats the holder's stall and the give-back of a claim never started; the exhausting exit's alert keeps what it said", () => {
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const c = { taskId: id, ...claim(db, T0, agent, id) };
+  report(db, T0, agent, { ...c, outcome: "working" });
+  db.run("INSERT INTO events (at, host, repo, ticket, kind, actor_id, subject_type, subject_id) VALUES (?, 'a', 'acme/web', 'gh-1', 'stall', ?, 'run', ?)", [new Date(T0).toISOString(), agent, id]);
+  exited(db, T0 + 1, agent, c, undefined, false, { cause: "network" });
+  const next = { taskId: id, ...claim(db, T0 + 2, agent, id) };
+  exited(db, T0 + 3, agent, next, undefined, true, { cause: "context" });
+  expect([ends(db), db.query("SELECT json_extract(data, '$.fault') AS f FROM events WHERE kind = 'task.requeued'").all()]).toEqual([["agent_network", "agent_context"], [{ f: "provider" }, { f: "agent" }]]);
+  const last = { taskId: id, ...claim(db, T0 + 4, agent, id) };
+  exited(db, T0 + 5, agent, last, "out of room", false, { cause: "context", until: T0 + 60_000, agent: "x" });
+  expect(JSON.parse(db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'alert.retries_exhausted'").get()!.data)).toEqual({ task: `T-${id}`, until: T0 + 60_000, agent: "x", runner: "claude", note: "out of room", attempt_id: last.attemptId, fence: last.fence, cause: "retries_exhausted", end_reason: "agent_context" });
+  expect(alerts(db, "session_dead")).toBe(2);
+});
+
+test("exited refuses an unknown cause; a release naming an agent its runner reports paused is an uncounted give-back until the pause ends, and a pause raises no auth_broken", async () => {
+  const { db, owner } = hub();
+  const id = task(db, owner);
+  const { token, agentId } = redeem(db, T0, newAgent(db, T0, "r1"));
+  let at = T0;
+  const h = api(db, () => at);
+  let n = 0;
+  const send = async (url: string, body: object) => {
+    const res = await h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": `k${++n}` }, body: JSON.stringify(body) }));
+    return { status: res.status, body: (await res.json()) as { error?: string; message?: string } };
+  };
+  const held = async () => {
+    const c = claim(db, at, agentId, id);
+    return { attempt_id: c.attemptId, fence: c.fence };
+  };
+  const hold = await held();
+  for (const bad of [{ cause: "tired" }, { cause: "quota", until: "soon" }, { cause: "quota", agent: 7 }]) expect((await send(`/v1/tasks/T-${id}/exited`, { ...hold, ...bad })).body.error).toBe("bad_request");
+  expect((await send(`/v1/tasks/T-${id}/release`, { ...hold, reason: "x", paused: "X!" })).body.error).toBe("bad_request");
+  expect((await send(`/v1/tasks/T-${id}/exited`, { ...hold, cause: "quota", until: T0 + 1, agent: "x", model: "m" })).status).toBe(200);
+  expect(ends(db)).toEqual(["agent_quota"]);
+
+  expect((await send("/v1/renew", { holds: [], auth: { x: { source: "token", status: "paused", reason: "usage limit", until: T0 + 3_600_000 } } })).status).toBe(200);
+  expect(alerts(db, "auth_broken")).toBe(0);
+  const given = () => db.query<{ g: string | number }, []>("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released' ORDER BY id").all().map((r) => r.g);
+  for (const paused of ["x", "y", undefined]) expect((await send(`/v1/tasks/T-${id}/release`, { ...(await held()), reason: "agent paused", ...(paused && { paused }) })).status).toBe(200);
+  at = T0 + 3_600_000;
+  await send(`/v1/tasks/T-${id}/release`, { ...(await held()), reason: "agent paused", paused: "x" });
+  expect(given()).toEqual(["agent_paused", 1, 1, 1]);
+  await send("/v1/renew", { holds: [], auth: { x: { source: "token", status: "broken", reason: "rejected" } } });
+  expect(alerts(db, "auth_broken")).toBe(1);
+});
+
+test("an exit's or a pause's until is held to MAX_PAUSE from now, so a forged one cannot excuse give-backs for good", async () => {
+  const { db, owner } = hub();
+  const id = task(db, owner);
+  const { token, agentId } = redeem(db, T0, newAgent(db, T0, "r1"));
+  let at = T0;
+  const h = api(db, () => at);
+  let n = 0;
+  const send = (url: string, body: object) => h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": `k${++n}` }, body: JSON.stringify(body) }));
+  const held = () => {
+    const c = claim(db, at, agentId, id);
+    return { attempt_id: c.attemptId, fence: c.fence };
+  };
+  expect((await send(`/v1/tasks/T-${id}/exited`, { ...held(), cause: "quota", until: Number.MAX_SAFE_INTEGER })).status).toBe(200);
+  expect(db.query("SELECT json_extract(data, '$.until') AS until FROM events WHERE kind = 'alert.session_dead'").get()).toEqual({ until: T0 + MAX_PAUSE });
+  await send("/v1/renew", { holds: [], auth: { x: { source: "token", status: "paused", reason: "usage limit", until: Number.MAX_SAFE_INTEGER } } });
+  expect(JSON.parse(db.query<{ auth: string }, [number]>("SELECT auth FROM identities WHERE id = ?").get(agentId)!.auth).x.until).toBe(T0 + MAX_PAUSE);
+  at = T0 + MAX_PAUSE;
+  await send(`/v1/tasks/T-${id}/release`, { ...held(), reason: "agent paused", paused: "x" });
+  expect(db.query("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released'").get()).toEqual({ g: 1 });
+});
+
+test("an exhausting exit without a cause keeps its alert as before: no note, no runner", () => {
+  const { db, owner, agent } = hub();
+  const id = task(db, owner);
+  const c = { taskId: id, ...claim(db, T0, agent, id) };
+  report(db, T0, agent, { ...c, outcome: "failed" });
+  const next = { taskId: id, ...claim(db, T0 + 1, agent, id) };
+  report(db, T0 + 1, agent, { ...next, outcome: "working" });
+  db.run("INSERT INTO events (at, host, repo, ticket, kind, actor_id, subject_type, subject_id) VALUES (?, 'a', 'acme/web', 'gh-1', 'stall', ?, 'run', ?)", [new Date(T0 + 1).toISOString(), agent, id]);
+  exited(db, T0 + 2, agent, next, "last words");
+  expect(JSON.parse(db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'alert.retries_exhausted'").get()!.data)).toEqual({ task: `T-${id}`, attempt_id: next.attemptId, fence: next.fence, cause: "retries_exhausted", end_reason: "stalled" });
+});
+
+test("an exit's or a pause's until at or before now is dropped", async () => {
+  const { db, owner } = hub();
+  const id = task(db, owner);
+  const { token, agentId } = redeem(db, T0, newAgent(db, T0, "r1"));
+  const h = api(db, () => T0);
+  let n = 0;
+  const send = (url: string, body: object) => h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": `k${++n}` }, body: JSON.stringify(body) }));
+  for (const until of [T0, -5]) {
+    const c = claim(db, T0, agentId, id);
+    expect((await send(`/v1/tasks/T-${id}/exited`, { attempt_id: c.attemptId, fence: c.fence, cause: "quota", until })).status).toBe(200);
+  }
+  expect(db.query("SELECT json_extract(data, '$.until') AS until FROM events WHERE kind = 'alert.session_dead'").all()).toEqual([{ until: null }, { until: null }]);
+  expect(db.query("SELECT count(*) AS n FROM attempts WHERE end_reason = 'agent_quota'").get()).toEqual({ n: 2 });
+  await send("/v1/renew", { holds: [], auth: { x: { source: "token", status: "paused", reason: "usage limit", until: T0 } } });
+  expect(JSON.parse(db.query<{ auth: string }, [number]>("SELECT auth FROM identities WHERE id = ?").get(agentId)!.auth).x).toEqual({ source: "token", status: "paused", reason: "usage limit" });
 });
 
 test("a task given back MAX_GIVEN_BACK times in a row over GIVEN_BACK_SPAN blocks with one owner alert; a runner reporting it working resets the count", () => {

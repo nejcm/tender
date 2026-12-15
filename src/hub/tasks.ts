@@ -3,20 +3,24 @@ import { append, tx } from "../db";
 import { forgeOf } from "../forges";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
-import { type AuthState, CLOSED, COMMENTS_PAGE, INTAKE_KIND, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
+import { type AuthState, CLOSED, COMMENTS_PAGE, type FailureCause, INTAKE_KIND, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
 
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.
 export const ORPHAN_GRACE = 2 * LEASE;
 /** Requeues per fault class since the owner last reopened the task; the next end of that class blocks it. */
-export const RETRIES = { infra: 3, agent: 1 } as const;
+export const RETRIES = { infra: 3, agent: 1, provider: 5 } as const;
 /** Give-backs in a row (since a runner last reported the task `working` or its owner reopened it) that block it. */
 export const MAX_GIVEN_BACK = 10;
 /** Such a run blocks only once it falls in as many clock-aligned 10-minute spans as this holds (6, so just over 40 minutes from first to last at the least), so a runner's passing fault (a forge outage, a failed clone) blocks nothing healthy. */
 export const GIVEN_BACK_SPAN = 60 * 60_000;
 /** The end reasons that requeue a task, by who is at fault; the hub counts an unknown cause as infrastructure. */
-const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", failed: "agent", stalled: "agent", timed_out: "agent" } as const;
+const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", agent_auth: "infra", failed: "agent", stalled: "agent", timed_out: "agent", agent_context: "agent", agent_refused: "agent", agent_quota: "provider", agent_rate_limit: "provider", agent_network: "provider" } as const;
 type Fault = keyof typeof FAULTS;
+type CauseEnd = `agent_${Exclude<FailureCause, "model">}`;
+/** A runner's reading of why its session stopped: `until` (ms) when its pause of that agent ends; `agent` and `model` only name them in the owner's comment. */
+export type Exit = { cause: FailureCause; until?: number; agent?: string; model?: string };
+type Uncounted = false | "login_outage" | "agent_paused";
 export type Task = {
   id: number;
   repo_id: number;
@@ -238,21 +242,25 @@ export const SINCE =
   "SELECT count(*) AS n, count(DISTINCT substr(at, 1, 15)) AS spread FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = ?2 AND json_extract(data, '$.' || ?3) = ?4 AND id > ifnull((SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND ((kind = 'task.reopened' AND json_extract(data, '$.by') = 'owner') OR kind = ?5)), 0)";
 const since = (db: Database, taskId: number, kind: string, field: string, value: string | number, reset = "") => db.query<{ n: number; spread: number }, [number, string, string, string | number, string]>(SINCE).get(taskId, kind, field, value, reset)!;
 
-// An intake run out of retries fails instead, so its rule's next slot schedules a new one.
-function exhausted(db: Database, at: number, actor: number | null, t: Task, reason: string) {
-  const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause: "retries_exhausted", end_reason: reason };
+// An intake run fails instead, so its rule's next slot schedules a new one.
+function block(db: Database, at: number, actor: number | null, t: Task, cause: string, reason: string) {
+  const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause, end_reason: reason };
   const end = t.kind === INTAKE_KIND ? "failed" : "blocked";
   db.run("UPDATE tasks SET state = ?, requeue_ok = 0, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [end, at, t.id]);
   event(db, at, actor, `task.${end}`, t.id, { by: "hub", ...blocked });
   freeAreas(db, at, t.id);
-  alert(db, at, t.claimed_by, t.id, "retries_exhausted", blocked, `T-${t.id}@${t.attempt_id}`);
+  return blocked;
 }
 
-/** Ends the held attempt for `reason` and requeues the task; false when `reason`'s fault class has no retry left: the task is blocked (an intake task fails) and the holder's owner alerted. */
-export function requeue(db: Database, at: number, actor: number | null, t: Task, reason: Fault) {
+function exhausted(db: Database, at: number, actor: number | null, t: Task, reason: string, last: object = {}) {
+  alert(db, at, t.claimed_by, t.id, "retries_exhausted", { ...last, ...block(db, at, actor, t, "retries_exhausted", reason) }, `T-${t.id}@${t.attempt_id}`);
+}
+
+/** Ends the held attempt for `reason` and requeues the task; false when `reason`'s fault class has no retry left: the task is blocked (an intake task fails) and the holder's owner alerted, with `last`, what the ending exit said, in the alert. */
+export function requeue(db: Database, at: number, actor: number | null, t: Task, reason: Fault, last: object = {}) {
   endAttempt(db, at, t.attempt_id, reason);
   const fault = FAULTS[reason];
-  if (since(db, t.id, "task.requeued", "fault", fault).n >= RETRIES[fault]) return exhausted(db, at, actor, t, reason), false;
+  if (since(db, t.id, "task.requeued", "fault", fault).n >= RETRIES[fault]) return exhausted(db, at, actor, t, reason, last), false;
   db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1, updated_at = ? WHERE id = ?", [at, t.id]);
   event(db, at, actor, "task.requeued", t.id, { attempt_id: t.attempt_id, fence: t.fence, cause: reason, fault });
   freeAreas(db, at, t.id);
@@ -260,13 +268,13 @@ export function requeue(db: Database, at: number, actor: number | null, t: Task,
 }
 
 // A runner's claim that never started goes back open as no attempt, blocking at MAX_GIVEN_BACK in a row spread over GIVEN_BACK_SPAN's 10-minute spans.
-function givenBack(db: Database, at: number, actor: number, t: Task, reason: string, outage = false) {
+function givenBack(db: Database, at: number, actor: number, t: Task, reason: string, uncounted: Uncounted = false) {
   db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
   endAttempt(db, at, t.attempt_id, "given_back");
-  // One given back during an outage of a login the hub holds is not counted, so the outage blocks no task.
-  event(db, at, actor, "task.released", t.id, { attempt_id: t.attempt_id, fence: t.fence, reason, given_back: outage ? "login_outage" : true });
+  // One given back during an outage of a login the hub holds, or while its runner paused the agent, is not counted, so neither blocks a task.
+  event(db, at, actor, "task.released", t.id, { attempt_id: t.attempt_id, fence: t.fence, reason, given_back: uncounted || true });
   freeAreas(db, at, t.id);
-  if (outage) return;
+  if (uncounted) return;
   const run = since(db, t.id, "task.released", "given_back", 1, "task.working");
   if (run.n >= MAX_GIVEN_BACK && run.spread >= GIVEN_BACK_SPAN / 600_000) exhausted(db, at, actor, { ...t, claimed_by: actor }, "given_back");
 }
@@ -534,12 +542,12 @@ export function pinned(db: Database, at: number, taskId: number, pr: string, why
 }
 
 /** The holder gives the task back: it is open again for the next claim. A worker gives back only a claim it never started (still `claimed`), which then counts as no attempt (see `givenBack`); a developer session's or a human's claim goes back from any held state. */
-export function release(db: Database, at: number, actor: number, h: Hold & { reason: string }, outage = false) {
+export function release(db: Database, at: number, actor: number, h: Hold & { reason: string }, uncounted: Uncounted = false) {
   tx(db, () => {
     const t = held(db, at, actor, h);
     if (!free(db, h.attemptId)) {
       if (t.state !== "claimed") throw new HubError("not_releasable", 409, `T-${h.taskId} is ${t.state}: a worker gives back only a claim it never started; report or exit it instead`);
-      return givenBack(db, at, actor, t, h.reason, outage);
+      return givenBack(db, at, actor, t, h.reason, uncounted);
     }
     db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, h.taskId]);
     endAttempt(db, at, h.attemptId, "released");
@@ -548,8 +556,8 @@ export function release(db: Database, at: number, actor: number, h: Hold & { rea
   });
 }
 
-/** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired, and its owner alerted; the attempt ends `stalled` after the holder's `stall` event, else `session_dead`. A runner's claim never reported `working` is given back instead, with no alert. On a task canceled under that attempt it acks the stop (`task.stopped`). */
-export function exited(db: Database, at: number, actor: number, h: Hold, note?: string, outage = false) {
+/** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired, and its owner alerted; the attempt ends `agent_<cause>` with the runner's `exit` (a `model` one blocks the task at once), else `stalled` after the holder's `stall` event, else `session_dead`. Without `exit`, a runner's claim never reported `working` is given back instead, with no alert. On a task canceled under that attempt it acks the stop (`task.stopped`). */
+export function exited(db: Database, at: number, actor: number, h: Hold, note?: string, outage = false, exit?: Exit) {
   tx(db, () => {
     const s = standing(db, at, actor, h);
     const once = `T-${h.taskId}@${h.attemptId}`;
@@ -560,8 +568,16 @@ export function exited(db: Database, at: number, actor: number, h: Hold, note?: 
     // An expired lease still counts here: this is the proof of exit the sweep waits for.
     const t = accepted(s, actor, h, s.as === "holder" || s.as === "orphan");
     if (s.as === "orphan" && s.ended) return;
-    if (t.state === "claimed" && !free(db, h.attemptId)) return givenBack(db, at, actor, t, "never started", outage);
-    if (requeue(db, at, actor, t, stalled(db, t) ? "stalled" : "session_dead")) alert(db, at, actor, t.id, "session_dead", { attempt_id: t.attempt_id, fence: t.fence, ...(note && { note }) }, once);
+    const said = { ...exit, ...(exit && { runner: db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(actor)?.name }), ...(note && { note }) };
+    const dead = { attempt_id: t.attempt_id, fence: t.fence, ...said };
+    if (exit?.cause === "model") {
+      endAttempt(db, at, t.attempt_id, "agent_model");
+      block(db, at, actor, t, "agent_model", "agent_model");
+      return alert(db, at, actor, t.id, "session_dead", dead, once);
+    }
+    if (!exit && t.state === "claimed" && !free(db, h.attemptId)) return givenBack(db, at, actor, t, "never started", outage && "login_outage");
+    const reason: Fault = exit ? (`agent_${exit.cause}` as CauseEnd) : stalled(db, t) ? "stalled" : "session_dead";
+    if (requeue(db, at, actor, t, reason, exit && said)) alert(db, at, actor, t.id, "session_dead", dead, once);
   });
 }
 
@@ -666,7 +682,7 @@ export function startup(db: Database, at: number, actor: number, holds: Hold[], 
     const listed = new Set(holds.map((h) => `${h.taskId}:${h.attemptId}:${h.fence}`));
     const mine = db.query<Task, [number]>(`SELECT * FROM tasks WHERE claimed_by = ? AND (state IN ${inSet(HOLDING)} OR ${AWAITING} OR (state = 'orphaned' AND requeue_ok = 0)) AND NOT ${FREE("tasks.attempt_id")} ORDER BY id`).all(actor);
     const moved = mine.filter((t) => t.kind !== INTAKE_KIND && !listed.has(`${t.id}:${t.attempt_id}:${t.fence}`) && db.query("SELECT 1 FROM attempts WHERE id = ? AND token_id IS ?").get(t.attempt_id, tokenId));
-    for (const t of moved) t.state === "claimed" ? givenBack(db, at, actor, t, "not held at runner startup", outage) : requeue(db, at, actor, t, "session_dead");
+    for (const t of moved) t.state === "claimed" ? givenBack(db, at, actor, t, "not held at runner startup", outage && "login_outage") : requeue(db, at, actor, t, "session_dead");
     return moved.map((t) => t.id);
   });
 }

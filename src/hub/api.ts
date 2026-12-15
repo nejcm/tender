@@ -8,7 +8,7 @@ import { parseVerdict } from "../judge";
 import { parseProposal } from "../guardrail";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
-import { clean, excerpt, has, hasLabel } from "../util";
+import { clean, excerpt, has, hasLabel, strip } from "../util";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
@@ -25,9 +25,9 @@ import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
+import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
-import { type AuthState, COMMENTS_PAGE, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, PLANNER, STATES } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { redact, redactEnv, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -88,8 +88,12 @@ const obj = (v: unknown, what: string) => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad(`${what} must be a JSON object`);
   return v as Body;
 };
-const AUTH_STATUS = ["ok", "expiry", "broken"];
-const authIn = (v: unknown) => {
+const AUTH_STATUS = ["ok", "expiry", "broken", "paused"];
+const pauseEnd = (b: Body, at: number) => {
+  const until = int(b, "until");
+  return until > at ? Math.min(until, at + MAX_PAUSE) : undefined;
+};
+const authIn = (v: unknown, at: number) => {
   const all = Object.entries(obj(v, "auth"));
   if (all.length > MAX_AUTH_AGENTS) throw bad(`auth names at most ${MAX_AUTH_AGENTS} agents`);
   return Object.fromEntries(
@@ -101,6 +105,7 @@ const authIn = (v: unknown) => {
       if (!AUTH_STATUS.includes(status)) throw bad(`auth.${agent}.status must be one of ${AUTH_STATUS.join(", ")}`);
       if (status === "expiry") return [agent, { source, status, expires_at: int(a, "expires_at") }];
       if (status === "broken") return [agent, { source, status, reason: clean(str(a, "reason"), 500) }];
+      if (status === "paused") return [agent, { source, status, reason: clean(redact(strip(str(a, "reason"))), 500), until: pauseEnd(a, at) }];
       return [agent, { source, status }];
     }),
   ) as Record<string, AuthState>;
@@ -157,6 +162,16 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
 };
 // A session's own last words for its owner alert: untrusted, kept as text and quoted when posted. Stripped before redacting, so an escape code cannot split a token.
 const sessionNote = (v: unknown) => (typeof v === "string" ? excerpt(redactEnv(excerpt(v, Infinity) ?? "")) : undefined);
+const failureIn = (b: Body, at: number): Exit | undefined => {
+  const cause = optStr(b, "cause");
+  if (cause === undefined) return undefined;
+  if (!FAILURE_CAUSES.includes(cause as FailureCause)) throw bad(`cause must be one of ${FAILURE_CAUSES.join(", ")}`);
+  const agent = optStr(b, "agent");
+  if (agent !== undefined && !AGENT.test(agent)) throw bad("agent must be an agent name");
+  refuseTokens([agent], () => "agent");
+  const model = optStr(b, "model");
+  return { cause: cause as FailureCause, until: b.until === undefined ? undefined : pauseEnd(b, at), agent, model: model === undefined ? undefined : clean(redact(strip(model)), 100) || undefined };
+};
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
   if (v !== undefined && !/^https:\/\/\S{1,2000}$/.test(v)) throw bad("pr must be an https URL");
@@ -338,10 +353,11 @@ const HOUR = 3_600_000;
 
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; `notify` wakes feed waiters after a write made outside it. */
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, openClaims = OPEN_CLAIMS, needsApp = false, logins?: HubLogins) {
+  const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
     if (!logins) return false;
-    const mine = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
+    const mine = authOf(id);
     const out = Object.keys(mine).filter((a) => (only === undefined || a === only) && mine[a]?.source === "hub" && mine[a]?.status === "broken");
     if (!out.length) return false;
     const held = logins.states(at);
@@ -351,6 +367,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (broken === undefined) return false;
     if (typeof broken !== "string" || !AGENT.test(broken)) throw bad("broken must be an agent name");
     return loginOutage(id, at, broken);
+  };
+  // A runner learns a task's agent only once it claims it, so each task of a paused agent is given back once per pause.
+  const releasePaused = (id: number, at: number, paused: unknown) => {
+    if (paused === undefined) return false;
+    if (typeof paused !== "string" || !AGENT.test(paused)) throw bad("paused must be an agent name");
+    const s = authOf(id)[paused];
+    return s?.status === "paused" && s.until! > at;
   };
   const waiters = new Set<Waiter>();
   const pulls = new Set<() => void>();
@@ -689,7 +712,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       run: (c) => {
         const holds = holdsIn(c.body);
-        if (c.body.auth !== undefined) reportAuth(db, c.at, c.caller.identityId, authIn(c.body.auth));
+        if (c.body.auth !== undefined) reportAuth(db, c.at, c.caller.identityId, authIn(c.body.auth, c.at));
         const leases = holds.map((h) => {
           try {
             const t = findTask(db, h.task);
@@ -736,8 +759,17 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         });
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/release", action: "tasks:claim", run: (c) => release(db, c.at, c.caller.identityId, { ...hold(c), reason: redact(str(c.body, "reason")) }, releaseOutage(c.caller.identityId, c.at, c.body.broken)) },
-    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at)) },
+    {
+      method: "POST",
+      path: "/v1/tasks/:id/release",
+      action: "tasks:claim",
+      run: (c) => {
+        const outage = releaseOutage(c.caller.identityId, c.at, c.body.broken);
+        const paused = releasePaused(c.caller.identityId, c.at, c.body.paused);
+        return release(db, c.at, c.caller.identityId, { ...hold(c), reason: redact(str(c.body, "reason")) }, outage ? "login_outage" : paused && "agent_paused");
+      },
+    },
+    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at), failureIn(c.body, c.at)) },
     {
       method: "POST",
       path: "/v1/tasks/:id/github-token",

@@ -924,6 +924,40 @@ test("a token in any ingress text field is stored redacted, and a structured art
   expect(JSON.parse(JSON.parse(merge).merge)).toMatchObject({ reason: "merge [redacted]" });
 });
 
+test("an exit's model and a pause's reason are stored redacted, even with a token split by an escape or a zero-width space; an agent that is no agent name is refused", async () => {
+  const h = setup();
+  const T = FAKE_TOKEN;
+  await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it" });
+  const c = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const held = { attempt_id: c.attempt_id, fence: c.fence };
+  for (const agent of ["x` && sh", "Claude"]) expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/exited", { ...held, cause: "model", agent })).body.error).toBe("bad_request");
+  const split = (at: number, by: string) => `${T.slice(0, at)}${by}${T.slice(at)}`;
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/exited", { ...held, cause: "model", agent: "x", model: `${T} ${split(10, "\x1b[0m")} ${split(14, "​")}` })).status).toBe(200);
+  expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [], auth: { x: { source: "token", status: "paused", until: T0 + 1, reason: `limit ${split(10, "\x1b[0m")}` } } })).status).toBe(200);
+  const tables = h.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+  const stored = tables.map((t) => JSON.stringify(h.db.query(`SELECT * FROM "${t}"`).all())).join("\n");
+  for (const s of [T.slice(10), T.slice(14)]) expect(stored).not.toContain(s);
+  expect(stored).toContain("limit [redacted]");
+});
+
+test("an exit's model is cut to 100 characters and a blank one dropped, an agent holding a token shape is refused, and a pause's reason is cut to 500", async () => {
+  const h = setup();
+  for (let i = 0; i < 2; i++) await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: `Fix ${i}` });
+  const claimed = async (id: string) => {
+    const c = (await h.call(h.agent, "POST", `/v1/tasks/${id}/claim`, {})).body;
+    return (body: object) => h.call(h.agent, "POST", `/v1/tasks/${id}/exited`, { attempt_id: c.attempt_id, fence: c.fence, cause: "network", ...body });
+  };
+  const one = await claimed("T-1");
+  for (const agent of [`sk-${"a".repeat(28)}`, "xoxb-1234567890-abcdefghij"]) expect((await one({ agent })).body).toEqual({ error: "bad_request", message: "agent holds a token shape" });
+  await one({ model: "m".repeat(150) });
+  await (await claimed("T-2"))({ model: " \x1b[0m " });
+  const models = h.db.query<{ m: string | null }, []>("SELECT json_extract(data, '$.model') AS m FROM events WHERE kind = 'alert.session_dead' ORDER BY id").all().map((r) => r.m);
+  expect(models).toEqual(["m".repeat(100), null]);
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], auth: { x: { source: "token", status: "paused", until: T0 + 1, reason: "r".repeat(600) } } });
+  const auth = h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE auth IS NOT NULL").get()!.auth;
+  expect(JSON.parse(auth).x.reason).toBe("r".repeat(500));
+});
+
 test("a token in a path, URL, identifier or object key is refused, and the stored refusal never echoes it", async () => {
   const h = setup();
   const T = FAKE_TOKEN;

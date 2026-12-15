@@ -14,7 +14,7 @@ const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state O
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 19,
+  version: 20,
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
     "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT, task_id INTEGER, state TEXT, pending_state TEXT, filed INTEGER NOT NULL DEFAULT 0)",
@@ -29,7 +29,7 @@ export const SCHEMA: Schema = {
     "CREATE TABLE external_refs (task_id INTEGER NOT NULL, system TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('ticket', 'error', 'pr', 'other')), external_id TEXT NOT NULL, url TEXT, role TEXT NOT NULL CHECK (role IN ('origin', 'mirror', 'link')), linked_at INTEGER NOT NULL, UNIQUE (system, external_id)); CREATE INDEX external_refs_task ON external_refs (task_id)",
     UNREAD_TRIGGER,
     ROUND_TRIGGER,
-    "CREATE TABLE attempts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, fence INTEGER NOT NULL, node_id INTEGER, agent_id INTEGER NOT NULL, token_id INTEGER, cli TEXT, model TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, end_reason TEXT CHECK (end_reason IN ('completed', 'failed', 'timed_out', 'stalled', 'canceled', 'never_started', 'session_dead', 'lease_lost', 'released', 'given_back')), tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL, session INTEGER); CREATE INDEX attempts_task ON attempts (task_id)",
+    "CREATE TABLE attempts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, fence INTEGER NOT NULL, node_id INTEGER, agent_id INTEGER NOT NULL, token_id INTEGER, cli TEXT, model TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, end_reason TEXT CHECK (end_reason IN ('completed', 'failed', 'timed_out', 'stalled', 'canceled', 'never_started', 'session_dead', 'lease_lost', 'released', 'given_back', 'agent_auth', 'agent_quota', 'agent_rate_limit', 'agent_context', 'agent_model', 'agent_network', 'agent_refused')), tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL, session INTEGER); CREATE INDEX attempts_task ON attempts (task_id)",
     "CREATE TABLE read_positions (identity_id INTEGER NOT NULL, scope TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY (identity_id, scope))",
     "CREATE TABLE idempotency (identity_id INTEGER NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (identity_id, key)); CREATE INDEX idempotency_created ON idempotency (created_at)",
     "CREATE TABLE tracker_cursors (adapter_id TEXT PRIMARY KEY, cursor TEXT NOT NULL, updated_at INTEGER NOT NULL)",
