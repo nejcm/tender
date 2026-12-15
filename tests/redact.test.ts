@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
+import { exitLines, redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
 
 const SHORTEST = [
   `ghp_${"a".repeat(20)}`,
@@ -142,4 +142,57 @@ test("redactLeaves redacts each string of a parsed value and keeps its shape; a 
   expect(got).toEqual({ title: "[redacted]", n: 3, ok: true, none: null, list: [{ deep: "x [redacted]" }, 2], "[redacted]": "kept" });
   expect(() => redactLeaves({ a: [{ [token]: 1 }] })).toThrow(/^a key of body\.a\[0\] holds a token shape$/);
   expect(JSON.parse(JSON.stringify(got))).toEqual(got);
+});
+
+const KEY = ["-----BEGIN PRIVATE KEY-----", ...Array(26).fill("FAKEKEY0".repeat(8)), "-----END PRIVATE KEY-----"];
+
+test("exitLines: the first line goes, as it may have begun in history tmux dropped, and so does a key body whose BEGIN went with it", () => {
+  expect(exitLines("FAKE_PRIVATE_VALUE\nx\ncould not start\nexit status 7\n")).toBe("x\ncould not start\nexit status 7");
+  expect(exitLines(`${KEY.slice(3).join("\n")}\ncould not load key\nexit status 7\n`)).toBe("could not load key\nexit status 7");
+  expect(exitLines("exit status 3\n")).toBe("exit status 3");
+  expect(exitLines(`\n${KEY.slice(3).join("\n")}\nexit status 7\n`)).toBe("exit status 7");
+  expect(exitLines(`\n${KEY.slice(3).join("\n")}\nmid\n${KEY.join("\n")}\nerr\nexit status 7\n`)).toBe("mid\n[redacted]\nerr\nexit status 7");
+  expect(exitLines(`${KEY.join("\n")}\nfailed to load keys\nexit status 7\n`)).toBe("failed to load keys\nexit status 7");
+  expect(exitLines(`\n${KEY.slice(3).join("\n")}${KEY.join("\n")}\ncould not load key\nexit status 7\n`)).toBe("could not load key\nexit status 7");
+  expect(exitLines(`\n${KEY.join("\n")}\nmid\n${KEY.slice(3).join("\n")}\nerr\nexit status 7\n`)).toBe("err\nexit status 7");
+});
+
+test("exitLines: a key is redacted while its block is whole, on many lines or one, and the error after it stays", () => {
+  expect(exitLines(`\n${KEY.join("\n")}\ncould not load key\nexit status 7\n`)).toBe("[redacted]\ncould not load key\nexit status 7");
+  const json = JSON.stringify({ private_key: `${KEY.join("\n")}\n` });
+  expect(exitLines(`\n${json}\ncould not load credentials\nexit status 7\n`)).toBe(String.raw`{"private_key":"[redacted]\n"}` + "\ncould not load credentials\nexit status 7");
+});
+
+test("exitLines: rows of spaces or no-break spaces do not count toward the last 20 lines, and a long last line is kept whole", () => {
+  expect(exitLines(`\nfailure: missing binary\n${"   \n".repeat(22)}exit status 7\n`)).toBe("failure: missing binary\nexit status 7");
+  expect(exitLines(`\nfailure: missing binary\n${"\u00a0\n".repeat(22)}\t\nexit status 7\n`)).toBe("failure: missing binary\nexit status 7");
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+  expect(exitLines(`\n${lines.join("\n")}\nexit status 1\n`)).toBe([...lines.slice(-20), "exit status 1"].join("\n"));
+  const long = `error: ${"x".repeat(5000)} tail-of-the-error`;
+  expect(exitLines(`\nbefore\n${long}\nexit status 7\n`)).toBe(`before\n${long}\nexit status 7`);
+});
+
+test("exitLines: a key with no END is dropped through the end of the pane, header lines and short last row too", () => {
+  const body = KEY.slice(1, -1).join("\n");
+  expect(exitLines(`\nbefore\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,ABCDEF0123456789\n\n${body}\ncould not load key\nexit status 7\n`)).toBe("before\nexit status 7");
+  expect(exitLines(`\n${KEY[0]}\n${body}\nQUJDREVGR0g=\nexit status 7\n`)).toBe("exit status 7");
+});
+
+test("exitLines: a file cut short, with no whole status line at its end, gives no note", () => {
+  const whole = `\n${KEY.join("\n")}\ncould not load key\nexit status 7\n`;
+  for (const cut of [whole.slice(0, 100), whole.slice(0, -1), whole.slice(0, -3), ""]) expect(exitLines(cut)).toBe("");
+});
+
+test("exitLines: markers pair in order, so a key with no END is dropped from its BEGIN even on the first line or before a whole key", () => {
+  const body = KEY.slice(1, -1).join("\n");
+  expect(exitLines(`${KEY[0]}\nProc-Type: 4,ENCRYPTED\n\n${body}\nQUJDREVGR0g=\nfailed to load keys\nexit status 7\n`)).toBe("exit status 7");
+  expect(exitLines(`\nbefore\n${KEY[0]}\nProc-Type: 4,ENCRYPTED\n${body}\nreading second key\n${KEY.join("\n")}\ncould not load key\nexit status 7\n`)).toBe("before\nexit status 7");
+  expect(exitLines(`\n${KEY[0]}\n${body}\nQUJDREVGR0g=\n${KEY.join("\n")}\nexit status 7\n`)).toBe("exit status 7");
+  expect(exitLines(`\n${KEY.join("\n")}\n${KEY.join("\n")}\nerr\nexit status 7\n`)).toBe("[redacted]\n[redacted]\nerr\nexit status 7");
+});
+
+test("exitLines: a megabyte of BEGIN markers on one line takes linear time", () => {
+  const start = performance.now();
+  expect(exitLines(`\n${KEY[0].repeat(40_000)}${KEY.at(-1)}\nerr\nexit status 7\n`)).toBe("exit status 7");
+  expect(performance.now() - start).toBeLessThan(2000);
 });

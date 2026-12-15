@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
+import { exitLines } from "../src/redact";
 import { launcher, scopeUnit } from "../src/session/launcher";
 import { allocatePorts, checkMappings, checkSources, composeProject, portFree, requireLandlock } from "../src/session/needs";
 import type { AgentName } from "../src/agents";
@@ -130,4 +131,61 @@ test("check: needs fail on a kernel without Landlock TCP rules, without docker c
   writeFileSync(join(root, "dev/compose.yaml"), "services: {}\n");
   expect(run(4, true)).toEqual([true, ""]);
   expect(run(3, false)).toEqual([false, `${root}/.tender: needs cannot run on this host:\n  Landlock ABI 3: port grants need ABI 4 or newer (Linux 6.7+)\n  \`docker compose\` is not installed, and a compose file is declared`]);
+});
+
+test.skipIf(!Bun.which("tmux"))("launcher: an agent that cannot start, or a launch that exits before it, leaves its pane lines and status in a private <ID>.exit; one that starts keeps the pane as its terminal, and a hang-up leaves none", async () => {
+  const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE });
+  const wt = join(root, "acme/web/gh-1");
+  const bin = join(root, "bin");
+  mkdirSync(wt, { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(`${wt}.prompt.md`, "go");
+  writeFileSync(join(root, "tmux.conf"), "set -g remain-on-exit on\n");
+  const tmux = (...a: string[]) => Bun.spawnSync(["tmux", "-L", `tendertest-exit-${process.pid}`, "-f", join(root, "tmux.conf"), ...a], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMUX: "" } });
+  const run = async (codex: string, at = wt) => {
+    rmSync(`${at}.exit`, { force: true });
+    writeFileSync(join(bin, "codex"), codex, { mode: 0o755 });
+    writeFileSync(`${at}.sh`, launcher(ses(c, "codex"), at, `${wt}.prompt.md`, "u.scope", "/tender", "", [], undefined, false), { mode: 0o755 });
+    expect(tmux("new-session", "-d", "-x", "80", "-y", "20", `${at}.sh`).exitCode).toBe(0);
+    const pane = (f: string) => tmux("display", "-p", f).stdout.toString().trim();
+    for (let i = 0; i < 100 && pane("#{pane_dead}") !== "1"; i++) await Bun.sleep(50);
+    const status = pane("#{pane_dead_status}");
+    tmux("kill-server");
+    return { status, text: readFileSync(`${at}.exit`, "utf8"), mode: statSync(`${at}.exit`).mode & 0o777 };
+  };
+  try {
+    const missing = await run(`#!/bin/sh\nprintf '%73s TOKEN=FAKE_VALUE\\n' x\nexec ${bin}/missing\n`);
+    expect([missing.status, missing.mode, missing.text.startsWith("\n"), missing.text.includes(" TOKEN=FAKE_VALUE\n"), missing.text.endsWith("\nexit status 127\n")]).toEqual(["127", 0o600, true, true, true]);
+    const note = exitLines(missing.text);
+    expect([note.startsWith(`${" ".repeat(72)}x TOKEN=[redacted]\n`), note.includes(`${bin}/missing`), note.endsWith("\nexit status 127")]).toEqual([true, true, true]);
+    const cleared = await run(`#!/bin/sh\nprintf '%73s TOKEN=FAKE_PRIVATE_VALUE\\n' x\nfor i in $(seq 18); do echo x; done\nprintf '\\033[3J'\nexit 7\n`);
+    expect([cleared.status, cleared.text.startsWith("FAKE_PRIVATE_VALUE\n"), exitLines(cleared.text)]).toEqual(["7", true, `${"x\n".repeat(18)}exit status 7`]);
+    writeFileSync(join(root, "tmux.conf"), "set -g remain-on-exit on\nset -g history-limit 0\n");
+    const unkept = await run(`#!/bin/sh\necho "startup: failed to open binary" >&2\nexit 7\n`);
+    writeFileSync(join(root, "tmux.conf"), "set -g remain-on-exit on\n");
+    expect(exitLines(unkept.text)).toBe("startup: failed to open binary\nexit status 7");
+    const early = await run("", join(root, "acme/web/gh-2"));
+    expect([early.status, early.text.endsWith("\nexit status 1\n"), early.text.includes(join(root, "acme/web/gh-2"))]).toEqual(["1", true, true]);
+    const live = await run(`#!/bin/sh\n[ -t 0 ] && [ -t 1 ] && [ -t 2 ] && echo tty > ${wt}.tty\n`);
+    expect([live.status, live.text.endsWith("exit status 0\n"), readFileSync(`${wt}.tty`, "utf8")]).toEqual(["0", true, "tty\n"]);
+    const hangUp = async (shellEnv?: string, systemd = false, prompt = `${wt}.prompt.md`) => {
+      rmSync(`${wt}.exit`, { force: true });
+      rmSync(`${wt}.up`, { force: true });
+      writeFileSync(`${wt}.sh`, launcher(ses(c, "codex"), wt, prompt, "u.scope", "/tender", "", [], undefined, systemd, undefined, { shellEnv }), { mode: 0o755 });
+      expect(tmux("new-session", "-d", `${wt}.sh`).exitCode).toBe(0);
+      for (let i = 0; i < 100 && !existsSync(`${wt}.up`); i++) await Bun.sleep(50);
+      tmux("kill-server");
+      await Bun.sleep(300);
+      return [existsSync(`${wt}.up`), existsSync(`${wt}.exit`)];
+    };
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\ntouch ${wt}.up\nexec sleep 30\n`);
+    expect(await hangUp()).toEqual([true, false]);
+    expect(await hangUp(`touch ${wt}.up; sleep 30\n`)).toEqual([true, false]);
+    // A prompt with no writer holds the `exec` line's `$(cat …)`, just after the systemd flag probe.
+    expect(Bun.spawnSync(["mkfifo", join(root, "held.md")]).exitCode).toBe(0);
+    writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\ntouch ${wt}.up\necho "  --expand-environment=BOOL"\n`, { mode: 0o755 });
+    expect(await hangUp(undefined, true, join(root, "held.md"))).toEqual([true, false]);
+  } finally {
+    tmux("kill-server");
+  }
 });

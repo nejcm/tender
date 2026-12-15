@@ -8,7 +8,7 @@ import { parseVerdict } from "../judge";
 import { parseProposal } from "../guardrail";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
-import { clean, excerpt, has, hasLabel, strip } from "../util";
+import { clean, has, hasLabel, strip } from "../util";
 import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
@@ -30,7 +30,7 @@ import { webhook } from "./webhook";
 import { untasked, why } from "./why";
 import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
-import { redact, redactEnv, redactLeaves } from "../redact";
+import { noteExcerpt, redact, redactEnv, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
 
 export const WRITES_PER_MINUTE = 120;
@@ -161,8 +161,8 @@ const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchP
   const { task: _, ...wire } = s;
   return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, standing: { ...wire, pr: undefined } };
 };
-// A session's own last words for its owner alert: untrusted, kept as text and quoted when posted. Stripped before redacting, so an escape code cannot split a token.
-const sessionNote = (v: unknown) => (typeof v === "string" ? excerpt(redactEnv(excerpt(v, Infinity) ?? "")) : undefined);
+// A session's own last words for its owner alert: untrusted, kept as text and quoted when posted.
+const sessionNote = (v: unknown) => (typeof v === "string" ? noteExcerpt(v) : undefined);
 const failureIn = (b: Body, at: number): Exit | undefined => {
   const cause = optStr(b, "cause");
   if (cause === undefined) return undefined;

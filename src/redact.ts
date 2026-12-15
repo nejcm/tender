@@ -1,3 +1,5 @@
+import { excerpt } from "./util";
+
 const REDACTED = "[redacted]";
 
 // After a word boundary or an escaped \n, \r or \t, so a token on a new line of printed JSON is still found.
@@ -29,6 +31,30 @@ export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re
 
 /** `redact`, plus the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
 export const redactEnv = (s: string) => redact(s).replace(ENV_SECRET, `$1${REDACTED}`);
+
+/** A session note as `excerpt` cuts it: stripped, then `redactEnv`, then cut, so neither an escape code nor the cut can split a secret from its name. */
+export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
+
+const KEY_MARK = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g;
+
+/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: less the first line, which may have begun in history tmux dropped, a key body cut from its BEGIN or END, redacted while blocks are whole, then the last 20 non-blank lines and the status. */
+export function exitLines(raw: string) {
+  const at = raw.search(/(?:^|\n)exit status \d+\n$/);
+  if (at < 0) return "";
+  const pane = raw.slice(0, at);
+  const lineEnd = (i: number) => pane.indexOf("\n", i) + 1 || pane.length;
+  // Markers in order, as the key rule pairs them: an END whose BEGIN is not kept (lost history, the dropped first line) goes with all before it, and a BEGIN not closed by the next marker runs to the end.
+  const marks = [...pane.matchAll(KEY_MARK)];
+  let [from, to] = [lineEnd(0), pane.length];
+  for (const [i, m] of marks.entries()) {
+    if (m[1] === "BEGIN" && marks[i + 1]?.[1] !== "END") {
+      to = m.index;
+      break;
+    }
+    if (m[1] === "END" && m.index >= from && !(marks[i - 1]?.[1] === "BEGIN" && marks[i - 1].index >= from)) from = lineEnd(m.index);
+  }
+  return [...redactEnv(pane.slice(from, to)).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
+}
 
 /** A parsed JSON value with `redact` applied to each string, so it stays valid; throws, naming the key's path under `at` but not the key, when an object key holds a token. */
 export const redactLeaves = <T>(v: T, at = "body"): T => {
