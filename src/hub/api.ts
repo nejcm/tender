@@ -30,7 +30,7 @@ import { webhook } from "./webhook";
 import { untasked, why } from "./why";
 import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
-import { noteExcerpt, redact, redactEnv, redactLeaves } from "../redact";
+import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
 
 export const WRITES_PER_MINUTE = 120;
