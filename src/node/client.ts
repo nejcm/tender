@@ -1,31 +1,15 @@
 import type { Database } from "bun:sqlite";
-import { HUB_BUSY_MS, openDb, type Schema } from "../db";
+import { NODE_DB, openNodeDb } from "../db";
 import { type FeedEvent, ID_GAP } from "../protocol";
 import type { Config, EventKind, Io } from "../types";
 import { call, fatal, FEED_WAIT, MAX_RETRY_MS, RETRY_MS, type Sleep, sleep, token } from "./cli";
 
-export { fatal, type Sleep };
+export { fatal, NODE_DB, openNodeDb, type Sleep };
 type Node = NonNullable<Config["node"]>;
 
-export const NODE_DB = "node.db";
 /** The URL a local hub answers on, in-process only. */
 export const LOCAL_HUB = "http://tender.local";
-const NODE_SCHEMA: Schema = {
-  name: "node store",
-  id: 0x746e6f64,
-  version: 4,
-  sql: [
-    "CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL); CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
-    "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, busy INTEGER NOT NULL DEFAULT 0, task TEXT, cwd TEXT, attempt_id INTEGER, fence INTEGER, ticket TEXT, branch TEXT, share TEXT, link TEXT, head TEXT, PRIMARY KEY (cli, id))",
-    "CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq); CREATE TABLE held (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL)",
-    "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), lease_until INTEGER, through INTEGER, PRIMARY KEY (repo, ticket))",
-    "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL, attempt_id INTEGER, event INTEGER); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq); CREATE UNIQUE INDEX ticket_inbox_event ON ticket_inbox (repo, ticket, event)",
-  ],
-};
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
-
-// The hub's wait, not the recorder's: hooks, the node and workers share it, and its claims must not be dropped.
-export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_SCHEMA);
 
 /** The last event this node delivered, or undefined before its first page. */
 export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;

@@ -25,7 +25,7 @@ import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { AGENT_NAMES, AGENTS, authName, DEVICE_AUTH, EXPIRES, hearHub, type AgentName } from "./src/agents";
+import { AGENT_NAMES, AGENTS, authName, clearPauses, DEVICE_AUTH, EXPIRES, hearHub, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
@@ -69,7 +69,12 @@ const localAuth = async (cfg: Config, io: Io, hub: Promise<HubView | undefined>,
   const [f, h] = await Promise.all([forge ?? forgeLogin(cfg, io), hub]);
   const heard = !!h && !("error" in h);
   if (heard) hearHub(h.logins);
-  return { agents: agentLogins(cfg, io.home, undefined, heard), forge: f };
+  try {
+    return { agents: agentLogins(cfg, io.home, undefined, heard), forge: f };
+  } catch (e) {
+    console.error(said(e));
+    process.exit(1);
+  }
 };
 
 const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
@@ -528,6 +533,11 @@ async function main(argv: string[]) {
         if (flow.deviceAuth && !AGENTS[agent].auth[source]!.deviceAuth) throw new Error("this source has no device login: --device-auth needs a login source");
         if (flow.expires !== undefined && !AGENTS[agent].auth[source]!.expires) throw new Error("this source takes no end date: --expires needs a token source");
         console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
+        try {
+          clearPauses(cfg, { home: homedir() }, agent);
+        } catch (e) {
+          console.error(`${agent} ${source}: stored, but its pause was not cleared: ${(e as Error).message}`);
+        }
       } catch (e) {
         console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
         failed = true;

@@ -559,3 +559,49 @@ test("auth --env imports each agent's selected source from env, never runs a log
   expect(readFileSync(join(root, ".codex-tender/api-key"), "utf8")).toBe(key);
   for (const r of [ok, noKey, none, one, held]) for (const s of [token, key]) expect(r.out).not.toContain(s);
 }, CLI_TIMEOUT);
+
+const oldNodeDb = (file: string) => {
+  const db = new Database(file);
+  db.run(`PRAGMA application_id = ${0x746e6f64}`);
+  db.run("PRAGMA user_version = 4");
+  db.run("CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY)");
+  db.close();
+};
+
+test("auth ends that agent's pause on this home once it stores a credential, clears nothing when the store is refused, and only warns when node.db cannot be cleared", async () => {
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify(raw()));
+  const file = join(root, NODE_DB);
+  const db = openNodeDb(file);
+  const until = Date.now() + 3_600_000;
+  for (const [home, agent, source] of [[root, "claude", "token"], [root, "codex", "login"], [join(root, "other"), "claude", "token"]]) db.run("INSERT INTO pauses VALUES (?, ?, ?, 'quota', ?, 0, NULL)", [home!, agent!, source!, until]);
+  const token = `sk-ant-oat01-fake-env-token${"f".repeat(80)}`;
+  const auth = async (env: Record<string, string>) => {
+    const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", "--env", "claude", "--config", cfg], { env: { ...process.env, HOME: root, CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN_MINTED: "", ...env }, stdout: "pipe", stderr: "pipe" });
+    return { code: await p.exited, err: await new Response(p.stderr).text() };
+  };
+  const rows = () => db.query("SELECT home, agent FROM pauses ORDER BY home, agent").all();
+  try {
+    expect((await auth({})).code).toBe(1);
+    expect(rows()).toHaveLength(3);
+    expect((await auth({ CLAUDE_CODE_OAUTH_TOKEN: token })).code).toBe(0);
+    expect(rows()).toEqual([{ home: root, agent: "codex" }, { home: join(root, "other"), agent: "claude" }]);
+  } finally {
+    db.close();
+  }
+  for (const f of [file, `${file}-wal`, `${file}-shm`]) rmSync(f, { force: true });
+  oldNodeDb(file);
+  const stale = await auth({ CLAUDE_CODE_OAUTH_TOKEN: token });
+  expect(stale.code).toBe(0);
+  expect(stale.err).toContain("claude token: stored, but its pause was not cleared: ");
+  expect(stale.err).toContain("is not a node store of this tender version");
+}, CLI_TIMEOUT);
+
+test("status on a workspace whose node.db is of another schema prints the refusal alone and exits 1", async () => {
+  localCli();
+  writeFileSync(join(root, "bin", "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  oldNodeDb(join(root, NODE_DB));
+  const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "status", "--config", join(root, "tender.json")], { env: { ...process.env, HOME: root, PATH: `${join(root, "bin")}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+  const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+  expect([code, err]).toEqual([1, `${join(root, NODE_DB)} is not a node store of this tender version (application_id ${0x746e6f64}, schema 4); delete it and its -wal and -shm to start fresh\n`]);
+}, 20_000);
