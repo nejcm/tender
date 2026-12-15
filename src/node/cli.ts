@@ -193,7 +193,7 @@ export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (li
 
 /** Runs `tender asks`: the open asks for (or from) the token's identity, or with `answer` or `release` the owner's answer to one. */
 export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[]) {
-  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open")).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${a.question.replace(/\s+/g, " ").slice(0, 200)}`).join("\n");
+  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open")).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
   return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}));
 }
 

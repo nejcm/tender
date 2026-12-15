@@ -264,6 +264,17 @@ test("a cloud-agent message held from a bypass session is listed by `tender asks
   expect(h.task().state).toBe("open");
 });
 
+test("`tender asks` prints a question without its escape sequences, controls or bidi overrides, on one tab-separated line cut at 200", async () => {
+  const h = setup();
+  const { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  const question = `\x1b]0;pwned\x07\x1b[31mred\x1b[0m\x07 a\u202eb\tc\n${"x".repeat(300)}`;
+  expect((await h.call(h.agent, "/v1/asks", { task: "T-1", question, attempt_id, fence })).body).toEqual({ ask_id: 1 });
+  const io = { fetch: ((r: Request) => h.api.fetch(r)) as typeof fetch };
+  const line = await asks(io, h.nodeOf("owner", h.owner), undefined, []);
+  expect(line).toBe(`1\tquestion\tT-1\tworker\t${`red a b c ${"x".repeat(300)}`.slice(0, 200)}`);
+  expect(line).not.toMatch(/[\x00-\x08\x0a-\x1f\x7f\u202e]/);
+});
+
 test("a ticket comment by a runner-only feedback author (not in the hub's feedbackAuthors) is `other` to the hub: it answers nothing and never reaches the session", async () => {
   const h = setup();
   worktree("gh-1");
