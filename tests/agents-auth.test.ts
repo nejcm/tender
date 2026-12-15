@@ -1,9 +1,10 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
-import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos, pauseAgent } from "../src/agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos, clearPauses, pauseAgent } from "../src/agents";
 import { MAX_PAUSE } from "../src/protocol";
+import { NODE_DB, openNodeDb } from "../src/db";
 import { authCommand, type AuthResolution } from "../src/agents/agent";
 import { CLAUDE_MINTED, CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { CODEX_AUTH } from "../src/agents/codex/login";
@@ -291,4 +292,51 @@ test("storing the credential again ends an auth pause, not a usage-limit one", (
   writeFileSync(token, `sk-ant-oat01-${"m".repeat(95)}`, { mode: 0o600 });
   expect(authState(cfg, io, "claude").status).toBe("paused");
   expect(pauseAgent(cfg, io, "claude", "auth", undefined, 0)).toBeUndefined();
+});
+
+test("a pause is kept in the workspace's node.db with its cause, end and a rejected login's file stamp; reading auth creates no node.db", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const fresh = { ...cfg, workspaceRoot: join(root, "fresh") };
+  mkdirSync(fresh.workspaceRoot);
+  expect(authState(fresh, io, "claude").status).toBe("ok");
+  expect(existsSync(join(fresh.workspaceRoot, NODE_DB))).toBe(false);
+  const token = join(root, CLAUDE_TOKEN);
+  writeFileSync(token, `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  const since = Date.now() + 1000;
+  const end = pauseAgent(cfg, io, "claude", "auth", undefined, since);
+  const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+  try {
+    expect(db.query("SELECT home, agent, source, cause, until, since, stamp IS NOT NULL AS stamped FROM pauses").all()).toEqual([{ home: io.home, agent: "claude", source: "token", cause: "auth", until: end!, since, stamped: 1 }]);
+  } finally {
+    db.close();
+  }
+  expect(authState(cfg, io, "claude").status).toBe("broken");
+  writeFileSync(token, `sk-ant-oat01-${"m".repeat(95)}`, { mode: 0o600 });
+  expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+});
+
+test("a pause holds only the auth source it was taken under, and tender auth's clear ends every source's pause of that agent without creating a node.db", () => {
+  const { io } = fakeIo();
+  const cfg = config({ runner: { auth: { codex: "api-key" } } });
+  const apiKey = { ...cfg, agentAuth: { ...cfg.agentAuth, claude: "api-key" } };
+  fakeApiKey("claude");
+  fakeApiKey("codex");
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    expect(pauseAgent(cfg, io, "claude", "quota", now + 60_000, now)).toBe(now + 60_000);
+    expect(authState(cfg, io, "claude")).toMatchObject({ source: "token", status: "paused" });
+    expect(authState(apiKey, io, "claude")).toEqual({ source: "api-key", status: "ok" });
+    expect(pauseAgent(apiKey, io, "claude", "network", undefined, now)).toBe(now + 120_000);
+    expect(pauseAgent(cfg, io, "codex", "quota", now + 60_000, now)).toBe(now + 60_000);
+    clearPauses(cfg, io, "claude");
+    expect([authState(cfg, io, "claude").status, authState(apiKey, io, "claude").status, authState(cfg, io, "codex").status]).toEqual(["ok", "ok", "paused"]);
+  } finally {
+    setSystemTime();
+  }
+  const fresh = { ...cfg, workspaceRoot: join(root, "fresh") };
+  mkdirSync(fresh.workspaceRoot);
+  clearPauses(fresh, io, "claude");
+  expect(existsSync(join(fresh.workspaceRoot, NODE_DB))).toBe(false);
 });

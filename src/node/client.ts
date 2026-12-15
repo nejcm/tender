@@ -1,49 +1,19 @@
 import type { Database } from "bun:sqlite";
-import { HUB_BUSY_MS, openDb, type Schema } from "../db";
+import { NODE_DB, openNodeDb } from "../db";
 import { type FeedEvent, ID_GAP } from "../protocol";
 import type { Config, EventKind, Io } from "../types";
-import { call, FEED_WAIT, token } from "./cli";
+import { call, fatal, FEED_WAIT, MAX_RETRY_MS, RETRY_MS, type Sleep, sleep, token } from "./cli";
 
+export { fatal, NODE_DB, openNodeDb, type Sleep };
 type Node = NonNullable<Config["node"]>;
-export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
-export const NODE_DB = "node.db";
 /** The URL a local hub answers on, in-process only. */
 export const LOCAL_HUB = "http://tender.local";
-const NODE_SCHEMA: Schema = {
-  name: "node store",
-  id: 0x746e6f64,
-  version: 4,
-  sql: [
-    "CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL); CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
-    "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, busy INTEGER NOT NULL DEFAULT 0, task TEXT, cwd TEXT, attempt_id INTEGER, fence INTEGER, ticket TEXT, branch TEXT, share TEXT, link TEXT, head TEXT, PRIMARY KEY (cli, id))",
-    "CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq); CREATE TABLE held (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL)",
-    "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), lease_until INTEGER, through INTEGER, PRIMARY KEY (repo, ticket))",
-    "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL, attempt_id INTEGER, event INTEGER); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq); CREATE UNIQUE INDEX ticket_inbox_event ON ticket_inbox (repo, ticket, event)",
-  ],
-};
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
-const RETRY_MS = 1000;
-const MAX_RETRY_MS = 60_000;
-
-// The hub's wait, not the recorder's: hooks, the node and workers share it, and its claims must not be dropped.
-export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_SCHEMA);
 
 /** The last event this node delivered, or undefined before its first page. */
 export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;
 const save = (db: Database, eventId: number) => db.run("INSERT INTO feed_cursor VALUES (1, ?) ON CONFLICT DO UPDATE SET event_id = excluded.event_id", [eventId]);
-
-const sleep: Sleep = (ms, signal) =>
-  new Promise((done) => {
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
-  });
-
-/** A refusal that retrying will not fix: a 4xx other than 408/429 (bad token, revoked, unknown cursor). */
-export const fatal = (e: unknown) => {
-  const status = (e as { status?: number }).status;
-  return status !== undefined && status < 500 && status !== 408 && status !== 429;
-};
 
 /** Hands each feed event to `deliver` in order, from the cursor in `db`, until `stop` aborts; the cursor is saved and acked only after delivery, and a refused, silent or failed step is retried with backoff, and a cursor the hub no longer knows is dropped for the hub's read position. */
 export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Database, deliver: (e: FeedEvent) => unknown, stop = new AbortController().signal, wait: Sleep = sleep) {

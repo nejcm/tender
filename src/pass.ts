@@ -22,7 +22,8 @@ import { runTask } from "./session/intake";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, Repo, Source, Ticket } from "./types";
-import { agentBranch, TENDER_DIR, clean, excerpt, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
+import { exitLines, noteExcerpt } from "./redact";
+import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
@@ -165,6 +166,15 @@ function lastMessage(dir: string, id: string) {
   }
 }
 
+// The launch script's pane history, agent-written as a stall note is, then its exit status.
+function exitNote(dir: string, id: string) {
+  try {
+    return exitLines(readFileSync(join(dir, `${id}.exit`), "utf8")) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // The provider error the session's transcript ends on; its CLI then waits at the prompt, holding its slot, or has exited.
 function failureOf(dir: string, id: string) {
   const wt = join(dir, id);
@@ -220,7 +230,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   if (existsSync(file) && readFileSync(file, "utf8").trim() === String(at)) return;
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
-  const note = excerpt(pane ? await read(io, ["tmux", "capture-pane", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "");
+  const note = noteExcerpt(pane ? await read(io, ["tmux", "capture-pane", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "");
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));
@@ -285,7 +295,11 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
         const dead = failure ? undefined : failureOf(dir, t.id);
         const ending = failure || (dead && stopped(cfg, io, t.id, dead));
-        if (!(await worker.exited(key, t.id, excerpt(lastMessage(dir, t.id) ?? composeError(join(dir, `${t.id}.compose`))), ending))) return;
+        const said = lastMessage(dir, t.id);
+        const launch = said === undefined ? (composeError(join(dir, `${t.id}.compose`)) ?? exitNote(dir, t.id)) : undefined;
+        const note = noteExcerpt(said ?? launch);
+        if (!(await worker.exited(key, t.id, note, ending))) return;
+        if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         // The hub comments from the exit (`alert.session_dead`).
         put(io, ended, new Date().toISOString());
       });

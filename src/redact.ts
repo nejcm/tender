@@ -1,34 +1,145 @@
+import { excerpt, strip } from "./util";
+
 const REDACTED = "[redacted]";
 
-// After a word boundary or an escaped \n, \r or \t, so a token on a new line of printed JSON is still found.
-const atWord = (re: RegExp) => new RegExp(String.raw`(?:\b|(?<=\\[nrt]))` + re.source, re.flags);
+// After a word boundary or an escaped \n, \r or \t, so a token on a new line of printed JSON is still found; or inside a word where `glued` matches.
+const atWord = (re: RegExp, glued?: string) => new RegExp(String.raw`(?:\b|(?<=\\[nrt])${glued ? `|(?=${glued})` : ""})` + re.source, re.flags);
+
+// A token body of at least `n` characters with a digit in it, which an identifier like `keyghp_handler` lacks.
+const fullBody = (chars: string, n: number) => `(?=${chars}{0,${n - 1}}\\d)${chars}{${n}}`;
 
 // Each shape's shortest match is at least REDACTED's length, so redacting never lengthens text past a cap.
 export const TOKEN_SHAPES = [
-  ...[
-    /gh[pousr]_[A-Za-z0-9]{20,}/g,
-    /github_pat_[A-Za-z0-9_]{20,}/g,
-    // A file or directory name like `sk-learn-pipeline-2024.ts` or `sk-learn-pipeline/` has no uppercase letter or 20-character run and ends in an extension or `/`.
-    /sk-(?:(?=[A-Za-z0-9_-]{0,200}(?:[A-Z]|[a-z0-9_]{20}))|(?![a-z0-9_-]{0,200}(?:\.[a-z]|\/)))(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g,
-    /(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
-    /xox[abprs]-(?![A-Za-z0-9-]{0,9}-----BEGIN )(?:[A-Za-z0-9-]{10,}?(?=-----BEGIN )|[A-Za-z0-9-]{10,})/g,
-    /lin_api_[A-Za-z0-9]{20,}/g,
-    /eyJ[A-Za-z0-9_]{7,}\.[A-Za-z0-9_-]{2,}\.(?![A-Za-z0-9_-]{0,6}-----BEGIN )(?:[A-Za-z0-9_-]{7,}?(?=-----BEGIN )|[A-Za-z0-9_-]{7,})/g,
-    /td[rjp]_(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g,
-  ].map(atWord),
+  atWord(/gh[pousr]_[A-Za-z0-9]{20,}/g, `gh[pousr]_${fullBody("[A-Za-z0-9]", 36)}`),
+  atWord(/github_pat_[A-Za-z0-9_]{20,}/g, `github_pat_${fullBody("[A-Za-z0-9_]", 82)}`),
+  // A file or directory name like `sk-learn-pipeline-2024.ts` or `sk-learn-pipeline/` has no uppercase letter or 20-character run and ends in an extension or `/`.
+  atWord(/sk-(?:(?=[A-Za-z0-9_-]{0,200}(?:[A-Z]|[a-z0-9_]{20}))|(?![a-z0-9_-]{0,200}(?:\.[a-z]|\/)))(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g),
+  atWord(/(?:AKIA|ASIA)[A-Z0-9]{16}\b/g),
+  atWord(/xox[abprs]-(?![A-Za-z0-9-]{0,9}-----BEGIN )(?:[A-Za-z0-9-]{10,}?(?=-----BEGIN )|[A-Za-z0-9-]{10,})/g, `xox[abprs]-${fullBody("[A-Za-z0-9-]", 20)}`),
+  atWord(/lin_api_[A-Za-z0-9]{20,}/g, `lin_api_${fullBody("[A-Za-z0-9]", 40)}`),
+  atWord(/eyJ[A-Za-z0-9_]{7,}\.[A-Za-z0-9_-]{2,}\.(?![A-Za-z0-9_-]{0,6}-----BEGIN )(?:[A-Za-z0-9_-]{7,}?(?=-----BEGIN )|[A-Za-z0-9_-]{7,})/g),
+  atWord(/td[rjp]_(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g, `td(?:r_${fullBody("[A-Za-z0-9_-]", 43)}|j_${fullBody("[A-Za-z0-9_-]", 20)}|p_${fullBody("[A-Za-z0-9_-]", 32)})`),
   // After the prefixed shapes, whose tokens a cut block's base64-like runs would split, and before the header rule, which would take the BEGIN line; the END scan is bounded and stops at the next header, so a long text stays fast.
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,65536}?-----END [A-Z ]*PRIVATE KEY-----|(?:[\s\\]*[A-Za-z0-9+/=]{20,})*)/g,
-  atWord(/Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|Basic)[ \t]+[^\s"'`]+/gi),
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,65536}?-----END [A-Z ]*PRIVATE KEY-----|(?:(?:\s|\\[nrt]?)*[A-Za-z0-9+/=]{20,})*)/g,
+  // The credential stops at an escaped \n, \r or \t, where printed JSON may start the next header.
+  atWord(/Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|Basic)[ \t]+(?:(?!\\[nrt])[^\s"'`])+/gi),
 ];
 
 // Only where no name character precedes, so each name is searched for a keyword once.
-const ENV_SECRET = /(?<![\w.-])(?=[\w.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))([\w.-]+[ \t]*=(?!=)[ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)/gi;
+const ENV_NAME = /(?<![\w.-])(?=[\w.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))[\w.-]+[ \t]*=(?!=)[ \t]*/gi;
+
+const isSpace = (s: string, i: number) => {
+  const c = s.charCodeAt(i);
+  return c <= 0x7f ? c === 0x20 || (c >= 0x09 && c <= 0x0d) : /\s/.test(s[i]!);
+};
+
+// The newline ending a token shape's line (a key block's own), after any trailing spaces or \r, does not end a quoted value.
+function endsShapeLine(s: string, cover: Int32Array, nl: number) {
+  let k = nl - 1;
+  while (k >= 0 && !cover[k] && (s[k] === " " || s[k] === "\t" || s[k] === "\r")) k--;
+  return k >= 0 && cover[k] !== 0;
+}
+
+// `cover[i]` is the end of a token shape that covers `i`, or 0: a scan jumps it whole, since a key block holds spaces, newlines and quotes.
+function quotedEnd(s: string, start: number, cover: Int32Array): number {
+  const q = s[start];
+  if (q !== '"' && q !== "'") return -1;
+  for (let j = start + 1; j < s.length; j++) {
+    // A header's credential can end in the backslash of an escaped quote, which then still escapes it.
+    if (cover[j]) j = cover[j] - (q === '"' && s[cover[j] - 1] === "\\" && s[cover[j]] !== "\n" ? 0 : 1);
+    else if (s[j] === "\n" && !endsShapeLine(s, cover, j)) return -1;
+    else if (q === '"' && s[j] === "\\" && j + 1 < s.length && s[j + 1] !== "\n") j++;
+    else if (s[j] === q) {
+      if (q === "'" && s[j + 1] === "\\" && s[j + 2] === "'" && s[j + 3] === "'") j += 3;
+      else return j + 1;
+    }
+  }
+  return -1;
+}
 
 /** `s` with every known token shape replaced by `[redacted]`; unknown formats pass. */
 export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), s);
 
 /** `redact`, plus the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
-export const redactEnv = (s: string) => redact(s).replace(ENV_SECRET, `$1${REDACTED}`);
+export function redactEnv(s: string): string {
+  // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
+  const spans: [number, number][] = [];
+  const cover = new Int32Array(s.length);
+  for (const re of TOKEN_SHAPES) {
+    re.lastIndex = 0;
+    for (let m; (m = re.exec(s)); ) {
+      const end = m.index + m[0].length;
+      spans.push([m.index, end]);
+      for (let i = m.index; i < end; i++) cover[i] = Math.max(cover[i]!, end);
+    }
+  }
+  ENV_NAME.lastIndex = 0;
+  let wsEnd = 0;
+  let lineCovered = 0;
+  const wordEnd = (i: number) => {
+    if (i < wsEnd) return wsEnd;
+    while (i < s.length && (cover[i] || !isSpace(s, i))) i = cover[i] || i + 1;
+    return (wsEnd = i);
+  };
+  for (let m; (m = ENV_NAME.exec(s)); ) {
+    const start = m.index + m[0].length;
+    if (start >= s.length || isSpace(s, start) || start < lineCovered) continue;
+    let end = quotedEnd(s, start, cover);
+    // A quote opened but not reliably closed, as in a cut line, hides the rest of the line: its words may all be the value.
+    if (end < 0 && (s[start] === '"' || s[start] === "'" || (s[start] === "\\" && s[start + 1] === '"'))) {
+      let eol = start;
+      while (eol < s.length && (cover[eol] || s[eol] !== "\n" || endsShapeLine(s, cover, eol))) eol = cover[eol] || eol + 1;
+      end = lineCovered = eol;
+    } else {
+      // A closed quote runs on to the next space, as a shell word does: `"a"b` and `'a'"}` are one value.
+      end = wordEnd(end < 0 ? start : end);
+    }
+    spans.push([start, end]);
+  }
+  if (!spans.length) return s;
+  if (spans.length > 1) spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const parts: string[] = [];
+  let pos = 0;
+  let [start, end] = spans[0]!;
+  for (let i = 1; i < spans.length; i++) {
+    const [a, b] = spans[i]!;
+    if (a <= end) {
+      if (b > end) end = b;
+    } else {
+      parts.push(s.slice(pos, start), REDACTED);
+      pos = end;
+      start = a;
+      end = b;
+    }
+  }
+  parts.push(s.slice(pos, start), REDACTED, s.slice(end));
+  return parts.join("");
+}
+
+/** A session note as `excerpt` cuts it: stripped, then `redactEnv`, then cut, so neither an escape code nor the cut can split a secret from its name. */
+export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
+
+const KEY_MARK = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g;
+
+/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: less the first line, which may have begun in history tmux dropped, a key body cut from its BEGIN or END, redacted while blocks are whole, then the last 20 non-blank lines and the status. */
+export function exitLines(raw: string) {
+  const at = raw.search(/(?:^|\n)exit status \d+\n$/);
+  if (at < 0) return "";
+  // Stripped per line first, so an invisible character cannot hide a name from redaction; the first-line drop needs the lines kept.
+  const pane = raw.slice(0, at).split("\n").map(strip).join("\n");
+  const lineEnd = (i: number) => pane.indexOf("\n", i) + 1 || pane.length;
+  // Markers in order, as the key rule pairs them: an END whose BEGIN is not kept (lost history, the dropped first line) goes with all before it, and a BEGIN not closed by the next marker runs to the end.
+  const marks = [...pane.matchAll(KEY_MARK)];
+  let [from, to] = [lineEnd(0), pane.length];
+  for (const [i, m] of marks.entries()) {
+    if (m[1] === "BEGIN" && marks[i + 1]?.[1] !== "END") {
+      to = m.index;
+      break;
+    }
+    if (m[1] === "END" && m.index >= from && !(marks[i - 1]?.[1] === "BEGIN" && marks[i - 1].index >= from)) from = lineEnd(m.index);
+  }
+  return [...redactEnv(pane.slice(from, to)).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
+}
 
 /** A parsed JSON value with `redact` applied to each string, so it stays valid; throws, naming the key's path under `at` but not the key, when an object key holds a token. */
 export const redactLeaves = <T>(v: T, at = "body"): T => {

@@ -84,43 +84,45 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   event = hubEvents(db, cfg.host, log);
   const owner = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "owner.token") };
   const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token"), local: true as const };
-  const live = (token: string | undefined) => {
+  const holder = (token: string | undefined) => {
     try {
-      return !!token && !!authenticate(db, now, token);
+      return token ? authenticate(db, now, token).identityId : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   };
-  const kept = (file: string, mint: () => string) => {
+  const kept = (file: string, mint: () => { token: string; agentId?: number }) => {
     let token: string | undefined;
     try {
       token = readFileSync(file, "utf8").trim();
     } catch {}
-    if (live(token)) return token!;
-    token = mint();
-    save(file, `${token}\n`);
-    return token;
+    const agentId = holder(token);
+    if (agentId !== undefined) return { token: token!, agentId };
+    const minted = mint();
+    save(file, `${minted.token}\n`);
+    return minted;
   };
-  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, { force: true })).token;
-  let nodeToken: string | undefined;
+  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, { force: true }));
+  let nodeHeld: { token: string; agentId?: number } | undefined;
   try {
-    kept(owner.tokenFile, () => ownerToken(db, now(), OWNER));
-    nodeToken = node ? kept(self.tokenFile, mintNode) : undefined;
+    kept(owner.tokenFile, () => ({ token: ownerToken(db, now(), OWNER) }));
+    nodeHeld = node ? kept(self.tokenFile, mintNode) : undefined;
   } catch (e) {
     db.close();
     throw e;
   }
   const old = new Set<string>();
+  const nodeCap = { claims: cfg.maxConcurrent, is: (identityId: number) => identityId === nodeHeld?.agentId };
   // A hub-only host's store is the one `hub serve` runs, so its commands refuse what that hub refuses.
-  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, cfg.maxConcurrent, !cfg.runner && !cfg.hub?.githubApp);
+  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, !cfg.runner && !cfg.hub?.githubApp);
   // A node token is a session token, dead after SESSION_LIFE; a long run re-mints it, and callers holding an old one (the feed) get the new one.
   const fresh = (bearer: string) => {
-    if (nodeToken === undefined || (bearer !== nodeToken && !old.has(bearer))) return bearer;
-    if (!live(nodeToken)) {
-      old.add(nodeToken);
-      nodeToken = kept(self.tokenFile, mintNode);
+    if (nodeHeld === undefined || (bearer !== nodeHeld.token && !old.has(bearer))) return bearer;
+    if (holder(nodeHeld.token) === undefined) {
+      old.add(nodeHeld.token);
+      nodeHeld = kept(self.tokenFile, mintNode);
     }
-    return nodeToken;
+    return nodeHeld.token;
   };
   const route = (real: typeof fetch) =>
     ((input: RequestInfo | URL, init?: RequestInit) => {

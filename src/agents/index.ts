@@ -1,8 +1,10 @@
-import { readFileSync, statSync } from "node:fs";
+import type { Database } from "bun:sqlite";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Agent } from "./agent";
 import { claude } from "./claude";
 import { codex } from "./codex";
+import { NODE_DB, openNodeDb, tx } from "../db";
 import { type AuthState, type FailureCause, type HubLoginState, MAX_PAUSE } from "../protocol";
 import type { AgentConfig, Config, Io } from "../types";
 
@@ -29,29 +31,44 @@ const PAUSE: Partial<Record<FailureCause, { ms: number; reason?: string }>> = {
   network: { ms: 120_000, reason: "provider unreachable" },
 };
 // Per agent and auth source, not credential file: Codex's `login` and `hub` have none, and a Codex refresh rewrites auth.json. An `auth` pause keeps the stamp its file had, so storing it again ends the pause.
-const pauses = new Map<string, { cause: FailureCause; until: number; since: number; stamp?: string }>();
-const pauseKey = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) => `${io.home}\0${agent}\0${authName(cfg, agent)}`;
-const activePause = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) => {
-  const p = pauses.get(pauseKey(cfg, io, agent));
-  return p && Date.now() < p.until && (p.stamp === undefined || p.stamp === stamp(fileOf(cfg, io, agent)!)) ? p : undefined;
-};
-/** Stops `agent`'s starts in this process after a provider error ended its session started at `since` (ms): until `until` when it is ahead, else the cause's default, at most `MAX_PAUSE` from now; a running pause is kept when it is of the same cause or a rejected login's; otherwise this one replaces it when it is a rejected login or ends later. Answers the pause's end, the same one for the same session; none when the cause pauses nothing, or for `auth` when the credential was stored after that session started. */
+type Pause = { cause: FailureCause; until: number; since: number; stamp: string | null };
+const pauseOf = (db: Database, cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
+  db.query<Pause, [string, string, string]>("SELECT cause, until, since, stamp FROM pauses WHERE home = ? AND agent = ? AND source = ?").get(io.home, agent, authName(cfg, agent)) ?? undefined;
+const live = (cfg: Config, io: Pick<Io, "home">, agent: AgentName, p: Pause | undefined) =>
+  p && Date.now() < p.until && (p.stamp === null || p.stamp === stamp(fileOf(cfg, io, agent)!)) ? p : undefined;
+function withNodeDb<T>(cfg: Config, fn: (db: Database) => T) {
+  const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+const activePause = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
+  existsSync(join(cfg.workspaceRoot, NODE_DB)) ? withNodeDb(cfg, (db) => live(cfg, io, agent, pauseOf(db, cfg, io, agent))) : undefined;
+/** Stops `agent`'s starts on this workspace, kept in its `node.db` across restarts, after a provider error ended its session started at `since` (ms): until `until` when it is ahead, else the cause's default, at most `MAX_PAUSE` from now; a running pause is kept when it is of the same cause or a rejected login's; otherwise this one replaces it when it is a rejected login or ends later. Answers the pause's end, the same one for the same session; none when the cause pauses nothing, or for `auth` when the credential was stored after that session started. */
 export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, cause: FailureCause, until: number | undefined, since: number) {
   const pause = PAUSE[cause];
   if (!pause) return undefined;
-  const key = pauseKey(cfg, io, agent);
-  const was = pauses.get(key);
-  if (was?.since === since && was.cause === cause) return was.until;
   const path = fileOf(cfg, io, agent);
-  if (cause === "auth" && path && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > since) return undefined;
-  const now = Date.now();
-  // The hub takes only an integer `until`; the transcript is agent-written.
-  const end = Math.floor(Math.min(Number.isFinite(until) && until! > now ? until! : now + pause.ms, now + MAX_PAUSE));
-  const active = activePause(cfg, io, agent);
-  if (active && (active.cause === cause || active.cause === "auth" || (cause !== "auth" && active.until >= end))) return active.until;
-  pauses.set(key, { cause, until: end, since, ...(cause === "auth" && path && { stamp: stamp(path) }) });
-  return end;
+  return withNodeDb(cfg, (db) =>
+    tx(db, () => {
+      const was = pauseOf(db, cfg, io, agent);
+      if (was?.since === since && was.cause === cause) return was.until;
+      if (cause === "auth" && path && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > since) return undefined;
+      const now = Date.now();
+      // The hub takes only an integer `until`; the transcript is agent-written.
+      const end = Math.floor(Math.min(Number.isFinite(until) && until! > now ? until! : now + pause.ms, now + MAX_PAUSE));
+      const active = live(cfg, io, agent, was);
+      if (active && (active.cause === cause || active.cause === "auth" || (cause !== "auth" && active.until >= end))) return active.until;
+      db.run("INSERT OR REPLACE INTO pauses VALUES (?, ?, ?, ?, ?, ?, ?)", [io.home, agent, authName(cfg, agent), cause, end, since, cause === "auth" && path ? stamp(path) : null]);
+      return end;
+    }),
+  );
 }
+/** Ends `agent`'s pauses on this workspace, under any source, once `tender auth` stored its credential; creates no `node.db`. */
+export const clearPauses = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
+  existsSync(join(cfg.workspaceRoot, NODE_DB)) && withNodeDb(cfg, (db) => db.run("DELETE FROM pauses WHERE home = ? AND agent = ?", [io.home, agent]));
 /** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), else paused while a provider error's pause lasts (a rejected login reads broken), and an expiry the host renews itself reads ok. */
 export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, nono?: boolean): AuthState {
   const modes = nono === undefined ? [...new Set(Object.values(cfg.repos).map((r) => r.sandbox === "nono"))] : [nono];

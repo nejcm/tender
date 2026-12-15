@@ -46,6 +46,16 @@ test("a due rule yields exactly one open intake task, which waits for a runner h
   expect(spawned.filter((a) => !["git", "gh"].includes(a[0]!))).toEqual([]);
 });
 
+test("the intake pass that schedules a run logs the task it made, once, however many passes overlap", async () => {
+  repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
+  const cfg = config({ hub: { intake: { enabled: ["acme/web:errs"] } } });
+  const { io, logs } = fakeIo();
+  const { tr } = fakeTracker({});
+  await Promise.all([intake(cfg, io, { now: T0, only: "errs", tracker: () => tr }), intake(cfg, io, { now: T0, only: "errs", tracker: () => tr })]);
+  await intake(cfg, io, { now: T0 + 3 * HOUR, tracker: () => tr });
+  expect(logs.filter((l) => / scheduled T-/.test(l))).toEqual([expect.stringMatching(/^intake acme\/web:errs: scheduled T-1$/)]);
+});
+
 test("an intake task is never session work: listings, claim-next, claims, reservations, PR reports and session routes skip or refuse it", async () => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");

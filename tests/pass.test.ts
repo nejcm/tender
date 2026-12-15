@@ -29,6 +29,8 @@ const tmuxed = (respond: (a: string[]) => { code?: number; out?: string } | unde
 
 const unit = (id: string) => scopeUnit(config(), "acme/web", id);
 const ses = (c: Config, agent: AgentName = "claude") => ({ ...web(c), agent });
+// The launcher's agent line without the exit-writing `bash -c` between the scope and the agent.
+const unwrapped = (s: string) => s.replace(/bash -c '"\$@"; .*?' tender-session /s, "");
 
 test("launcher: nono reads the agent CLI that PATH finds, so a wrapper outside the profile's dirs still starts", () => {
   const wrapper = "/home/u/.local/state/omarchy/agent-accounts/bin/claude";
@@ -63,7 +65,7 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
   expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY\nexport GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
-  expect(s).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
+  expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
   expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"Stop":[{"hooks":[{"type":"command","command":`);
   expect(s).toContain(`"asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/web/gh-1.prompt.md')"`);
 });
@@ -72,12 +74,14 @@ test("launcher: codex without sandbox keeps the daemon", () => {
   const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE });
   const s = launcher(ses(c, "codex"), "/ws/web/gh-2", "/ws/web/gh-2.prompt.md", unit("gh-2"), "/tender", "");
   expect(s).toContain("export CODEX_HOME='/ws/web/gh-2'.codex");
-  expect(s).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-2")}' -- codex --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/web/gh-2' "$(cat '/ws/web/gh-2.prompt.md')"`);
+  expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-2")}' -- codex --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/web/gh-2' "$(cat '/ws/web/gh-2.prompt.md')"`);
   expect(launcher(ses(config(), "codex"), "/w", "/p", "tender-acme:web:w.scope", "/tender", "/b/bun")).toContain("-- codex --no-daemon ");
 });
 
 test("launcher scripts are byte-for-byte stable for each agent, with and without nono", async () => {
   const head = String.raw`#!/usr/bin/env bash
+trap 's=$?; ((s)) && (cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > '\''/ws/it'\''\'\'''\''s.exit'\'') 2>/dev/null' EXIT
+echo
 cd '/ws/it'\''s' || exit 1
 unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET
 export TMPDIR='/ws/it'\''s.tmpdir' TMP='/ws/it'\''s.tmpdir' TEMP='/ws/it'\''s.tmpdir'
@@ -103,24 +107,26 @@ export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache'
 `;
   const unset = box.slice(0, box.indexOf("\n") + 1);
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' `;
-  const probe = "expand=--expand-environment=no; help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]] && expand=\n";
+  const wrapper = String.raw`bash -c '"$@"; s=$?; (cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > '\''/ws/it'\''\'\'''\''s.exit'\'') 2>/dev/null; exit $s' tender-session `;
+  const probe = "expand=--expand-environment=no; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n";
   const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo 'Tender ${a}')}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
-  expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${nono("claude", own)}${claude}`);
-  expect(s("claude", "none")).toBe(`${head}${unset}${claudeEnv}${author("Claude")}${probe}exec ${scope}${claude}`);
+  expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${nono("claude", own)}${claude}`);
+  expect(s("claude", "none")).toBe(`${head}${unset}${claudeEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${claude}`);
   const codexEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex
 `;
   const codexNonoEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
-  expect(s("codex", "nono")).toBe(`${head}${box}${codexNonoEnv}${author("Codex")}${probe}exec ${scope}${nono("codex", own)}${codex("--no-daemon ")}`);
-  expect(s("codex", "none")).toBe(`${head}${unset}${codexEnv}${author("Codex")}${probe}exec ${scope}${codex("")}`);
+  expect(s("codex", "nono")).toBe(`${head}${box}${codexNonoEnv}${author("Codex")}${probe}exec ${scope}${wrapper}${nono("codex", own)}${codex("--no-daemon ")}`);
+  expect(s("codex", "none")).toBe(`${head}${unset}${codexEnv}${author("Codex")}${probe}exec ${scope}${wrapper}${codex("")}`);
 });
 
-test("launcher: without systemd the agent is exec'd directly, no scope and no expand probe", () => {
+test("launcher: without systemd the agent runs under the exit-writing bash, with no scope and no expand probe", () => {
   const cfg = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE });
   const s = launcher(ses(cfg, "codex"), "/ws/gh-2", "/ws/gh-2.prompt.md", "u.scope", "/tender", "", [], undefined, false);
   expect(s).not.toContain("systemd-run");
   expect(s).not.toContain("expand");
-  expect(s).toContain("\nexec codex --dangerously-bypass-hook-trust");
+  expect(s).toContain("\nexec bash -c ");
+  expect(s).toContain("' tender-session codex --dangerously-bypass-hook-trust");
 });
 
 test("launcher: systemd-run gets --expand-environment=no only where it knows the flag, and the prompt reaches the agent unexpanded", () => {
@@ -129,7 +135,7 @@ test("launcher: systemd-run gets --expand-environment=no only where it knows the
   writeFileSync(join(root, "p.md"), "a$$b ${HOME}");
   writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\n[ "$1" = --help ] && { [ -n "$FAIL" ] && exit 1; [ -n "$NEW" ] && echo "  --expand-environment=BOOL"; exit 0; }\nprintf '%s\\n' "$@"\n`, { mode: 0o755 });
   const script = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "");
-  const run = (env: Record<string, string>) => Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } }).stdout.toString().split("\n");
+  const run = (env: Record<string, string>) => Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } }).stdout.toString().replace(/^\n/, "").split("\n");
   const now = run({ NEW: "1" });
   expect(now.slice(0, 6)).toEqual(["--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--unit"]);
   expect(now).toContain("a$$b ${HOME}");
@@ -476,7 +482,7 @@ test("a type's agent replaces the repo's whole agent config, so a switch to code
   const big = await start(["Big"]);
   expect(big.agent).toBe("codex");
   expect(big.sh).toContain("-- codex --no-daemon ");
-  expect(big.sh).not.toMatch(/ -m | -c |--model|--effort/);
+  expect(unwrapped(big.sh)).not.toMatch(/ -m | -c |--model|--effort/);
   rmSync(join(root, "acme/web"), { recursive: true });
   const base = await start([]);
   expect(JSON.parse(base.agent)).toEqual({ name: "claude", model: "opus[1m]", effort: "high" });
@@ -1295,6 +1301,99 @@ test("ended without a PR: the hand-off file is stored as notes, and the hub's co
   ]);
 });
 
+test("a session that died at launch: its pane lines and exit status go to the hub's comment and, redacted, to the runner log", async () => {
+  worktree("gh-1");
+  writeFileSync(join(root, "acme/web/gh-1.exit"), "FAKE_PRIVATE_VALUE\nTOKEN=abc123\n[env]BUILD_tdj_20261215_release_TOKEN=hunter2\nBUILD_tdj_20261215_release_CREDENTIALS=\"--password hunter3 --api-key=abc\"\n/usr/bin/codex: /nope: bad interpreter: No such file or directory\n\n\n\nexit status 126\n");
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, logs } = fakeIo(noPr);
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(calls.filter((c) => c.startsWith("comment"))).toEqual(["comment gh-1 T-1: its session ended without a PR or a report; it was requeued for another try. Last message:\n\n```\nTOKEN=[redacted]\n[env]BUILD_[redacted]=[redacted]\nBUILD_[redacted]=[redacted]\n/usr/bin/codex: /nope: bad interpreter: No such file or directory\nexit status 126\n```"]);
+  expect(logs).toContain("[tender] gh-1: session ended before its agent said anything: TOKEN=[redacted] [env]BUILD_[redacted]=[redacted] BUILD_[redacted]=[redacted] /usr/bin/codex: /nope: bad interpreter: No such file or directory exit status 126");
+});
+
+test("a launch death keeps glued-shape, nested-quote, key-block and header secrets out of both the tracker comment and the runner log", async () => {
+  const v = "FAKEKEY0".repeat(8);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
+  const cases: [string, string][] = [
+    ["BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE"],
+    [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, v],
+    [`SECRET=Authorization: Bearer ${v}`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=${pem}`, v],
+    [`[env]BUILD_tdj_20261215_release_TOKEN=${v}`, v],
+    [`x=1 [env]BUILD_tdj_20261215_release_TOKEN=${v}`, v],
+    [`BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
+    [`[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
+    [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, v],
+    ["API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "abc"],
+    [`OUTER_TOKEN="foo INNER_PASSWORD="two ${v}" bar"`, v],
+    [`API_KEY="outer \\"inner ${v}\\" tail"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=prefixghp_1${"a".repeat(35)}suffix`, "a".repeat(20)],
+    [`SECRET="unmatched --password="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN='${pem}'`, v],
+  ];
+  for (const [i, [line, secret]] of cases.entries()) {
+    worktree("gh-1");
+    writeFileSync(join(root, "acme/web/gh-1.exit"), `\n${line}\nexit status 126\n`);
+    const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+    const { io, logs } = fakeIo(noPr);
+    await pass(config(), io, () => tr, tenderFixture());
+    const comment = calls.find((c) => c.startsWith("comment gh-1 "));
+    const log = logs.find((l) => l.startsWith("[tender] gh-1: session ended before its agent said anything:"));
+    expect(comment).toBeDefined();
+    expect(log).toBeDefined();
+    expect(comment).not.toContain(secret);
+    expect(log).not.toContain(secret);
+    if (i === 11) {
+      expect(comment).toContain("API_KEY=[redacted]");
+      expect(log).toContain("API_KEY=[redacted]");
+    }
+    rmSync(join(root, "acme"), { recursive: true });
+  }
+});
+
+test("a launch note, from <ID>.exit or a compose error, is redacted before it is cut, so a secret whose name the 1500-character cut drops does not reach the comment or the log", async () => {
+  worktree("gh-1");
+  worktree("gh-2");
+  writeFileSync(join(root, "acme/web/gh-1.exit"), `\nTOKEN=FAKE_PRIVATE_VALUE\n${"x".repeat(1467)}\nexit status 1\n`);
+  mkdirSync(join(root, "acme/web/gh-2.compose"));
+  writeFileSync(join(root, "acme/web/gh-2.compose/error"), `TOKEN=FAKE_PRIVATE_VALUE\n${"x".repeat(1481)}`);
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(2)] });
+  const { io, logs } = fakeIo(noPr);
+  await pass(config(), io, () => tr, tenderFixture());
+  for (const id of ["gh-1", "gh-2"]) {
+    const comment = calls.find((c) => c.startsWith(`comment ${id}`))!;
+    expect([comment.includes("TOKEN=[redacted]"), comment.includes("FAKE_PRIVATE_VALUE")]).toEqual([true, false]);
+  }
+  expect(logs.some((l) => l.includes("FAKE_PRIVATE_VALUE"))).toBe(false);
+});
+
+test("<ID>.exit is only a fallback: the transcript's last message wins with no launch log line, and a compose error wins over it", async () => {
+  for (const n of [1, 2]) {
+    worktree(`gh-${n}`);
+    writeFileSync(join(root, `acme/web/gh-${n}.exit`), "\npane text\nexit status 1\n");
+  }
+  claudeFile(join(root, "acme/web/gh-1"), "s.jsonl", JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Done for now." }] } }));
+  mkdirSync(join(root, "acme/web/gh-2.compose"));
+  writeFileSync(join(root, "acme/web/gh-2.compose/error"), "tender: services did not start: boom");
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(2)] });
+  const { io, logs } = fakeIo(noPr);
+  await pass(config(), io, () => tr, tenderFixture());
+  const ended = "its session ended without a PR or a report; it was requeued for another try. Last message:";
+  expect(calls.filter((c) => c.startsWith("comment"))).toEqual([`comment gh-1 T-1: ${ended}\n\n\`\`\`\nDone for now.\n\`\`\``, `comment gh-2 T-2: ${ended}\n\n\`\`\`\ntender: services did not start: boom\n\`\`\``]);
+  expect(logs.filter((l) => l.includes("before its agent said anything"))).toEqual(["[tender] gh-2: session ended before its agent said anything: tender: services did not start: boom"]);
+});
+
+test("a start removes the last launch's <ID>.exit before it writes the script", async () => {
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  mkdirSync(join(root, "acme/web"), { recursive: true });
+  writeFileSync(join(root, "acme/web/gh-1.exit"), "old\nexit status 1\n");
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect([existsSync(join(root, "acme/web/gh-1.sh")), existsSync(join(root, "acme/web/gh-1.exit"))]).toEqual([true, false]);
+});
+
 test("a session whose API rejected its login is stopped and requeued with Claude's message; its credential reads broken until stored again", async () => {
   worktree("gh-1");
   const wt = join(root, "acme/web/gh-1");
@@ -1421,7 +1520,7 @@ test("a provider error with assistant text or a tool call after it is not the se
   expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "agent_quota" }]);
 });
 
-function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean } = {}) {
+function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean; pane?: string } = {}) {
   worktree("gh-1");
   const wt = join(root, "acme/web/gh-1");
   const old = new Date(Date.now() - 31 * 60_000);
@@ -1435,7 +1534,7 @@ function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped
     a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"])
     // A human's split lists first.
     : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 ${wt}.sh\n` }
-    : a[1] === "capture-pane" ? { out: a[4] === "%5" ? "$ bun test\nwaiting for db\n" : "secret" }
+    : a[1] === "capture-pane" ? { out: a[4] === "%5" ? (o.pane ?? "$ bun test\nwaiting for db\n") : "secret" }
     : a[1] === "pr" && a[2] === "list" ? { out: o.inReview ? JSON.stringify([{ url: "https://github.com/acme/web/pull/7", state: "OPEN" }]) : "[]" } : undefined);
   let state: State = "working";
   return {
@@ -1463,6 +1562,13 @@ test("stall: a quiet working session is parked through the hub, which comments o
   utimesSync(d.tx, later, later);
   await d.run();
   expect(d.calls.length).toBe(4);
+});
+
+test("stall: the pane excerpt is redacted before it is cut, so the cut cannot keep a value whose name it dropped", async () => {
+  const d = stall({ pane: `TOKEN=FAKE_PRIVATE_VALUE\n${"x".repeat(1481)}` });
+  await d.run();
+  expect(d.calls[1]).toContain("TOKEN=[redacted]");
+  expect(d.calls[1]).not.toContain("FAKE_PRIVATE_VALUE");
 });
 
 test("stall: a window whose launcher pane was swapped out is parked without capturing any pane", async () => {

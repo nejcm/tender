@@ -110,6 +110,24 @@ function create(db: Database, schema: Schema = SCHEMA, file = ":memory:", hint =
 /** `openDb` for the hub: a write waits for another process's lock instead of failing after `BUSY_MS`. */
 export const openHubDb = (file: string) => openDb(file, HUB_BUSY_MS);
 
+export const NODE_DB = "node.db";
+const NODE_SCHEMA: Schema = {
+  name: "node store",
+  id: 0x746e6f64,
+  version: 5,
+  sql: [
+    "CREATE TABLE feed_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL); CREATE TABLE feed_replayed (id INTEGER PRIMARY KEY CHECK (id = 1), event_id INTEGER NOT NULL)",
+    "CREATE TABLE sessions (cli TEXT NOT NULL, id TEXT NOT NULL, address TEXT, repo TEXT, mode TEXT, pid INTEGER, proc_start TEXT, registered_at INTEGER NOT NULL, dead_at INTEGER, busy INTEGER NOT NULL DEFAULT 0, task TEXT, cwd TEXT, attempt_id INTEGER, fence INTEGER, ticket TEXT, branch TEXT, share TEXT, link TEXT, head TEXT, PRIMARY KEY (cli, id))",
+    "CREATE TABLE inbox (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL); CREATE INDEX inbox_session ON inbox (cli, session, seq); CREATE TABLE held (seq INTEGER PRIMARY KEY, cli TEXT NOT NULL, session TEXT NOT NULL, text TEXT NOT NULL)",
+    "CREATE TABLE attempts (repo TEXT NOT NULL, ticket TEXT NOT NULL, task TEXT NOT NULL, attempt_id INTEGER NOT NULL, fence INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'ended', 'lost')), lease_until INTEGER, through INTEGER, PRIMARY KEY (repo, ticket))",
+    "CREATE TABLE ticket_inbox (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, ticket TEXT NOT NULL, text TEXT NOT NULL, attempt_id INTEGER, event INTEGER); CREATE INDEX ticket_inbox_ticket ON ticket_inbox (repo, ticket, seq); CREATE UNIQUE INDEX ticket_inbox_event ON ticket_inbox (repo, ticket, event)",
+    "CREATE TABLE pauses (home TEXT NOT NULL, agent TEXT NOT NULL, source TEXT NOT NULL, cause TEXT NOT NULL, until INTEGER NOT NULL, since REAL NOT NULL, stamp TEXT, PRIMARY KEY (home, agent, source))",
+  ],
+};
+
+// The hub's wait, not the recorder's: hooks, the node and workers share it, and its claims must not be dropped.
+export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_SCHEMA);
+
 export const tx = <T>(db: Database, fn: () => T): T => db.transaction(fn).immediate();
 
 type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };

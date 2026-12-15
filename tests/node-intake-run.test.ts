@@ -17,7 +17,8 @@ const until = async (ok: () => boolean) => {
 const setup = () => {
   const cfg = config({ workspaceRoot: root });
   const posts: [string, object][] = [];
-  const run = intakeRunner(cfg, fakeIo().io, {
+  const { io, logs } = fakeIo();
+  const run = intakeRunner(cfg, io, {
     post: async (path, body = {}) => (posts.push([path, body]), { state: "working", requeue_ms: INTAKE_CMD_MS + 60_000 }),
     renew: () => [],
     grantOf: (g) => ({ task: g.task.id }),
@@ -26,7 +27,7 @@ const setup = () => {
     giveBack: async () => {},
     granted: new Map(),
   });
-  return { cfg, posts, run };
+  return { cfg, posts, run, logs };
 };
 
 test("an intake grant runs in its own attempt dir once the hub has it working, reports its answer, and frees the dir", async () => {
@@ -36,6 +37,24 @@ test("an intake grant runs in its own attempt dir once the hub has it working, r
   await until(() => run.intakes.size === 0);
   expect([ran, posts.map(([p, b]) => [p, "outcome" in b ? b.outcome : Object.keys(b).at(-1)])]).toEqual([join(root, ".intake", "T-7.2"), [["/v1/tasks/T-7/report", "working"], ["/v1/tasks/T-7/report", "verdict"]]]);
   expect(readdirSync(join(cfg.workspaceRoot, ".intake"))).toEqual([]);
+});
+
+test("the runner log has one line for the claim and one for the recorded answer, a result or a verdict", async () => {
+  for (const answer of [{ result: { findings: [], rechecks: [] } }, { verdict: { reply: 1 } }]) {
+    const { run, logs } = setup();
+    run.intake(grant, async () => answer);
+    await until(() => run.intakes.size === 0);
+    expect(logs).toEqual([expect.stringMatching(/^claimed T-7: intake/), expect.stringMatching(new RegExp(`^reported T-7: intake ${Object.keys(answer)[0]} recorded$`))]);
+  }
+});
+
+test("a typed timeout the hub accepts is logged as timed out, not as a recorded answer", async () => {
+  for (const answer of [{ result: { error: "slow", timeout: true, rechecks: [] } }, { verdict: { error: "slow", timeout: true } }]) {
+    const { run, logs } = setup();
+    run.intake(grant, async () => answer);
+    await until(() => run.intakes.size === 0);
+    expect(logs).toEqual([expect.stringMatching(/^claimed T-7: intake/), expect.stringMatching(/^reported T-7: intake run timed out/)]);
+  }
 });
 
 test("the sweep removes only attempt dirs this runner marked, done or not", () => {

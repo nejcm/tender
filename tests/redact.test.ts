@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
+import { exitLines, redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
+import { FAKE_TOKEN } from "./helpers";
 
 const SHORTEST = [
   `ghp_${"a".repeat(20)}`,
@@ -94,6 +95,49 @@ test("SHAs, idempotency keys, ordinary words and already-redacted text are left 
   for (const s of plain) expect(redactEnv(s)).toBe(s);
 });
 
+test("a GitHub, Slack, Linear or tender token glued to a word character is redacted at full length with a digit; sk- and eyJ stay anchored", () => {
+  const glued = [
+    FAKE_TOKEN,
+    `github_pat_${"A1b2c".repeat(4)}AB_${"x1".repeat(29)}y`,
+    `lin_api_${"Ab1".repeat(13)}x`,
+    `xoxb-1234567890-1234567890-${"Ab1".repeat(8)}`,
+    `tdr_${"Ab1-_".repeat(8)}abc`,
+    `tdj_${"Ab1-_".repeat(4)}`,
+    `tdp_${"Ab1-".repeat(8)}`,
+  ];
+  for (const t of glued) for (const before of ["x", "key", "TOKEN_", "9"]) expect(redact(`a ${before}${t} b`)).toBe(`a ${before}[redacted] b`);
+  const kept = [
+    `keyghp_${"handler".repeat(6)}`,
+    "myghp_cache2",
+    `xghp_${"A1b2".repeat(8)}`,
+    `xgithub_pat_${"A1b2".repeat(20)}`,
+    `alin_api_${"loader".repeat(7)}`,
+    "slackxoxb-handler-config-loader",
+    "ROLLOUT_tdr_window_size_2",
+    `ask-ant-api03-${"Ab1_-".repeat(10)}`,
+    "heyJhbGciOiJIUzI1NiJ9.e30.abcdefghij1",
+  ];
+  for (const s of kept) expect(redact(s)).toBe(s);
+});
+
+test("a glued token is redacted at its full length and kept one character short, for every prefix variant", () => {
+  const floors: [string[], number][] = [
+    [["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], 36],
+    [["github_pat_"], 82],
+    [["lin_api_"], 40],
+    [["xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"], 20],
+    [["tdr_"], 43],
+    [["tdj_"], 20],
+    [["tdp_"], 32],
+  ];
+  for (const [prefixes, n] of floors) {
+    for (const p of prefixes) {
+      expect(redact(`x${p}1${"a".repeat(n - 1)}`)).toBe("x[redacted]");
+      expect(redact(`x${p}1${"a".repeat(n - 2)}`)).toBe(`x${p}1${"a".repeat(n - 2)}`);
+    }
+  }
+});
+
 test("redactEnv also drops NAME=value secrets in machine output; redact leaves them for prose", () => {
   const out = "+ GH_TOKEN=abc123 gh api user\nexport DB_PASSWORD='p w'\napi_key = hunter2\nPATH=/usr/bin\nif key == x";
   expect(redactEnv(out)).toBe("+ GH_TOKEN=[redacted] gh api user\nexport DB_PASSWORD=[redacted]\napi_key = [redacted]\nPATH=/usr/bin\nif key == x");
@@ -111,11 +155,16 @@ test("redactEnv also drops NAME=value secrets in machine output; redact leaves t
   ];
   for (const [raw, want] of nested) expect(redactEnv(raw!)).toBe(want!);
   for (const s of ["TOKEN+=v", "key==1", "PATH=/a:/b"]) expect(redactEnv(s)).toBe(s);
+  expect(redactEnv("BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE")).toBe("BUILD_[redacted]=[redacted]");
+  expect(redactEnv("API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----")).toBe("API_KEY=[redacted]");
+  const v = "FAKEKEY0".repeat(8);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
+  for (const raw of [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, `SECRET=Authorization: Bearer ${v}`, `BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, `BUILD_tdj_20261215_release_TOKEN=${pem}`, `[env]BUILD_tdj_20261215_release_TOKEN=${v}`, `x=1 [env]BUILD_tdj_20261215_release_TOKEN=${v}`, `BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, `[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`]) expect(redactEnv(raw)).not.toContain(v);
 });
 
 test("a long run of near-matches is redacted in linear time", () => {
   const start = performance.now();
-  for (const s of ["KEY".repeat(350_000), "a=".repeat(520_000), "TOKEN= ".repeat(150_000), "a&".repeat(520_000), `sk-${"a-".repeat(520_000)}.md`, `tdr_${"a-".repeat(520_000)}`, `xoxb-${"1-".repeat(520_000)}`, `eyJabcdefg.ab.${"a-".repeat(520_000)}`, `sk-A${"a-".repeat(520_000)}-----BEGI`, `${"sk-".repeat(350_000)}.md`, `${"TOKEN".repeat(200_000)} =`, "\\n".repeat(520_000), "sk-".repeat(100_000), `sk-${"a".repeat(300_000)}`, "eyJ".repeat(100_000), "-----BEGIN PRIVATE KEY-----".repeat(40_000), "a".repeat(300_000), "a=\"".repeat(100_000), "-a".repeat(150_000)]) redactEnv(s);
+  for (const s of ["KEY".repeat(350_000), "a=".repeat(520_000), "TOKEN= ".repeat(150_000), "a&".repeat(520_000), `sk-${"a-".repeat(520_000)}.md`, `tdr_${"a-".repeat(520_000)}`, `xoxb-${"1-".repeat(520_000)}`, `eyJabcdefg.ab.${"a-".repeat(520_000)}`, `sk-A${"a-".repeat(520_000)}-----BEGI`, `${"sk-".repeat(350_000)}.md`, `${"TOKEN".repeat(200_000)} =`, "\\n".repeat(520_000), "sk-".repeat(100_000), `sk-${"a".repeat(300_000)}`, "eyJ".repeat(100_000), "-----BEGIN PRIVATE KEY-----".repeat(40_000), "a".repeat(300_000), "a=\"".repeat(100_000), "-a".repeat(150_000), "[redacted]a".repeat(100_000), "[redacted] ".repeat(100_000), `A_KEY="-----BEGIN PRIVATE KEY-----\n${"a".repeat(30)}\n-----END PRIVATE KEY-----\nx `.repeat(15_000)]) redactEnv(s);
   expect(performance.now() - start).toBeLessThan(2000);
 });
 
@@ -142,4 +191,192 @@ test("redactLeaves redacts each string of a parsed value and keeps its shape; a 
   expect(got).toEqual({ title: "[redacted]", n: 3, ok: true, none: null, list: [{ deep: "x [redacted]" }, 2], "[redacted]": "kept" });
   expect(() => redactLeaves({ a: [{ [token]: 1 }] })).toThrow(/^a key of body\.a\[0\] holds a token shape$/);
   expect(JSON.parse(JSON.stringify(got))).toEqual(got);
+});
+
+const KEY = ["-----BEGIN PRIVATE KEY-----", ...Array(26).fill("FAKEKEY0".repeat(8)), "-----END PRIVATE KEY-----"];
+
+test("exitLines: the first line goes, as it may have begun in history tmux dropped, and so does a key body whose BEGIN went with it", () => {
+  expect(exitLines("FAKE_PRIVATE_VALUE\nx\ncould not start\nexit status 7\n")).toBe("x\ncould not start\nexit status 7");
+  expect(exitLines(`${KEY.slice(3).join("\n")}\ncould not load key\nexit status 7\n`)).toBe("could not load key\nexit status 7");
+  expect(exitLines("exit status 3\n")).toBe("exit status 3");
+  expect(exitLines(`\n${KEY.slice(3).join("\n")}\nexit status 7\n`)).toBe("exit status 7");
+  expect(exitLines(`\n${KEY.slice(3).join("\n")}\nmid\n${KEY.join("\n")}\nerr\nexit status 7\n`)).toBe("mid\n[redacted]\nerr\nexit status 7");
+  expect(exitLines(`${KEY.join("\n")}\nfailed to load keys\nexit status 7\n`)).toBe("failed to load keys\nexit status 7");
+  expect(exitLines(`\n${KEY.slice(3).join("\n")}${KEY.join("\n")}\ncould not load key\nexit status 7\n`)).toBe("could not load key\nexit status 7");
+  expect(exitLines(`\n${KEY.join("\n")}\nmid\n${KEY.slice(3).join("\n")}\nerr\nexit status 7\n`)).toBe("err\nexit status 7");
+});
+
+test("exitLines: a key is redacted while its block is whole, on many lines or one, and the error after it stays", () => {
+  expect(exitLines(`\n${KEY.join("\n")}\ncould not load key\nexit status 7\n`)).toBe("[redacted]\ncould not load key\nexit status 7");
+  const json = JSON.stringify({ private_key: `${KEY.join("\n")}\n` });
+  expect(exitLines(`\n${json}\ncould not load credentials\nexit status 7\n`)).toBe(String.raw`{"private_key":"[redacted]\n"}` + "\ncould not load credentials\nexit status 7");
+});
+
+test("exitLines: rows of spaces or no-break spaces do not count toward the last 20 lines, and a long last line is kept whole", () => {
+  expect(exitLines(`\nfailure: missing binary\n${"   \n".repeat(22)}exit status 7\n`)).toBe("failure: missing binary\nexit status 7");
+  expect(exitLines(`\nfailure: missing binary\n${"\u00a0\n".repeat(22)}\t\nexit status 7\n`)).toBe("failure: missing binary\nexit status 7");
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+  expect(exitLines(`\n${lines.join("\n")}\nexit status 1\n`)).toBe([...lines.slice(-20), "exit status 1"].join("\n"));
+  const long = `error: ${"x".repeat(5000)} tail-of-the-error`;
+  expect(exitLines(`\nbefore\n${long}\nexit status 7\n`)).toBe(`before\n${long}\nexit status 7`);
+});
+
+test("exitLines: a key with no END is dropped through the end of the pane, header lines and short last row too", () => {
+  const body = KEY.slice(1, -1).join("\n");
+  expect(exitLines(`\nbefore\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,ABCDEF0123456789\n\n${body}\ncould not load key\nexit status 7\n`)).toBe("before\nexit status 7");
+  expect(exitLines(`\n${KEY[0]}\n${body}\nQUJDREVGR0g=\nexit status 7\n`)).toBe("exit status 7");
+});
+
+test("exitLines: a file cut short, with no whole status line at its end, gives no note", () => {
+  const whole = `\n${KEY.join("\n")}\ncould not load key\nexit status 7\n`;
+  for (const cut of [whole.slice(0, 100), whole.slice(0, -1), whole.slice(0, -3), ""]) expect(exitLines(cut)).toBe("");
+});
+
+test("exitLines: markers pair in order, so a key with no END is dropped from its BEGIN even on the first line or before a whole key", () => {
+  const body = KEY.slice(1, -1).join("\n");
+  expect(exitLines(`${KEY[0]}\nProc-Type: 4,ENCRYPTED\n\n${body}\nQUJDREVGR0g=\nfailed to load keys\nexit status 7\n`)).toBe("exit status 7");
+  expect(exitLines(`\nbefore\n${KEY[0]}\nProc-Type: 4,ENCRYPTED\n${body}\nreading second key\n${KEY.join("\n")}\ncould not load key\nexit status 7\n`)).toBe("before\nexit status 7");
+  expect(exitLines(`\n${KEY[0]}\n${body}\nQUJDREVGR0g=\n${KEY.join("\n")}\nexit status 7\n`)).toBe("exit status 7");
+  expect(exitLines(`\n${KEY.join("\n")}\n${KEY.join("\n")}\nerr\nexit status 7\n`)).toBe("[redacted]\n[redacted]\nerr\nexit status 7");
+});
+
+test("exitLines: a megabyte of BEGIN markers on one line takes linear time", () => {
+  const start = performance.now();
+  expect(exitLines(`\n${KEY[0].repeat(40_000)}${KEY.at(-1)}\nerr\nexit status 7\n`)).toBe("exit status 7");
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
+test("redactEnv matches shapes and assignments on the original text, including nested quotes, glued pairs, unmatched quotes, quoted keys and repeated passes", () => {
+  const v = "FAKEKEY0".repeat(8);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
+  const hidden: [string, string][] = [
+    ["BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE"],
+    [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, v],
+    [`SECRET=Authorization: Bearer ${v}`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=${pem}`, v],
+    [`[env]BUILD_tdj_20261215_release_TOKEN=${v}`, v],
+    [`x=1 [env]BUILD_tdj_20261215_release_TOKEN=${v}`, v],
+    [`BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
+    [`[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
+    [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, v],
+    [`API_KEY="outer 'inner ${v}' tail"`, v],
+    [`API_KEY='outer "inner ${v}" tail'`, v],
+    [`API_KEY="outer \\"inner ${v}\\" tail"`, v],
+    [`DB_PASSWORD='p'\\''w ${v}'`, v],
+    [`{"cmd":"DB_PASSWORD=\\"two ${v}\\" ./run"}`, v],
+    [`{"cmd":"DB_PASSWORD=\\"two \\\\\\"${v}\\\\\\"\\" ./run"}`, v],
+    [`OUTER_TOKEN="foo INNER_PASSWORD="two ${v}" bar"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=--password="two ${v}"`, v],
+    [`cmd="PASSWORD=${v}" SECRET="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=prefix${FAKE_TOKEN}suffix`, FAKE_TOKEN.slice(4)],
+    [`Authorization: Bearer BUILD_tdj_20261215_release_TOKEN="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN=${FAKE_TOKEN}${pem}`, v],
+    [`SECRET="unmatched_${v} next`, v],
+    [`SECRET='unmatched_${v} next`, v],
+    [`SECRET="unmatched --password="two ${v}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN="unclosed_${v}\nnext`, v],
+    [`API_KEY="-----BEGIN PRIVATE KEY-----\\n${v}\\n-----END PRIVATE KEY-----\\n"`, v],
+    [`API_KEY="${pem}"`, v],
+    [`BUILD_tdj_20261215_release_TOKEN='${pem}'`, v],
+    [`API_KEY="key: ${pem}"`, v],
+    [`[redacted]TOKEN=${v}`, v],
+    [`BUILD_[redacted]_TOKEN=${v}`, v],
+    [`TOKEN=[redacted]${v}`, v],
+    [`[redacted]_ARGS=--password="two ${v}"`, v],
+  ];
+  for (const [raw, secret] of hidden) {
+    const once = redactEnv(raw);
+    const twice = redactEnv(once);
+    expect(once).not.toContain(secret);
+    expect(twice).not.toContain(secret);
+  }
+  const exact: [string, string][] = [
+    ["API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "API_KEY=[redacted]"],
+    [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, "BUILD_[redacted]=--password=[redacted]"],
+    [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, "BUILD_[redacted]=DB_PASSWORD=[redacted]"],
+    [`cmd="PASSWORD=${v}" next="hello world"`, `cmd="PASSWORD=[redacted] next="hello world"`],
+    ["BUILD_tdj_20261215_release_ARGS=plain", "BUILD_[redacted]=plain"],
+  ];
+  for (const [raw, want] of exact) {
+    expect(redactEnv(raw)).toBe(want);
+    expect(redactEnv(redactEnv(raw))).toBe(want);
+  }
+});
+
+test("redactEnv stays linear on repeated secret assignments and unclosed quotes", () => {
+  const start = performance.now();
+  for (const s of [
+    "TOKEN=".repeat(100_000),
+    `TOKEN="${"TOKEN=a".repeat(50_000)}"`,
+    `TOKEN="${'TOKEN=" '.repeat(50_000)}`,
+    `TOKEN='${"TOKEN=' ".repeat(50_000)}`,
+    `TOKEN=\\"${'TOKEN=\\" '.repeat(50_000)}`,
+    `TOKEN=" ${'TOKEN=\\" '.repeat(50_000)}`,
+    `TOKEN=\\" ${'TOKEN=" '.repeat(50_000)}`,
+    `TOKEN="${"a".repeat(500_000)}`,
+    `TOKEN='${"a".repeat(500_000)}`,
+    `TOKEN=\\"${"a".repeat(500_000)}`,
+    `TOKEN=\\"${"\\\\".repeat(250_000)}`,
+  ]) redactEnv(s);
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
+test("a quoted value cut before its closing quote hides the rest of its line, and a pane line's invisible characters cannot hide a name", () => {
+  for (const raw of ['DB_PASSWORD="two FAKE_PRIVATE_VALUE\\"', 'BUILD_tdj_20261215_release_TOKEN="two FAKE_PRIVATE_VALUE\\"', "DB_PASSWORD='two FAKE_PRIVATE_VALUE'\\''"]) {
+    expect(redactEnv(raw)).not.toContain("FAKE_PRIVATE_VALUE");
+    expect(redactEnv(`${raw}\nnext line`)).toEndWith("\nnext line");
+  }
+  for (const line of ["BUILD_tdj_20261215_release_TOKEN\u200b=FAKE_PRIVATE_VALUE", 'DB_PASSWORD=\u200b"two FAKE_PRIVATE_VALUE"', "SECRET=Authori\u200bzation: Bearer FAKE_PRIVATE_VALUE"])
+    expect(exitLines(`\n${line}\nexit status 126\n`)).not.toContain("FAKE_PRIVATE_VALUE");
+  const start = performance.now();
+  redactEnv('a_key="'.repeat(200_000));
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
+test("text after a key block, a header or an escaped quote in a secret value is hidden", () => {
+  const v = "FAKEKEY0".repeat(8);
+  const pemJ = JSON.stringify(`-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`).slice(1, -1);
+  for (const name of ["SERVICE_CREDENTIALS", "BUILD_tdj_20261215_release_CREDENTIALS"])
+    for (const value of [
+      `{"private_key":"${pemJ}","client_secret":"FAKE_PRIVATE_VALUE"}`,
+      `{"private_key":"-----BEGIN PRIVATE KEY-----\\n${v}\\nFAKE_PRIVATE_VALUE`,
+      `-----BEGIN OPENSSH PRIVATE KEY-----${v}-----END OPENSSH PRIVATE KEY-----:FAKE_PRIVATE_VALUE`,
+      `Authorization: Bearer ${v}:FAKE_PRIVATE_VALUE`,
+      '\\"abc\\"FAKE_PRIVATE_VALUE',
+      `"-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n FAKE_PRIVATE_VALUE"`,
+      `'-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY----- FAKE_PRIVATE_VALUE`,
+      `"-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n FAKE_PRIVATE_VALUE`,
+    ]) {
+      const out = redactEnv(`${name}=${value}\nnext`);
+      expect(out).not.toContain("FAKE_PRIVATE_VALUE");
+      expect(out).toEndWith("\nnext");
+    }
+});
+
+test("an escaped quote after a header, a CR or space before a key block's newline, an escaped newline before a header or in a cut key, and text glued after a closing quote are hidden", () => {
+  const v = "FAKEKEY0".repeat(8);
+  const pemCrlf = `-----BEGIN PRIVATE KEY-----\r\n${v}\r\n-----END PRIVATE KEY-----\r\n`;
+  const hidden = [
+    'CURL_SECRET_ARGS="-H \\"Authorization: Bearer abc123\\" --data FAKE_PRIVATE_VALUE"',
+    'API_KEY="Authorization: Bearer abc\\"FAKE_PRIVATE_VALUE"',
+    `API_KEY='${pemCrlf}FAKE_PRIVATE_VALUE'`,
+    `API_KEY="-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY----- \n FAKE_PRIVATE_VALUE"`,
+    `API_KEY=\\"${pemCrlf} FAKE_PRIVATE_VALUE`,
+    'TOKEN="abc"FAKE_PRIVATE_VALUE next',
+  ];
+  for (const raw of hidden) {
+    expect(redactEnv(raw)).not.toContain("FAKE_PRIVATE_VALUE");
+    expect(redactEnv(`${raw}\nnext`)).toEndWith("\nnext");
+  }
+  expect(redact('{"h":"Authorization: Bearer abc\\nAuthorization: Bearer FAKE_PRIVATE_VALUE"}')).toBe('{"h":"[redacted]\\n[redacted]"}');
+  expect(redact(`{"k":"-----BEGIN PRIVATE KEY-----\\r\\n${v}\\r\\n${v}"}`)).toBe('{"k":"[redacted]"}');
+  for (const [raw, want] of [
+    ['export TOKEN="x"; next', "export TOKEN=[redacted] next"],
+    [`{"cmd":"OPTS=app.token=--password='two FAKE_PRIVATE_VALUE'"}`, '{"cmd":"OPTS=app.token=[redacted]'],
+  ]) {
+    expect(redactEnv(raw!)).toBe(want!);
+    expect(redactEnv(want!)).toBe(want!);
+  }
 });

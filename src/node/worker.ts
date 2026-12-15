@@ -99,6 +99,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // Tasks this host gave back or failed to start since the last pass began.
   const passed = new Set<string>();
   let countLogged = false;
+  const unclaimedLogged = new Set<string>();
   // Grants whose give-back never reached the hub, sent again before the next pull.
   const unreturned = new Map<string, { g: Grant; reason: string }>();
   // Grants `next` answered that are not held or given back yet, renewed by the tick while earlier grants of their batch start, or while an intake grant runs.
@@ -493,7 +494,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         const status = (e as Wire).status as number | undefined;
         if (unknown(e as Wire)) unanswered = req;
         else if (![401, 404, 429].includes(status!)) unanswered = undefined;
-        return io.log(`not claimed: ${(e as Error).message}`), [];
+        const why = `not claimed: ${(e as Error).message}`;
+        if (!unclaimedLogged.has(why)) unclaimedLogged.add(why), io.log(why);
+        return [];
       }
       const replayed = req === unanswered;
       unanswered = undefined;
@@ -523,8 +526,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       auth = { ...auth, [agent]: authState(cfg, io, agent) };
       await post("/v1/renew", { holds: [], auth }).then(heard, (e: Error) => io.log(`heartbeat failed: ${e.message}`));
     },
-    /** Lets the next pull try again the tasks passed over. */
-    newPass: () => void (passed.clear(), (countLogged = false)),
+    /** Lets the next pull try again the tasks passed over, and log again a refusal this pass logged. */
+    newPass: () => void (passed.clear(), unclaimedLogged.clear(), (countLogged = false)),
     /** Records grant `g` as the ticket's claim before its session starts, answering the areas its PR must keep to. */
     hold: (repo: string, ticket: string, g: Grant) =>
       serial(async () => {

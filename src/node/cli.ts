@@ -14,6 +14,21 @@ type Opts = Record<string, string>;
 export type Wire = Record<string, any>;
 
 export const FEED_WAIT = 25;
+export const RETRY_MS = 1000;
+export const MAX_RETRY_MS = 60_000;
+export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
+
+export const sleep: Sleep = (ms, signal) =>
+  new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
+  });
+
+/** A refusal that retrying will not fix: a 4xx other than 408/429 (bad token, revoked, unknown cursor). */
+export const fatal = (e: unknown) => {
+  const status = (e as { status?: number }).status;
+  return status !== undefined && status < 500 && status !== 408 && status !== 429;
+};
 /** The exit code of a hub command whose token the hub refused, so a watcher can tell why it stopped. */
 export const TOKEN_EXIT: Record<string, number> = { token_invalid: 3, token_revoked: 4, token_replaced: 6 };
 
@@ -178,17 +193,29 @@ export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (li
 
 /** Runs `tender asks`: the open asks for (or from) the token's identity, or with `answer` or `release` the owner's answer to one. */
 export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[]) {
-  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open")).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${a.question.replace(/\s+/g, " ").slice(0, 200)}`).join("\n");
+  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open")).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
   return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}));
 }
 
-/** Prints the caller's feed (only task `of`'s events, when given) as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. */
-export async function feed(io: Pick<Io, "fetch">, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string) {
+/** Prints the caller's feed (only task `of`'s events, when given) as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. Following without `of`, a failed poll other than a `fatal` refusal is retried from the same cursor with `node`'s backoff. */
+export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string, wait: Sleep = sleep) {
   const bearer = token(node);
   const only = of && Number((await call(io, node, "GET", at(of), undefined, bearer)).task.id.slice(2));
-  for (let cursor = after; ; ) {
+  const retries = follow && !of;
+  for (let cursor = after, retry = RETRY_MS; ; ) {
     const q = new URLSearchParams({ wait: String(follow ? FEED_WAIT : 0), ...(cursor !== undefined && { after: String(cursor) }) });
-    const page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, bearer);
+    let page: Wire;
+    try {
+      page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, bearer);
+      if (!Array.isArray(page.events) || typeof page.next !== "number") throw new Error("hub: the feed page was cut off");
+    } catch (e) {
+      if (!retries || fatal(e)) throw e;
+      (io.log ?? console.error)(`feed: ${(e as Error).message}; retrying in ${retry / 1000}s`);
+      await wait(retry);
+      retry = Math.min(retry * 2, MAX_RETRY_MS);
+      continue;
+    }
+    retry = RETRY_MS;
     for (const e of page.events) if (!only || (e.subject_type === "task" && e.subject_id === only)) print(JSON.stringify(e));
     cursor = page.next as number;
     if (!follow && !page.events.length) return cursor;

@@ -19,7 +19,7 @@ const setup = (route?: Route, openClaims?: number) => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims);
+  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims === undefined ? undefined : { claims: openClaims, is: () => true });
   let n = 0;
   const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`) => {
     const headers: Record<string, string> = {};
@@ -668,6 +668,18 @@ test("POST /v1/renew renews every listed claim in one write and answers each in 
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/renew", { attempt_id: one!.attempt_id, fence: one!.fence })).status).toBe(404);
   h.scoped(h.agent, { repos: ["acme/api"], actions: ["*"] });
   expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [{ task: "T-1", attempt_id: one!.attempt_id, fence: one!.fence }] })).body.leases[0].error).toBe("scope_denied");
+});
+
+test("POST /v1/renew refuses an auth expires_at outside the Date range and stores one at its limit", async () => {
+  const h = setup();
+  const stored = () => h.db.query<{ auth: string | null }, []>("SELECT auth FROM identities WHERE name = 'claude'").get()!.auth;
+  const renew = (expires_at: number) => h.call(h.agent, "POST", "/v1/renew", { holds: [], auth: { claude: { source: "token", status: "expiry", expires_at } } });
+  for (const out of [8.64e15 + 1, -8.64e15 - 1, Number.MAX_SAFE_INTEGER]) expect((await renew(out)).status).toBe(400);
+  expect(stored()).toBeNull();
+  for (const edge of [8.64e15, -8.64e15]) {
+    expect((await renew(edge)).status).toBe(200);
+    expect(JSON.parse(stored()!).claude.expires_at).toBe(edge);
+  }
 });
 
 test("renew and startup take at most MAX_HOLDS holds, or twice the open claims if more, each naming its task in at most 256 characters", async () => {

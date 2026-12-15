@@ -81,10 +81,10 @@ const setup = (ms?: Parameters<typeof worker>[3]) => {
     }) as typeof fetch;
     const ndb = nodeStore(join(ws, NODE_DB));
     const w = worker({ ...cfg, node: cfg.node! }, f.io, ndb, ms);
-    const run = async (tr: Tracker) => {
+    const run = async (tr: Tracker, wk = w) => {
       cur.tr = tr;
       await readBlockers(db, () => clock, route, () => {});
-      await pass(cfg, f.io, w, tenderFixture());
+      await pass(cfg, f.io, wk, tenderFixture());
       notifyOwners(db, clock);
       await drain(db, () => clock, route, () => {});
     };
@@ -388,7 +388,7 @@ test("a runner that paused an agent re-sends the pause's one capped end on every
   try {
     const h = setup();
     const a = h.node("a");
-    expect(pauseAgent(config(), { home: root }, "claude", "quota", T0 + 24 * 3_600_000, T0 - 1)).toBe(T0 + MAX_PAUSE);
+    expect(pauseAgent(config({ workspaceRoot: join(root, "a") }), { home: root }, "claude", "quota", T0 + 24 * 3_600_000, T0 - 1)).toBe(T0 + MAX_PAUSE);
     const reported = () => JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE name = 'a'").get()!.auth).claude;
     await a.run(fakeTracker({ ready: [t1()] }).tr);
     expect([a.starts(), h.state(), h.count("task.released")]).toEqual([0, "open", 1]);
@@ -407,6 +407,28 @@ test("a runner that paused an agent re-sends the pause's one capped end on every
     await a.run(fakeTracker({ ready: [t1()] }).tr);
     await a.w.tick();
     expect([a.starts(), h.state(), reported().status]).toEqual([1, "working", "ok"]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a restarted runner reads its agent's pause from node.db: it reports the same end, starts no session, spends no provider retry, and starts once the pause ends", async () => {
+  setSystemTime(T0);
+  try {
+    const h = setup();
+    const a = h.node("a");
+    a.ndb.run("INSERT INTO pauses VALUES (?, 'claude', 'token', 'quota', ?, ?, NULL)", [root, T0 + 3_600_000, T0 - 1]);
+    const b = a.restart();
+    const reported = () => JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE name = 'a'").get()!.auth).claude;
+    await a.run(fakeTracker({ ready: [t1()] }).tr, b);
+    expect([a.starts(), h.state(), h.count("task.requeued")]).toEqual([0, "open", 0]);
+    expect(h.db.query("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released'").all()).toEqual([{ g: "agent_paused" }]);
+    expect(reported()).toEqual({ source: "token", status: "paused", reason: "usage limit", until: T0 + 3_600_000 });
+    h.step(3_600_000);
+    setSystemTime(T0 + 3_600_000);
+    await a.run(fakeTracker({ ready: [t1()] }).tr, b);
+    await b.tick();
+    expect([a.starts(), h.state(), h.count("task.requeued"), reported().status]).toEqual([1, "working", 0, "ok"]);
   } finally {
     setSystemTime();
   }

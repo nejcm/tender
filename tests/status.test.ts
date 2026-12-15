@@ -124,4 +124,5 @@ test("status reads each selected or installed agent's auth and the forge login l
   expect(lines[1]).toStartWith("auth codex api-key  broken (");
   expect(lines[2]).toStartWith("forge github  not logged in (gh auth status: X Failed to log in");
   expect(authLines({ agents: { claude: { source: "token", status: "expiry", expires_at: Date.parse("2027-01-01") } }, forge: ok })).toEqual(["auth claude token  expires 2027-01-01", "forge github  logged in  App 7"]);
+  expect([8.64e15, -8.64e15].map((expires_at) => authLines({ agents: { claude: { source: "token", status: "expiry", expires_at } }, forge: ok })[0])).toEqual(["auth claude token  expires +275760-09-13", "auth claude token  expires -271821-04-20"]);
 });
