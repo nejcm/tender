@@ -1767,6 +1767,29 @@ test("stall: half way a quiet working session gets exactly one resume prompt, th
   expect(keys()).toEqual([...resume, ...resume]);
 });
 
+test("stall: a subagent transcript write is activity, even under an older main transcript than the newest; once it is quiet too, the resume prompt and park come as before", async () => {
+  const d = stall();
+  const ago = (min: number) => new Date(Date.now() - min * 60_000);
+  utimesSync(join(root, "acme/web/gh-1.sh"), ago(50), ago(50));
+  utimesSync(d.tx, ago(40), ago(40));
+  const newer = claudeFile(join(root, "acme/web/gh-1"), "t.jsonl");
+  utimesSync(newer, ago(35), ago(35));
+  const sub = join(d.tx.replace(/\.jsonl$/, ""), "subagents/agent-a1.jsonl");
+  mkdirSync(join(sub, ".."), { recursive: true });
+  writeFileSync(sub, "{}\n");
+  utimesSync(sub, ago(1), ago(1));
+  const keys = () => d.cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c));
+  await d.run();
+  expect([d.calls, keys()]).toEqual([[], []]);
+  utimesSync(sub, ago(16), ago(16));
+  await d.run();
+  expect(keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${RESUME}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"]);
+  expect(d.calls).toEqual([]);
+  utimesSync(sub, ago(31), ago(31));
+  await d.run();
+  expect(d.calls.map((c) => c.slice(0, 33))).toEqual(["park gh-1", "comment gh-1 T-1: its session had"]);
+});
+
 test("liveStates raw keeps a stale working that the resolved state reports as unknown", async () => {
   const live = liveStates(root, async () => () => ({ state: "working", since: 0, waitingFor: null }));
   writeFileSync(join(root, "a.agent"), "codex");
