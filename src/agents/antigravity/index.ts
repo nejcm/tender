@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { type Agent, nodeHooks, tmpHome, UUID } from "../agent";
+import { type Agent, files, nodeHooks, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
@@ -13,14 +13,16 @@ const API_KEY_SETUP = ":";
 /** The ticket's own HOME for agy, a sidecar of its worktree: agy keeps its config under `$HOME/.gemini`. */
 export const antigravityHome = (wt: string) => `${wt}.antigravity`;
 const geminiDir = (wt: string) => join(antigravityHome(wt), ".gemini");
+const CONVERSATIONS = "antigravity-cli/conversations";
 
 export const antigravity: Agent = {
   binary: "agy",
   optIn: true,
   // HOME goes in argv, inside the sandbox: exported before `nono run`, it would move the host's git identity and nono's own $HOME expansion.
   launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)}${nono ? ` CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}` : ""}`, ["env", `HOME=${antigravityHome(wt)}`, "agy", "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
-  store: (wt) => [geminiDir(wt), "antigravity-cli/conversations"],
-  transcripts: () => [],
+  store: (wt) => [geminiDir(wt), CONVERSATIONS],
+  // SQLite with opaque blobs and no recorded cwd: tail, status and hand-off never pick one, so all read as unknown.
+  transcripts: (wt) => files(join(geminiDir(wt), CONVERSATIONS), ".db"),
   cwd: () => undefined,
   live: async () => () => undefined,
   efforts: ["low", "medium", "high", "xhigh"],

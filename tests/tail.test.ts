@@ -3,9 +3,10 @@ import { appendFileSync, chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, 
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName } from "../src/agents";
 import { claudeDir, claudeHome } from "../src/agents/claude";
+import { antigravityHome } from "../src/agents/antigravity";
 import { codexHome } from "../src/agents/codex";
 import { argSummary } from "../src/agents/agent";
-import { events, fit, KIND, lastSay, newest, stamp, tail, transcript, worktreesFor } from "../src/ui/tail";
+import { events, fit, KIND, lastFailure, lastSay, newest, stamp, tail, transcript, worktreesFor } from "../src/ui/tail";
 import { clean } from "../src/util";
 import { claudeFile, config, root, useTempRoot, worktree } from "./helpers";
 
@@ -123,6 +124,24 @@ test("stamp counts a Claude session's subagent files, but not a nested Codex rol
   utimesSync(join(sd, "rollout-a/rollout-mine.jsonl"), 1500, 1500);
   utimesSync(join(sd, "rollout-a/rollout-not-mine.jsonl"), 3000, 3000);
   expect(stamp(wt, "codex", root)).toBe(1_500_000);
+});
+
+test("an antigravity session's .db transcript is never picked: no transcript, stamp, say or failure, and tail finds nothing", async () => {
+  worktree("PER-8");
+  const wt = join(root, "acme/web/PER-8");
+  writeFileSync(join(root, "acme/web/PER-8.agent"), "antigravity");
+  const conv = join(antigravityHome(wt), ".gemini/antigravity-cli/conversations");
+  mkdirSync(conv, { recursive: true });
+  writeFileSync(join(conv, "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e.db"), Buffer.concat([Buffer.from("SQLite format 3\0"), crypto.getRandomValues(new Uint8Array(4096))]));
+  writeFileSync(join(conv, "1b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e.db"), `${cwdLine(wt)}\n${claudeText}\n`);
+  expect(AGENTS.antigravity.transcripts(wt, root)).toHaveLength(2);
+  for (const agent of ["antigravity", undefined] as const) {
+    expect(transcript(wt, agent, root)).toBeUndefined();
+    expect(stamp(wt, agent, root)).toBeUndefined();
+  }
+  expect(lastSay(wt, "antigravity")).toBeUndefined();
+  expect(lastFailure(wt, "antigravity", 0)).toBeUndefined();
+  await expect(run("PER-8")).rejects.toThrow("no transcript found for PER-8");
 });
 
 test("worktreesFor rejects traversal and unsafe ids, finds the worktree on disk, else falls back to configured repos", () => {

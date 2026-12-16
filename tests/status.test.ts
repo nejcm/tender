@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENTS } from "../src/agents";
+import { antigravityHome } from "../src/agents/antigravity";
 import type { State } from "../src/session/state";
 import { agentLogins, authLines, dur, forgeLogin, label, rows, table } from "../src/ui/status";
 import { claudeFile, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
@@ -52,6 +54,18 @@ test("idle counts a write to the session's subagent transcript", () => {
   const working = () => ({ state: "working" as const, since: (T - 1800) * 1000, waitingFor: null });
   const [r] = rows(config(), wins("PER-1"), root, T * 1000, { claude: working });
   expect([r!.transcript, r!.idleMs, r!.state]).toEqual([s, 5_000, "working"]);
+});
+
+test("a running antigravity session with a .db transcript reads unknown, with no transcript or idle time", async () => {
+  worktree("PER-1");
+  writeFileSync(join(dir(), "PER-1.agent"), "antigravity");
+  at(join(dir(), "PER-1.sh"), T - 3600);
+  const conv = join(antigravityHome(join(dir(), "PER-1")), ".gemini/antigravity-cli/conversations");
+  mkdirSync(conv, { recursive: true });
+  at(join(conv, "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e.db"), T - 5);
+  const [r] = rows(config(), wins("PER-1"), root, T * 1000, { antigravity: await AGENTS.antigravity.live(root, [join(dir(), "PER-1")]) });
+  expect(r).toMatchObject({ agent: "antigravity", session: "running", state: "unknown", idleMs: null, transcript: null });
+  expect(table([r!]).split("\n")[1]).toMatch(/^PER-1\s+acme\/web\s+antigravity\s+running\s+unknown\s+1h00m\s+-\s/);
 });
 
 test("a handed-off ticket shows as handoff, not orphan; a window or an end marker still wins", () => {

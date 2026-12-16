@@ -181,17 +181,19 @@ export const nodeHooks = (command: string) => Object.fromEntries(["SessionStart"
 export const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined).map((k) => [k, o[k]]));
 
 // Hand-walked: Bun's recursive readdir follows symlinked dirs, so a planted link could loop or walk the whole disk.
-export function jsonl(dir: string, recursive = false): string[] {
+export function files(dir: string, ext: string, recursive = false): string[] {
   try {
     if (!lstatSync(dir).isDirectory()) return [];
     return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
       const p = join(dir, e.name);
-      return recursive && e.isDirectory() ? jsonl(p, true) : e.isFile() && e.name.endsWith(".jsonl") ? [p] : [];
+      return recursive && e.isDirectory() ? files(p, ext, true) : e.isFile() && e.name.endsWith(ext) ? [p] : [];
     });
   } catch {
     return [];
   }
 }
+
+export const jsonl = (dir: string, recursive = false) => files(dir, ".jsonl", recursive);
 
 const prim = (v: unknown) => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "");
 const KEYS = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "skill", "description", "prompt"];

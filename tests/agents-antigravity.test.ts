@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { AGENTS, agentSecrets } from "../src/agents";
 import { antigravityHome } from "../src/agents/antigravity";
 import { parseRepoConfig, type Entry } from "../src/config/repo-config";
@@ -53,6 +53,24 @@ test("antigravity keeps its config under the sidecar's .gemini, takes efforts lo
   expect(agy.transcripts("/ws/a", root)).toEqual([]);
   expect([agy.events({ type: "assistant" }), agy.say({ type: "assistant" })]).toEqual([[], ""]);
   expect(() => agy.judge.argv("agy", "m", "p", "/d", { system: "s", schema: {} } as any, [])).toThrow("antigravity judge: not supported yet");
+});
+
+test("transcripts lists only the regular .db files directly in the conversations dir, never through a symlink; live state is unknown", async () => {
+  const wt = join(root, "acme/web/gh-1");
+  const conv = join(antigravityHome(wt), ".gemini/antigravity-cli/conversations");
+  const id = "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e";
+  mkdirSync(join(conv, "nested"), { recursive: true });
+  for (const f of [`${id}.db`, `${id}.db-wal`, "s.jsonl", "nested/inner.db", "elsewhere.db"]) writeFileSync(join(f === "elsewhere.db" ? root : conv, f), "");
+  symlinkSync(join(root, "elsewhere.db"), join(conv, "link.db"));
+  expect(Bun.spawnSync(["mkfifo", join(conv, "fifo.db")]).exitCode).toBe(0);
+  expect(agy.transcripts(wt, root)).toEqual([join(conv, `${id}.db`)]);
+  expect(agy.transcriptId.exec(relative(conv, agy.transcripts(wt, root)[0]!))?.[1]).toBe(id);
+  expect(await (await agy.live(root, [wt]))(wt, 0, Date.now())).toBeUndefined();
+
+  const moved = join(root, "moved");
+  renameSync(conv, moved);
+  symlinkSync(moved, conv);
+  expect(agy.transcripts(wt, root)).toEqual([]);
 });
 
 test("a nono launcher runs env HOME=<sidecar> agy inside the sandbox, after the CODEX_HOME export", () => {
