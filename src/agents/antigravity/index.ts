@@ -15,7 +15,7 @@ const API_KEY_SETUP = ":";
 const LOGIN_HOME = ".antigravity-tender/login";
 const LOGIN_FIX = "run `tender auth antigravity`";
 const LOGIN_HOSTS = ["oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"];
-// agy's file token under its HOME; agy rewrites only its access token and expiry on refresh. It asks for a new login unless the empty `-session` sibling exists too.
+// agy's file token under its HOME; a refresh renames a new mode-600 file over it with the same refresh token. It asks for a new login unless the empty `-session` sibling exists too.
 const TOKEN_FILE = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
 const SESSION_FILE = `${TOKEN_FILE}-session`;
 const MAX_LOGIN_FILE = 64 * 1024;
