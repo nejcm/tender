@@ -62,7 +62,7 @@
     ]
   },
   "runner": {
-    "pollIntervalMs": 60000,
+    "pollIntervalMs": 30000,
     "tmuxSession": "tender",
     "maxConcurrent": 2,
     "maxInReview": 5

@@ -138,7 +138,7 @@ export function parseConfig(raw: any, base: string): Config {
   const dev = shaped(raw.dev, "dev", DEV_KEYS);
   check(hub || run || dev, `needs a "hub", "runner" or "dev" section`);
   check(str(raw.host) && /^[A-Za-z0-9._-]+$/.test(raw.host), "host: required, [A-Za-z0-9._-]");
-  const pollIntervalMs = or(run?.pollIntervalMs, 60000);
+  const pollIntervalMs = or(run?.pollIntervalMs, 30000);
   check(Number.isInteger(pollIntervalMs) && pollIntervalMs >= 5000, "runner.pollIntervalMs: integer >= 5000");
   const tmuxSession = or(run?.tmuxSession, "tender");
   check(typeof tmuxSession === "string" && NAME.test(tmuxSession), "runner.tmuxSession: [a-z0-9-]");

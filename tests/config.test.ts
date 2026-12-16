@@ -13,7 +13,7 @@ useTempRoot();
 
 test("config: defaults applied and errors listed", () => {
   const c = config();
-  expect(c.pollIntervalMs).toBe(60000);
+  expect(c.pollIntervalMs).toBe(30000);
   expect(c.tmuxSession).toBe("tender");
   expect(c.maxConcurrent).toBe(2);
   for (const v of [0, 1.5, "30"]) expect(() => config({ defaults: { sandbox: "nono", stallMinutes: v } })).toThrow("stallMinutes: positive integer");
@@ -391,7 +391,7 @@ test("an explicit null for a defaulted key is an error; only an omitted key take
     [{ defaults: { sandbox: "nono", autoMerge: "sometimes" }, repos: [{ name: "acme/web", autoMerge: "off" }] }, "defaults.autoMerge:"],
   ];
   for (const [over, said] of cases) expect(() => config(over)).toThrow(said);
-  expect(config({ hub: { intake, judge: { agent: "claude", model: "sonnet" } } })).toMatchObject({ maxConcurrent: 2, pollIntervalMs: 60000, tmuxSession: "tender", judge: { maxPerRun: 10 }, prs: { staleDays: 14 } });
+  expect(config({ hub: { intake, judge: { agent: "claude", model: "sonnet" } } })).toMatchObject({ maxConcurrent: 2, pollIntervalMs: 30000, tmuxSession: "tender", judge: { maxPerRun: 10 }, prs: { staleDays: 14 } });
 });
 
 test("a tracker adapter's own source keys reach its parse untouched, null included", () => {
