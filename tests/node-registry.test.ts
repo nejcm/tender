@@ -14,7 +14,7 @@ import { nodeHooks } from "../src/agents/agent";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore } from "./helpers";
+import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore, withLinearKey } from "./helpers";
 
 useTempRoot();
 
@@ -254,9 +254,9 @@ test("observed paths: a held worker clone's git reads never lazy-fetch; a live s
   register(d, NOW, { cli: "codex", id: "live", address: null, repo: "acme/web", mode: null, cwd: "/w/live" });
   const envs = new Map<string, Record<string, string> | undefined>();
   const f = fakeIo((argv, o) => (envs.set(argv.includes("/w/live") ? "live" : "held", o?.env), { out: "" }));
-  await observe(cfg, f.io, d);
+  await withLinearKey(() => observe(cfg, f.io, d));
   const held = envs.get("held");
-  expect([held?.GIT_NO_LAZY_FETCH, held?.GIT_ALLOW_PROTOCOL]).toEqual(["1", ""]);
+  expect([held?.GIT_NO_LAZY_FETCH, held?.GIT_ALLOW_PROTOCOL, held?.LINEAR_API_KEY]).toEqual(["1", "", undefined]);
   expect(envs.get("live")).toBeUndefined();
 });
 
