@@ -34,7 +34,7 @@ link() {
   ln -s "$1" "$2" && echo "link $2 -> $1"
 }
 
-mkdir -p ~/.claude-tender ~/.codex-tender ~/agent-ws ~/agent-repos
+mkdir -p ~/.claude-tender ~/.codex-tender ~/.tender/ws ~/.tender/repos
 link ~/.claude/CLAUDE.md ~/.claude-tender/CLAUDE.md
 link ~/.claude/AGENTS.md ~/.claude-tender/AGENTS.md
 link ~/.claude/skills ~/.claude-tender/skills
@@ -47,7 +47,7 @@ if [ ! -e ~/.codex-tender/config.toml ]; then
 sandbox_mode = "danger-full-access"
 approval_policy = "never"
 
-[projects."$HOME/agent-ws"]
+[projects."$HOME/.tender/ws"]
 trust_level = "trusted"
 TOML
   echo "write $HOME/.codex-tender/config.toml"

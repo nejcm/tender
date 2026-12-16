@@ -7,8 +7,8 @@ What `tender` does on every poll, from a ready ticket to a merged PR.
 ```
 ready ticket ──► the hub resolves its repo; none, or not in `repos` ──► logged, no task
              ──► a hub task; a runner claims it (the hub lease)
-             ──► gh repo clone <owner>/<name> ~/agent-repos/<owner>/<name>.tmp-…, then rename   (first time only)
-             ──► git clone --shared <that clone> ~/agent-ws/<owner>/<name>/<ID>, branch agent/<ID> from origin/<base>
+             ──► gh repo clone <owner>/<name> ~/.tender/repos/<owner>/<name>.tmp-…, then rename   (first time only)
+             ──► git clone --shared <that clone> ~/.tender/ws/<owner>/<name>/<ID>, branch agent/<ID> from origin/<base>
              ──► tmux window <owner>/<name>/<ID>: systemd-run --scope … nono run … -- claude … "<prompt>"
              ──► queued on the hub: In Progress + assigned to the hub's tracker user + comment "tender: picked up on <runner>"   (a queue the hub did not take is sent again each poll while the window is open; the hub's outbox retries the tracker write)
 .tender/run/phases.json changed  ──► sent to the hub, which creates / updates phase sub-tickets

@@ -403,8 +403,8 @@ test("a developer's laptop: join --hub with no tender.json writes a dev-only one
     expect((await tender("join", "tdj_y", "--hub", "http://other:1")).err).toContain(`already names hub ${s.url.origin}`);
 
     // This test process stands in for the developer's Claude Code session that runs tender.
-    mkdirSync(join(root, "agent-ws"));
-    const node = nodeStore(join(root, "agent-ws", NODE_DB));
+    mkdirSync(join(root, ".tender/ws"), { recursive: true });
+    const node = nodeStore(join(root, ".tender/ws", NODE_DB));
     register(node, Date.now(), { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" }, sessionProcess(process.pid));
     node.close();
     expect((await tender("task", "status", "too early")).err).toContain("none bound to this session");
