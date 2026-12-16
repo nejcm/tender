@@ -1,16 +1,15 @@
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { AGENT_NAMES, AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
+import { AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
 import { repoDir, validRepo } from "../config/config";
+import { toolNamed } from "../handoff/registry";
+import { checkArgv, findBin, type HandoffContext, type HandoffTool } from "../handoff/tool";
 import { stopSession, windows } from "./launcher";
 import type { Worker } from "../node/worker";
 import { NATIVE_ID } from "../protocol";
 import { transcript, withFile } from "../ui/tail";
 import type { Config, Io } from "../types";
 import { agentBranch, diskRepos, passLocked, put, SAFE_ID } from "../util";
-
-export const TOOLS = [...AGENT_NAMES, "t3", "editor"] as const;
-export type Tool = (typeof TOOLS)[number];
 
 /** The repo and clone of `<ID>` or `<owner/repo>/<ID>`; throws unless exactly one clone exists. */
 export function ticketClone(cfg: Config, target: string) {
@@ -48,47 +47,36 @@ export function adopt(agent: AgentName, wt: string, store: string) {
   return found.id;
 }
 
-/** What to run from the clone: a resume when `session` is the tool's own, a fresh session told about the earlier work otherwise; nothing for t3. */
-export function toolArgv(tool: Tool, session: string | undefined, prompt: string, editor: string | undefined): string[] {
-  if (tool === "t3") return [];
-  if (tool !== "editor") return AGENTS[tool].resume(session, prompt);
-  if (!editor?.trim()) throw new Error("set $VISUAL or $EDITOR");
-  // Through sh, as git runs it: the value may quote a path with spaces or carry flags.
-  return ["sh", "-c", `${editor} "$@"`, "sh", "."];
-}
-
-const word = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
 /** Whether `<ID>` names a hub task with no ticket. */
 export const isNative = (id: string) => NATIVE_ID.test(id);
 
 /** How a hand-off parks: through the hub, which pauses a task with no ticket and labels a ticket, holding its PR from the gate meanwhile. */
 export const nodePark = (w: Pick<Worker, "track">) => (key: string, id: string) => w.track(key, id, { op: "park" });
 
-/** `argv` run from `cwd` as one line that is safe to paste into a POSIX shell. */
-export const shellLine = (cwd: string, argv: string[]) => `cd ${word(cwd)} && ${argv.map(word).join(" ")}`;
-
 /** Parks `<ID>` with `<ID>.handoff` (after `park` labels the ticket), stops its session and returns what to run to continue it in `tool` (default: the agent it ran). */
-export const handoff = (cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor: string | undefined, park: (key: string, id: string) => Promise<void>) =>
-  passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor, park));
+export const handoff = (cfg: Config, io: Io, target: string, tool: HandoffTool | undefined, stores: Record<AgentName, string>, editor: string | undefined, park: (key: string, id: string) => Promise<void>, path = process.env.PATH) =>
+  passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor, park, path));
 
-async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | undefined, stores: Record<AgentName, string>, editor: string | undefined, park: (key: string, id: string) => Promise<void>) {
+async function handoffLocked(cfg: Config, io: Io, target: string, tool: HandoffTool | undefined, stores: Record<AgentName, string>, editor: string | undefined, park: (key: string, id: string) => Promise<void>, path: string | undefined) {
   const { key, dir, id, wt } = ticketClone(cfg, target);
   const agent = recordedAgent(dir, id);
   // A clone whose first launch stopped before recording its agent opens in the default agent.
-  const use = tool ?? agent ?? DEFAULT_AGENT;
-  // A missing editor fails before anything is stopped.
-  if (use === "editor") toolArgv(use, undefined, "", editor);
+  const use = tool ?? toolNamed(agent ?? DEFAULT_AGENT)!;
+  // The sandboxed session named the path under its store, and the prompt becomes an unsandboxed agent's first turn.
+  const continuePrompt = () => {
+    const found = transcript(wt, agent, "");
+    const tx = found && /^[A-Za-z0-9._/-]+$/.test(relative(dir, found)) ? found : undefined;
+    return `Continue ticket ${id} in this clone, on branch ${agentBranch(id)}. The task is in ${join(dir, `${id}.prompt.md`)}${tx ? `; the earlier session's transcript is ${tx}` : ""}; tender's run files are in .tender/run/. Check git status and git log first.`;
+  };
+  const context = (prompt: string, session?: string): HandoffContext => ({ clone: wt, repo: key, id, branch: agentBranch(id), agent, prompt, session, editor, bin: (name) => findBin(name, wt, path) });
+  use.check?.(context(continuePrompt()));
   await park(key, id);
-  put(io, join(dir, `${id}.handoff`), `${use}\n`);
-  io.event?.("handoff", key, id, { tool: use });
+  put(io, join(dir, `${id}.handoff`), `${use.name}\n`);
+  io.event?.("handoff", key, id, { tool: use.name });
   const wins = await windows(cfg, io);
   if (!wins.listed) throw new Error("tmux windows unknown; not handed off");
   await stopSession(cfg, io, key, id, wins);
-  const session = agent && use === agent ? adopt(agent, wt, stores[agent]) : undefined;
+  const session = agent && use.name === agent ? adopt(agent, wt, stores[agent]) : undefined;
   if (session) io.log("this history was written inside the sandbox; resuming it runs with your own login, settings and permissions");
-  // The sandboxed session named the path under its store, and the prompt becomes an unsandboxed agent's first turn.
-  const found = transcript(wt, agent, "");
-  const tx = found && /^[A-Za-z0-9._/-]+$/.test(relative(dir, found)) ? found : undefined;
-  const prompt = `Continue ticket ${id} in this clone, on branch ${agentBranch(id)}. The task is in ${join(dir, `${id}.prompt.md`)}${tx ? `; the earlier session's transcript is ${tx}` : ""}; tender's run files are in .tender/run/. Check git status and git log first.`;
-  return { key, id, wt, argv: toolArgv(use, session, prompt, editor) };
+  return { key, id, wt, argv: checkArgv(use.name, use.argv(context(continuePrompt(), session))) };
 }

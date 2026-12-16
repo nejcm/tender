@@ -26,7 +26,9 @@ import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { AGENT_NAMES, AGENTS, authName, clearPauses, DEVICE_AUTH, EXPIRES, hearHub, type AgentName } from "./src/agents";
-import { handoff, isNative, nodePark, shellLine, ticketClone, type Tool, TOOLS } from "./src/session/handoff";
+import { handoff, isNative, nodePark, ticketClone } from "./src/session/handoff";
+import { launchTool } from "./src/handoff/launch";
+import { toolNamed, toolNames } from "./src/handoff/registry";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
@@ -175,7 +177,7 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity,
 };
 
 export const execHandoff = (wt: string, argv: string[], env: Record<string, string | undefined> = process.env) =>
-  Bun.spawn(argv, { cwd: wt, env: withoutTrackerSecrets(env), stdio: ["inherit", "inherit", "inherit"] }).exited;
+  launchTool(wt, argv, { exec: true, env: withoutTrackerSecrets(env) });
 
 /** The open descriptor holding `file`'s lock, closed to release it; undefined, with nothing left open, when another holds it. */
 export function lockFd(file: string, shared = false) {
@@ -222,7 +224,7 @@ const AUTH_USAGE = `auth ${AGENT_NAMES.join(" | ")} | auth ${DEVICE_AUTH.join(" 
 const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
   runner run
   runner tail <ID | owner/repo/ID> [-n 20] [--no-follow]
-  runner open <ID | owner/repo/ID> [--tool ${TOOLS.join("|")}] [--exec]
+  runner open <ID | owner/repo/ID> [--tool ${toolNames().join("|")}] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
   ${AUTH_USAGE}
@@ -430,7 +432,7 @@ export function parseArgs(argv: string[]) {
   if (vals.has("--for") && vals.get("--for") !== "me") return fail("--for takes me");
   if (vals.has("--task") && !TASK_REF.test(vals.get("--task")!)) return fail(`${vals.get("--task")}: a task is T-<n> or <system>:<external id>`);
   const tool = vals.get("--tool");
-  if (tool !== undefined && !TOOLS.includes(tool as Tool)) return fail(`--tool must be one of ${TOOLS.join(", ")}`);
+  if (tool !== undefined && !toolNames().includes(tool)) return fail(`--tool must be one of ${toolNames().join(", ")}`);
   const interval = Number(vals.get("--interval") ?? 2);
   if (!Number.isFinite(interval) || interval < 1) return fail("--interval must be a number of seconds, at least 1");
   const n = Number(vals.get("-n") ?? 20);
@@ -438,7 +440,7 @@ export function parseArgs(argv: string[]) {
   const days = Number(vals.get("--days") ?? DEFAULT_DAYS);
   if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("--days must be an integer from 1 to 3650");
   if (vals.has("--by") && vals.get("--by") !== "type") return fail("--by takes type");
-  return { cmd, id, interval, n, days, tool: tool as Tool | undefined, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), ...configPath(vals) };
+  return { cmd, id, interval, n, days, tool, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), ...configPath(vals) };
 }
 
 async function main(argv: string[]) {
@@ -836,15 +838,15 @@ async function main(argv: string[]) {
     const err = (m: string) => console.error(m);
     const eio = { ...io, log: err, event: record(err) };
     const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
-    const h = await handoff(cfg, eio, id!, tool, stores, env.VISUAL || env.EDITOR, nodePark(node)).catch((e) => {
+    const h = await handoff(cfg, eio, id!, tool === undefined ? undefined : toolNamed(tool), stores, env.VISUAL || env.EDITOR, nodePark(node), env.PATH).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });
     const unpark = isNative(h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
     console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts runner resume ${h.key}/${h.id}\` gives it back${unpark}`);
-    if (!h.argv.length) return console.log(h.wt);
-    if (!argv.includes("--exec")) return console.log(shellLine(h.wt, h.argv));
-    process.exit(await execHandoff(h.wt, h.argv, env));
+    const code = argv.includes("--exec") ? await execHandoff(h.wt, h.argv, env) : await launchTool(h.wt, h.argv, { exec: false, env });
+    if (code === undefined) return;
+    process.exit(code);
   }
   if (cmd === "resume")
     return (async () => {

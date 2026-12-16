@@ -91,7 +91,7 @@ test("the forge never imports a tracker", () => {
 
 const HUB_SIDE = /^src\/(hub|trackers|intake|judge|guardrail)(\/|\.ts$|$)/;
 const ROLES = {
-  runner: /^src\/(node\/|session\/|agents\/|(pass|doctor|notify)\.[^/]+$)/,
+  runner: /^src\/(node\/|session\/|agents\/|handoff\/|(pass|doctor|notify)\.[^/]+$)/,
   dev: /^src\/ui\//,
   protocol: /^src\/(protocol|intake-protocol)\.[^/]+$/,
 };

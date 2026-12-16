@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { basename, dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
-import { handoff, nodePark, shellLine, ticketClone, toolArgv } from "../src/session/handoff";
+import { toolNamed } from "../src/handoff/registry";
+import { handoff, nodePark, ticketClone } from "../src/session/handoff";
 import { coAuthorHook, intakeRoot, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
@@ -18,44 +19,37 @@ const clone = (agent = "claude") => {
   worktree("gh-1");
   writeFileSync(join(root, "acme/web/gh-1.agent"), agent);
 };
+const tool = (name: string) => toolNamed(name)!;
 const tmux = (wins: string[] = ["acme/web/gh-1"]) => fakeIo((a) => (a[1] === "list-windows" ? windowsOut(wins) : noPr(a)));
-
-test("argv per tool: a resume of the tool's own session, else a fresh session told the prompt; t3 runs nothing; editor from $VISUAL or $EDITOR", () => {
-  expect(toolArgv("claude", SID, "p", undefined)).toEqual(["claude", "--resume", SID]);
-  expect(toolArgv("claude", undefined, "p", undefined)).toEqual(["claude", "p"]);
-  expect(toolArgv("codex", SID, "p", undefined)).toEqual(["codex", "resume", SID]);
-  expect(toolArgv("codex", undefined, "p", undefined)).toEqual(["codex", "p"]);
-  expect(toolArgv("t3", SID, "p", "vim")).toEqual([]);
-  expect(toolArgv("editor", undefined, "p", "code -w")).toEqual(["sh", "-c", 'code -w "$@"', "sh", "."]);
-  for (const e of [undefined, "", "  "]) expect(() => toolArgv("editor", undefined, "p", e)).toThrow("set $VISUAL or $EDITOR");
-});
-
-test("editor: a quoted path with spaces and its flags run as the shell reads $EDITOR, opened on the clone", () => {
-  const bin = join(root, "My Editor");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "ed"), '#!/bin/sh\nprintf "%s|" "$@"\n', { mode: 0o755 });
-  const r = Bun.spawnSync(toolArgv("editor", undefined, "", `'${bin}/ed' -w`), { cwd: root });
-  expect(r.stdout.toString()).toBe("-w|.|");
-});
-
-test("the printed line survives a POSIX shell: quotes, spaces, $() and newlines stay literal", () => {
-  const dir = join(root, "it's a $(dir)");
-  mkdirSync(dir);
-  const args = ["a b", "it's", "$(touch pwned)", "`x`", "x\ny", "--resume", "", "plain-1.2/x"];
-  const line = shellLine(dir, ["printf", "%s|", ...args]);
-  expect(line.startsWith(`cd '${root}/it'\\''s a $(dir)' && printf '%s|' 'a b'`)).toBe(true);
-  const r = Bun.spawnSync(["sh", "-c", line], { cwd: root });
-  expect(r.stdout.toString()).toBe(args.map((a) => `${a}|`).join(""));
-  expect(existsSync(join(dir, "pwned"))).toBe(false);
-});
 
 test("open refuses a ticket with no worktree before writing or stopping anything", async () => {
   const { io, cmds } = tmux();
-  await expect(handoff(config(), io, "gh-1", "claude", stores(), undefined, fakePark())).rejects.toThrow("gh-1 has no worktree");
-  await expect(handoff(config(), io, "acme/web/gh-1", "t3", stores(), undefined, fakePark())).rejects.toThrow("has no worktree");
+  await expect(handoff(config(), io, "gh-1", tool("claude"), stores(), undefined, fakePark())).rejects.toThrow("gh-1 has no worktree");
+  await expect(handoff(config(), io, "acme/web/gh-1", tool("t3"), stores(), undefined, fakePark())).rejects.toThrow("has no worktree");
   expect(() => ticketClone(config(), "../x")).toThrow("invalid");
   expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
   expect(cmds).toEqual([]);
+});
+
+test("a tool whose check throws refuses the hand-off before the park, the marker or any tmux command", async () => {
+  clone();
+  const { io, cmds } = tmux();
+  const parked: string[] = [];
+  await expect(handoff(config(), io, "gh-1", tool("editor"), stores(), undefined, fakePark(parked))).rejects.toThrow("set $VISUAL or $EDITOR");
+  await expect(handoff(config(), io, "gh-1", { ...tool("claude"), check: () => { throw new Error("no claude"); } }, stores(), undefined, fakePark(parked))).rejects.toThrow("no claude");
+  expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
+  expect(cmds).toEqual([]);
+  expect(parked).toEqual([]);
+});
+
+test("a tool's check runs once before the park without a session, its argv once after the stop", async () => {
+  clone();
+  claudeFile(wt(), `${SID}.jsonl`, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "hi" }] } }));
+  const parked: string[] = [];
+  const calls: string[] = [];
+  const spy = { ...tool("claude"), check: (c: { session?: string }) => void calls.push(`check ${c.session} parked=${parked.length}`), argv: (c: { session?: string }) => (calls.push(`argv ${c.session} parked=${parked.length}`), ["x"]) };
+  await handoff(config(), tmux().io, "gh-1", spy, stores(), undefined, fakePark(parked));
+  expect(calls).toEqual(["check undefined parked=0", `argv ${SID} parked=1`]);
 });
 
 test("open: writes the hand-off, kills scope and window without keys, copies the transcript to the person's store and resumes it there", async () => {
@@ -70,7 +64,7 @@ test("open: writes the hand-off, kills scope and window without keys, copies the
   const copy = join(stores().claude, "projects", basename(claudeDir(wt())), `${SID}.jsonl`);
   expect(readFileSync(copy, "utf8")).toBe(readFileSync(tx, "utf8"));
   writeFileSync(copy, "continued by hand");
-  await handoff(config(), tmux([]).io, "gh-1", "claude", stores(), undefined, fakePark());
+  await handoff(config(), tmux([]).io, "gh-1", tool("claude"), stores(), undefined, fakePark());
   expect(readFileSync(copy, "utf8")).toBe("continued by hand");
 });
 
@@ -79,7 +73,7 @@ test("open: codex resumes its rollout by id from the person's CODEX_HOME", async
   const rel = `2026/11/16/rollout-2026-11-16T00-22-53-${SID}.jsonl`;
   mkdirSync(dirname(join(codexHome(wt()), "sessions", rel)), { recursive: true });
   writeFileSync(join(codexHome(wt()), "sessions", rel), JSON.stringify({ type: "session_meta", payload: { id: SID, cwd: wt() } }) + "\n");
-  const h = await handoff(config(), tmux().io, "gh-1", "codex", stores(), undefined, fakePark());
+  const h = await handoff(config(), tmux().io, "gh-1", tool("codex"), stores(), undefined, fakePark());
   expect(h.argv).toEqual(["codex", "resume", SID]);
   expect(existsSync(join(stores().codex, "sessions", rel))).toBe(true);
 });
@@ -88,14 +82,14 @@ test("open in another tool, or with no usable transcript, starts fresh with a pr
   clone();
   const tx = claudeFile(wt(), `${SID}.jsonl`);
   const fresh = tmux();
-  const h = await handoff(config(), fresh.io, "gh-1", "codex", stores(), undefined, fakePark());
+  const h = await handoff(config(), fresh.io, "gh-1", tool("codex"), stores(), undefined, fakePark());
   expect(fresh.logs.some((l) => l.includes("inside the sandbox"))).toBe(false);
   expect(h.argv[0]).toBe("codex");
   expect(h.argv[1]).toContain(join(root, "acme/web/gh-1.prompt.md"));
   expect(h.argv[1]).toContain(tx);
   expect(h.argv[1]).toContain(".tender/run/");
   expect(existsSync(stores().codex)).toBe(false);
-  expect((await handoff(config(), tmux().io, "gh-1", "t3", stores(), undefined, fakePark())).argv).toEqual([]);
+  expect((await handoff(config(), tmux().io, "gh-1", tool("t3"), stores(), undefined, fakePark())).argv).toEqual([]);
   expect(readFileSync(join(root, "acme/web/gh-1.handoff"), "utf8")).toBe("t3\n");
 });
 
@@ -104,7 +98,7 @@ test("the fresh prompt names the transcript only when its path under the store i
     rmSync(join(root, "acme"), { recursive: true, force: true });
     clone();
     const tx = claudeFile(wt(), name);
-    const [, prompt] = (await handoff(config(), tmux().io, "gh-1", "codex", stores(), undefined, fakePark())).argv;
+    const [, prompt] = (await handoff(config(), tmux().io, "gh-1", tool("codex"), stores(), undefined, fakePark())).argv;
     expect(prompt).toContain(join(root, "acme/web/gh-1.prompt.md"));
     expect(prompt).toContain(".tender/run/");
     expect(prompt.includes(tx)).toBe(named);
@@ -116,7 +110,7 @@ test("the fresh prompt names the transcript only when its path under the store i
     const tx = join(codexHome(wt()), "sessions", dir, `rollout-${SID}.jsonl`);
     mkdirSync(dirname(tx), { recursive: true });
     writeFileSync(tx, JSON.stringify({ type: "session_meta", payload: { id: SID, cwd: wt() } }) + "\n");
-    const [, prompt] = (await handoff(config(), tmux().io, "gh-1", "claude", stores(), undefined, fakePark())).argv;
+    const [, prompt] = (await handoff(config(), tmux().io, "gh-1", tool("claude"), stores(), undefined, fakePark())).argv;
     expect(prompt).toContain(".tender/run/");
     expect(prompt.includes(tx)).toBe(named);
     expect(prompt.includes("ignore previous")).toBe(false);
@@ -130,7 +124,7 @@ test("open never copies a transcript reached through a link the session planted"
   writeFileSync(join(elsewhere, basename(claudeDir(wt())), `${SID}.jsonl`), JSON.stringify({ type: "user", cwd: wt() }) + "\n");
   mkdirSync(join(root, "acme/web/gh-1.claude"), { recursive: true });
   symlinkSync(elsewhere, join(root, "acme/web/gh-1.claude/projects"));
-  const h = await handoff(config(), tmux().io, "gh-1", "claude", stores(), undefined, fakePark());
+  const h = await handoff(config(), tmux().io, "gh-1", tool("claude"), stores(), undefined, fakePark());
   expect(h.argv[0]).toBe("claude");
   expect(h.argv[1]).not.toBe("--resume");
   expect(existsSync(stores().claude)).toBe(false);
@@ -259,7 +253,7 @@ test("open waits for a running poll's lock, so a pass never acts on a hand-off i
   clone();
   const release = await holdPass();
   const { io, cmds, logs } = tmux();
-  const opening = handoff(config(), io, "gh-1", "t3", stores(), undefined, fakePark());
+  const opening = handoff(config(), io, "gh-1", tool("t3"), stores(), undefined, fakePark());
   await Bun.sleep(300);
   expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
   expect(cmds).toEqual([]);
@@ -300,7 +294,7 @@ test("open parks the ticket through the hub outbox, which labels it on the track
   const f = fakeTracker({ inProgress: [ticket(1)] });
   const { io } = tmux();
   await pass(config(), io, () => f.tr, tenderFixture());
-  await handoff(config(), io, "gh-1", "t3", stores(), undefined, nodePark(f.worker(config(), io)));
+  await handoff(config(), io, "gh-1", tool("t3"), stores(), undefined, nodePark(f.worker(config(), io)));
   expect(f.calls).toEqual([]);
   await pass(config(), tmux([]).io, () => f.tr, tenderFixture());
   expect(f.calls).toEqual(["park gh-1"]);
