@@ -79,6 +79,7 @@ const API_KEY_SETUP = `config="$CLAUDE_CONFIG_DIR/.claude.json"
 json=$(<"$config") && printf '%s,"customApiKeyResponses":{"approved":["%s"],"rejected":[]}}\\n' "\${json%?}" "\${ANTHROPIC_API_KEY: -20}" > "$config" || exit 1`;
 
 export const claude: Agent = {
+  binary: "claude",
   launch: (wt, prompt, _nono, a = {}) => [`export CLAUDE_CONFIG_DIR=${claudeHome(wt)} CODEX_HOME=${codexHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["claude", "--permission-mode", "bypassPermissions", "--settings", `'${SESSION_SETTINGS}'`, ...(a.mcp?.length ? ["--mcp-config", `${wt}.mcp.json`, "--strict-mcp-config"] : []), "--model", quote(a.model ?? DEFAULT_MODEL), ...(a.effort ? ["--effort", quote(a.effort)] : []), prompt]],
   store: (wt) => [claudeHome(wt), "projects"],
   transcripts: (wt) => jsonl(claudeDir(wt)),

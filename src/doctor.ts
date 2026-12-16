@@ -103,7 +103,7 @@ export const script = (cs: Check[]) =>
 const STARTS_FAILED = "--version failed in the sandbox:";
 /** Runs the agent CLI as a session would, last, so its failure is the sandbox's exit code and its reason line. */
 export const startsCheck = (agent: AgentName, wt: string) =>
-  `${AGENTS[agent].launch(quote(wt), "", true)[0]}\no=$(${agent} --version 2>&1 </dev/null) || { echo "${agent} ${STARTS_FAILED} $(printf %s "$o" | tail -n1)" >&2; exit 1; }\n`;
+  `${AGENTS[agent].launch(quote(wt), "", true)[0]}\no=$(${AGENTS[agent].binary} --version 2>&1 </dev/null) || { echo "${AGENTS[agent].binary} ${STARTS_FAILED} $(printf %s "$o" | tail -n1)" >&2; exit 1; }\n`;
 
 /** One verdict per probe from the script's output: FAIL if a run check failed or has no line, SKIP if none ran. */
 export function verdicts(cs: Check[], out: string) {
@@ -231,7 +231,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
         const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network);
-        const res = await io.run([...nonoRun(path, tenderDir, [...sessionGrants(wt, base), ...agentExeGrant(agent)]), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
+        const res = await io.run([...nonoRun(path, tenderDir, [...sessionGrants(wt, base), ...agentExeGrant(AGENTS[agent].binary)]), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile} (network ${netLabel(network)}):`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));

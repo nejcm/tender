@@ -111,7 +111,7 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
   const dir = mkdtempSync(join(root, "run-"));
   try {
     for (const d of ["home", "tmp", "cwd", "nono"]) mkdirSync(join(dir, d), { mode: 0o700 });
-    const exe = await findExe(agent, io.run, [cfg.workspaceRoot]);
+    const exe = await findExe(AGENTS[agent].binary, io.run, [cfg.workspaceRoot]);
     const home = join(dir, "home");
     const base = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp") };
     const auth = await authSource(cfg, agent).resolve(io, { dir: home, nono: true, purpose: "judge" });

@@ -1,5 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos, clearPauses, pauseAgent } from "../src/agents";
@@ -49,6 +49,21 @@ const fixtures = {
     upstream: "https://api.openai.com/v1",
     format: "Bearer {}",
     phantomFile: { auth_mode: "apikey", OPENAI_API_KEY: PHANTOM },
+  },
+  antigravity: {
+    file: ".antigravity-tender/api-key",
+    contents: FAKE_API_KEY,
+    source: "api-key",
+    health: { status: "ok" },
+    loginRoutes: ["gemini"],
+    loginFile: undefined,
+    loginIncludes: undefined,
+    route: "gemini",
+    env: "GEMINI_API_KEY",
+    upstream: "https://generativelanguage.googleapis.com",
+    format: "{}",
+    endpointRules: [{ method: "*", path: "/**" }],
+    phantomFile: undefined,
   },
 };
 
@@ -113,7 +128,7 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
   const api = results.get("api-key")!;
   const route = api.routes?.[f.route];
   expect(route).toMatchObject({ upstream: f.upstream, credential_key: `file://${keyPath}`, env_var: f.env, credential_format: f.format });
-  expect(route?.endpoint_rules).toBeUndefined();
+  expect(route?.endpoint_rules).toEqual("endpointRules" in f ? f.endpointRules : undefined);
   expect(agentSecrets()).toContain(f.env);
   expect(api.files).toBeUndefined();
   expect(api.shellEnv).toBeUndefined();
@@ -123,9 +138,11 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
   });
   expect(spawn(FAKE_API_KEY).exitCode).toBe(1);
   expect(spawn(PHANTOM).exitCode).toBe(0);
-  const placeholderFile = await Bun.file(join(dir, name === "claude" ? ".claude.json" : "auth.json")).json();
-  expect(placeholderFile).toMatchObject(f.phantomFile);
-  for (const secret of SECRETS) expect(JSON.stringify(placeholderFile)).not.toContain(secret);
+  if (f.phantomFile) {
+    const placeholderFile = await Bun.file(join(dir, name === "claude" ? ".claude.json" : "auth.json")).json();
+    expect(placeholderFile).toMatchObject(f.phantomFile);
+    for (const secret of SECRETS) expect(JSON.stringify(placeholderFile)).not.toContain(secret);
+  } else expect(readdirSync(dir, { recursive: true })).toEqual([".gemini"]);
   expect(cmds).toEqual([]);
 });
 
@@ -180,6 +197,8 @@ test("authTodos names each installed agent whose selected source is broken, and 
   expect(authTodos(runner, root, all)).toEqual(["TODO: bun tender.ts auth codex"]);
   expect(authTodos(runner, root, (a) => a === "claude")).toEqual([]);
   expect(authTodos({ ...runner, agentAuth: { codex: "hub" } }, root, all)).toEqual([]);
+  expect(authTodos({ ...runner, agentAuth: { codex: "hub", antigravity: "api-key" } }, root, all)).toEqual(["TODO: bun tender.ts auth antigravity"]);
+  expect(authTodos({ ...runner, agentAuth: { antigravity: "api-key" } }, root, (a) => a !== "antigravity")).toEqual(["TODO: bun tender.ts auth codex"]);
   expect(authTodos({ ...config(), runner: undefined }, root, all)).toEqual([]);
 });
 

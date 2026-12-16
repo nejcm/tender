@@ -51,7 +51,7 @@ test("a cancel or park during gh pr merge enqueues nothing on a merge-queue bran
 });
 
 
-const stores = () => ({ claude: join(root, "me/.claude"), codex: join(root, "me/.codex") });
+const stores = () => ({ claude: join(root, "me/.claude"), codex: join(root, "me/.codex"), antigravity: join(root, "me/.gemini") });
 
 async function handedOff(name = "a") {
   const h = nodeSetup();

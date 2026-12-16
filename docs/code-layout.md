@@ -126,12 +126,13 @@ The agent CLIs tender runs, Claude Code and Codex.
 - `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file and its mint date: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
 - `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy; the `hub` source, which copies the login the hub served the claim (`<ID>.codex-hub`), and its broker, the hub's refresh against the ChatGPT token endpoint. It also holds the state hooks check, the `CODEX_HOME` seed and the launch override for the clone's own `.codex/config.toml` MCP servers.
+- `src/agents/antigravity/index.ts`: the Antigravity adapter: `agy` with `HOME` set to its sidecar `<wt>.antigravity` inside the sandbox, its fresh `.gemini` seed and its `api-key` source; no transcript parsing, live state, judge or doctor probes yet.
 
 Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/`, `src/guardrail.ts` and `src/review/merge.ts` (those two name instruction files a repo may hold).
 
 Adding an agent:
 
-1. `src/agents/<name>/` with the adapter implementing `Agent`; the CLI binary must be named `<name>`.
+1. `src/agents/<name>/` with the adapter implementing `Agent`; its `binary` names the CLI executable PATH finds.
 2. Its entry in `AGENTS` and `AGENT_NAMES` in `src/agents/index.ts`.
 3. `nono/tender-<name>.json`, the sandbox profile its sessions and `doctor` load by name.
 4. Its template home in `scripts/setup.sh`, and `<name>` in its agent loop.

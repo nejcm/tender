@@ -508,7 +508,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     put(io, profile, JSON.stringify(p), 0o600);
   }
   const clis = r.agentClis.flatMap((c): [string, string][] => [...agentExeGrant(c), ...AGENT_CLIS[c]!.dirs.map((d) => join(io.home, d)).filter((d) => existsSync(d) && statSync(d).isDirectory()).map((d): [string, string] => ["--allow", d])]);
-  const grants: [string, string][] = [...AGENT_NAMES.flatMap((a) => agentExeGrant(a)), ...clis, ...(servers.length ? [["--read-file", mcpFile] as [string, string]] : []), ...servers.flatMap((s) => [...(s.command ? agentExeGrant(s.command) : []), ...(s.read ?? []).map((p): [string, string] => ["--read", p]), ...(s.allow ?? []).map((p): [string, string] => ["--allow", p])])];
+  const grants: [string, string][] = [...AGENT_NAMES.flatMap((a) => agentExeGrant(AGENTS[a].binary)), ...clis, ...(servers.length ? [["--read-file", mcpFile] as [string, string]] : []), ...servers.flatMap((s) => [...(s.command ? agentExeGrant(s.command) : []), ...(s.read ?? []).map((p): [string, string] => ["--read", p]), ...(s.allow ?? []).map((p): [string, string] => ["--allow", p])])];
   remove(io, `${wt}.exit`);
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources, secrets: secretNames(cfg) }, grants), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.

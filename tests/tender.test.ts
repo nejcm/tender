@@ -460,7 +460,7 @@ test("with no sources, task, asks and msg work the local hub through the CLI, an
 }, 30_000);
 
 test("auth takes one agent name, or --env and at most one, and never echoes an operand", () => {
-  const usage = { error: "usage: auth claude | codex | auth codex --device-auth | auth --env [claude | codex]" };
+  const usage = { error: "usage: auth claude | codex | antigravity | auth codex --device-auth | auth --env [claude | codex | antigravity]" };
   expect(parseArgs(["auth", "claude"])).toMatchObject({ cmd: "auth", id: "claude" });
   expect(parseArgs(["auth", "codex"])).toMatchObject({ cmd: "auth", id: "codex" });
   expect(parseArgs(["auth", "--env"])).toMatchObject({ cmd: "auth", id: undefined, opts: { "--env": "" } });
@@ -532,14 +532,15 @@ test("auth stores env secrets as private files on the host, never echoing them",
   for (const r of [undated, malformed, claude, pipedClaude, codex, piped, bad]) for (const s of [token, key, "two words"]) expect(r.out).not.toContain(s);
 }, CLI_TIMEOUT);
 
-test("auth --env imports each agent's selected source from env, never runs a login or reads stdin, and names every agent with nothing", async () => {
+test("auth --env imports each agent's selected source from env, never runs a login or reads stdin, and names every agent with nothing; an opt-in agent only when runner.auth names it", async () => {
   const cfg = join(root, "tender.json");
   const bin = join(root, "bin");
   mkdirSync(bin);
   for (const cli of ["claude", "codex"]) writeFileSync(join(bin, cli), `#!/bin/sh\ntouch ${join(root, "ran")}\n`, { mode: 0o755 });
   const token = `sk-ant-oat01-fake-env-token${"f".repeat(80)}`;
   const key = "sk-fake-openai-env-key";
-  const empty = { CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN_MINTED: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" };
+  const gemini = "fake-gemini-env-key";
+  const empty = { CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN_MINTED: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "" };
   const run = async (auth: Record<string, string>, env: Record<string, string>, runner = {}, agent?: string) => {
     writeFileSync(cfg, JSON.stringify(raw({ runner: { auth, ...runner } })));
     const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", "--env", ...(agent ? [agent] : []), "--config", cfg], { env: { ...process.env, ...empty, HOME: root, PATH: `${bin}:${process.env.PATH}`, ...env }, stdin: new Blob([`${key}-piped\n`]), stdout: "pipe", stderr: "pipe" });
@@ -556,6 +557,12 @@ test("auth --env imports each agent's selected source from env, never runs a log
   expect(none.code).toBe(1);
   expect(none.out).toContain("auth claude token: nothing in env");
   expect(none.out).toContain("auth codex login: nothing in env");
+  for (const r of [ok, noKey, none]) expect(r.out).not.toContain("antigravity");
+  const named = await run({ codex: "api-key", antigravity: "api-key" }, { CLAUDE_CODE_OAUTH_TOKEN: token, OPENAI_API_KEY: key, GEMINI_API_KEY: gemini });
+  expect(named.code).toBe(0);
+  expect([readFileSync(join(root, ".antigravity-tender/api-key"), "utf8"), statSync(join(root, ".antigravity-tender/api-key")).mode & 0o777]).toEqual([gemini, 0o600]);
+  const namedNone = await run({ codex: "api-key", antigravity: "api-key" }, { CLAUDE_CODE_OAUTH_TOKEN: token, OPENAI_API_KEY: key });
+  expect([namedNone.code, namedNone.out]).toEqual([1, expect.stringContaining("auth antigravity api-key: nothing in env")]);
   const one = await run({}, { CLAUDE_CODE_OAUTH_TOKEN: token }, {}, "claude");
   expect([one.code, one.out]).toEqual([0, expect.stringContaining("claude token: stored")]);
   expect(one.out).not.toContain("codex");
@@ -563,7 +570,7 @@ test("auth --env imports each agent's selected source from env, never runs a log
   expect([held.code, held.out]).toEqual([0, expect.stringContaining("codex hub: the hub holds this login, nothing to import")]);
   expect(existsSync(join(root, "ran"))).toBe(false);
   expect(readFileSync(join(root, ".codex-tender/api-key"), "utf8")).toBe(key);
-  for (const r of [ok, noKey, none, one, held]) for (const s of [token, key]) expect(r.out).not.toContain(s);
+  for (const r of [ok, noKey, none, named, namedNone, one, held]) for (const s of [token, key, gemini]) expect(r.out).not.toContain(s);
 }, CLI_TIMEOUT);
 
 const oldNodeDb = (file: string) => {

@@ -510,7 +510,7 @@ async function main(argv: string[]) {
       throw new Error("nothing in env");
     };
     let failed = false;
-    for (const agent of fromEnv && id === undefined ? AGENT_NAMES : [id as AgentName]) {
+    for (const agent of fromEnv && id === undefined ? AGENT_NAMES.filter((n) => !AGENTS[n].optIn || cfg.agentAuth?.[n]) : [id as AgentName]) {
       const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
       if (fromEnv && source === "hub" && cfg.runner) {
         console.error(`${agent} hub: the hub holds this login, nothing to import`);

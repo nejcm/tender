@@ -128,6 +128,7 @@ test("status reads each selected or installed agent's auth and the forge login l
   const viaHub = config({ runner: { hub: "http://hub", token: "file:node.token", auth: { codex: "hub" } }, hub: undefined });
   expect([Object.keys(agentLogins(viaHub, root, () => true)), Object.keys(agentLogins(viaHub, root, () => true, false))]).toEqual([["claude", "codex"], ["claude"]]);
   expect(Object.keys(agents)).toEqual(["claude", "codex"]);
+  expect(agentLogins(config({ runner: { auth: { antigravity: "api-key" } } }), root, () => false)).toEqual({ antigravity: { source: "api-key", status: "broken", reason: expect.stringContaining(".antigravity-tender/api-key") } });
   const argvs: string[][] = [];
   const io = (code: number) => ({ dry: false, home: root, log: () => {}, fetch, run: async (argv: string[]) => (argvs.push(argv), { code, out: "", err: code ? "X Failed to log in to github.com account a (keyring)\n  - Token: gho_****" : "" }) });
   const ok = await forgeLogin(cfg, io(0));
