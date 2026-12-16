@@ -1,4 +1,4 @@
-import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Agent, type AuthHealth, type AuthSource, files, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
@@ -115,12 +115,18 @@ const loginSource: AuthSource = {
 export const antigravityHome = (wt: string) => `${wt}.antigravity`;
 const geminiDir = (wt: string) => join(antigravityHome(wt), ".gemini");
 const CONVERSATIONS = "antigravity-cli/conversations";
+const ONBOARDING = "antigravity-cli/cache/onboarding.json";
+const ONBOARDED = JSON.stringify({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: true, onboardingComplete: true });
 // Without Gemini API mode agy ignores GEMINI_API_KEY and falls back to an OAuth login.
 const GEMINI_MODE = JSON.stringify({ modelProvider: "gemini" });
 // The host config of the tools a session shares, which the sidecar HOME and XDG dirs would hide; never agy's own login under ~/.config/antigravity.
 const HOST_LINKS = [".config/mise", ".local/share/mise", ".gitconfig", ".config/git", ".config/gh"];
-// Register and unregister only: no event pulls the inbox. No timeout, as its unit (seconds or milliseconds) is unverified.
-const nodeGroups = (command: string) => Object.fromEntries(["SessionStart", "SessionEnd"].map((e) => [e, [{ hooks: [{ type: "command", command }] }]]));
+// agy's hooks.json maps hook names to their events, and has no SessionEnd: the node marks a session dead once its agy process is gone.
+const NODE_HOOK = "tender";
+const nodeHook = (command: string) => {
+  const handlers = [{ type: "command", command, timeout: 10 }];
+  return { SessionStart: handlers, Stop: handlers };
+};
 
 export const antigravity: Agent = {
   binary: "agy",
@@ -142,7 +148,8 @@ export const antigravity: Agent = {
     io.log(`${io.dry ? "dry: " : ""}seed ${geminiDir(wt)}`);
     if (io.dry) return;
     rmSync(antigravityHome(wt), { recursive: true, force: true });
-    mkdirSync(geminiDir(wt), { recursive: true, mode: 0o700 });
+    mkdirSync(dirname(join(geminiDir(wt), ONBOARDING)), { recursive: true, mode: 0o700 });
+    writeFileSync(join(geminiDir(wt), ONBOARDING), ONBOARDED, { mode: 0o600 });
     for (const p of HOST_LINKS.filter((p) => existsSync(join(io.home, p)))) {
       mkdirSync(dirname(join(antigravityHome(wt), p)), { recursive: true, mode: 0o700 });
       symlinkSync(join(io.home, p), join(antigravityHome(wt), p));
@@ -170,9 +177,14 @@ export const antigravity: Agent = {
   userHome: (_env, home) => join(home, ".gemini"),
   hooks: {
     file: "config/hooks.json",
-    install: nodeGroups,
-    print: (command) => JSON.stringify({ hooks: nodeGroups(command) }, null, 2),
-    reply: (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }),
+    merge: (text, command) => {
+      const s = text.trim() ? JSON.parse(text) : {};
+      if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("not a JSON object");
+      return JSON.stringify(s[NODE_HOOK]) === JSON.stringify(nodeHook(command)) ? text : `${JSON.stringify({ ...s, [NODE_HOOK]: nodeHook(command) }, null, 2)}\n`;
+    },
+    print: (command) => JSON.stringify({ [NODE_HOOK]: nodeHook(command) }, null, 2),
+    // agy parses hook output strictly: only Stop's decision and reason, which it injects as a system message, carry text.
+    reply: (_event, text) => ({ decision: "continue", reason: text }),
   },
   judge: {
     // HOME in argv, not env, for the same reason as launch; agy's --json-schema, system-prompt and tool switches are unverified, so none is used.

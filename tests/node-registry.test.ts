@@ -301,42 +301,37 @@ test("hook install merges the Codex node hooks into hooks.json, keeping the deve
   expect(JSON.stringify(s)).not.toContain("/old/tender");
 });
 
-test("hook install merges only SessionStart and SessionEnd into Antigravity's hooks.json, keeping the developer's own and replacing an older tender path", () => {
-  const ours = (command: string) => AGENTS.antigravity.hooks.install!(command);
+test("hook install sets one named tender hook in Antigravity's hooks.json, keeping the developer's own and replacing an older tender path", () => {
+  const merge = AGENTS.antigravity.hooks.merge!;
   const old = "cd / && exec '/old/tender' hook antigravity --config '/x/tender.json'";
   const cmd = "cd / && exec '/new/tender' hook antigravity --config '/x/tender.json'";
-  const own = { theme: "dark", hooks: { PreToolUse: [{ matcher: "shell", hooks: [{ type: "command", command: "guard" }] }], SessionStart: [{ hooks: [{ type: "command", command: "notify-send hi" }] }] } };
-  const once = withHooks(withHooks(JSON.stringify(own), old, ours(old)), cmd, ours(cmd));
+  const own = { guard: { PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "guard" }] }] }, hi: { enabled: false, SessionStart: [{ type: "command", command: "notify-send hi" }] } };
+  const once = merge(merge(JSON.stringify(own), old), cmd);
   const s = JSON.parse(once);
-  expect(s.theme).toBe("dark");
-  expect(Object.keys(s.hooks).sort()).toEqual(["PreToolUse", "SessionEnd", "SessionStart"]);
-  expect(s.hooks.PreToolUse).toEqual(own.hooks.PreToolUse);
-  expect(s.hooks.SessionStart).toEqual([...own.hooks.SessionStart, { hooks: [{ type: "command", command: cmd }] }]);
-  expect(s.hooks.SessionEnd).toEqual([{ hooks: [{ type: "command", command: cmd }] }]);
+  expect(s).toEqual({ ...own, tender: JSON.parse(AGENTS.antigravity.hooks.print(cmd)).tender });
+  expect(s.tender.Stop).toEqual([{ type: "command", command: cmd, timeout: 10 }]);
   expect(once).not.toContain("/old/tender");
-  expect(withHooks(once, cmd, ours(cmd))).toBe(once);
-  expect(JSON.parse(AGENTS.antigravity.hooks.print(cmd))).toEqual(JSON.parse(withHooks("", cmd, ours(cmd))));
-  expect(() => withHooks("[]", cmd, ours(cmd))).toThrow("not a JSON object");
-  expect(() => withHooks('{"hooks":[]}', cmd, ours(cmd))).toThrow("hooks is not an object");
-  expect(() => withHooks('{"hooks":{"SessionEnd":{}}}', cmd, ours(cmd))).toThrow("hooks.SessionEnd is not an array");
-  expect(() => withHooks("{", cmd, ours(cmd))).toThrow();
+  expect(merge(once, cmd)).toBe(once);
+  expect(JSON.parse(merge("", cmd))).toEqual(JSON.parse(AGENTS.antigravity.hooks.print(cmd)));
+  expect(() => merge("[]", cmd)).toThrow("not a JSON object");
+  expect(() => merge("{", cmd)).toThrow();
 });
 
-test("an Antigravity session registers on SessionStart and SessionEnd removes it, from snake_case or camelCase payloads, with no inbox pull", () => {
+// Key for key what agy 1.5.32 sends; paths shortened.
+const agyPayload = (hookEventName: string, o: object = {}) => ({ conversationId: SID, rootConversationId: SID, workspacePaths: ["/w/web"], transcriptPath: `/h/.gemini/antigravity-cli/brain/${SID}/.system_generated/logs/transcript_full.jsonl`, artifactDirectoryPath: `/h/.gemini/antigravity-cli/brain/${SID}`, modelName: "claude-sonnet-5-5-low", lastUserInput: "say hi", hookEventName, cwd: "/w/web", ...o });
+
+test("an Antigravity session registers on SessionStart from agy's camelCase payload, re-registers on Stop, and Stop takes its inbox as a continue decision", () => {
   const d = db();
+  expect(hook(d, NOW, "antigravity", agyPayload("SessionStart"), self, {}, repoOf)).toBe("");
+  expect(sessions(d).map(({ cli, id, address, repo, mode, busy }) => ({ cli, id, address, repo, mode, busy }))).toEqual([{ cli: "antigravity", id: SID, address: null, repo: "acme/web", mode: null, busy: 0 }]);
+  const stop = agyPayload("Stop", { executionNum: 0, terminationReason: "NO_TOOL_CALL", error: "", fullyIdle: true, continuationActive: false });
+  expect(hook(d, NOW + 1, "antigravity", stop, self, {}, repoOf)).toBe("");
   enqueue(d, "antigravity", SID, "<hub-message>hi</hub-message>");
-  const extra = { transcript_path: "/x.db", timestamp: "2026-12-16T00:00:00Z", source: "startup" };
-  expect(hook(d, NOW, "antigravity", event("SessionStart", extra), self, {}, repoOf)).toBe("");
-  expect(sessions(d).map(({ cli, id, address, repo, mode }) => ({ cli, id, address, repo, mode }))).toEqual([{ cli: "antigravity", id: SID, address: null, repo: "acme/web", mode: "bypassPermissions" }]);
-  expect(hook(d, NOW + 1, "antigravity", event("PreToolUse"), self, {}, repoOf)).toBe("");
-  expect(hook(d, NOW + 2, "antigravity", event("SessionEnd"), self, {}, repoOf)).toBe("");
-  expect(sessions(d)).toEqual([]);
-  expect(pull(d, "antigravity", SID)).toEqual(["<hub-message>hi</hub-message>"]);
-  const camel = { conversationId: SID, hookEventName: "SessionStart", cwd: "/w/web", workspacePaths: ["/w/web"], transcriptPath: "/x.db" };
-  expect(hook(d, NOW + 3, "antigravity", camel, self, {}, repoOf)).toBe("");
-  expect(sessions(d).map(({ cli, id, repo }) => ({ cli, id, repo }))).toEqual([{ cli: "antigravity", id: SID, repo: "acme/web" }]);
-  expect(hook(d, NOW + 4, "antigravity", { ...camel, hookEventName: "SessionEnd" }, self, {}, repoOf)).toBe("");
-  expect(sessions(d)).toEqual([]);
+  expect(JSON.parse(hook(d, NOW + 2, "antigravity", stop, self, {}, repoOf))).toEqual({ decision: "continue", reason: "<hub-message>hi</hub-message>" });
+  expect(pull(d, "antigravity", SID)).toEqual([]);
+  expect(sessions(d)).toHaveLength(1);
+  reap(d, NOW + 3, () => false);
+  expect(sessions(d)[0]!.dead_at).toBe(NOW + 3);
 });
 
 test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR, CODEX_HOME or ~/.gemini/config, and is idempotent", () => {
@@ -354,7 +349,7 @@ test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR, CODEX_H
     expect(readFileSync(out, "utf8")).toContain(`hook ${cli} --config '${cfgFile}'`);
     expect(run(cli).stderr.toString()).toStartWith(`ok    ${out}`);
   }
-  expect(Object.keys(JSON.parse(readFileSync(join(root, ".gemini", "config", "hooks.json"), "utf8")).hooks)).toEqual(["SessionStart", "SessionEnd"]);
+  expect(Object.keys(JSON.parse(readFileSync(join(root, ".gemini", "config", "hooks.json"), "utf8")).tender)).toEqual(["SessionStart", "Stop"]);
   for (const [cli, file] of [["claude", join(root, "cc", "settings.json")], ["antigravity", join(root, ".gemini", "config", "hooks.json")]] as const) {
     writeFileSync(file, "{");
     const bad = run(cli);

@@ -49,13 +49,12 @@ const onlyOnPath = (...names: string[]) => {
   return bin;
 };
 
-test("antigravity's node hooks: config/hooks.json, SessionStart and SessionEnd without a timeout, the additionalContext reply per event, no native address", () => {
+test("antigravity's node hooks: config/hooks.json, one named hook with flat SessionStart and Stop handlers timed in seconds, Stop's continue reply, no native address", () => {
   const cmd = "cd / && exec '/bin/tender' hook antigravity --config '/x/tender.json'";
-  const group = [{ hooks: [{ type: "command", command: cmd }] }];
+  const handlers = [{ type: "command", command: cmd, timeout: 10 }];
   expect(agy.hooks.file).toBe("config/hooks.json");
-  expect(agy.hooks.install!(cmd)).toEqual({ SessionStart: group, SessionEnd: group });
-  expect(JSON.parse(agy.hooks.print(cmd))).toEqual({ hooks: { SessionStart: group, SessionEnd: group } });
-  for (const event of ["SessionStart", "SessionEnd", "Stop"]) expect(agy.hooks.reply(event, "hi")).toEqual({ hookSpecificOutput: { hookEventName: event, additionalContext: "hi" } });
+  expect(JSON.parse(agy.hooks.print(cmd))).toEqual({ tender: { SessionStart: handlers, Stop: handlers } });
+  expect(agy.hooks.reply("Stop", "hi")).toEqual({ decision: "continue", reason: "hi" });
   expect(agy.hooks.address).toBeUndefined();
   expect(agy.deliverer).toBeUndefined();
 });
@@ -135,7 +134,8 @@ test("seed makes a fresh private .gemini when the session runs agy or is sandbox
   writeFileSync(join(home, "stale"), "x");
   const { io, logs } = fakeIo();
   agy.seed(io, wt, wt, { primary: true, nono: false });
-  expect(readdirSync(home, { recursive: true })).toEqual([".gemini"]);
+  expect(readdirSync(home, { recursive: true }).sort()).toEqual([".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/cache", ".gemini/antigravity-cli/cache/onboarding.json"]);
+  expect(JSON.parse(readFileSync(join(home, ".gemini/antigravity-cli/cache/onboarding.json"), "utf8"))).toEqual({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: true, onboardingComplete: true });
   expect([statSync(home).mode & 0o777, statSync(join(home, ".gemini")).mode & 0o777]).toEqual([0o700, 0o700]);
   agy.seed(io, join(root, "gh-2"), wt, { primary: false, nono: true });
   expect(readdirSync(antigravityHome(join(root, "gh-2")))).toEqual([".gemini"]);
@@ -162,7 +162,7 @@ test("seed links the host's mise, git and gh config into the sidecar where the h
   const links = [".config/mise", ".config/gh", ".config/git", ".local/share/mise", ".gitconfig"];
   expect(links.map((p) => readlinkSync(join(home, p)))).toEqual(links.map((p) => join(host, p)));
   expect(readdirSync(join(home, ".config")).sort()).toEqual(["gh", "git", "mise"]);
-  expect(readdirSync(join(home, ".gemini"))).toEqual([]);
+  expect(readdirSync(join(home, ".gemini"))).toEqual(["antigravity-cli"]);
   expect(statSync(join(home, ".local")).mode & 0o777).toBe(0o700);
   agy.seed({ ...fakeIo().io, home: host }, wt, wt, { primary: true, nono: true });
   expect(readdirSync(join(host, ".config/mise"))).toEqual(["config.toml"]);

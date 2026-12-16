@@ -151,7 +151,7 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
     const placeholderFile = await Bun.file(join(dir, name === "claude" ? ".claude.json" : "auth.json")).json();
     expect(placeholderFile).toMatchObject(f.phantomFile);
     for (const secret of SECRETS) expect(JSON.stringify(placeholderFile)).not.toContain(secret);
-  } else expect(readdirSync(dir, { recursive: true })).toEqual([".gemini"]);
+  } else expect(readdirSync(dir, { recursive: true }).sort()).toEqual([".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/cache", ".gemini/antigravity-cli/cache/onboarding.json"]);
   expect(cmds).toEqual([]);
 });
 

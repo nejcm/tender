@@ -163,7 +163,7 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
 const TENDER_HOOK = new RegExp(`^cd \\/ && exec .* hook (?:${AGENT_NAMES.join("|")}) --config `);
 
 /** An agent CLI's `hooks.file` text with the node hook `command` on each of its events, replacing tender's older node hooks; other settings and hooks stay. */
-export function withHooks(text: string, command: string, install: Record<string, object[]> = nodeHooks(command)) {
+export function withHooks(text: string, command: string) {
   const s = text.trim() ? JSON.parse(text) : {};
   if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("not a JSON object");
   s.hooks ??= {};
@@ -172,7 +172,7 @@ export function withHooks(text: string, command: string, install: Record<string,
   const commands = (g: any): unknown[] => (Array.isArray(g?.hooks) ? g.hooks.map((h: { command?: unknown }) => h?.command) : []);
   // A group of only tender node hooks, from an older binary or config path, is replaced.
   const stale = (g: any) => !g?.matcher && commands(g).length > 0 && commands(g).every((c) => typeof c === "string" && c !== command && TENDER_HOOK.test(c));
-  for (const [event, groups] of Object.entries(install)) {
+  for (const [event, groups] of Object.entries(nodeHooks(command))) {
     const have = (s.hooks[event] ??= []);
     if (!Array.isArray(have)) throw new Error(`hooks.${event} is not an array`);
     const kept = have.filter((g) => !stale(g));
@@ -185,7 +185,7 @@ export function withHooks(text: string, command: string, install: Record<string,
 }
 
 /** Merges the node hook `command` into `file`, the CLI's own config; false when it already had it. */
-export function installHooks(file: string, command: string, install?: Record<string, object[]>) {
+export function installHooks(file: string, command: string, merge = withHooks) {
   let text = "";
   try {
     text = readFileSync(file, "utf8");
@@ -194,7 +194,7 @@ export function installHooks(file: string, command: string, install?: Record<str
   }
   let out: string;
   try {
-    out = withHooks(text, command, install);
+    out = merge(text, command);
   } catch (e) {
     throw new Error(`${file}: ${(e as Error).message}`);
   }

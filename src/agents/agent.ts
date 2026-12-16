@@ -157,8 +157,8 @@ export interface Agent {
   /** The node hooks: the config file in `userHome`, what `--print` shows, the session's native messaging address if the CLI has one, and a hook's inbox reply. */
   hooks: {
     file: string;
-    /** The event groups `hook install` merges in, when not nodeHooks's. */
-    install?(command: string): Record<string, object[]>;
+    /** `hook install`'s merge of the node hook `command` into the file's text, when not withHooks's. */
+    merge?(text: string, command: string): string;
     print(command: string): string;
     address?(env: Record<string, string | undefined>, id: string): string | null;
     reply(event: string, text: string): object;
