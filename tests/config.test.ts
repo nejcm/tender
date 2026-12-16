@@ -209,6 +209,11 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
   bad({ mcpServers: { s: { command: "x", domains: ["*.*"] } } }, "mcpServers.s.domains: ");
   bad({ mcpServers: { "a b": { command: "x" } } }, "mcpServers.a b: name of 1-64");
   for (const k of ["ANTHROPIC_API_KEY", "GITHUB", "PATH", "lower", "NONO_X", "LC", "LC_FOO"]) bad({ repos: [{ name: "acme/web", secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
+  for (const k of ["GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "HTTPS_PROXY", "SSL_CERT_FILE", "BROWSER"]) bad({ repos: [{ name: "acme/web", secrets: { FC: fc, [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
+  bad({ repos: [{ name: "acme/web", secrets: { FC: fc, FC_BASE_URL: fc } }] }, "repos[0] (acme/web).secrets.FC_BASE_URL: nono sets it to the local proxy URL of the FC secret's route");
+  bad({ defaults: { sandbox: "nono", secrets: { FC: fc, FC_BASE_URL: fc } }, repos: ["acme/web"] }, "repos[0] (acme/web).secrets.FC_BASE_URL: nono sets it");
+  expect(web(config({ defaults: { sandbox: "nono", secrets: { FC: fc, FC_BASE_URL: fc } }, repos: [{ name: "acme/web", secrets: { FC_BASE_URL: fc } }] })).secrets).toEqual({ FC_BASE_URL: fc });
+  expect(web(config({ repos: [{ name: "acme/web", secrets: { FC_BASE_URL: fc, GC: fc } }] })).secrets).toEqual({ FC_BASE_URL: fc, GC: fc });
   for (const v of [{ file: key }, { ...fc, url: "http://api.firecrawl.dev" }, { ...fc, format: "Bearer" }, { ...fc, header: "a b" }, { ...fc, extra: 1 }]) bad({ repos: [{ name: "acme/web", secrets: { FC: v } }] }, "repos[0] (acme/web).secrets.FC: { file, url");
   bad({ repos: [{ name: "acme/web", secrets: { FC: { ...fc, file: join(root, "none") } } }] }, `repos[0] (acme/web).secrets.FC.file: ${join(root, "none")} does not exist`);
   chmodSync(key, 0o640);

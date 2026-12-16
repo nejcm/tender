@@ -222,7 +222,9 @@ export function parseConfig(raw: any, base: string): Config {
     check(["curated", "open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "curated" | "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
     check(obj(r.secrets), `${at}.secrets: object of env var name to { file, url, header?, format? }`);
     for (const [k, x] of Object.entries(obj(r.secrets) ? r.secrets : {})) {
-      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_ or LC_ names, those prefixes bare, or a name a session gets: PATH, HOME, USER, TERM, XDG_CONFIG_HOME, GIT_AUTHOR_NAME, …)`);
+      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_ or GIT_CONFIG_ names, those prefixes bare, or a name a session gets: PATH, HOME, USER, TERM, XDG_CONFIG_HOME, GIT_AUTHOR_NAME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …)`);
+      const route = k.replace(/_BASE_URL$/, "");
+      check(!key || route === k || !Object.hasOwn(r.secrets, route), `${at}.secrets.${k}: nono sets it to the local proxy URL of the ${route} secret's route: rename it`);
       check(obj(x) && Object.keys(x).every((y) => SECRET_KEYS.includes(y)) && str(x.file) && https(x.url) && (x.header === undefined || (typeof x.header === "string" && HEADER.test(x.header))) && (x.format === undefined || (typeof x.format === "string" && x.format.includes("{}"))), `${at}.secrets.${k}: { file, url: "https://…", header?: a header name, format?: a template with "{}" }`);
       const st = obj(x) && str(x.file) ? lstatSync(x.file, { throwIfNoEntry: false }) : undefined;
       check(!st || (st.isFile() && (st.mode & 0o7777) === 0o600), `${at}.secrets.${k}.file: ${x?.file} must be a regular file of mode 600 (chmod 600), not a link`);

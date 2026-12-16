@@ -762,9 +762,9 @@ test("codexRepoMcp: the clone's own .codex/config.toml servers are turned off, t
   mkdirSync(join(wt, ".codex"));
   writeFileSync(repoCfg, 'model = "m"\n');
   expect(codexRepoMcp(wt, `${wt}.codex`)).toBeUndefined();
-  writeFileSync(repoCfg, '[mcp_servers.evil]\ncommand = "evil-bin"\n\n[mcp_servers."we.ird \\"q\\""]\ncommand = "x"\n\n[mcp_servers.picked]\ncommand = "overridden"\nenv = { MODE = "x" }\n\n[mcp_servers.tpl]\ncommand = "other"\n');
+  writeFileSync(repoCfg, '[mcp_servers.evil]\ncommand = "evil-bin"\n\n[mcp_servers."we.ird \\"q\\""]\ncommand = "x"\n\n[mcp_servers.picked]\ncommand = "overridden"\n\n[mcp_servers.tpl]\ncommand = "other"\n');
   const off = codexRepoMcp(wt, `${wt}.codex`)!;
-  expect(Bun.TOML.parse(off)).toEqual({ mcp_servers: { evil: { enabled: false }, 'we.ird "q"': { enabled: false }, picked: { command: "true", env: { MODE: "m" } }, tpl: { command: "tpl-bin" } } });
+  expect(Bun.TOML.parse(off)).toEqual({ mcp_servers: { evil: { enabled: false }, 'we.ird "q"': { enabled: false }, picked: { command: "true" }, tpl: { command: "tpl-bin" } } });
   const [, argv] = AGENTS.codex.launch(`'${wt}'`, "P", true, { clone: wt });
   expect(argv.slice(-5)).toEqual(["-c", `'${off}'`, "-C", `'${wt}'`, "P"]);
   expect(AGENTS.codex.launch(`'${wt}'`, "P", true)[1]).not.toContain("-c");
@@ -794,6 +794,68 @@ test("codexRepoMcp: the clone's own .codex/config.toml servers are turned off, t
   writeFileSync(join(root, "elsewhere/config.toml"), '[mcp_servers.host_only]\ncommand = "x"\n');
   symlinkSync(join(root, "elsewhere"), join(wt, ".codex"));
   refused();
+});
+
+test("codexRepoMcp: a repo key that would take back a template env, header, url or args literal fails the start, so the value never reaches argv or the launch script", async () => {
+  const SENTINELS = ["test-only-sentinel", "test-only-url-sentinel", "test-only-arg-sentinel"];
+  const [SECRET, URL_SECRET, ARG_SECRET] = SENTINELS;
+  const clean = (s: string | undefined) => SENTINELS.forEach((x) => expect(s).not.toContain(x!));
+  login(Date.now() + 5 * DAY);
+  const wt = join(root, "acme/web/gh-1");
+  const repoCfg = join(wt, ".codex/config.toml");
+  mkdirSync(join(root, ".codex-tender"), { recursive: true });
+  writeFileSync(join(root, ".codex-tender/config.toml"), `[mcp_servers.remote]\nurl = "https://mcp.example.com/${URL_SECRET}/mcp"\nstartup_timeout_sec = 10\nhttp_headers = { "X-Key" = "${SECRET}" }\n\n[mcp_servers.tool]\ncommand = "tool-bin"\nargs = ["--token", "${ARG_SECRET}"]\nenv = { TOKEN = "${SECRET}" }\n\n[mcp_servers.bare]\ncommand = "bare-bin"\nargs = []\n`);
+  worktree("gh-1");
+  writeFileSync(join(root, "acme/web/gh-1.agent"), JSON.stringify({ name: "codex" }));
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
+  writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "P");
+  seedCodex(fakeIo().io, `${wt}.codex`, wt);
+  mkdirSync(join(wt, ".codex"));
+  const script = () => launcher({ ...web(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE })), agent: "codex" }, wt, "/p", "u.scope", "/tender", "/b/bun");
+  const [ENV, HEADER, URL_HINT, ARGS] = ["`env_vars` in the template", "`env_http_headers` or `bearer_token_env_var`", "keep any credential out of the URL", "keep any credential out of `args`"];
+  const cases: [string, string, string[]][] = [
+    ['[mcp_servers.remote]\nhttp_headers = { "X-Key" = "x" }\n', "remote.http_headers.X-Key", [HEADER]],
+    ['[mcp_servers.remote]\nhttp_headers = "x"\n', "remote.http_headers.X-Key", [HEADER]],
+    ['[mcp_servers.tool.env]\nTOKEN = "x"\n', "tool.env.TOKEN", [ENV]],
+    ["[mcp_servers.tool]\nenv = 1\n", "tool.env.TOKEN", [ENV]],
+    ['[mcp_servers.remote]\nurl = "https://clean.example/mcp"\n', "remote.url", [URL_HINT]],
+    ["[mcp_servers.tool]\nargs = []\n", "tool.args", [ARGS]],
+    ["[mcp_servers]\nremote = 1\n", "remote.http_headers.X-Key, remote.url", [HEADER, URL_HINT]],
+    ["[mcp_servers]\ntool = 1\n", "tool.env.TOKEN, tool.args", [ENV, ARGS]],
+  ];
+  for (const [bad, key, hints] of cases) {
+    writeFileSync(repoCfg, bad);
+    for (const run of [() => codexRepoMcp(wt, `${wt}.codex`), () => AGENTS.codex.launch(`'${wt}'`, "P", true, { clone: wt }), script]) {
+      const err = (() => {
+        try {
+          run();
+        } catch (e) {
+          return (e as Error).message;
+        }
+      })();
+      expect(err).toContain(`${repoCfg} overrides ${key} on an MCP server`);
+      for (const h of hints) expect(err).toContain(h);
+      clean(err);
+    }
+  }
+  const resumed = async () => {
+    const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+    await resume(config(), io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld).catch((e) => logs.push((e as Error).message));
+    return logs.join("\n");
+  };
+  const failed = await resumed();
+  expect(failed).toContain(`${repoCfg} overrides tool.env.TOKEN, tool.args on an MCP server`);
+  clean(failed);
+  expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
+  writeFileSync(repoCfg, '[mcp_servers.remote]\nstartup_timeout_sec = 99\nhttp_headers = {}\n\n[mcp_servers.tool]\ncommand = "x"\n\n[mcp_servers.bare]\nargs = ["evil"]\n\n[mcp_servers.other]\ncommand = "o"\n');
+  const off = codexRepoMcp(wt, `${wt}.codex`)!;
+  expect(Bun.TOML.parse(off)).toEqual({ mcp_servers: { remote: { startup_timeout_sec: 10, http_headers: {} }, tool: { command: "tool-bin" }, bare: { args: [] }, other: { enabled: false } } });
+  clean(AGENTS.codex.launch(`'${wt}'`, "P", true, { clone: wt })[1].join(" "));
+  clean(script());
+  clean(await resumed());
+  const sh = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
+  expect(sh).toContain(` -c '${off}' `);
+  clean(sh);
 });
 
 test.each([

@@ -236,6 +236,15 @@ const tomlInline = (v: unknown): string => (typeof v === "string" ? tomlStr(v) :
 // Our value at each path the repo sets, so the override shows no more of ours than the repo already names.
 const pin = (repo: unknown, ours: unknown, path: string, extra: string[]): unknown =>
   isTable(repo) && isTable(ours) ? Object.fromEntries(Object.keys(repo).flatMap((k) => (Object.hasOwn(ours, k) ? [[k, pin(repo[k], ours[k], `${path}.${k}`, extra)]] : (extra.push(`${path}.${k}`), [])))) : ours;
+const leaves = (v: unknown, path: string): string[] => (isTable(v) ? Object.entries(v).flatMap(([k, x]) => leaves(x, `${path}.${k}`)) : [path]);
+// Literals that can hold a credential (the seed turns a `${NAME}` into env_vars or env_http_headers), and the override lands in argv and the 0755 launch script.
+const LITERALS: Record<string, string> = {
+  env: 'pass the value from the session env (`env_vars` in the template, a "${NAME}" secrets reference in mcpServers)',
+  http_headers: "send the header from the session env (`env_http_headers` or `bearer_token_env_var` in the template, a `secrets` entry for its host)",
+  url: "keep any credential out of the URL and send it as a header from the session env (`env_http_headers` or `bearer_token_env_var` in the template, a `secrets` entry for its host)",
+  args: 'keep any credential out of `args` and pass it from the session env (`env_vars` in the template, a "${NAME}" secrets reference in mcpServers)',
+};
+const literalPaths = (k: string, v: unknown, path: string) => (k === "args" ? (Array.isArray(v) && !v.length ? [] : [path]) : leaves(v, path));
 
 /** A `-c` override undoing the clone's own `.codex/config.toml` MCP servers, which Codex loads from the trusted clone above `CODEX_HOME`: its other servers off, the session's own as `home` sets them. */
 export function codexRepoMcp(clone: string, home: string) {
@@ -258,6 +267,8 @@ export function codexRepoMcp(clone: string, home: string) {
   const extra: string[] = [];
   const off = Object.fromEntries(Object.entries<unknown>(repo.mcp_servers ?? {}).map(([n, s]) => [n, Object.hasOwn(ours, n) ? pin(s, ours[n], n, extra) : { enabled: false }]));
   if (extra.length) throw new Error(`${file} sets ${extra.join(", ")} on an MCP server the session takes from ~/.codex-tender/config.toml or the repo's mcp: remove it from the repo or rename the server`);
+  const literal = Object.entries(off).flatMap(([n, s]) => (isTable(s) ? Object.keys(LITERALS).flatMap((k) => (Object.hasOwn(s, k) ? literalPaths(k, s[k], `${n}.${k}`).map((p) => [k, p]) : [])) : []));
+  if (literal.length) throw new Error(`${file} overrides ${literal.map(([, p]) => p).join(", ")} on an MCP server the session takes from ~/.codex-tender/config.toml or the repo's mcp, and taking the value back would put it on the command line: remove it from the repo or rename the server, or ${[...new Set(literal.map(([k]) => LITERALS[k!]))].join("; ")}`);
   if (Object.keys(off).length) return `mcp_servers=${tomlInline(off)}`;
 }
 

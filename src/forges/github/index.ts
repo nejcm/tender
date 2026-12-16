@@ -361,7 +361,7 @@ export const githubForge: Forge = {
   sessionEnv,
   gitAuth: ["-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential"],
   tools: ["gh"],
-  sandboxProbe: "`gh api user` works, a comment POST and `gh pr view` fail with HTTP 403",
+  sandboxProbe: "`gh api user` works; a comment POST and `gh pr view` fail with HTTP 403 unless the repo's network is \"open\" or a writable host (MCP `domains` or `url`, `secrets` url, `agentClis`) covers api.github.com, where GitHub answers them",
   sessionHosts: ["github.com", { domain: "api.github.com", endpoints: ["GET", "HEAD"].map((method) => ({ method, path: "/**" })) }],
   contentHosts: ["raw.githubusercontent.com", "codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"],
   prFeed,
