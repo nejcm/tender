@@ -19,7 +19,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, phase, root, SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E } from "./helpers";
+import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E } from "./helpers";
 
 useTempRoot();
 
@@ -2382,13 +2382,14 @@ test("wip push: tracker secrets stay out of the rev-list's and the push's env; o
   expect(push!.GH_CONFIG_DIR).toBe(join(root, "acme/web/gh-1.gh"));
 });
 
-test("wip push: the rev-list check never lazy-fetches, on none lanes too", async () => {
+test("wip push: the rev-list check never lazy-fetches and gets no agent or repo secret, on none lanes too", async () => {
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : unpushed(a)));
   writePhases("gh-1", [phase("a", "done")]);
   const cfg = config({ defaults: { sandbox: "none" }, ...BARE });
-  const [revList] = await envOf((a) => a.includes("rev-list"), (io) => pass(cfg, io, () => tr, tenderFixture()), io);
-  expect([revList?.GIT_NO_LAZY_FETCH, revList?.GIT_ALLOW_PROTOCOL]).toEqual(["1", ""]);
+  cfg.repos["acme/web"]!.secrets = repoSecret;
+  const [revList] = await withEnv(SESSION_SECRETS, () => envOf((a) => a.includes("rev-list"), (io) => pass(cfg, io, () => tr, tenderFixture()), io));
+  noSessionSecrets(revList);
   expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", "tender-check.json"), "utf8")).environment.allow_vars).toEqual(expect.arrayContaining(["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"]));
 });
 

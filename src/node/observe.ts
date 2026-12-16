@@ -3,7 +3,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { MAX_AREA_PATHS } from "../protocol";
-import { nonoRun } from "../session/launcher";
+import { nonoRun, withoutSessionSecrets } from "../session/launcher";
 import type { Config, Io } from "../types";
 import { GIT, localGit, read, TENDER_DIR } from "../util";
 import { call } from "./cli";
@@ -56,7 +56,7 @@ export async function observe(cfg: Config, io: Io, db: Database, tenderDir = TEN
     await look(a.repo, [...box, ...GIT, "--no-optional-locks", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt], false, { task: a.task, attempt: a.attempt_id }, JSON.stringify([a.task, a.attempt_id]), () => {
       const r = db.query<{ task: string; attempt_id: number }, [string, string]>("SELECT task, attempt_id FROM attempts WHERE repo = ? AND ticket = ? AND state = 'held'").get(a.repo, a.ticket);
       return JSON.stringify(r && [r.task, r.attempt_id]);
-    }, localGit());
+    }, localGit(withoutSessionSecrets(Object.keys(r.secrets))));
   }
   // Checked after the last read: a session may have gone private, or a tend moved it to another task, while the others were read; moved paths still count for conflicts, attributed to nothing.
   return out.flatMap(({ seen: { repo, paths, truncated }, seen, was, now }) => {

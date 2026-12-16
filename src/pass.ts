@@ -3,13 +3,13 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings, unmention } from "./review/findings";
-import { AGENTS, type AgentName, agentLabel, agentSecrets, authState, BrokenAuth, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
+import { AGENTS, type AgentName, agentLabel, authState, BrokenAuth, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, dropLogins, handedOff, nonoRun, running, scopeUnit, secretNames, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
+import { claim, dropLogins, handedOff, nonoRun, running, scopeUnit, secretNames, start, stopSession, sweepScopes, takesIntake, windows, winName, withoutSessionSecrets } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
@@ -102,7 +102,7 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
   // Only the base clone's tip counts: the clone's other refs/remotes may be stale, and a missing base means push.
   const base = (await read(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${await baseBranch(io, r)}`])).trim();
   const check = nono ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", objects]]) : [];
-  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit() })).trim();
+  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(withoutSessionSecrets(Object.keys(r.secrets))) })).trim();
   if (ahead) {
     await worker.fresh(t.repo, t.id);
     // The push runs where the session's own would: its sandbox and credential, its pre-push hook.
@@ -346,7 +346,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
   if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
     // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker, agent or repo secret.
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
-    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: Object.fromEntries(Object.entries(withoutTrackerSecrets()).filter(([k]) => ![...agentSecrets(), ...secretNames(cfg)].includes(k))) }).catch((e) => io.log(`tmux: ${e.message}`));
+    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutSessionSecrets(secretNames(cfg)) }).catch((e) => io.log(`tmux: ${e.message}`));
   worker.newPass();
   worker.auth(authStates(cfg, io));
   const x = native(cfg, io, worker);

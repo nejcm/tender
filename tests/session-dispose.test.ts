@@ -5,7 +5,7 @@ import { dispose } from "../src/session/dispose";
 import { cloneSession } from "../src/session/launcher";
 import type { Session } from "../src/types";
 import { agentBranch, GIT, Kept } from "../src/util";
-import { config, fakeIo, root, tenderFixture, useTempRoot, web, withLinearKey } from "./helpers";
+import { config, fakeIo, root, tenderFixture, noSessionSecrets, repoSecret, SESSION_SECRETS, useTempRoot, web, withEnv } from "./helpers";
 
 useTempRoot();
 
@@ -39,17 +39,18 @@ async function fixture(ids: number[], hook: (x: string[], env?: Record<string, s
     for (const n of ids) all.push(await outcome(n));
     return all;
   };
-  return { origin, base, wts: ids.map((n) => join(dir, `gh-${n}`)), outcomes };
+  return { origin, base, r, wts: ids.map((n) => join(dir, `gh-${n}`)), outcomes };
 }
 
-test("every git read of the session's clone runs with lazy fetch and transports off and no tracker secrets", async () => {
+test("every git read of the session's clone runs with lazy fetch and transports off and no tracker, agent or repo secrets", async () => {
   const envs: (Record<string, string> | undefined)[] = [];
-  await withLinearKey(async () => {
-    const { outcomes } = await fixture([1], (x, env) => x.some((a) => a.startsWith("--git-dir=")) && envs.push(env));
+  await withEnv(SESSION_SECRETS, async () => {
+    const { r, outcomes } = await fixture([1], (x, env) => x.some((a) => a.startsWith("--git-dir=")) && envs.push(env));
+    r.secrets = repoSecret;
     expect(await outcomes()).toEqual(["removed"]);
   });
   expect(envs.length).toBeGreaterThan(3);
-  for (const e of envs) expect([e?.GIT_NO_LAZY_FETCH, e?.GIT_ALLOW_PROTOCOL, e?.LINEAR_API_KEY]).toEqual(["1", "", undefined]);
+  for (const e of envs) noSessionSecrets(e);
 });
 
 const unpushed = (wt: string) => `${wt} has uncommitted, untracked or unpushed work; left in place`;

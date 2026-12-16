@@ -1,5 +1,5 @@
 import type { Row } from "../src/ui/status";
-import { afterEach, beforeEach } from "bun:test";
+import { afterEach, beforeEach, expect } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
@@ -276,16 +276,22 @@ function gitTree(argv: string[]): { code?: number; out?: string; err?: string } 
   if (argv[3] === "cat-file") return { out: Object.entries(repoFiles).find(([n]) => oid(n) === argv[5])?.[1] };
 }
 
-export async function withLinearKey<T>(fn: () => Promise<T>) {
-  const prev = process.env.LINEAR_API_KEY;
-  process.env.LINEAR_API_KEY = "k";
+export async function withEnv<T>(vars: Record<string, string>, fn: () => Promise<T>) {
+  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
   try {
     return await fn();
   } finally {
-    if (prev === undefined) delete process.env.LINEAR_API_KEY;
-    else process.env.LINEAR_API_KEY = prev;
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 }
+export const withLinearKey = <T>(fn: () => Promise<T>) => withEnv({ LINEAR_API_KEY: "k" }, fn);
+export const SESSION_SECRETS = { LINEAR_API_KEY: "k", ANTHROPIC_API_KEY: "k", NPM_TOKEN: "k" };
+export const repoSecret = { NPM_TOKEN: { file: "/dev/null", url: "https://registry.npmjs.org" } };
+export const noSessionSecrets = (e?: Record<string, string>) => expect([e?.GIT_NO_LAZY_FETCH, e?.GIT_ALLOW_PROTOCOL, e?.LINEAR_API_KEY, e?.ANTHROPIC_API_KEY, e?.NPM_TOKEN]).toEqual(["1", "", undefined, undefined, undefined]);
 
 export const worktree = (id: string, source = "tender", repo = "acme/web") => {
   mkdirSync(join(root, repo, id), { recursive: true });

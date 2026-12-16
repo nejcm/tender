@@ -12,7 +12,7 @@ import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
 import { agentBranch, findBun, GIT, inDir, inRun, readIn, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
-import { secretEnv } from "../trackers/registry";
+import { secretEnv, withoutTrackerSecrets } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
@@ -150,6 +150,8 @@ export function sessionGrants(wt: string, base: string, ports: number[] = []): [
 
 /** Every repo's `secrets` names, which no session or tmux server may inherit from the runner's env. */
 export const secretNames = (cfg: Config) => [...new Set(Object.values(cfg.repos).flatMap((r) => Object.keys(r.secrets)))];
+/** The runner's env without tracker, agent or `secrets` names: the tmux server's, and git reads' of a session clone. */
+export const withoutSessionSecrets = (secrets: string[], env: Record<string, string | undefined> = process.env) => Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !agentSecrets().includes(k) && !secrets.includes(k)));
 
 /** `--read-file` on the agent or MCP server CLI that PATH finds, granted for every agent so a session can run the other one: nono refuses to start one whose dir the profile does not grant, such as a wrapper under ~/.local/state. */
 export const agentExeGrant = (cmd: string, which = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" })): [string, string][] => {
