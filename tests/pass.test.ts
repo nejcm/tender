@@ -112,7 +112,8 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --allow '/ws/web/gh-1.antigravity' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
-  expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"Stop":[{"hooks":[{"type":"command","command":`);
+  expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \\"$NONO_PROXY_TOKEN\\" ]`);
+  expect(s).toContain(`]}],"Stop":[{"hooks":[{"type":"command","command":`);
   expect(s).toContain(`"asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/web/gh-1.prompt.md')"`);
 });
 
@@ -141,7 +142,8 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const claudeNonoEnv = String.raw`export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
   const nono = (a: string, own = "") => String.raw`nono run --no-rollback-prompt --profile '/tender/nono/tender-${a}.json' --allow '/ws/it'\''s' --allow-unix-socket-subtree-bind '/ws/it'\''s' --allow '/ws/it'\''s.tmpdir' --allow-unix-socket-subtree-bind '/ws/it'\''s.tmpdir' ${own}--read '/src/web/.git/objects' -- `;
-  const claude = String.raw`claude --permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; cd \"$CLAUDE_PROJECT_DIR\" && echo $$ > .tender/run/inbox.pid || exit 0; while [ \"$(cat .tender/run/inbox.pid 2>/dev/null)\" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done","asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/p.md')"
+  const phantom = String.raw`"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \"$NONO_PROXY_TOKEN\" ] && [ -n \"$CLAUDE_ENV_FILE\" ] && echo \"export CLAUDE_CODE_OAUTH_TOKEN=\\\"\\$NONO_PROXY_TOKEN\\\"\" >> \"$CLAUDE_ENV_FILE\"; exit 0"}]}],`;
+  const claude = (start = "") => String.raw`claude --permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{${start}"Stop":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; cd \"$CLAUDE_PROJECT_DIR\" && echo $$ > .tender/run/inbox.pid || exit 0; while [ \"$(cat .tender/run/inbox.pid 2>/dev/null)\" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done","asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/p.md')"
 `;
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
@@ -156,8 +158,8 @@ export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' 
   const wrapper = String.raw`bash -c '"$@"; s=$?; (cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > '\''/ws/it'\''\'\'''\''s.exit'\'') 2>/dev/null; exit $s' tender-session `;
   const probe = "expand=--expand-environment=no; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n";
   const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo 'Tender ${a}')}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
-  expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${nono("claude", own)}${claude}`);
-  expect(s("claude", "none")).toBe(`${head}${unset}${claudeEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${claude}`);
+  expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${nono("claude", own)}${claude(phantom)}`);
+  expect(s("claude", "none")).toBe(`${head}${unset}${claudeEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${claude()}`);
   const codexEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex
 `;
   const codexNonoEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir

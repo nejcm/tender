@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENTS, recordedAgent, recordedAgentConfig } from "../src/agents";
-import { claudeDir, claudeSessions, INBOX_HOOK, INBOX_WAITER, parseAgents } from "../src/agents/claude";
+import { claudeDir, claudeSessions, INBOX_HOOK, INBOX_WAITER, parseAgents, phantomHook } from "../src/agents/claude";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { codexHome, codexState } from "../src/agents/codex";
 import { fakeIo, root, session, useTempRoot } from "./helpers";
@@ -127,6 +127,28 @@ test("inbox hook: exits 2 with the inbox line and consumes it; exits 0 outside a
   writeFileSync(join(wt, ".tender/run/inbox.pid"), "1\n");
   expect(await old.exited).toBe(0);
   expect(await new Response(old.stderr).text()).toBe("");
+});
+
+test("phantom hook: the env file a sandboxed Claude's shells source gets the phantom back by reference, never its value; a no-op without nono", async () => {
+  const proxy = "a".repeat(64);
+  const run = async (env: Record<string, string>) => {
+    const file = join(root, "session-env");
+    rmSync(file, { force: true });
+    const p = Bun.spawn(["sh", "-c", phantomHook("CLAUDE_CODE_OAUTH_TOKEN")], { stdin: new Blob(["{}"]), env: { PATH: process.env.PATH!, CLAUDE_ENV_FILE: file, ...env } });
+    expect(await p.exited).toBe(0);
+    return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  };
+  const text = await run({ NONO_PROXY_TOKEN: proxy });
+  expect(text).toBe('export CLAUDE_CODE_OAUTH_TOKEN="$NONO_PROXY_TOKEN"\n');
+  const shell = Bun.spawnSync(["sh", "-c", `${text}printf %s "$CLAUDE_CODE_OAUTH_TOKEN"`], { env: { NONO_PROXY_TOKEN: proxy } });
+  expect(shell.stdout.toString()).toBe(proxy);
+  expect(await run({})).toBeUndefined();
+  const settings = (nono: boolean, source?: string) => AGENTS.claude.launch("/w", "p", nono, { source })[1][4]!;
+  const hookOf = (argv: string) => JSON.parse(argv.slice(1, -1)).hooks.SessionStart?.[0].hooks[0].command;
+  expect(hookOf(settings(true))).toBe(phantomHook("CLAUDE_CODE_OAUTH_TOKEN"));
+  expect(hookOf(settings(true, "api-key"))).toBe(phantomHook("ANTHROPIC_API_KEY"));
+  expect(hookOf(settings(false))).toBeUndefined();
+  expect(settings(true).slice(1, -1)).not.toContain("'");
 });
 
 test("inbox waiter pattern matches the hook's shell, not Claude's own argv that carries the hook text", () => {
