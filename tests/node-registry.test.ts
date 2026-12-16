@@ -248,14 +248,14 @@ test("observed paths: a held worker clone is read under the tender-check profile
 });
 
 test("observed paths: a held worker clone's git reads never lazy-fetch; a live session's checkout may, and neither gets a tracker, agent or repo secret", async () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], ...BARE });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }], ...BARE });
   const d = db();
   mkdirSync(join(root, "acme/web", "gh-1", ".git"), { recursive: true });
   d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', 1, 1, 'held', NULL, NULL)");
   register(d, NOW, { cli: "codex", id: "live", address: null, repo: "acme/web", mode: null, cwd: "/w/live" });
   const envs = new Map<string, Record<string, string> | undefined>();
-  const f = fakeIo((argv, o) => (envs.set(argv.includes("/w/live") ? "live" : "held", o?.env), { out: "" }));
-  cfg.repos["acme/web"]!.secrets = repoSecret;
+  const f = fakeIo((argv, o) => (envs.set(argv.includes("/w/live") ? "live" : "held", o?.env && { ...o.env }), { out: "" }));
+  cfg.repos["acme/api"]!.secrets = repoSecret;
   await withEnv(SESSION_SECRETS, () => observe(cfg, f.io, d));
   noSessionSecrets(envs.get("held"));
   liveCheckoutEnv(envs.get("live"));

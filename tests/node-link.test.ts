@@ -681,9 +681,9 @@ test("tend reads a live checkout with no tracker, agent or repo secret, and leav
   const h = setup();
   writeFileSync(join(h.project, "src", "x.ts"), "b\n");
   const envs: (Record<string, string> | undefined)[] = [];
-  const io = { ...h.io, run: ((argv, cwd, secs, o) => (argv.includes(h.project) && envs.push(o?.env), spawnRun(argv, cwd, secs, o))) as typeof spawnRun };
-  const cfg = config({ repos: [{ name: "acme/web", path: h.project }] });
-  cfg.repos["acme/web"]!.secrets = repoSecret;
+  const io = { ...h.io, run: ((argv, cwd, secs, o) => (argv.includes(h.project) && envs.push(o?.env && { ...o.env }), spawnRun(argv, cwd, secs, o))) as typeof spawnRun };
+  const cfg = config({ repos: [{ name: "acme/web", path: h.project }, { name: "acme/api", path: join(root, "src-api") }] });
+  cfg.repos["acme/api"]!.secrets = repoSecret;
   await withEnv(SESSION_SECRETS, () => tend(io, h.node, h.d, cfg));
   expect(envs.length).toBeGreaterThan(3);
   for (const e of envs) liveCheckoutEnv(e);
