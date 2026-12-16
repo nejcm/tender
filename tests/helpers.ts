@@ -46,7 +46,7 @@ export const FAKE_API_KEY = "sk-test-host-credential-only";
 export const CLI_TIMEOUT = 30_000;
 export function fakeApiKey(agent: AgentName) {
   const dir = join(root, `.${agent}-tender`);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, "api-key");
   writeFileSync(path, FAKE_API_KEY, { mode: 0o600 });
   return path;

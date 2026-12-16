@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { AGENTS, authSource, type AgentName, MODEL } from "../agents";
+import { AGENTS, authName, authSource, type AgentName, MODEL } from "../agents";
 import { authCommand, writeAuthFiles } from "../agents/agent";
 import { allowedRepo } from "../config/config";
 import { loadSession } from "../config/repo-config";
@@ -9,7 +9,7 @@ import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, pa
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, Session } from "../types";
 import { clean, findExe, GIT, read } from "../util";
-import { nonoAuthProfile, nonoRun } from "./launcher";
+import { isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./launcher";
 
 const JUDGE_SECS = 180;
 /** The longest one intake command (clone, fetch, script, judge) runs, `timeout`'s 5 s kill grace included: a run stopped this long before its claim's requeue never overlaps the next attempt. */
@@ -103,7 +103,7 @@ const scrap = (io: Io, dir: string) => {
 export const agentReply = (agent: AgentName, out: string): unknown => AGENTS[agent].judge.reply(out);
 
 // No MCP, settings, hooks, skills or session files; tools off, or limited with a denied call failing the reply; the reply is schema-checked by the CLI where it can, and again by the hub.
-export const judgeArgv = (agent: AgentName, exe: string, model: string, prompt: string, dir: string, spec: Spec = SPECS.verdict, off: string[]) => AGENTS[agent].judge.argv(exe, model, prompt, dir, spec, off);
+export const judgeArgv = (agent: AgentName, exe: string, model: string, prompt: string, dir: string, spec: Spec = SPECS.verdict, off: string[], source?: string) => AGENTS[agent].judge.argv(exe, model, prompt, dir, spec, off, source);
 
 /** Runs the judge agent under nono in a fresh dir of its own under `root`, with no repo and only its provider's network, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec) {
@@ -115,14 +115,19 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     const home = join(dir, "home");
     const base = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp") };
     const auth = await authSource(cfg, agent).resolve(io, { dir: home, nono: true, purpose: "judge" });
-    const profile = nonoAuthProfile(tenderDir, "tender-judge", [auth]);
+    const profile = isolated(nonoAuthProfile(tenderDir, "tender-judge", [auth]), agent);
     if (!Array.isArray(profile.network?.allow_domain) || !profile.network.allow_domain.length) throw new Error("judge profile requires a provider domain");
     const env = { ...base, ...AGENTS[agent].judge.env(home, dir, spec) };
     const off = (await AGENTS[agent].judge.off?.(io, exe, env)) ?? [];
+    const grants: [string, string][] = [["--allow", home], ["--allow", join(dir, "tmp")], ["--allow", join(dir, "cwd")], ["--read", dirname(exe)]];
+    refuseLoginGrants(io.home, grants);
     writeAuthFiles(auth);
+    const held = auth.tokens?.() ?? [];
     writeFileSync(join(dir, "nono", "tender-judge.json"), JSON.stringify(profile));
-    const box = nonoRun("tender-judge", dir, [["--allow", home], ["--allow", join(dir, "tmp")], ["--allow", join(dir, "cwd")], ["--read", dirname(exe)]]);
-    const res = await io.run([...box, ...authCommand([auth], judgeArgv(agent, exe, model, prompt, dir, spec, off))], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });
+    const box = nonoRun("tender-judge", dir, grants);
+    const res = await io.run([...box, ...authCommand([auth], judgeArgv(agent, exe, model, prompt, dir, spec, off, authName(cfg, agent)))], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });
+    held.push(...(auth.tokens?.() ?? []));
+    if (held.some((x) => res.out.includes(x) || res.err.includes(x))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
     const why = `${agent} exited ${res.code}: ${clean(res.err || res.out, 300)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;

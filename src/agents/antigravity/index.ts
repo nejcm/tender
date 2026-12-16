@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type Agent, files, tmpHome, UUID } from "../agent";
+import { type Agent, type AuthHealth, type AuthSource, files, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
@@ -11,10 +11,112 @@ const API_HOST = "generativelanguage.googleapis.com";
 // A no-op, so nono's phantom check still runs before agy starts.
 const API_KEY_SETUP = ":";
 
+// Unverified: what agy does once a copy's refresh token is revoked.
+const LOGIN_HOME = ".antigravity-tender/login";
+const LOGIN_FIX = "run `tender auth antigravity`";
+const LOGIN_HOSTS = ["oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"];
+// agy's file token under its HOME; agy rewrites only its access token and expiry on refresh. It asks for a new login unless the empty `-session` sibling exists too.
+const TOKEN_FILE = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
+const SESSION_FILE = `${TOKEN_FILE}-session`;
+const MAX_LOGIN_FILE = 64 * 1024;
+// agy falls back to its file token store when no D-Bus session bus is reachable; the variable forces it outright.
+const FILE_TOKENS = { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" };
+const agyDirs = (home: string) => ({ HOME: home, XDG_CONFIG_HOME: `${home}/.config`, XDG_DATA_HOME: `${home}/.local/share` });
+const envArgs = (env: Record<string, string>) => Object.entries(env).map(([k, v]) => `${k}=${v}`);
+const filled = (v: unknown) => typeof v === "string" && v.trim() !== "";
+
+/** Where `tender auth antigravity` keeps its login, which no sandbox may read. */
+export const antigravityStore = (home: string) => join(home, LOGIN_HOME);
+
+function privateStore(home: string) {
+  const store = antigravityStore(home);
+  for (const d of [dirname(store), store]) {
+    const st = lstatSync(d, { throwIfNoEntry: false });
+    if (!st) throw new Error(`no Antigravity login in ${store}: ${LOGIN_FIX}`);
+    if (!st.isDirectory()) throw new Error(`${d} must be a directory, not a link: remove it, then ${LOGIN_FIX}`);
+    if (st.uid !== process.getuid!() || st.mode & 0o077) throw new Error(`${d} must be this user's, with mode 700: chmod 700 ${d}`);
+  }
+  return store;
+}
+
+// No read, write or unlink of the token passes through a link, which a session can plant in its sidecar.
+function linkFree(root: string, rel: string) {
+  for (const d of dirname(rel).split("/").reduce((ds, p) => [...ds, join(ds.at(-1)!, p)], [root]))
+    if (lstatSync(d, { throwIfNoEntry: false })?.isDirectory() === false) throw new Error(`${d} is not a directory`);
+}
+
+function readToken(store: string) {
+  const path = join(store, TOKEN_FILE);
+  const bad = (why: string) => new Error(`${path} ${why}: ${LOGIN_FIX}`);
+  let fd: number;
+  try {
+    linkFree(store, TOKEN_FILE);
+    fd = openSync(path, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
+  } catch (e) {
+    throw bad((e as NodeJS.ErrnoException).code === "ENOENT" ? "is missing" : `is unreadable (${(e as Error).message})`);
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1 || st.mode & 0o077 || st.size > MAX_LOGIN_FILE) throw bad("must be a private regular file (mode 600, one link) of at most 64 KiB");
+    const text = readFileSync(fd, "utf8");
+    let token: any;
+    try {
+      token = JSON.parse(text)?.token;
+    } catch {}
+    // Date.parse answers NaN past ±8.64e15 ms, the hub's date range.
+    if (!filled(token?.access_token) || !filled(token?.refresh_token) || typeof token.expiry !== "string" || !Number.isFinite(Date.parse(token.expiry))) throw bad("holds no token.access_token, token.refresh_token and token.expiry date");
+    return text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// ok whatever the access token's expiry: agy refreshes it from the refresh token, which it never rotates.
+function loginState(home: string): { text?: string; health: AuthHealth } {
+  try {
+    return { text: readToken(privateStore(home)), health: { status: "ok" } };
+  } catch (e) {
+    return { health: { status: "broken", reason: (e as Error).message } };
+  }
+}
+
+// agy may have refreshed the copy's access token since it was written.
+function copyTokens(dir: string) {
+  if (!lstatSync(join(dir, TOKEN_FILE), { throwIfNoEntry: false })) return [];
+  const { token } = JSON.parse(readToken(dir));
+  return [token.access_token, token.refresh_token] as string[];
+}
+
+const loginSource: AuthSource = {
+  secretEnv: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  store: async (io, flow) => {
+    const dir = antigravityStore(io.home);
+    for (const d of [dirname(dir), dir]) if (!lstatSync(d, { throwIfNoEntry: false })) mkdirSync(d, { mode: 0o700 });
+    privateStore(io.home);
+    const agy = (...args: string[]) => flow.exec(["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", "agy", "login", ...args], { ...agyDirs(dir), ...FILE_TOKENS });
+    if (await agy("--no-browser")) throw new Error("`agy login` failed");
+    if (await agy("--status")) throw new Error("`agy login --status` reports no login");
+    const { health } = loginState(io.home);
+    if (health.status === "broken") throw new Error(health.reason);
+    return dir;
+  },
+  health: (io) => loginState(io.home).health,
+  resolve: async (io, { dir, purpose }) => {
+    if (purpose === "probe") return { domains: LOGIN_HOSTS };
+    // A helper gets no copy: the copy carries the refresh token.
+    if (purpose === "helper") return {};
+    const { text, health } = loginState(io.home);
+    if (health.status === "broken") throw new Error(health.reason);
+    return { domains: LOGIN_HOSTS, files: () => (linkFree(dir, TOKEN_FILE), { [join(dir, TOKEN_FILE)]: text!, [join(dir, SESSION_FILE)]: "" }), tokens: () => copyTokens(dir) };
+  },
+};
+
 /** The ticket's own HOME for agy, a sidecar of its worktree: agy keeps its config under `$HOME/.gemini`. */
 export const antigravityHome = (wt: string) => `${wt}.antigravity`;
 const geminiDir = (wt: string) => join(antigravityHome(wt), ".gemini");
 const CONVERSATIONS = "antigravity-cli/conversations";
+// Without Gemini API mode agy ignores GEMINI_API_KEY and falls back to an OAuth login.
+const GEMINI_MODE = JSON.stringify({ modelProvider: "gemini" });
 // The host config of the tools a session shares, which the sidecar HOME and XDG dirs would hide; never agy's own login under ~/.config/antigravity.
 const HOST_LINKS = [".config/mise", ".local/share/mise", ".gitconfig", ".config/git", ".config/gh"];
 // Register and unregister only: no event pulls the inbox. No timeout, as its unit (seconds or milliseconds) is unverified.
@@ -23,16 +125,17 @@ const nodeGroups = (command: string) => Object.fromEntries(["SessionStart", "Ses
 export const antigravity: Agent = {
   binary: "agy",
   optIn: true,
+  isolate: true,
   // HOME goes in argv, inside the sandbox: exported before `nono run`, it would move the host's git identity and nono's own $HOME expansion. XDG dirs too, as agy reads them and the profiles pass the host's.
-  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)}${nono ? ` CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}` : ""}`, ["env", `HOME=${antigravityHome(wt)}`, `XDG_CONFIG_HOME=${antigravityHome(wt)}/.config`, `XDG_DATA_HOME=${antigravityHome(wt)}/.local/share`, "agy", "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
+  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)}${nono ? ` CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}` : ""}`, ["env", ...envArgs(agyDirs(antigravityHome(wt))), ...(a.source === "login" ? [...envArgs(FILE_TOKENS), "agy"] : ["agy", "--settings", quote(GEMINI_MODE)]), "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
   store: (wt) => [geminiDir(wt), CONVERSATIONS],
   // SQLite with opaque blobs and no recorded cwd: tail, status and hand-off never pick one, so all read as unknown.
-  transcripts: (wt) => files(join(geminiDir(wt), CONVERSATIONS), ".db"),
+  transcripts,
   cwd: () => undefined,
   live: async () => () => undefined,
   efforts: ["low", "medium", "high", "xhigh"],
   home: antigravityHome,
-  envPrefixes: ["GEMINI", "ANTIGRAVITY", "AGY"],
+  envPrefixes: ["GEMINI", "GOOGLE_GEMINI", "ANTIGRAVITY", "AGY"],
   seed: (io, wt, _root, { primary, nono, mcp }) => {
     if (primary && mcp && Object.keys(mcp).length) io.log(`antigravity does not load the repo's mcp servers yet: ${Object.keys(mcp).join(", ")}`);
     if (!primary && !nono) return;
@@ -45,15 +148,24 @@ export const antigravity: Agent = {
       symlinkSync(join(io.home, p), join(antigravityHome(wt), p));
     }
   },
+  loginStore: antigravityStore,
+  dropLogin: (wt) => {
+    const home = antigravityHome(wt);
+    linkFree(home, TOKEN_FILE);
+    for (const f of [TOKEN_FILE, SESSION_FILE]) if (lstatSync(join(home, f), { throwIfNoEntry: false })?.isFile()) rmSync(join(home, f));
+  },
   auth: {
     "api-key": {
-      ...apiKey("gemini", API_KEY_FILE, { upstream: `https://${API_HOST}`, env_var: "GEMINI_API_KEY", inject_header: "x-goog-api-key", credential_format: "{}", endpoint_rules: [{ method: "*", path: "/**" }] }, { session: API_KEY_SETUP, judge: API_KEY_SETUP }),
+      // nono names the base URL variable after the route: agy reads GOOGLE_GEMINI_BASE_URL, not GEMINI_BASE_URL.
+      ...apiKey("google_gemini", API_KEY_FILE, { upstream: `https://${API_HOST}`, env_var: "GEMINI_API_KEY", inject_header: "x-goog-api-key", credential_format: "{}", endpoint_rules: [{ method: "*", path: "/**" }] }, { session: API_KEY_SETUP, judge: API_KEY_SETUP }),
       secretEnv: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     },
+    login: loginSource,
   },
   events: () => [],
   say: () => "",
   transcriptId: new RegExp(`^(${UUID})\\.db$`),
+  // The person's own agy on their own login, so no Gemini API mode.
   resume: (session, prompt) => (session ? ["agy", "--resume", session] : ["agy", "-i", prompt]),
   userHome: (_env, home) => join(home, ".gemini"),
   hooks: {
@@ -64,29 +176,44 @@ export const antigravity: Agent = {
   },
   judge: {
     // HOME in argv, not env, for the same reason as launch; agy's --json-schema, system-prompt and tool switches are unverified, so none is used.
-    argv: (exe, model, prompt, dir, spec) => ["env", `HOME=${join(dir, "home")}`, exe, "--mode", "plan", "--output-format", "json", "--model", model, "-p", `${spec.system}\n\nAnswer with only a JSON object matching this schema:\n${JSON.stringify(spec.schema)}\n\n${prompt}`],
+    argv: (exe, model, prompt, dir, spec, _off, source) => ["env", `HOME=${join(dir, "home")}`, ...(source === "login" ? [...envArgs(FILE_TOKENS), exe] : [exe, "--settings", GEMINI_MODE]), "--mode", "plan", "--output-format", "json", "--model", model, "-p", `${spec.system}\n\nAnswer with only a JSON object matching this schema:\n${JSON.stringify(spec.schema)}\n\n${prompt}`],
     env: () => ({}),
     reply: (out) => {
       const o = JSON.parse(out);
       if (o?.status !== "SUCCESS") throw new Error(`antigravity: status ${clean(String(o?.status))}${typeof o?.response === "string" ? `: ${clean(o.response)}` : ""}`);
-      // A denied tool call still ends in SUCCESS, and where agy reports it is unverified.
-      const { response, ...envelope } = o;
-      const denied = denials(envelope);
+      // A denied tool call still ends in SUCCESS, and where agy reports it is unverified; usage counts tokens, so only `denied_actions` counts there.
+      const { response, usage, ...envelope } = o;
+      const denied = [...denials(envelope), ...denials(usage, false)];
       if (denied.length) throw new Error(`antigravity: the judge tried a tool (${denied.join(", ")})`);
       return jsonAnswer(response);
     },
   },
-  doctor: (home, primary) => ({
-    deny: { probe: "reads of the Antigravity API-key file are denied", write: [], read: [join(home, API_KEY_FILE)] },
-    ...(primary && { reach: { probe: `Antigravity reaches ${API_HOST}`, domains: [API_HOST] } }),
-  }),
+  doctor: (home, primary, source) => {
+    const domains = source === "login" ? LOGIN_HOSTS : [API_HOST];
+    return {
+      deny: { probe: "reads of the Antigravity API-key file and login store are denied", write: [], read: [join(home, API_KEY_FILE), join(home, LOGIN_HOME), join(home, LOGIN_HOME, TOKEN_FILE)] },
+      ...(primary && { reach: { probe: `Antigravity reaches ${domains.join(" and ")}`, domains } }),
+    };
+  },
   manual: [["an Antigravity session starts with no onboarding, login, trust or update prompt", false]],
 };
 
+// The sidecar is sandbox-writable: a linked .gemini or antigravity-cli would point host-side status and tail at any .db.
+function transcripts(wt: string) {
+  const dirs = ["", ".gemini", ".gemini/antigravity-cli", `.gemini/${CONVERSATIONS}`].map((p) => join(antigravityHome(wt), p));
+  try {
+    if (!dirs.every((d) => lstatSync(d).isDirectory())) return [];
+  } catch {
+    return [];
+  }
+  return files(dirs.at(-1)!, ".db");
+}
+
 const isEmpty = (v: unknown) => !v || (typeof v === "object" && !Object.keys(v).length);
-const DENIAL = /denied|denial|blocked|rejected/i;
-const denials = (v: unknown): string[] =>
-  v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [...(DENIAL.test(k) && !isEmpty(x) ? [k] : []), ...denials(x)]) : [];
+const DENIAL = new Set(["denied", "denial", "denials", "blocked", "rejected"]);
+const words = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/);
+const denials = (v: unknown, loose = true): string[] =>
+  v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [...((k === "denied_actions" || (loose && words(k).some((w) => DENIAL.has(w)))) && !isEmpty(x) ? [k] : []), ...denials(x, loose)]) : [];
 const FENCED = /^```(?:json)?[ \t]*\n([\s\S]*?)\n[ \t]*```$/;
 // The schema is only in the prompt, so the answer may come in a Markdown fence.
 function jsonAnswer(text: unknown) {

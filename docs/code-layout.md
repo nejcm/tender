@@ -126,7 +126,7 @@ The agent CLIs tender runs: Claude Code, Codex and Antigravity (`agy`).
 - `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file and its mint date: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
 - `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy; the `hub` source, which copies the login the hub served the claim (`<ID>.codex-hub`), and its broker, the hub's refresh against the ChatGPT token endpoint. It also holds the state hooks check, the `CODEX_HOME` seed and the launch override for the clone's own `.codex/config.toml` MCP servers.
-- `src/agents/antigravity/index.ts`: the Antigravity adapter: `agy` with `HOME` and the XDG config and data dirs set to its sidecar `<wt>.antigravity` inside the sandbox, its fresh `.gemini` seed with links to the host's mise, git and gh config, its `api-key` source, its SessionStart/SessionEnd node hooks and its judge (plan mode, the schema in the prompt, a reply with a denied action refused) and its doctor probes (key file unreadable in every profile, `generativelanguage.googleapis.com` reached in its own, `nono/tender-antigravity.json`); no transcript parsing or live state yet.
+- `src/agents/antigravity/index.ts`: the Antigravity adapter: `agy` in Gemini API mode with `HOME` and the XDG config and data dirs set to its sidecar `<wt>.antigravity` inside the sandbox, its fresh `.gemini` seed with links to the host's mise, git and gh config, its `api-key` source, its `login` source (`agy login` in `~/.antigravity-tender/login`, whose one fixed token file each session and judge gets a copy of, removed by `dropLogin` once the session no longer runs, and the store no grant may reach, `loginStore`), `isolate` (its profiles' own network namespace, for `agy`'s loopback listener), its SessionStart/SessionEnd node hooks and its judge (plan mode, the schema in the prompt, a reply with a denied action refused) and its doctor probes (key file and login store unreadable in every profile, `generativelanguage.googleapis.com`, or Google's login hosts on `login`, reached in its own, `nono/tender-antigravity.json`); no transcript parsing or live state yet.
 
 Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/`, `src/guardrail.ts` and `src/review/merge.ts` (those two name instruction files a repo may hold).
 
@@ -135,7 +135,7 @@ Adding an agent:
 1. `src/agents/<name>/` with the adapter implementing `Agent`; its `binary` names the CLI executable PATH finds.
 2. Its entry in `AGENTS` and `AGENT_NAMES` in `src/agents/index.ts`.
 3. `nono/tender-<name>.json`, the sandbox profile its sessions and `doctor` load by name.
-4. Its template home in `scripts/setup.sh`, and `<name>` in its agent loop.
+4. Its template home in `scripts/setup.sh`.
 
 ## `src/session/`
 

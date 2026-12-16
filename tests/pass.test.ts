@@ -1024,8 +1024,8 @@ test("a repo's secrets reach the session as nono routes and its mcp picks as <ID
   expect(JSON.parse(plain.profile).network.credentials).not.toContain("firecrawl_api_key");
 });
 
-test("a repo's agentClis grant each CLI's exe and its existing dirs, and only that repo's", async () => {
-  const bin = onPath("opencode", "cursor-agent");
+test("a repo's agentClis grant each CLI's exe once and its existing dirs, and only that repo's", async () => {
+  const bin = onPath("opencode", "cursor-agent", "agy");
   const dirs = [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"].map((d) => join(root, d));
   for (const d of [...dirs, join(root, ".cursor")]) mkdirSync(d, { recursive: true });
   let allow: unknown[] = [];
@@ -1046,6 +1046,7 @@ test("a repo's agentClis grant each CLI's exe and its existing dirs, and only th
   writeFileSync(join(root, ".cache"), "not a dir");
   const files = await start({ agentClis: ["agy", "opencode"] });
   expect(files).not.toContain(".gemini");
+  expect(files.split(`--read-file '${bin}/agy'`)).toHaveLength(2);
   expect(files).not.toContain(dirs[3]!);
   expect(files).toContain(`--allow '${dirs[2]}'`);
   expect(await start({})).not.toContain("opencode");

@@ -536,7 +536,7 @@ test("auth --env imports each agent's selected source from env, never runs a log
   const cfg = join(root, "tender.json");
   const bin = join(root, "bin");
   mkdirSync(bin);
-  for (const cli of ["claude", "codex"]) writeFileSync(join(bin, cli), `#!/bin/sh\ntouch ${join(root, "ran")}\n`, { mode: 0o755 });
+  for (const cli of ["claude", "codex", "agy"]) writeFileSync(join(bin, cli), `#!/bin/sh\ntouch ${join(root, "ran")}\n`, { mode: 0o755 });
   const token = `sk-ant-oat01-fake-env-token${"f".repeat(80)}`;
   const key = "sk-fake-openai-env-key";
   const gemini = "fake-gemini-env-key";
@@ -571,6 +571,9 @@ test("auth --env imports each agent's selected source from env, never runs a log
   expect([agy.code, agy.out]).toEqual([0, expect.stringContaining(`antigravity api-key: stored ${join(root, ".antigravity-tender/api-key")}`)]);
   for (const other of ["claude token", "codex login"]) expect(agy.out).not.toContain(other);
   expect(readFileSync(join(root, ".antigravity-tender/api-key"), "utf8")).toBe(gemini);
+  const agyLogin = await run({ antigravity: "login" }, { GEMINI_API_KEY: gemini }, {}, "antigravity");
+  expect([agyLogin.code, agyLogin.out]).toEqual([1, expect.stringContaining("auth antigravity login: nothing in env")]);
+  expect(readdirSync(join(root, ".antigravity-tender/login"))).toEqual([]);
   const one = await run({}, { CLAUDE_CODE_OAUTH_TOKEN: token }, {}, "claude");
   expect([one.code, one.out]).toEqual([0, expect.stringContaining("claude token: stored")]);
   expect(one.out).not.toContain("codex");
@@ -578,7 +581,7 @@ test("auth --env imports each agent's selected source from env, never runs a log
   expect([held.code, held.out]).toEqual([0, expect.stringContaining("codex hub: the hub holds this login, nothing to import")]);
   expect(existsSync(join(root, "ran"))).toBe(false);
   expect(readFileSync(join(root, ".codex-tender/api-key"), "utf8")).toBe(key);
-  for (const r of [ok, noKey, none, named, namedNone, agyNone, agy, one, held]) for (const s of [token, key, gemini]) expect(r.out).not.toContain(s);
+  for (const r of [ok, noKey, none, named, namedNone, agyNone, agy, agyLogin, one, held]) for (const s of [token, key, gemini]) expect(r.out).not.toContain(s);
 }, CLI_TIMEOUT);
 
 test("bare auth --env takes Antigravity's key when hub.judge.agent names it", async () => {
@@ -588,6 +591,20 @@ test("bare auth --env takes Antigravity's key when hub.judge.agent names it", as
   const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", "--env", "--config", cfg], { env: { ...process.env, ...env, HOME: root }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const out = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text());
   expect([await p.exited, out]).toEqual([1, expect.stringContaining("auth antigravity api-key: nothing in env")]);
+}, CLI_TIMEOUT);
+
+test("bare auth --env on a hub-only host skips Antigravity though hub.judge.agent names it, and leaves stored credentials alone", async () => {
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify(raw({ runner: undefined, hub: { intake: { enabled: ["acme/web:scan"] }, judge: { agent: "antigravity", model: "m" } } })));
+  mkdirSync(join(root, ".antigravity-tender"));
+  writeFileSync(join(root, ".antigravity-tender/api-key"), "saved-key", { mode: 0o600 });
+  const token = readFileSync(join(root, ".claude-tender/oauth-token"), "utf8");
+  const env = { CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN_MINTED: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "ambient-key" };
+  const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", "--env", "--config", cfg], { env: { ...process.env, ...env, HOME: root }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const out = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text());
+  await p.exited;
+  expect(out).not.toContain("antigravity");
+  expect([readFileSync(join(root, ".antigravity-tender/api-key"), "utf8"), readFileSync(join(root, ".claude-tender/oauth-token"), "utf8")]).toEqual(["saved-key", token]);
 }, CLI_TIMEOUT);
 
 const oldNodeDb = (file: string) => {

@@ -97,6 +97,17 @@
       "/proc/loadavg",
       "/proc/version",
       "/proc/filesystems"
+    ],
+    "deny": [
+      "$HOME/.claude-tender/.credentials.json",
+      "$HOME/.claude-tender/oauth-token",
+      "$HOME/.codex-tender/auth.json",
+      "$HOME/.codex-tender/config.toml",
+      "$HOME/.codex-tender/hooks.json",
+      "$HOME/.claude-tender/api-key",
+      "$HOME/.codex-tender/api-key",
+      "$HOME/.antigravity-tender/api-key",
+      "$HOME/.antigravity-tender/login"
     ]
   },
   "environment": {

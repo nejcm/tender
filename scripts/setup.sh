@@ -77,7 +77,6 @@ if [ ! -e tender.json ]; then
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
 fi
 
-# Only opted-in agents' CLIs (optedIn), as their login TODOs.
 clis=$(bun -e 'import { loadConfig } from "./src/config/config"; import { AGENT_NAMES, AGENTS, optedIn } from "./src/agents"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(AGENT_NAMES.filter((a) => optedIn(c, a)).map((a) => AGENTS[a].binary).join(" "))' 2>/dev/null || echo claude codex)
 for c in $clis; do command -v "$c" >/dev/null && echo "ok   $c" || echo "WARN: $c not on PATH; sessions that use it cannot start"; done
 

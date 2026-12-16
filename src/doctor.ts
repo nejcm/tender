@@ -6,7 +6,7 @@ import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { agentExeGrant, cloned, nonoAuthProfile, nonoRun, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, isolated, nonoAuthProfile, nonoRun, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import { secretEnv } from "./trackers/registry";
 import { GIT, quote, read, SYSTEMD } from "./util";
@@ -232,7 +232,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       for (const [agent, network] of [...nets].flatMap(([a, ns]) => [...ns.values()].map((n) => [a, n] as const))) {
         const profile = `tender-${agent}`;
         const path = join(dir, `${profile}.json`);
-        const resolved = netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, []);
+        const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, []), agent);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
         const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network);

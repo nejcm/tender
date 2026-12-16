@@ -65,6 +65,7 @@ test("keyWarnings goes by each agent's selected source, so Antigravity's default
   expect(keyWarnings(bare, uses)).toEqual(['WARN antigravity api-key: sandbox "none" sessions (acme/web) see the real key']);
   expect(keyWarnings(bare, new Map([["acme/web", new Set(["claude"] as const)]]))).toEqual([]);
   expect(keyWarnings(config({ runner: { auth: { antigravity: "api-key" } } }), uses)).toEqual([]);
+  expect(keyWarnings({ ...bare, agentAuth: { antigravity: "login" } }, uses)).toEqual([]);
 });
 
 test("a shared API-key source stores its env var or a pasted key as a private file, replacing a link", async () => {

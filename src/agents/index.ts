@@ -92,8 +92,8 @@ export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, n
   if (p) return { source, status: "paused", reason: PAUSE[p.cause]!.reason, until: p.until };
   return h.status === "expiry" && !h.renews ? { source, status: "expiry", expires_at: h.expiresAt } : { source, status: "ok" };
 }
-/** Not opt-in, or opted in by `runner.auth` or `hub.judge.agent` naming it. */
-export const optedIn = (cfg: Pick<Config, "agentAuth" | "judge">, agent: AgentName) => !AGENTS[agent].optIn || !!cfg.agentAuth?.[agent] || cfg.judge?.agent === agent;
+/** Not opt-in, or opted in by `runner.auth` naming it, or by `hub.judge.agent` on a host with a runner, which runs the judge. */
+export const optedIn = (cfg: Pick<Config, "agentAuth" | "judge" | "runner">, agent: AgentName) => !AGENTS[agent].optIn || !!cfg.agentAuth?.[agent] || (!!cfg.runner && cfg.judge?.agent === agent);
 /** `scripts/setup.sh`'s login TODOs: one per installed, opted-in agent whose source is broken, none on a hub-only host, which runs no sessions. */
 export function authTodos(cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(AGENTS[a].binary)) {
   if (cfg.hub && !cfg.runner) return [];

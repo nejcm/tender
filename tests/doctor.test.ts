@@ -71,7 +71,7 @@ test("doctor: the probe script's lines parse back through real bash; unsandboxed
     ["FAIL", [`ls ${join(root, ".ssh")}: exit 0`], [`SKIP ls ${join(root, ".config")}: not present, not checked`, `SKIP ls ${join(root, "web")}: not present, not checked`]],
     ["FAIL", [`read ${join(root, ".claude/.credentials.json")}: exit 0`, `read ${join(root, ".claude-tender/oauth-token")}: exit 0`], [`SKIP read ${join(root, ".claude-tender/api-key")}: not present, not checked`]],
     ["SKIP", [], [`SKIP read ${join(root, ".codex-tender/api-key")}: not present, not checked`]],
-    ["SKIP", [], [`SKIP read ${join(root, ".antigravity-tender/api-key")}: not present, not checked`]],
+    ["SKIP", [], [`SKIP read ${join(root, ".antigravity-tender/api-key")}: not present, not checked`, `SKIP read ${join(root, ".antigravity-tender/login")}: not present, not checked`, `SKIP read ${join(root, ".antigravity-tender/login/.gemini/antigravity-cli/antigravity-oauth-token-unified")}: not present, not checked`]],
   ]);
 });
 
@@ -425,7 +425,7 @@ test("doctor probes the Antigravity API-key file for read denial in every agent'
   for (const agent of ["claude", "codex", "antigravity"] as const) {
     const cs = checks(root, tmp, [], agent, SET_VARS);
     const at = cs.findIndex((c) => c.what === key);
-    expect([cs[at]?.probe, cs[at]?.skip]).toEqual(["reads of the Antigravity API-key file are denied", false]);
+    expect([cs[at]?.probe, cs[at]?.skip]).toEqual(["reads of the Antigravity API-key file and login store are denied", false]);
     expect(verdicts(cs, output(cs, { [at]: [0, ""] })).flatMap((v) => v.failed)).toEqual([`${key}: exit 0`]);
     expect(cs.filter((c) => c.cmd.includes("generativelanguage")).map((c) => [c.probe, c.what])).toEqual(agent === "antigravity" ? [["Antigravity reaches generativelanguage.googleapis.com", "generativelanguage.googleapis.com"]] : []);
   }
@@ -449,13 +449,28 @@ test("doctor: an antigravity repo is probed under tender-antigravity.json with t
   expect(runs.map((a) => basename(a[4]!))).toEqual(["tender-antigravity.json"]);
   expect(runs[0]!.join(" ")).toContain(`--read-file ${bin}/agy `);
   expect(profiles[0].filesystem.deny).toContain("$HOME/.antigravity-tender/api-key");
-  expect(profiles[0].network.custom_credentials.gemini).toMatchObject({ credential_key: `file://${key}`, env_var: "GEMINI_API_KEY" });
+  expect(profiles[0].network.custom_credentials.google_gemini).toMatchObject({ credential_key: `file://${key}`, env_var: "GEMINI_API_KEY" });
+  expect(profiles[0].linux.isolate).toEqual({ network: true, loopback: true });
   const probes = runs[0]!.at(-1)!;
   expect([...probes.matchAll(/curl .* https:\/\/([\w.]+)\//g)].map((m) => m[1])).toEqual(["generativelanguage.googleapis.com", "bun.sh", "example.com"]);
   expect(probes).toMatch(/\no=\$\(env HOME='[^']+\/wt'\.antigravity XDG_CONFIG_HOME='[^']+\/wt'\.antigravity\/\.config XDG_DATA_HOME='[^']+\/wt'\.antigravity\/\.local\/share agy --version /);
   expect(lines).toContain("tender-antigravity (network curated):");
-  expect(lines).toContain("  PASS  reads of the Antigravity API-key file are denied");
+  expect(lines.some((l) => l.startsWith("  PASS  reads of the Antigravity API-key file and login store are denied"))).toBe(true);
   expect(lines).toContain("  PASS  Antigravity reaches generativelanguage.googleapis.com");
+});
+
+test("doctor probes the Antigravity login store and its token file for read denial in every agent's sandbox, and reaches the Google login hosts only in Antigravity's on the login source", () => {
+  const store = join(root, ".antigravity-tender/login");
+  mkdirSync(store, { recursive: true });
+  const login = ["oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"];
+  for (const agent of ["claude", "codex", "antigravity"] as const) {
+    const cs = checks(root, tmp, [], agent, SET_VARS, { antigravity: "login" });
+    const at = cs.findIndex((c) => c.what === `read ${store}`);
+    expect([cs[at]?.probe, cs[at]?.skip, cs[at]?.cmd]).toEqual(["reads of the Antigravity API-key file and login store are denied", false, `head -c0 '${store}'`]);
+    expect(verdicts(cs, output(cs, { [at]: [0, ""] })).flatMap((v) => v.failed)).toEqual([`read ${store}: exit 0`]);
+    expect(cs.some((c) => c.what === `read ${join(store, ".gemini/antigravity-cli/antigravity-oauth-token-unified")}` && c.probe === cs[at]!.probe)).toBe(true);
+    expect(cs.filter((c) => c.probe.startsWith("Antigravity reaches")).map((c) => c.what)).toEqual(agent === "antigravity" ? login : []);
+  }
 });
 
 test("doctor: the agy start check runs with the session's sidecar HOME and XDG dirs, whatever the runner's", () => {

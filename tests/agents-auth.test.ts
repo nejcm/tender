@@ -20,6 +20,8 @@ const ID_TOKEN = `x.${Buffer.from('{"sub":"fixture-user"}').toString("base64url"
 const PHANTOM = "0123456789abcdef".repeat(4);
 const SETUP_TOKEN = `sk-ant-oat01-fixture-setup-token${"f".repeat(80)}`;
 const SECRETS = [ACCESS, REFRESH, FAKE_API_KEY, SETUP_TOKEN];
+const AGY_TOKEN = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
+const AGY_LOGIN = JSON.stringify({ token: { access_token: "ya29.fixture-access", refresh_token: REFRESH, expiry: new Date(EXPIRY).toISOString() }, unknown: 1 });
 const BASE_ROUTES = ["claude", "codex", "antigravity", "judge"].flatMap((p) => Object.keys(JSON.parse(readFileSync(join(TENDER_DIR, "nono", `tender-${p}.json`), "utf8")).network?.custom_credentials ?? {}));
 const fixtures = {
   claude: {
@@ -35,6 +37,7 @@ const fixtures = {
     upstream: "https://api.anthropic.com",
     format: "{}",
     phantomFile: { hasCompletedOnboarding: true, customApiKeyResponses: { approved: [PHANTOM.slice(-20)], rejected: [] } },
+    extra: undefined,
   },
   codex: {
     file: CODEX_AUTH,
@@ -49,21 +52,23 @@ const fixtures = {
     upstream: "https://api.openai.com/v1",
     format: "Bearer {}",
     phantomFile: { auth_mode: "apikey", OPENAI_API_KEY: PHANTOM },
+    extra: undefined,
   },
   antigravity: {
     file: ".antigravity-tender/api-key",
     contents: FAKE_API_KEY,
     source: "api-key",
     health: { status: "ok" },
-    loginRoutes: ["gemini"],
+    loginRoutes: ["google_gemini"],
     loginFile: undefined,
     loginIncludes: undefined,
-    route: "gemini",
+    route: "google_gemini",
     env: "GEMINI_API_KEY",
     upstream: "https://generativelanguage.googleapis.com",
     format: "{}",
     endpointRules: [{ method: "*", path: "/**" }],
     phantomFile: undefined,
+    extra: { file: `.antigravity-tender/login/${AGY_TOKEN}`, contents: AGY_LOGIN, copy: AGY_TOKEN },
   },
 };
 
@@ -90,15 +95,19 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
   const empty = { ...io, home: join(root, "empty") };
   mkdirSync(empty.home);
   const path = join(root, f.file);
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, f.contents, { mode: 0o600 });
+  if (f.extra) {
+    mkdirSync(dirname(join(root, f.extra.file)), { recursive: true, mode: 0o700 });
+    writeFileSync(join(root, f.extra.file), f.extra.contents, { mode: 0o600 });
+  }
   const keyPath = fakeApiKey(name);
   const results = new Map<string, AuthResolution>();
   for (const [sourceName, source] of Object.entries(agent.auth)) {
     if (!source.broker) expect(source.health(empty, true).status).toBe("broken");
     checkResolution(await source.resolve(empty, { ...target, purpose: "helper" }));
     if (source.claimFile) writeFileSync(source.claimFile(wt), JSON.stringify({ ...JSON.parse(f.contents), tokens: { ...JSON.parse(f.contents).tokens, refresh_token: "" } }));
-    const allowed = name === "codex" && ["login", "hub"].includes(sourceName) ? { [join(dir, "auth.json")]: ACCESS } : {};
+    const allowed = name === "codex" && ["login", "hub"].includes(sourceName) ? { [join(dir, "auth.json")]: ACCESS } : sourceName === "login" && f.extra ? { [join(dir, f.extra.copy)]: REFRESH } : {};
     for (const nono of [true, false]) {
       for (const purpose of ["primary", "helper", "judge", "probe"] as const) {
         const resolved = await source.resolve(io, { dir, nono, purpose }).catch((e: Error) => {
@@ -150,10 +159,15 @@ test.each([...AGENT_NAMES])("every %s source stores its credential through tende
   const { io } = fakeIo();
   const env = { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN, [fixtures[name].env]: FAKE_API_KEY };
   const execs: string[][] = [];
-  // Stands in for `codex login`, which writes the login the fixture holds.
+  // Stands in for `codex login` and `agy login`, which write the login the fixture holds.
   const exec = async (argv: string[], e?: Record<string, string>) => {
     execs.push([...argv, JSON.stringify(e ?? {})]);
-    writeFileSync(join(e!.CODEX_HOME!, "auth.json"), fixtures.codex.contents);
+    if (argv.includes("agy")) {
+      if (argv.includes("--no-browser")) {
+        mkdirSync(dirname(join(e!.HOME!, AGY_TOKEN)), { recursive: true });
+        writeFileSync(join(e!.HOME!, AGY_TOKEN), AGY_LOGIN, { mode: 0o600 });
+      }
+    } else writeFileSync(join(e!.CODEX_HOME!, "auth.json"), fixtures.codex.contents);
     return 0;
   };
   for (const [sourceName, source] of Object.entries(AGENTS[name].auth)) {
@@ -161,7 +175,10 @@ test.each([...AGENT_NAMES])("every %s source stores its credential through tende
     await source.store(io, { env, tty: true, exec, paste: async () => "" });
     expect(`${sourceName} ${source.health(io, true).status}`).not.toEndWith(" broken");
   }
-  expect(execs).toEqual(name === "codex" ? [["codex", "login", JSON.stringify({ CODEX_HOME: join(root, ".codex-tender") })]] : []);
+  const store = join(root, ".antigravity-tender/login");
+  const agyEnv = JSON.stringify({ HOME: store, XDG_CONFIG_HOME: `${store}/.config`, XDG_DATA_HOME: `${store}/.local/share`, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" });
+  const agy = (flag: string) => ["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", "agy", "login", flag, agyEnv];
+  expect(execs).toEqual(name === "codex" ? [["codex", "login", JSON.stringify({ CODEX_HOME: join(root, ".codex-tender") })]] : name === "antigravity" ? [agy("--no-browser"), agy("--status")] : []);
 });
 
 test("the Codex login source runs codex login --device-auth when asked", async () => {
