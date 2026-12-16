@@ -85,7 +85,7 @@ Sessions reach any host but a short deny list of paste and tunnel sites (`networ
 
 If the repo's sessions need an MCP server or a tool's API key, define the server once in the host's top-level `mcpServers` and add `"mcp": ["<name>"]` to the entry, and each key as `"secrets": { "<ENV_VAR>": { "file": "~/…", "url": "https://<api host>" } }` (a mode 600 file outside the repo and any path a session reads, on a host with no `sandbox: "none"` repo; the session sees only a nono phantom). Never put a key itself in `tender.json` or a server's `env`; reference it there as `"${<ENV_VAR>}"`. See `docs/config.md` (`mcpServers`).
 
-If its sessions must run `cursor-agent`, `opencode` or `agy` as well, add `"agentClis": ["<name>"]` to the entry, after telling the user that the session then holds that CLI's real login, with no phantom; leave it out for a repo with untrusted reporters.
+If its sessions must run `cursor-agent`, `opencode` or `agy` as well, add `"agentClis": ["<name>"]` to the entry, after telling the user that the session then holds that CLI's real login, with no phantom. For a repo with untrusted reporters, leaving `agentClis` out is not enough when the host's `defaults` set it, since an entry without the key takes the `defaults` list: add `"agentClis": []` to the entry.
 
 Sessions commit as the host's git identity (`commitAuthor: "host"`, the default). `"commitAuthor": "agent"` on the entry makes tender's agent identity, `tender@tender.invalid`, the author instead; if the repo has a ruleset that restricts author emails or a CLA check, which reject that address, keep it on `host`, and set `"commitAuthor": "host"` on the entry when the host's `defaults` select `agent`.
 
