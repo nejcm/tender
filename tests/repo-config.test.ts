@@ -159,6 +159,11 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
   expect(def).toContain("Do these steps in order:\n\n1. Clarify.");
   for (const p of [def, docs, planned]) expect(p).not.toContain("Reproduce the bug first");
   for (const p of [def, docs, bug]) expect(p).not.toContain("Ask for approval");
+  for (const p of [planned, bug, docs, def].map((p) => p.replace(/\s+/g, " "))) {
+    const round = p.indexOf("The plan behind the PR is settled");
+    expect(round).toBeGreaterThan(p.indexOf("Do these steps in order"));
+    for (const clause of ["skip only what clarifies the ticket, plans it or asks for approval", "do not stop for approval", "their other rules and their test, verify and review steps still apply"]) expect(p.indexOf(clause, round)).toBeGreaterThan(round);
+  }
 });
 
 test("typeFor: the first type in file order with a label the ticket has, case-insensitively; default otherwise", () => {
