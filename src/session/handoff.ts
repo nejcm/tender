@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
 import { repoDir, validRepo } from "../config/config";
 import { stopSession, windows } from "./launcher";
@@ -86,7 +86,9 @@ async function handoffLocked(cfg: Config, io: Io, target: string, tool: Tool | u
   await stopSession(cfg, io, key, id, wins);
   const session = agent && use === agent ? adopt(agent, wt, stores[agent]) : undefined;
   if (session) io.log("this history was written inside the sandbox; resuming it runs with your own login, settings and permissions");
-  const tx = transcript(wt, agent, "");
+  // The sandboxed session named the path under its store, and the prompt becomes an unsandboxed agent's first turn.
+  const found = transcript(wt, agent, "");
+  const tx = found && /^[A-Za-z0-9._/-]+$/.test(relative(dir, found)) ? found : undefined;
   const prompt = `Continue ticket ${id} in this clone, on branch ${agentBranch(id)}. The task is in ${join(dir, `${id}.prompt.md`)}${tx ? `; the earlier session's transcript is ${tx}` : ""}; tender's run files are in .tender/run/. Check git status and git log first.`;
   return { key, id, wt, argv: toolArgv(use, session, prompt, editor) };
 }
