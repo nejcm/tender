@@ -149,7 +149,7 @@ export function sessionGrants(wt: string, base: string, ports: number[] = []): [
 }
 
 /** Every repo's `secrets` names, which no session or tmux server may inherit from the runner's env. */
-export const secretNames = (cfg: Config) => [...new Set(Object.values(cfg.repos).flatMap((r) => Object.keys(r.secrets)))];
+export const secretNames = (cfg: Partial<Pick<Config, "repos">>) => [...new Set(Object.values(cfg.repos ?? {}).flatMap((r) => Object.keys(r.secrets)))];
 /** The runner's env without tracker, agent or `secrets` names: the tmux server's, and git reads' of a session clone. */
 export const withoutSessionSecrets = (secrets: string[], env: Record<string, string | undefined> = process.env) => {
   const dropped = new Set([...agentSecrets(), ...secrets]);

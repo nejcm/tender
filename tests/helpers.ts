@@ -291,6 +291,7 @@ export async function withEnv<T>(vars: Record<string, string>, fn: () => Promise
 export const withLinearKey = <T>(fn: () => Promise<T>) => withEnv({ LINEAR_API_KEY: "k" }, fn);
 export const SESSION_SECRETS = { LINEAR_API_KEY: "k", ANTHROPIC_API_KEY: "k", NPM_TOKEN: "k" };
 export const repoSecret = { NPM_TOKEN: { file: "/dev/null", url: "https://registry.npmjs.org" } };
+export const liveCheckoutEnv = (e?: Record<string, string>) => expect([e?.PATH, e?.GIT_NO_LAZY_FETCH, e?.GIT_ALLOW_PROTOCOL, e?.LINEAR_API_KEY, e?.ANTHROPIC_API_KEY, e?.NPM_TOKEN]).toEqual([process.env.PATH, undefined, undefined, undefined, undefined, undefined]);
 export const noSessionSecrets = (e?: Record<string, string>) => expect([e?.GIT_NO_LAZY_FETCH, e?.GIT_ALLOW_PROTOCOL, e?.LINEAR_API_KEY, e?.ANTHROPIC_API_KEY, e?.NPM_TOKEN]).toEqual(["1", "", undefined, undefined, undefined]);
 
 export const worktree = (id: string, source = "tender", repo = "acme/web") => {

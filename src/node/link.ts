@@ -6,6 +6,7 @@ import { forgeOf } from "../forges";
 import { CLOSED } from "../protocol";
 import { branchTicket, ticketRefs } from "../trackers/registry";
 import type { Config, Io, Share } from "../types";
+import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { GIT, read } from "../util";
 import { call, renewed, type Wire } from "./cli";
 import { DEAD_MS, fatal } from "./client";
@@ -41,7 +42,8 @@ const post = (io: Pick<Io, "fetch">, node: Node, path: string, body: object, key
 const at = (task: string, what: string) => `/v1/tasks/${encodeURIComponent(task)}/${what}`;
 
 /** Keeps each registered session's claim and its branch's ticket link; `tender node` runs it every minute. Returns the sessions (`<cli>:<id> <repo>`) whose origin it found on that repo. */
-export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "sshAliases"> = {}) {
+export async function tend(io: Io, node: Node, db: Database, cfg: Partial<Pick<Config, "sshAliases" | "repos">> = {}) {
+  const env = withoutSessionSecrets(secretNames(cfg));
   const verified = new Set<string>();
   const unbind = (s: Row, link: Partial<Pending> | null = null) => db.run("UPDATE sessions SET task = NULL, attempt_id = NULL, fence = NULL, ticket = NULL, branch = NULL, link = ? WHERE cli = ? AND id = ? AND task IS ? AND attempt_id IS ?", [link && JSON.stringify(link), s.cli, s.id, s.task, s.attempt_id]);
   const release = async (s: Row, reason: string) => {
@@ -59,7 +61,7 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "
         unbind(s);
         continue;
       }
-      const [where, origin] = s.cwd ? await Promise.all([head(io, s.cwd).catch((e) => void io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`)), read(io, [...GIT, "-C", s.cwd, "remote", "get-url", "origin"]).then((u) => forgeOf().remoteRepo(u.trim(), cfg), () => undefined)]) : [];
+      const [where, origin] = s.cwd ? await Promise.all([head(io, s.cwd, env).catch((e) => void io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`)), read(io, [...GIT, "-C", s.cwd, "remote", "get-url", "origin"], undefined, undefined, { env }).then((u) => forgeOf().remoteRepo(u.trim(), cfg), () => undefined)]) : [];
       const repo = validRepo(origin) ? origin! : s.repo;
       // Only onto the checkout it was read from: a re-registration meanwhile may have moved the session. An origin moved to another repo takes the branch with it, and an unbound branch's skip is the old repo's.
       const kept = db.run("UPDATE sessions SET head = ?, branch = iif(task IS NULL AND repo IS NOT ?2, NULL, branch), link = iif(task IS NULL AND repo IS NOT NULL AND repo IS NOT ?2, NULL, link), repo = ?2 WHERE cli = ? AND id = ? AND cwd IS ? AND repo IS ?", [where?.branch ?? null, repo, s.cli, s.id, s.cwd, s.repo]).changes > 0;
@@ -80,7 +82,7 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Pick<Config, "
       }
       if (s.task !== null || !where?.branch || where.branch === s.branch || !ticket || !s.repo) continue;
       if ((s.share ?? node.share?.[s.repo] ?? repoShare(where.top)) !== "ticket-branch") continue;
-      await link(io, node, db, s, s.repo, where.branch, ticket);
+      await link(io, node, db, s, s.repo, where.branch, ticket, env);
     } catch (e) {
       io.log(`session ${s.cli}:${s.id}: ${(e as Error).message}`);
     }
@@ -120,20 +122,20 @@ export async function bindClaim(io: Pick<Io, "fetch" | "log" | "run">, node: Nod
   return true;
 }
 
-async function head(io: Io, cwd: string) {
-  const [top = "", ref = ""] = (await read(io, [...GIT, "--no-optional-locks", "-C", cwd, "rev-parse", "--show-toplevel", "--symbolic-full-name", "HEAD"])).split("\n");
+async function head(io: Io, cwd: string, env?: Record<string, string>) {
+  const [top = "", ref = ""] = (await read(io, [...GIT, "--no-optional-locks", "-C", cwd, "rev-parse", "--show-toplevel", "--symbolic-full-name", "HEAD"], undefined, undefined, { env })).split("\n");
   return { top, branch: ref.startsWith("refs/heads/") ? ref.slice(11) : null };
 }
 
 // Proposes the branch's ticket for the session's human, then claims the task when it is theirs to take, else links it for awareness only.
-async function link(io: Io, node: Node, db: Database, s: Row, repo: string, branch: string, ticket: string) {
+async function link(io: Io, node: Node, db: Database, s: Row, repo: string, branch: string, ticket: string, env: Record<string, string>) {
   const who = `session ${s.cli}:${s.id}`;
   // Rechecked after each await: `tender private` or another claim may land meanwhile.
   const free = () => db.query("SELECT 1 FROM sessions WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'").get(s.cli, s.id) !== null;
   const record = (task: string | null, hold?: Hold) =>
     db.run("UPDATE sessions SET task = ?, attempt_id = ?, fence = ?, ticket = ?, branch = ?, link = NULL WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'", [task, hold?.attempt_id ?? null, hold?.fence ?? null, task && ticket, branch, s.cli, s.id]).changes > 0;
   const prior = s.link ? (JSON.parse(s.link) as Partial<Pending>) : undefined;
-  const p: Pending = prior?.branch === branch && prior.repo === repo ? (prior as Pending) : { branch, repo, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true).catch(() => [])).filter(validGlob) : [] };
+  const p: Pending = prior?.branch === branch && prior.repo === repo ? (prior as Pending) : { branch, repo, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true, env).catch(() => [])).filter(validGlob) : [] };
   if (!free()) return;
   if (p !== prior) db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify(p), s.cli, s.id]);
   const send = (path: string, body: object, what: string) => post(io, node, path, body, `${p.key}:${what}`);

@@ -15,7 +15,7 @@ import { AGENTS } from "../src/agents";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore, noSessionSecrets, repoSecret, SESSION_SECRETS, withEnv } from "./helpers";
+import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore, liveCheckoutEnv, noSessionSecrets, repoSecret, SESSION_SECRETS, withEnv } from "./helpers";
 
 useTempRoot();
 
@@ -247,7 +247,7 @@ test("observed paths: a held worker clone is read under the tender-check profile
   expect(f.cmds.some((c) => c.includes("/w/dead"))).toBe(false);
 });
 
-test("observed paths: a held worker clone's git reads never lazy-fetch; a live session's checkout keeps its own env", async () => {
+test("observed paths: a held worker clone's git reads never lazy-fetch; a live session's checkout may, and neither gets a tracker, agent or repo secret", async () => {
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], ...BARE });
   const d = db();
   mkdirSync(join(root, "acme/web", "gh-1", ".git"), { recursive: true });
@@ -258,7 +258,7 @@ test("observed paths: a held worker clone's git reads never lazy-fetch; a live s
   cfg.repos["acme/web"]!.secrets = repoSecret;
   await withEnv(SESSION_SECRETS, () => observe(cfg, f.io, d));
   noSessionSecrets(envs.get("held"));
-  expect(envs.get("live")).toBeUndefined();
+  liveCheckoutEnv(envs.get("live"));
 });
 
 test("tender task status and msg use the given task, else the one bound to this live session, else refuse", () => {
