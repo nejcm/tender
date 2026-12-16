@@ -15,7 +15,7 @@ const argv = (name: string, over: Partial<HandoffContext> = {}) => toolNamed(nam
 const check = (name: string, over: Partial<HandoffContext> = {}) => toolNamed(name)!.check?.(ctx(over));
 
 test("the built-in tools are the agents, t3, the CLI agents, the IDEs and editor, in that order", () => {
-  expect(toolNames()).toEqual(["claude", "codex", "t3", "opencode", "cursor-agent", "vscode", "zed", "editor"]);
+  expect(toolNames()).toEqual(["claude", "codex", "antigravity", "t3", "opencode", "cursor-agent", "vscode", "zed", "editor"]);
 });
 
 test("argv per tool: a resume of the tool's own session, else a fresh session told the prompt; t3 a script given its binary, title and prompt; editor from $VISUAL or $EDITOR", () => {
@@ -165,7 +165,7 @@ test("a missing t3 refuses the hand-off in check, before the park, the marker or
   const parked: string[] = [];
   const empty = join(root, "empty");
   mkdirSync(empty);
-  await expect(handoff(config(), io, "gh-1", toolNamed("t3"), { claude: join(root, "me/.claude"), codex: join(root, "me/.codex") }, undefined, fakePark(parked), empty)).rejects.toThrow("t3 is not on PATH");
+  await expect(handoff(config(), io, "gh-1", toolNamed("t3"), { claude: join(root, "me/.claude"), codex: join(root, "me/.codex"), antigravity: join(root, "me/.gemini") }, undefined, fakePark(parked), empty)).rejects.toThrow("t3 is not on PATH");
   expect([parked, cmds, existsSync(join(root, "acme/web/gh-1.handoff"))]).toEqual([[], [], false]);
 });
 
