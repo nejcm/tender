@@ -45,7 +45,14 @@ export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repo
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
-export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor"];
+export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network"];
+const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+// nono 0.81.0 refuses a leading "*." combined with another "*"; elsewhere "*" must be one whole label.
+const validHost = (h: unknown) => {
+  if (typeof h !== "string" || h.length > 253) return false;
+  const [first, ...rest] = h.split(".");
+  return first === "*" ? rest.length > 0 && rest.every((l) => LABEL.test(l)) : LABEL.test(first!) && rest.every((l) => l === "*" || LABEL.test(l));
+};
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
 export const SHARES: readonly Share[] = ["ticket-branch", "explicit"];
 export const validGlob = (v: unknown): v is string => typeof v === "string" && v.trim() === v && /[^/]/.test(v) && !/^!|[{}\\]|\/\/|(^|\/)\.\.?(\/|$)/.test(v);
@@ -171,6 +178,7 @@ export function parseConfig(raw: any, base: string): Config {
       stallMinutes: or(v.stallMinutes, 30),
       feedbackRounds: v.feedback === undefined ? 3 : v.feedback?.maxRounds,
       commitAuthor: or(v.commitAuthor, "host"),
+      network: or(v.network, "open"),
     };
     check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
     check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
@@ -182,6 +190,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(Array.isArray(r.feedbackAuthors) && r.feedbackAuthors.every(str), `${at}.feedbackAuthors: array of non-empty strings (comment author names, e.g. GitHub logins or emails)`);
     check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
     check(["host", "agent"].includes(r.commitAuthor), `${at}.commitAuthor: "host" | "agent"`);
+    check(["open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
     check(v.feedback === undefined || (obj(v.feedback) && Object.keys(v.feedback).every((k) => k === "maxRounds") && rounds(r.feedbackRounds)), `${at}.feedback: { maxRounds: integer 1-10 }`);
     return r;
   };

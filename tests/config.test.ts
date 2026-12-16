@@ -19,7 +19,7 @@ test("config: defaults applied and errors listed", () => {
   expect(c.reposRoot).toMatch(/\/\.tender\/repos$/);
   expect(c.sources[0]).toEqual({ name: "web", tracker: "github", readyLabel: "agent", needsHumanLabel: "needs-human", inProgressLabel: "in-progress", inReviewLabel: "in-review", readyToMergeLabel: "ready-to-merge" });
   expect(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }).sources[0]).toEqual({ name: "web", tracker: "linear", readyLabel: "agent", needsHumanLabel: "needs-human", team: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", done: ["Done"] });
-  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", profile: defaultProfile() });
+  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", network: "open", profile: defaultProfile() });
   const c2 = config({ reposRoot: "/r", repos: ["acme/web", { name: "acme/api", maxConcurrent: 1, baseBranch: "dev" }] });
   expect(web(c2).path).toBe("/r/acme/web");
   expect(c2.repos["acme/api"]).toMatchObject({ path: "/r/acme/api", sandbox: "nono", maxConcurrent: 1, baseBranch: "dev" });
@@ -178,6 +178,15 @@ test("config: commitAuthor per repo entry, else defaults, else host; any other v
   expect(web(config({ defaults: { sandbox: "nono", commitAuthor: "agent" }, repos: [{ name: "acme/web", commitAuthor: "host" }] }))).toMatchObject({ commitAuthor: "host" });
   expect(() => config({ defaults: { sandbox: "nono", commitAuthor: "bot" } })).toThrow('defaults.commitAuthor: "host" | "agent"');
   for (const v of ["bot", null]) expect(() => config({ repos: [{ name: "acme/web", commitAuthor: v }] })).toThrow('repos[0] (acme/web).commitAuthor: "host" | "agent"');
+});
+
+test("config: network per repo entry, else defaults, else open; hosts follow nono's wildcard rules", () => {
+  expect(web(config())).toMatchObject({ network: "open" });
+  expect(web(config({ defaults: { sandbox: "nono", network: "closed" } }))).toMatchObject({ network: "closed" });
+  const hosts = ["docs.example.com", "*.npmjs.org", "jenkins.*.ci.example.com", "a.*.*.example.com", "intranet", "example.*", "*.com", "10.0.0.1"];
+  expect(web(config({ defaults: { sandbox: "nono", network: "closed" }, repos: [{ name: "acme/web", network: hosts }] }))).toMatchObject({ network: hosts });
+  for (const v of [[], ["api*.x.com"], ["*.*"], ["*"], ["*.*.example.com"], ["*.foo.*.example.com"], ["**.x.com"], ["*example.com"], ["a..com"], ["Example.com"], ["https://example.com"], ["example.com:443"], "all", null]) expect(() => config({ repos: [{ name: "acme/web", network: v }] })).toThrow("repos[0] (acme/web).network: ");
+  expect(() => config({ defaults: { sandbox: "nono", network: ["*.*"] } })).toThrow("defaults.network: ");
 });
 
 test("config: a profile in defaults or on a repo entry, each validated once; tender's own by default", () => {

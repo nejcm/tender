@@ -5,7 +5,7 @@ import type { Deliverer } from "../node/deliver";
 import type { Failure } from "./failure";
 import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live } from "../session/state";
-import type { Io } from "../types";
+import type { Io, Repo } from "../types";
 import { clean, save } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
@@ -60,6 +60,13 @@ export function authProfile<T extends { network?: { allow_domain?: string[]; cre
       }
     }
   }
+  return profile;
+}
+
+/** A session profile's `allow_domain` for the repo's `network`; nono's `deny_domain` still applies under `"*"`. */
+export function netProfile<T extends { network?: { allow_domain?: string[] } }>(profile: T, network: Repo["network"], extraDomains: string[]): T {
+  const net = (profile.network ??= {});
+  net.allow_domain = network === "open" ? ["*"] : [...new Set([...(net.allow_domain ?? []), ...(network === "closed" ? [] : network), ...extraDomains])];
   return profile;
 }
 

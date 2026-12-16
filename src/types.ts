@@ -26,6 +26,8 @@ export interface Repo {
   feedbackRounds: number;
   /** Who session commits name as author: the host's git identity, or tender's agent identity with the agent and model. */
   commitAuthor: "host" | "agent";
+  /** Session egress: `open` any host but the profile's deny list, `closed` the profile's hosts plus provider, hub and credential routes, or those plus these hosts. */
+  network: "open" | "closed" | string[];
   profile: Profile;
 }
 

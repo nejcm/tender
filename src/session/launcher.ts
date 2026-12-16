@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authSource, authState, BrokenAuth, type AgentName, recordedAgentConfig } from "../agents";
-import { authCommand, authProfile, type AuthResolution, tmpHome, writeAuthFiles } from "../agents/agent";
+import { authCommand, authProfile, type AuthResolution, netProfile, tmpHome, writeAuthFiles } from "../agents/agent";
 import { repoDir, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
@@ -481,7 +481,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   put(io, promptFile, text);
   const profile = nono ? `${wt}.nono.json` : undefined;
   const sources = Object.values(auth);
-  if (profile) put(io, profile, JSON.stringify(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources)), 0o600);
+  if (profile) put(io, profile, JSON.stringify(netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources), r.network, [])), 0o600);
   remove(io, `${wt}.exit`);
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources }, AGENT_NAMES.flatMap((a) => agentExeGrant(a))), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.

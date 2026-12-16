@@ -805,6 +805,23 @@ test("an API-key launch composes the supplied profile with both providers' route
   expect(cmds.some((c) => c.startsWith("tmux new-window"))).toBe(true);
 });
 
+test("a session profile follows the repo's network: open by default with the deny list, closed as the template plus provider hosts, or closed plus an allowlist", async () => {
+  const net = async (network?: unknown) => {
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    await pass(config(network === undefined ? {} : { defaults: { sandbox: "nono", network } }), fakeIo(noPr).io, () => tr, tenderFixture());
+    const p = JSON.parse(readFileSync(join(root, "acme/web/gh-1.nono.json"), "utf8")).network;
+    rmSync(join(root, "acme"), { recursive: true });
+    return p;
+  };
+  const template = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", "tender-claude.json"), "utf8")).network;
+  const open = await net();
+  expect(open.allow_domain).toEqual(["*"]);
+  expect(open.deny_domain).toEqual(["pastebin.com", "*.pastebin.com", "webhook.site", "*.webhook.site", "requestbin.com", "*.requestbin.com", "*.ngrok.io", "*.ngrok-free.app", "transfer.sh", "*.trycloudflare.com"]);
+  const closed = [...template.allow_domain, "api.anthropic.com"];
+  expect((await net("closed")).allow_domain).toEqual(closed);
+  expect((await net(["docs.example.com", "*.npmjs.org"])).allow_domain).toEqual([...closed, "docs.example.com", "*.npmjs.org"]);
+});
+
 test("an API-key launch on a sandbox none lane reads the key in its script, never writing it", async () => {
   repoFiles["config.yaml"] = "agent: codex\n";
   const key = fakeApiKey("codex");
