@@ -15,7 +15,7 @@ export const AGENTS: Record<AgentName, Agent> = { claude, codex, antigravity };
 export const DEFAULT_AGENT: AgentName = "claude";
 /** Agent CLIs a repo's `agentClis` may grant: each exe's name, the home-relative dirs it writes and the hosts it calls with any method. Not `agent`, which can be another vendor's CLI. */
 export const AGENT_CLIS: Record<string, { dirs: string[]; hosts: string[] }> = {
-  // Every nono session already runs these with tender's own login in its sidecar config dirs, so listing them grants nothing more.
+  // Both already use the session's config dirs and any available credentials.
   claude: { dirs: [], hosts: [] },
   codex: { dirs: [], hosts: [] },
   "cursor-agent": { dirs: [".cursor", ".config/cursor", ".local/share/cursor-agent"], hosts: ["cursor.com", "*.cursor.com", "*.cursor.sh"] },

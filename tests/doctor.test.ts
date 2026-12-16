@@ -5,7 +5,7 @@ import { type Check, checks, doctor, preflight, script, startsCheck, verdicts } 
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
-import { BARE, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
+import { BARE, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
 useTempRoot();
@@ -418,6 +418,14 @@ test("doctor: the probe sandbox reads the agent CLI on PATH, and a failed start 
   expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
   expect(runs[0]!.join(" ")).toContain(`--read-file ${bin}/claude `);
   expect(lines).toContain("  nono exited 1: claude --version failed in the sandbox: no such file");
+});
+
+test("doctor refuses a later CLI linked into the Antigravity login store before running nono", async () => {
+  const store = cliInLoginStore("claude");
+  const { io, cmds } = fakeIo();
+  await expect(doctor(config(), io, TENDER_DIR, () => {}, "linux")).rejects.toThrow(`reaches ${store}, which no sandbox may read`);
+  expect(cmds.some((c) => c.startsWith("nono run"))).toBe(false);
+  expect(scratch()).toEqual([]);
 });
 
 test("doctor probes the Antigravity API-key file for read denial in every agent's sandbox, and reaches the Gemini API only in Antigravity's", () => {
