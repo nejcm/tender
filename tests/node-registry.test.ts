@@ -9,7 +9,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
-import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
+import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, TENDER_HOOK, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
 import { AGENTS } from "../src/agents";
 import type { Config } from "../src/types";
@@ -302,7 +302,7 @@ test("hook install merges the Codex node hooks into hooks.json, keeping the deve
 });
 
 test("hook install sets one named tender hook in Antigravity's hooks.json, keeping the developer's own and replacing an older tender path", () => {
-  const merge = AGENTS.antigravity.hooks.merge!;
+  const merge = (text: string, command: string) => AGENTS.antigravity.hooks.merge!(text, command, TENDER_HOOK);
   const old = "cd / && exec '/old/tender' hook antigravity --config '/x/tender.json'";
   const cmd = "cd / && exec '/new/tender' hook antigravity --config '/x/tender.json'";
   const own = { guard: { PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "guard" }] }] }, hi: { enabled: false, SessionStart: [{ type: "command", command: "notify-send hi" }] } };
@@ -312,7 +312,12 @@ test("hook install sets one named tender hook in Antigravity's hooks.json, keepi
   expect(s.tender.Stop).toEqual([{ type: "command", command: cmd, timeout: 10 }]);
   expect(once).not.toContain("/old/tender");
   expect(merge(once, cmd)).toBe(once);
+  const compact = JSON.stringify({ tender: s.tender, ...own });
+  expect(merge(compact, cmd)).toBe(compact);
+  expect(JSON.parse(merge(JSON.stringify({ ...own, tender: { Stop: [{ type: "command", command: old }] } }), cmd))).toEqual(s);
   expect(JSON.parse(merge("", cmd))).toEqual(JSON.parse(AGENTS.antigravity.hooks.print(cmd)));
+  for (const foreign of ["my own thing", { PreInvocation: [{ type: "command", command: "mine" }] }, { Stop: [{ type: "command", command: old }, { type: "command", command: "mine" }] }, {}])
+    expect(() => merge(JSON.stringify({ ...own, tender: foreign }), cmd)).toThrow(`its "tender" hook is not tender's: rename or remove it`);
   expect(() => merge("[]", cmd)).toThrow("not a JSON object");
   expect(() => merge("{", cmd)).toThrow();
 });
@@ -355,6 +360,12 @@ test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR, CODEX_H
     const bad = run(cli);
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toStartWith(`skip ${file}: `);
+  }
+  const agyFile = join(root, ".gemini", "config", "hooks.json");
+  for (const mine of ['{"tender":"my own thing"}', '{"tender":{"Stop":[{"type":"command","command":"mine"}]}}']) {
+    writeFileSync(agyFile, mine);
+    const foreign = run("antigravity");
+    expect([foreign.exitCode, foreign.stderr.toString(), readFileSync(agyFile, "utf8")]).toEqual([1, `skip ${agyFile}: its "tender" hook is not tender's: rename or remove it\n`, mine]);
   }
 }, CLI_TIMEOUT);
 

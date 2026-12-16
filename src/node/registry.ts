@@ -160,7 +160,8 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   return JSON.stringify(AGENTS[cli].hooks.reply(event, text));
 }
 
-const TENDER_HOOK = new RegExp(`^cd \\/ && exec .* hook (?:${AGENT_NAMES.join("|")}) --config `);
+/** Any tender node hook's command, from any binary or config path. */
+export const TENDER_HOOK = new RegExp(`^cd \\/ && exec .* hook (?:${AGENT_NAMES.join("|")}) --config `);
 
 /** An agent CLI's `hooks.file` text with the node hook `command` on each of its events, replacing tender's older node hooks; other settings and hooks stay. */
 export function withHooks(text: string, command: string) {
@@ -185,7 +186,7 @@ export function withHooks(text: string, command: string) {
 }
 
 /** Merges the node hook `command` into `file`, the CLI's own config; false when it already had it. */
-export function installHooks(file: string, command: string, merge = withHooks) {
+export function installHooks(file: string, command: string, merge: (text: string, command: string, ours: RegExp) => string = withHooks) {
   let text = "";
   try {
     text = readFileSync(file, "utf8");
@@ -194,7 +195,7 @@ export function installHooks(file: string, command: string, merge = withHooks) {
   }
   let out: string;
   try {
-    out = merge(text, command);
+    out = merge(text, command, TENDER_HOOK);
   } catch (e) {
     throw new Error(`${file}: ${(e as Error).message}`);
   }

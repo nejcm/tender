@@ -126,7 +126,11 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     writeFileSync(join(dir, "nono", "tender-judge.json"), JSON.stringify(profile));
     const box = nonoRun("tender-judge", dir, grants);
     const res = await io.run([...box, ...authCommand([auth], judgeArgv(agent, exe, model, prompt, dir, spec, off, authName(cfg, agent)))], join(dir, "cwd"), JUDGE_SECS, { env, max: 1024 * 1024 });
-    held.push(...(auth.tokens?.() ?? []));
+    try {
+      held.push(...(auth.tokens?.() ?? []));
+    } catch (e) {
+      io.log(`intake: ${agent}'s login copy was not re-read after its run, so only the tokens written before it are checked: ${(e as Error).message}`);
+    }
     if (held.some((x) => res.out.includes(x) || res.err.includes(x))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
     const why = `${agent} exited ${res.code}: ${clean(res.err || res.out, 300)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);

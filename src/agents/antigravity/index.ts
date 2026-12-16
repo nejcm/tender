@@ -128,6 +128,11 @@ const nodeHook = (command: string) => {
   return { SessionStart: handlers, Stop: handlers };
 };
 
+const tenders = (hook: unknown, ours: RegExp) => {
+  const commands = hook && typeof hook === "object" && !Array.isArray(hook) ? Object.values(hook).filter(Array.isArray).flat().map((h) => h?.command) : [];
+  return commands.length > 0 && commands.every((c) => typeof c === "string" && ours.test(c));
+};
+
 export const antigravity: Agent = {
   binary: "agy",
   optIn: true,
@@ -177,9 +182,10 @@ export const antigravity: Agent = {
   userHome: (_env, home) => join(home, ".gemini"),
   hooks: {
     file: "config/hooks.json",
-    merge: (text, command) => {
+    merge: (text, command, ours) => {
       const s = text.trim() ? JSON.parse(text) : {};
       if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("not a JSON object");
+      if (Object.hasOwn(s, NODE_HOOK) && !tenders(s[NODE_HOOK], ours)) throw new Error(`its "${NODE_HOOK}" hook is not tender's: rename or remove it`);
       return JSON.stringify(s[NODE_HOOK]) === JSON.stringify(nodeHook(command)) ? text : `${JSON.stringify({ ...s, [NODE_HOOK]: nodeHook(command) }, null, 2)}\n`;
     },
     print: (command) => JSON.stringify({ [NODE_HOOK]: nodeHook(command) }, null, 2),

@@ -136,7 +136,7 @@ test("seed makes a fresh private .gemini when the session runs agy or is sandbox
   agy.seed(io, wt, wt, { primary: true, nono: false });
   expect(readdirSync(home, { recursive: true }).sort()).toEqual([".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/cache", ".gemini/antigravity-cli/cache/onboarding.json"]);
   expect(JSON.parse(readFileSync(join(home, ".gemini/antigravity-cli/cache/onboarding.json"), "utf8"))).toEqual({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: true, onboardingComplete: true });
-  expect([statSync(home).mode & 0o777, statSync(join(home, ".gemini")).mode & 0o777]).toEqual([0o700, 0o700]);
+  expect([statSync(home).mode & 0o777, statSync(join(home, ".gemini")).mode & 0o777, statSync(join(home, ".gemini/antigravity-cli/cache/onboarding.json")).mode & 0o777]).toEqual([0o700, 0o700, 0o600]);
   agy.seed(io, join(root, "gh-2"), wt, { primary: false, nono: true });
   expect(readdirSync(antigravityHome(join(root, "gh-2")))).toEqual([".gemini"]);
   agy.seed(io, join(root, "gh-3"), wt, { primary: false, nono: false });
@@ -486,9 +486,11 @@ test("an antigravity judge on the login source whose output holds a token of its
   try {
     fakeAgyLogin();
     const reply = (reason: string) => ({ out: JSON.stringify({ status: "SUCCESS", response: JSON.stringify({ worth: 1, reason }) }) });
+    let logs: string[] = [];
     const judge = async (run: (copy: string) => { code?: number; out: string; err?: string }) => {
-      const { io } = fakeIo((argv) => (argv[0] === "mise" ? { out: process.execPath } : argv[0] === "nono" ? run(join(dirname(argv[4]!), "..", "home", TOKEN_FILE)) : undefined));
-      return runJudge(cfg, io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" });
+      const fake = fakeIo((argv) => (argv[0] === "mise" ? { out: process.execPath } : argv[0] === "nono" ? run(join(dirname(argv[4]!), "..", "home", TOKEN_FILE)) : undefined));
+      logs = fake.logs;
+      return runJudge(cfg, fake.io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" });
     };
     const refused = { error: "antigravity's output holds a token of its login copy, so it is not passed on" };
     expect(await judge(() => reply("see 1//fixture-refresh"))).toEqual(refused);
@@ -496,6 +498,10 @@ test("an antigravity judge on the login source whose output holds a token of its
     const refreshed = (copy: string) => (writeFileSync(copy, JSON.stringify(agyToken({ access_token: "ya29.refreshed", refresh_token: "1//fixture-refresh", expiry: "2030-01-01T00:00:00Z" }))), reply("ya29.refreshed"));
     expect(await judge(refreshed)).toEqual(refused);
     expect(await judge((copy) => (rmSync(copy), reply("1//fixture-refresh")))).toEqual(refused);
+    const replaced = (said: string) => (copy: string) => (rmSync(copy), writeFileSync(copy, JSON.stringify(agyToken({ access_token: "ya29.new", refresh_token: "1//fixture-refresh", expiry: "2030-01-01T00:00:00Z" }))), chmodSync(copy, 0o644), reply(said));
+    expect(await judge(replaced("1//fixture-refresh"))).toEqual(refused);
+    expect(await judge(replaced("fine"))).toEqual({ reply: { worth: 1, reason: "fine" } });
+    expect(logs).toEqual([expect.stringContaining("intake: antigravity's login copy was not re-read after its run, so only the tokens written before it are checked: ")]);
     expect(await judge(() => reply("fine"))).toEqual({ reply: { worth: 1, reason: "fine" } });
   } finally {
     which.mockRestore();
