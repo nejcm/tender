@@ -172,36 +172,6 @@
     ]
   },
   "network": {
-    "allow_domain": [
-      "github.com",
-      {
-        "domain": "api.github.com",
-        "endpoints": [
-          {
-            "method": "GET",
-            "path": "/**"
-          },
-          {
-            "method": "HEAD",
-            "path": "/**"
-          }
-        ]
-      },
-      "chatgpt.com",
-      "auth.openai.com"
-    ],
-    "deny_domain": [
-      "pastebin.com",
-      "*.pastebin.com",
-      "webhook.site",
-      "*.webhook.site",
-      "requestbin.com",
-      "*.requestbin.com",
-      "*.ngrok.io",
-      "*.ngrok-free.app",
-      "transfer.sh",
-      "*.trycloudflare.com"
-    ],
     "credentials": [
       "github",
       "github_git"

@@ -362,6 +362,7 @@ export const githubForge: Forge = {
   gitAuth: ["-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential"],
   tools: ["gh"],
   sandboxProbe: "`gh api user` works, a comment POST and `gh pr view` fail with HTTP 403",
+  sessionHosts: ["github.com", { domain: "api.github.com", endpoints: ["GET", "HEAD"].map((method) => ({ method, path: "/**" })) }],
   contentHosts: ["raw.githubusercontent.com", "codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"],
   prFeed,
   tokenFile: appTokenFile,

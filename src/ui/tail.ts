@@ -157,8 +157,13 @@ export function transcript(wt: string, agent?: AgentName, home = homedir(), sinc
 
 /** Last write (ms) to any transcript `transcript()` could pick, or under its same-named dir, where an agent may keep that session's subagent transcripts. */
 export function stamp(wt: string, agent?: AgentName, home = homedir(), since = 0) {
-  const owned = (agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => a.transcripts(wt, home).filter((p) => (mtime(p) ?? -1) >= since && headCwd(p, a.cwd) === wt));
-  const writes = owned.flatMap((p) => [p, ...jsonl(p.replace(/\.jsonl$/, ""), true)]).map((f) => mtime(f) ?? 0);
+  const files = (agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => {
+    const listed = new Set(a.transcripts(wt, home));
+    const owned = [...listed].filter((p) => (mtime(p) ?? -1) >= since && headCwd(p, a.cwd) === wt);
+    // A transcript the agent lists already had its cwd checked, so a nested one recorded for another worktree is not counted again.
+    return [...owned, ...owned.flatMap((p) => jsonl(p.replace(/\.jsonl$/, ""), true)).filter((f) => !listed.has(f))];
+  });
+  const writes = files.map((f) => mtime(f) ?? 0);
   return writes.length ? Math.max(...writes) : undefined;
 }
 

@@ -13,7 +13,7 @@ import { phaseProgress, type PhaseStatus } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
 import type { AuthState } from "../protocol";
-import { transcript, withFile } from "./tail";
+import { stamp, transcript, withFile } from "./tail";
 import type { Config, Io } from "../types";
 import { clean, mtime } from "../util";
 
@@ -87,7 +87,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const agent = recordedAgent(dir, id);
       const t = transcript(wt, agent, home, started) ?? null;
       const session = ended !== undefined ? "ended" : wins.has(winName(r.key, id)) ? "running" : handedOff(dir, id) ? "handoff" : "orphan";
-      const idleMs = t ? Math.max(0, now - (mtime(t) ?? now)) : null;
+      const idleMs = t ? Math.max(0, now - (stamp(wt, agent, home, started) ?? now)) : null;
       const resolved = resolve(session, agent && feeds[agent]?.(wt, started ?? 0, now), idleMs, now);
       const pr = savedPr(dir, id);
       // Answers are only delivered before a PR exists, so an open question after it is not news.

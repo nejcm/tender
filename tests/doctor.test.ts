@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { type Check, checks, doctor, preflight, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
-import { CURATED } from "../src/agents/agent";
+import { CURATED } from "../src/config/network";
 import { BARE, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 
@@ -186,7 +186,7 @@ test("doctor: probes each network mode the agent's repos use, labelled with it, 
   denyExample = true;
   lines.length = 0;
   expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
-  expect(lines.join("\n")).toContain("  FAIL  network open: example.com reaches, pastebin.com (deny list) is refused\n        example.com (a 403 means a network.deny_domain entry in nono/tender-claude.json covers it): curl: (7) CONNECT tunnel failed, response 403 000");
+  expect(lines.join("\n")).toContain("  FAIL  network open: example.com reaches, pastebin.com (deny list) is refused\n        example.com (a 403 means a DENY entry in src/config/network.ts covers it): curl: (7) CONNECT tunnel failed, response 403 000");
 });
 
 test("doctor: a network refusal passes only on nono's CONNECT 403; a reached or timed-out denied host fails", () => {

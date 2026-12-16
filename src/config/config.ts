@@ -53,7 +53,7 @@ const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 // nono 0.81.0 refuses a leading "*." combined with another "*"; elsewhere "*" must be one whole label.
-const validHost = (h: unknown) => {
+export const validHost = (h: unknown) => {
   if (typeof h !== "string" || h.length > 253) return false;
   const [first, ...rest] = h.split(".");
   return first === "*" ? rest.length > 0 && rest.every((l) => LABEL.test(l)) : LABEL.test(first!) && rest.every((l) => l === "*" || LABEL.test(l));
@@ -172,7 +172,7 @@ export function parseConfig(raw: any, base: string): Config {
   const stringMap = (v: unknown) => v === undefined || (obj(v) && Object.values(v).every((x) => typeof x === "string"));
   const https = (v: unknown) => typeof v === "string" && URL.canParse(v) && new URL(v).protocol === "https:" && validHost(new URL(v).hostname) && !new URL(v).hostname.includes("*");
   check(raw.mcpServers === undefined || obj(raw.mcpServers), "mcpServers: object of server name to its definition");
-  const mcpServers: Record<string, McpServer> = {};
+  const mcpServers: Record<string, McpServer> = Object.create(null);
   const paths = (v: unknown) => (Array.isArray(v) && v.every(str) ? v.map((p) => expand(p, base)) : v);
   for (const [name, def] of Object.entries(obj(raw.mcpServers) ? raw.mcpServers : {})) {
     const at = `mcpServers.${name}`;

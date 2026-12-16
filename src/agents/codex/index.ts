@@ -47,6 +47,7 @@ export const codex: Agent = {
   efforts: ["minimal", "low", "medium", "high", "xhigh"],
   home: codexHome,
   envPrefixes: ["CODEX", "OPENAI"],
+  sessionHosts: ["chatgpt.com", "auth.openai.com"],
   seed: (io, wt, root, { primary, mcp }) => {
     const warning = primary && codexHooksWarning(io.home);
     if (warning) io.log(warning);

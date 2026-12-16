@@ -78,6 +78,7 @@ Host and repo configuration.
 
 - `src/config/config.ts`: `tender.json` parsing and the repo allowlist.
 - `src/config/repo-config.ts`: a repo's `.tender/` read from its base branch, validated, cached per commit and combined with the host settings.
+- `src/config/network.ts`: the session network lists, edited by hand: `DENY`, the deny list every session profile gets, and `CURATED`, the read-only package registries and docs hosts. `netProfile` in `src/agents/agent.ts` applies them; each other host lives with its owner: the forge's `sessionHosts` and `contentHosts`, an agent's `sessionHosts`, `AGENT_CLIS` in `src/agents/index.ts`. `nono/tender-claude.json` and `nono/tender-codex.json` hold no host list.
 - `src/config/profile.ts`: a profile's `types.yaml` and instruction paths, validated and confined to the profile, the repo-over-profile type merge and a ticket's type.
 
 ## `src/trackers/`
@@ -103,14 +104,14 @@ Adding a forge:
 - `src/forges/<name>/` implementing every non-optional `Forge` member, its PR reads mapped to `Pr`, `PrFile` and `Check`.
 - A `repos[].forge` config key, or the host inferred from the clone's origin, and `forgeOf` choosing by it.
 - `prompts/protocol.md` and `prompts/header.md` text, worded for GitHub today, as `{{forge…}}` variables.
-- A nono profile per agent (`nono/tender-*.json`) with the forge's API host, git credential helper and token env.
+- Its `sessionHosts` (git remote and API hosts) and `contentHosts`, and a nono profile per agent (`nono/tender-*.json`) with its git credential helper, credential routes and token env.
 - The CLI checks and login in `scripts/setup.sh` and `scripts/run.sh`.
 - `repoToken` only if the hub should mint per-claim tokens for it; it takes a `GithubApp` today, so the hub's App config needs a forge-neutral shape first.
 - Route the calls that use `forgeOf()` with no repo, which all get GitHub today:
   - by the session's repo: the launcher's `RESTART`, `CONTINUE` and `RELAUNCH` prompt fragments (built once at module load, `src/session/launcher.ts`) and the sandbox env line (`sessionEnv` in `launcher`);
   - by the URL's host, for calls that have only a PR URL: `prKey` in `src/hub/tasks.ts` (`prOwner`, `addRef`, `report`), `sameRepo` in the gate's `foreign` and `parsePr`/`prKey` in its merge-marker `reconcile` (`src/hub/gate.ts`), and `isPrUrl` in `src/ui/dash.ts` and `src/ui/status.ts`;
   - by the remote's host: `remoteRepo` in `originRepo` (`src/config/config.ts`), which names a session's repo and `check`'s profile, and in `tend` (`src/node/link.ts`), which verifies it; `sshAliases` from `tender.json` is passed through as the hosts that stand for this one;
-  - over every configured repo's forge: the service's tool list (`tools`, `src/service.ts`) and doctor's sandbox probe text (`sandboxProbe`, `src/doctor.ts`) and its curated-network profile (`contentHosts`, which `launch()` already takes from the session's repo).
+  - over every configured repo's forge: the service's tool list (`tools`, `src/service.ts`) and doctor's sandbox probe text (`sandboxProbe`, `src/doctor.ts`) and its network profile (`sessionHosts` and `contentHosts`, which `launch()` already takes from the session's repo).
 - `prFeed`: the hub's PR intake for its repos, the watch `<name>.prs` on the route `/v1/hooks/<name>`; PRs a worker reports itself (`/v1/tasks/:id/report`) skip it. `watches` adds it only when no GitHub source carries the PRs, so a second forge also needs `watches` to add its feed beside a GitHub source.
 
 ## `src/agents/`

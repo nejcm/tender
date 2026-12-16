@@ -6,6 +6,7 @@ import type { Failure } from "./failure";
 import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live } from "../session/state";
 import type { Io, McpServer, Repo } from "../types";
+import { CURATED, DENY } from "../config/network";
 import { clean, save } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
@@ -65,23 +66,6 @@ export function authProfile<T extends { network?: { allow_domain?: AllowDomain[]
   return profile;
 }
 
-/** Package registries and docs hosts a `"curated"` or listed session reaches, with the forge's `contentHosts`: each serves content with no sink an attacker can read back (no user-deployable sites, request logs its owner sees, or anonymous write). */
-export const CURATED = [
-  "registry.npmjs.org",
-  "registry.yarnpkg.com",
-  "pypi.org",
-  "files.pythonhosted.org",
-  "crates.io",
-  "static.crates.io",
-  "index.crates.io",
-  "rubygems.org",
-  "bun.sh",
-  "nodejs.org",
-  "developer.mozilla.org",
-  "docs.python.org",
-  "docs.rs",
-];
-
 const hostOf = (d: AllowDomain) => (typeof d === "string" ? d : d.domain);
 const readOnly = (domain: string): AllowDomain => ({ domain, endpoints: ["GET", "HEAD"].map((method) => ({ method, path: "/**" })) });
 const anyMethod = (domain: string): AllowDomain => ({ domain, endpoints: [{ method: "*", path: "/**" }] });
@@ -95,9 +79,10 @@ const overlaps = (a: string, b: string) => {
   return lengthsFit && fx.every((l, i) => i >= fy.length || l === fy[i] || l === "*" || fy[i] === "*");
 };
 
-/** A session profile's `allow_domain` for the repo's `network`, `contentHosts` its forge's: curated and listed hosts read-only, `extraDomains` any method; nono's `deny_domain` still applies under `"*"`. */
-export function netProfile<T extends { network?: { allow_domain?: AllowDomain[] } }>(profile: T, network: Repo["network"], contentHosts: string[], extraDomains: string[]): T {
+/** A session profile's `allow_domain` for the repo's `network`, `contentHosts` its forge's: the profile's hosts and `extraDomains` any method, curated and listed hosts read-only; `DENY` applies under every mode. */
+export function netProfile<T extends { network?: { allow_domain?: AllowDomain[]; deny_domain?: string[] } }>(profile: T, network: Repo["network"], contentHosts: string[], extraDomains: string[]): T {
   const net = (profile.network ??= {});
+  net.deny_domain = DENY;
   if (network === "open") {
     net.allow_domain = ["*"];
     return profile;
@@ -137,6 +122,8 @@ export interface Agent {
   home(wt: string): string;
   /** Env prefixes a repo script secret may not use. */
   envPrefixes: string[];
+  /** Hosts its CLI calls with any method whatever the login source; every nono session gets them, since any session may run any agent CLI. */
+  sessionHosts?: string[];
   /** Makes the session's config dir fresh at each start; `mcp`, the repo's picked MCP servers by name. */
   seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean; mcp?: Record<string, McpServer> }): void;
   /** Its credential sources; the first is the default. */

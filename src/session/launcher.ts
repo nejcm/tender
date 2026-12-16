@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { AGENT_CLIS, AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authSource, authState, BrokenAuth, type AgentName, recordedAgentConfig } from "../agents";
-import { authCommand, authProfile, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
+import { type AllowDomain, authCommand, authProfile, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
 import { apiKey } from "../agents/api-key";
 import { repoDir, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
+import type { Forge } from "../forges/forge";
 import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
@@ -64,8 +65,14 @@ const MAX_PROMPT_KIB = 120;
 export const nonoRun = (profile: string, tenderDir: string, grants: [string, string][], quote = (s: string) => s) =>
   ["nono", "run", "--no-rollback-prompt", "--profile", quote(isAbsolute(profile) ? profile : join(tenderDir, "nono", `${profile}.json`)), ...grants.flatMap(([flag, path]) => [flag, quote(path)]), "--"];
 
-export const nonoAuthProfile = (tenderDir: string, profile: string, auth: AuthResolution[]) =>
-  authProfile(JSON.parse(readFileSync(join(tenderDir, "nono", `${profile}.json`), "utf8")), auth);
+export const nonoAuthProfile = (tenderDir: string, profile: string, auth: AuthResolution[], hosts: AllowDomain[] = []) => {
+  const p = JSON.parse(readFileSync(join(tenderDir, "nono", `${profile}.json`), "utf8"));
+  if (hosts.length) p.network = { ...p.network, allow_domain: [...hosts, ...(p.network?.allow_domain ?? [])] };
+  return authProfile(p, auth);
+};
+
+/** What every session profile allows before its auth, network and MCP hosts: the forge's and each agent CLI's. */
+export const sessionHosts = (forge: Pick<Forge, "sessionHosts">): AllowDomain[] => [...forge.sessionHosts, ...Object.values(AGENTS).flatMap((a) => a.sessionHosts ?? [])];
 
 export const scopePrefix = (cfg: Config) => `tender-${createHash("sha256").update(cfg.workspaceRoot).digest("hex").slice(0, 8)}`;
 
@@ -494,7 +501,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   else remove(io, mcpFile);
   const writeHosts = [...servers.flatMap((s) => [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]), ...r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)];
   if (profile) {
-    const p = netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources), r.network, forgeOf(r.key).contentHosts, writeHosts);
+    const p = netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources, sessionHosts(forgeOf(r.key))), r.network, forgeOf(r.key).contentHosts, writeHosts);
     // nono refuses to start when a grant covers a denied file, so a key under a readable dir fails closed.
     p.filesystem.deny = [...new Set([...(p.filesystem.deny ?? []), ...Object.values(cfg.repos).flatMap((x) => Object.values(x.secrets).map((s) => s.file))])];
     put(io, profile, JSON.stringify(p), 0o600);
