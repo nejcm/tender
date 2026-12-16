@@ -14,6 +14,8 @@ export interface Phase {
 }
 export const RANK: Record<PhaseStatus, number> = { todo: 0, "in-progress": 1, done: 2 };
 export const MAX_PHASES = 20;
+/** The keys every feedback round records (prompts/protocol.md); the hub takes them beyond `MAX_PHASES`. */
+export const ROUND_KEYS = ["feedback", "review"];
 const KEY = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const PHASE_MARK = "tender-phase: ";
 export const footer = (body: string) => body.trimEnd().split("\n").at(-1)!.trim();
