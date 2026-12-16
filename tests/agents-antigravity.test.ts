@@ -1,13 +1,16 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { expect, spyOn, test } from "bun:test";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { AGENTS, agentSecrets } from "../src/agents";
 import { antigravityHome } from "../src/agents/antigravity";
 import { parseRepoConfig, type Entry } from "../src/config/repo-config";
 import { startsCheck } from "../src/doctor";
+import { SPECS } from "../src/intake-protocol";
 import { serviceJob } from "../src/service";
+import { runJudge } from "../src/session/intake";
 import { launcher, scopeUnit } from "../src/session/launcher";
-import { config, fakeIo, root, useTempRoot, web } from "./helpers";
+import { TENDER_DIR } from "../src/util";
+import { config, FAKE_API_KEY, fakeApiKey, fakeIo, root, useTempRoot, web } from "./helpers";
 
 useTempRoot();
 
@@ -63,7 +66,6 @@ test("antigravity keeps its config under the sidecar's .gemini, takes efforts lo
   expect(agy.resume(undefined, "go")).toEqual(["agy", "-i", "go"]);
   expect(agy.transcripts("/ws/a", root)).toEqual([]);
   expect([agy.events({ type: "assistant" }), agy.say({ type: "assistant" })]).toEqual([[], ""]);
-  expect(() => agy.judge.argv("agy", "m", "p", "/d", { system: "s", schema: {} } as any, [])).toThrow("antigravity judge: not supported yet");
 });
 
 test("transcripts lists only the regular .db files directly in the conversations dir, never through a symlink; live state is unknown", async () => {
@@ -141,4 +143,37 @@ test("the service PATH and the sandbox start check look up the agy binary, not t
   expect(startsCheck("antigravity", "/ws/a")).toContain(`o=$(agy --version 2>&1 </dev/null) || { echo "agy --version failed in the sandbox:`);
   rmSync(join(bin, "agy"));
   expect(serviceJob("run", ["/bin/tender"], "/c/tender.json", "/c", false).env!.PATH!.split(":")).not.toContain(bin);
+});
+
+test("an antigravity judge runs under nono with only the Gemini API route and domain, agy's HOME its scratch home, and the phantom checked first", async () => {
+  const key = fakeApiKey("antigravity");
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  const exe = realpathSync(process.execPath);
+  try {
+    const { io } = fakeIo((argv, opts) => {
+      if (argv[0] === "mise") return { out: process.execPath };
+      if (argv[0] !== "nono") return;
+      const profile = readFileSync(argv[4]!, "utf8");
+      const network = JSON.parse(profile).network;
+      expect(network.allow_domain).toEqual(["generativelanguage.googleapis.com"]);
+      expect(network.credentials).toEqual(["gemini"]);
+      expect(network.custom_credentials.gemini).toMatchObject({ credential_key: `file://${key}`, env_var: "GEMINI_API_KEY", inject_header: "x-goog-api-key" });
+      expect(opts?.env?.HOME).toBe(root);
+      expect(opts?.env?.GEMINI_API_KEY).toBeUndefined();
+      expect(profile + JSON.stringify(opts?.env)).not.toContain(FAKE_API_KEY);
+      const [shell, flag, setup, label, ...cmd] = argv.slice(argv.indexOf("--") + 1);
+      expect(cmd.slice(0, 7)).toEqual(["env", `HOME=${join(dirname(argv[4]!), "..", "home")}`, exe, "--mode", "plan", "--output-format", "json"]);
+      expect(cmd.at(-2)).toBe("-p");
+      expect(cmd.at(-1)).toStartWith(SPECS.verdict.system);
+      expect(cmd.at(-1)).toEndWith("\n\np");
+      const phantom = "1234567890abcdef".repeat(4);
+      const boot = (k: string) => Bun.spawnSync([shell!, flag!, setup!, label!, "/bin/true"], { env: { ...opts?.env, GEMINI_API_KEY: k, NONO_PROXY_TOKEN: phantom } }).exitCode;
+      expect([boot(phantom), boot(FAKE_API_KEY)]).toEqual([0, 1]);
+      return { out: JSON.stringify({ status: "SUCCESS", response: '{"worth":1}' }) };
+    });
+    expect(await runJudge(config(), io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "gemini-4-neon-high", prompt: "p" })).toEqual({ reply: { worth: 1 } });
+    expect(readdirSync(join(root, ".intake"))).toEqual([]);
+  } finally {
+    which.mockRestore();
+  }
 });

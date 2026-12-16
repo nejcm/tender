@@ -185,7 +185,7 @@ A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejec
 
 | key | type | default | |
 |---|---|---|---|
-| `hub.judge.agent` | `"claude"` \| `"codex"` | required with `hub.judge` | the CLI that scores shadow intake tickets, see [Judge](intake.md#judge) |
+| `hub.judge.agent` | `"claude"` \| `"codex"` \| `"antigravity"` | required with `hub.judge` | the CLI that scores shadow intake tickets, see [Judge](intake.md#judge) |
 | `hub.judge.model` | string | required with `hub.judge` | the model name passed to `--model` / `-m`; no default |
 | `hub.judge.maxPerRun` | integer 1–100 | `10` | agent calls per `tender intake` run, across all rules and guardrails, asks a runner has not answered yet included |
 | `hub.judge.guardrails` | boolean | `false` | also proposes one [guardrail](intake.md#guardrails) ticket per merged agent PR that had feedback |

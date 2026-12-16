@@ -4,7 +4,7 @@ import { type Agent, files, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
-import { quote } from "../../util";
+import { clean, quote } from "../../util";
 
 const API_KEY_FILE = ".antigravity-tender/api-key";
 // A no-op, so nono's phantom check still runs before agy starts.
@@ -56,14 +56,35 @@ export const antigravity: Agent = {
     reply: (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }),
   },
   judge: {
-    argv: () => {
-      throw new Error("antigravity judge: not supported yet");
-    },
+    // HOME in argv, not env, for the same reason as launch; agy has no --json-schema or system-prompt flag, and no mode without tools.
+    argv: (exe, model, prompt, dir, spec) => ["env", `HOME=${join(dir, "home")}`, exe, "--mode", "plan", "--output-format", "json", "--model", model, "-p", `${spec.system}\n\nAnswer with only a JSON object matching this schema:\n${JSON.stringify(spec.schema)}\n\n${prompt}`],
     env: () => ({}),
-    reply: () => {
-      throw new Error("antigravity judge: not supported yet");
+    reply: (out) => {
+      const o = JSON.parse(out);
+      if (o?.status !== "SUCCESS") throw new Error(`antigravity: status ${clean(String(o?.status))}${typeof o?.response === "string" ? `: ${clean(o.response)}` : ""}`);
+      // A denied tool call still ends in SUCCESS, and where agy reports it is unverified.
+      const { response, ...envelope } = o;
+      const denied = denials(envelope);
+      if (denied.length) throw new Error(`antigravity: the judge tried a tool (${denied.join(", ")})`);
+      return jsonAnswer(response);
     },
   },
   doctor: () => ({}),
   manual: [["an Antigravity session starts with no onboarding, login, trust or update prompt", false]],
 };
+
+const isEmpty = (v: unknown) => !v || (typeof v === "object" && !Object.keys(v).length);
+const DENIAL = /denied|denial|blocked|rejected/i;
+const denials = (v: unknown): string[] =>
+  v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [...(DENIAL.test(k) && !isEmpty(x) ? [k] : []), ...denials(x)]) : [];
+const FENCED = /^```(?:json)?[ \t]*\n([\s\S]*?)\n[ \t]*```$/;
+// The schema is only in the prompt, so the answer may come in a Markdown fence.
+function jsonAnswer(text: unknown) {
+  const t = typeof text === "string" ? text.trim() : "";
+  let v: unknown;
+  try {
+    v = JSON.parse(FENCED.exec(t)?.[1] ?? t);
+  } catch {}
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`antigravity answered no JSON object: ${clean(t)}`);
+  return v;
+}
