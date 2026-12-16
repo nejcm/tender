@@ -14,8 +14,8 @@ const ctx = (over: Partial<HandoffContext> = {}): HandoffContext => ({ clone: ro
 const argv = (name: string, over: Partial<HandoffContext> = {}) => toolNamed(name)!.argv(ctx(over));
 const check = (name: string, over: Partial<HandoffContext> = {}) => toolNamed(name)!.check?.(ctx(over));
 
-test("the built-in tools are the agents, t3 and editor, in that order", () => {
-  expect(toolNames()).toEqual(["claude", "codex", "t3", "editor"]);
+test("the built-in tools are the agents, t3, the CLI agents, the IDEs and editor, in that order", () => {
+  expect(toolNames()).toEqual(["claude", "codex", "t3", "opencode", "cursor-agent", "vscode", "zed", "editor"]);
 });
 
 test("argv per tool: a resume of the tool's own session, else a fresh session told the prompt; t3 a script given its binary, title and prompt; editor from $VISUAL or $EDITOR", () => {
@@ -26,7 +26,7 @@ test("argv per tool: a resume of the tool's own session, else a fresh session to
   expect(argv("t3", { session: SID, editor: "vim", bin: (n) => `/b/${n}` })).toEqual(["/b/sh", "-c", expect.any(String), "sh", "/b/t3", "acme/web/gh-1", "p"]);
   expect(argv("editor", { editor: "code -w" })).toEqual(["sh", "-c", 'code -w "$@"', "sh", "."]);
   for (const e of [undefined, "", "  "]) expect(() => check("editor", { editor: e })).toThrow("set $VISUAL or $EDITOR");
-  expect(toolNames().filter((n) => toolNamed(n)!.check)).toEqual(["t3", "editor"]);
+  expect(toolNames().filter((n) => toolNamed(n)!.check)).toEqual(["t3", "opencode", "cursor-agent", "vscode", "zed", "editor"]);
 });
 
 test("editor: a quoted path with spaces and its flags run as the shell reads $EDITOR, opened on the clone", () => {
@@ -65,6 +65,37 @@ test("bin finds an executable by absolute path, skipping relative PATH entries a
   expect(findBin("tool", clone, [join(clone, "bin"), "bin", host].join(":"))).toBe(join(host, "tool"));
   for (const path of [[join(clone, "bin"), "."], [relative(process.cwd(), host)], [join(root, "via")]]) expect(() => findBin("tool", clone, path.join(":"))).toThrow("tool is not on PATH");
   expect(() => findBin(`./${relative(process.cwd(), host)}/tool`, clone, host)).toThrow("not a command name");
+});
+
+const hostBins = (...names: string[]) => {
+  const [clone, host] = [join(root, "clone"), join(root, "host")];
+  for (const d of [clone, host]) mkdirSync(d, { recursive: true });
+  for (const n of names) writeFileSync(join(host, n), "#!/bin/sh\n", { mode: 0o755 });
+  return { clone, host, bin: (n: string) => findBin(n, clone, host) };
+};
+
+test("opencode, cursor-agent, vscode and zed run their binary's absolute path on the clone, zed falling back to zed", () => {
+  const { host, bin } = hostBins("opencode", "cursor-agent", "code", "zeditor");
+  expect(argv("opencode", { bin })).toEqual([join(host, "opencode"), ".", "--prompt", "p"]);
+  expect(argv("cursor-agent", { bin })).toEqual([join(host, "cursor-agent"), "--workspace", ".", "p"]);
+  expect(argv("vscode", { bin })).toEqual([join(host, "code"), "."]);
+  expect(argv("zed", { bin })).toEqual([join(host, "zeditor"), "."]);
+  rmSync(join(host, "zeditor"));
+  writeFileSync(join(host, "zed"), "#!/bin/sh\n", { mode: 0o755 });
+  expect(argv("zed", { bin })).toEqual([join(host, "zed"), "."]);
+});
+
+test("opencode, cursor-agent, vscode and zed refuse in check, naming the binaries tried, when none is on PATH or only a relative or in-clone one is", () => {
+  const { clone, host, bin } = hostBins();
+  const tried = { opencode: "opencode", "cursor-agent": "cursor-agent", vscode: "code", zed: "zeditor or zed" };
+  for (const [tool, said] of Object.entries(tried)) expect(() => check(tool, { bin })).toThrow(`${said} is not on PATH`);
+  const outside = join(root, "outside");
+  for (const d of [join(clone, "bin"), outside]) {
+    mkdirSync(d);
+    for (const n of ["opencode", "cursor-agent", "code", "zeditor", "zed"]) writeFileSync(join(d, n), "#!/bin/sh\n", { mode: 0o755 });
+  }
+  const planted = (n: string) => findBin(n, clone, [join(clone, "bin"), relative(process.cwd(), outside), host].join(":"));
+  for (const [tool, said] of Object.entries(tried)) expect(() => check(tool, { bin: planted })).toThrow(`${said} is not on PATH`);
 });
 
 // Records each call's words (unit separator) per call (record separator) next to itself; T3_ADD (set, even empty), T3_START and T3_APP make a subcommand fail.

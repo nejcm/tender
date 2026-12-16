@@ -419,7 +419,7 @@ GitHub uses `gh`'s own login; see [Auth](auth.md).
 bun tender.ts <command> [--config tender.json] [--no-plugins]
   runner run
   runner tail <ID | owner/repo/ID> [-n 20] [--no-follow]
-  runner open <ID | owner/repo/ID> [--tool claude|codex|t3|editor] [--exec]
+  runner open <ID | owner/repo/ID> [--tool claude|codex|t3|opencode|cursor-agent|vscode|zed|editor] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
   auth claude | codex | auth codex --device-auth | auth --env [claude | codex]

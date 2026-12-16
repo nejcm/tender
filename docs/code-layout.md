@@ -154,7 +154,7 @@ Agent sessions: launch (a feedback round's fresh clone included), live state, qu
 - `src/handoff/tool.ts`: the hand-off tool contract (`HandoffContext`, `HandoffTool`: `check` runs once before anything is parked, `argv` once after the stop, `[]` meaning print the clone path), `findBin` (an absolute path from absolute PATH entries outside the clone) and `checkArgv`.
 - `src/handoff/registry.ts`: the built-in tools in `--tool` order: `builtInTools`, `toolNames`, `toolNamed`.
 - `src/handoff/launch.ts`: `shellLine`, the paste-safe line, and `launchTool`: prints the clone for `[]`, otherwise warns on stderr that the tool opens a clone the sandbox wrote and prints the line, or with `--exec` runs the command in the clone under the env its caller filtered and returns its exit code.
-- `src/handoff/tools/`: the built-ins: `agents.ts` (one per agent, its `resume`), `t3.ts` (a `sh -c` script that adds the clone as a T3 Code project, starts a thread with the continue prompt and raises the app; `t3` and `sh` refused before the park when not on PATH), `editors.ts` (`editor`, `$VISUAL` or `$EDITOR` through `sh`, refused before the park when unset).
+- `src/handoff/tools/`: the built-ins: `agents.ts` (one per agent, its `resume`), `t3.ts` (a `sh -c` script that adds the clone as a T3 Code project, starts a thread with the continue prompt and raises the app; `t3` and `sh` refused before the park when not on PATH), `cli.ts` (`opencode`, `cursor-agent`, started on the clone with the continue prompt), `editors.ts` (`vscode`, `zed`, opened on the clone, and `editor`, `$VISUAL` or `$EDITOR` through `sh`, refused before the park when unset). Every tool but `editor` and the agents is refused before the park when its binary is not on PATH.
 
 ## `src/review/`
 
