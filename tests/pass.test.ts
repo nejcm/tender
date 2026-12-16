@@ -2296,7 +2296,8 @@ test("a type with mirrorPhases on a tracker without phases is not promised mirro
   expect(prompt).not.toContain("mirrors each phase");
 });
 
-const unpushed = (a: string[]) => (a.includes("rev-list") ? { out: `${"c".repeat(40)}\n` } : noPr(a));
+const baseTip = "b".repeat(40);
+const unpushed = (a: string[]) => (a.includes("rev-list") ? { out: `${"c".repeat(40)}\n` } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : noPr(a));
 
 test("a type without mirrorPhases files no sub-ticket and still pushes each done phase", async () => {
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
@@ -2412,7 +2413,7 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   mkdirSync(join(dir, "gh-1/.git"));
   writeFileSync(join(dir, "gh-1.ghtoken"), "");
   await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("the hub refused this claim a GitHub token");
-  expect(cmds).toEqual([`git -c core.commitGraph=false --git-dir=${dir}/gh-1/.git --work-tree=${dir}/gh-1 -C ${dir}/gh-1 rev-list -n 1 refs/heads/agent/gh-1 --not --remotes=origin`]);
+  expect(cmds.filter((x) => x.startsWith("git "))).toEqual([`git -C ${r.path} for-each-ref --format=%(objectname) refs/remotes/origin/main`, `git -c core.commitGraph=false --git-dir=${dir}/gh-1/.git --work-tree=${dir}/gh-1 -C ${dir}/gh-1 rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip}`]);
   writeFileSync(join(dir, "gh-1.ghtoken"), "ghs_x");
   await pushPhases(r, t, io, dir, "/tender", worker);
   expect(fresh).toEqual(["acme/web/gh-1", "acme/web/gh-1"]);
@@ -2424,7 +2425,7 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   expect(envs[1]).not.toHaveProperty("GIT_CONFIG_VALUE_1");
 });
 
-test("wip push: a done phase with no commits beyond origin pushes nothing and refreshes no token; its key is recorded and not checked again", async () => {
+test("wip push: a done phase with no commits beyond the base branch pushes nothing and refreshes no token; its key is recorded and not checked again", async () => {
   const dir = join(root, "acme/web");
   const wt = join(dir, "gh-1");
   const t = { ...ticket(1), repo: "acme/web" };
@@ -2432,22 +2433,69 @@ test("wip push: a done phase with no commits beyond origin pushes nothing and re
   const fresh: string[] = [];
   const worker = { fresh: async (repo: string, id: string) => void fresh.push(`${repo}/${id}`) };
   let sha = "";
-  const { io, cmds } = fakeIo((a) => (a.includes("rev-list") ? { out: sha } : undefined));
+  const { io, cmds: all } = fakeIo((a) => (a.includes("rev-list") ? { out: sha } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : undefined));
+  const cmds = () => all.filter((x) => x.includes(" rev-list ") || x.includes(" push "));
   writePhases("gh-1", [phase("a", "done")]);
   await pushPhases(r, t, io, dir, "/tender", worker);
-  const revList = `nono run --no-rollback-prompt --profile /tender/nono/tender-check.json --read ${wt} --read ${root}/src-web/.git/objects -- ${GIT.join(" ")} -c core.commitGraph=false --git-dir=${wt}/.git --work-tree=${wt} -C ${wt} rev-list -n 1 refs/heads/agent/gh-1 --not --remotes=origin`;
-  expect([fresh, cmds]).toEqual([[], [revList]]);
+  const revList = `nono run --no-rollback-prompt --profile /tender/nono/tender-check.json --read ${wt} --read ${root}/src-web/.git/objects -- ${GIT.join(" ")} -c core.commitGraph=false --git-dir=${wt}/.git --work-tree=${wt} -C ${wt} rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip}`;
+  expect([fresh, cmds()]).toEqual([[], [revList]]);
   expect(JSON.parse(readFileSync(`${wt}.pushed`, "utf8"))).toEqual(["a"]);
   sha = `${"c".repeat(40)}\n`;
   await pushPhases(r, t, io, dir, "/tender", worker);
-  expect(cmds).toHaveLength(1);
+  expect(cmds()).toHaveLength(1);
   writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
   await pushPhases(r, t, io, dir, "/tender", worker);
   expect(fresh).toEqual(["acme/web/gh-1"]);
-  expect(cmds).toHaveLength(3);
-  expect(cmds[1]).toBe(revList);
-  expect(cmds[2]).toEndWith(" push origin refs/heads/agent/gh-1:refs/heads/agent/gh-1");
+  expect(cmds()).toHaveLength(3);
+  expect(cmds()[1]).toBe(revList);
+  expect(cmds()[2]).toEndWith(" push origin refs/heads/agent/gh-1:refs/heads/agent/gh-1");
   expect(JSON.parse(readFileSync(`${wt}.pushed`, "utf8"))).toEqual(["a", "b"]);
+});
+
+test("wip push: a failed rev-list records nothing and pushes nothing; the next pass retries", async () => {
+  const dir = join(root, "acme/web");
+  const t = { ...ticket(1), repo: "acme/web" };
+  const r = config().repos["acme/web"]!;
+  const fresh: string[] = [];
+  const worker = { fresh: async (repo: string, id: string) => void fresh.push(`${repo}/${id}`) };
+  let fail = true;
+  const { io, cmds } = fakeIo((a) => (a.includes("rev-list") && fail ? { code: 128, err: "fatal: bad revision" } : unpushed(a)));
+  writePhases("gh-1", [phase("a", "done")]);
+  writeFileSync(join(dir, "gh-1.pushed"), '["x"]');
+  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("bad revision");
+  expect([fresh, cmds.filter((x) => x.includes(" push ")), readFileSync(join(dir, "gh-1.pushed"), "utf8")]).toEqual([[], [], '["x"]']);
+  fail = false;
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect(cmds.filter((x) => x.includes(" push "))).toHaveLength(1);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.pushed"), "utf8"))).toEqual(["x", "a"]);
+});
+
+test("wip push: a stale origin/agent/<ID> in the clone does not hide commits beyond the base from the push", async () => {
+  const origin = join(root, "origin.git");
+  const base = join(root, "src-web");
+  const dir = join(root, "acme/web");
+  const wt = join(dir, "gh-1");
+  const sh = (...a: string[]) => Bun.spawnSync(a, { stdout: "pipe", stderr: "pipe" });
+  const ok = (...a: string[]) => expect(sh(...a).exitCode).toBe(0);
+  rmSync(base, { recursive: true, force: true });
+  rmSync(wt, { recursive: true, force: true });
+  ok("git", "init", "-q", "--bare", "-b", "main", origin);
+  ok("git", "clone", "-q", origin, base);
+  ok("git", "-C", base, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i");
+  ok("git", "-C", base, "push", "-q", "origin", "HEAD:main");
+  ok("git", "clone", "-q", "-b", "main", origin, wt);
+  ok("git", "-C", wt, "checkout", "-q", "-b", "agent/gh-1");
+  ok("git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "work");
+  ok("git", "-C", wt, "push", "-q", "origin", "agent/gh-1");
+  ok("git", "-C", origin, "branch", "-q", "-D", "agent/gh-1");
+  const { io } = fakeIo((x) => {
+    if (x[0] !== "git") return undefined;
+    const r = sh(...GIT, "-c", "protocol.file.allow=always", ...x.slice(1));
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  });
+  writePhases("gh-1", [phase("a", "done")]);
+  await pushPhases(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }).repos["acme/web"]!, { ...ticket(1), repo: "acme/web" }, io, dir, "/tender", { fresh: async () => {} });
+  expect(sh("git", "-C", origin, "rev-parse", "agent/gh-1").stdout.toString().trim()).toBe(sh("git", "-C", wt, "rev-parse", "agent/gh-1").stdout.toString().trim());
 });
 
 test("a none lane's session script gives git the claim's App token file as its only github.com credential; no file keeps the host's, an empty one fails the start", () => {
