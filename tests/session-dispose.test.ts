@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dispose } from "../src/session/dispose";
-import { cloneSession } from "../src/session/launcher";
+import { cloneSession, secretNames } from "../src/session/launcher";
 import type { Session } from "../src/types";
 import { agentBranch, GIT, Kept } from "../src/util";
 import { config, fakeIo, root, tenderFixture, noSessionSecrets, repoSecret, SESSION_SECRETS, useTempRoot, web, withEnv } from "./helpers";
@@ -27,13 +27,14 @@ async function fixture(ids: number[], hook: (x: string[], env?: Record<string, s
   git(base, "commit", "-q", "--allow-empty", "-m", "i");
   git(base, "push", "-q", "origin", "HEAD:main");
   const { io } = fakeIo((x, o) => (hook(x, o?.env), real(x, o?.env)));
-  const r = web(config({ repos: [{ name: "acme/web", path: base, baseBranch: "main" }] }));
+  const c = config({ repos: [{ name: "acme/web", path: base, baseBranch: "main" }] });
+  const r = web(c);
   const dir = join(root, "acme/web");
   mkdirSync(dir, { recursive: true });
   for (const n of ids) await cloneSession(io, r as Session, join(dir, `gh-${n}`), agentBranch(`gh-${n}`));
   const tenderDir = tenderFixture();
   // A failed git check keeps the clone too.
-  const outcome = (n: number) => dispose(io, r, dir, `gh-${n}`, tenderDir).then(() => "removed", (e) => (e instanceof Kept ? e.key : "git failed"));
+  const outcome = (n: number) => dispose(io, r, dir, `gh-${n}`, tenderDir, secretNames(c)).then(() => "removed", (e) => (e instanceof Kept ? e.key : "git failed"));
   const outcomes = async () => {
     const all: string[] = [];
     for (const n of ids) all.push(await outcome(n));

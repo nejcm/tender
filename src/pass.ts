@@ -16,7 +16,6 @@ import { composeError, composeTeardown } from "./session/needs";
 import { dispose } from "./session/dispose";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
-import { withoutTrackerSecrets } from "./trackers/registry";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
@@ -85,7 +84,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
 }
 
 /** Pushes `agent/<ID>` from the host once per phase the agent marks done while the clone has commits beyond the base branch, keys recorded in `<ID>.pushed`; a failed push throws and is tried again next pass. */
-export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, tenderDir: string, worker: Pick<Worker, "fresh">) {
+export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, tenderDir: string, worker: Pick<Worker, "fresh">, secrets: string[]) {
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
   const file = join(dir, `${t.id}.pushed`);
@@ -102,12 +101,12 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
   // Only the base clone's tip counts: the clone's other refs/remotes may be stale, and a missing base means push.
   const base = (await read(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${await baseBranch(io, r)}`])).trim();
   const check = nono ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", objects]]) : [];
-  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(withoutSessionSecrets(Object.keys(r.secrets))) })).trim();
+  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) })).trim();
   if (ahead) {
     await worker.fresh(t.repo, t.id);
     // The push runs where the session's own would: its sandbox and credential, its pre-push hook.
     const box = nono ? nonoRun("tender-push", tenderDir, [["--allow", wt], ["--read", objects]]) : [];
-    const env = { ...withoutTrackerSecrets(), ...forgeOf(t.repo).sessionEnv(wt, nono) };
+    const env = { ...withoutSessionSecrets(secrets), ...forgeOf(t.repo).sessionEnv(wt, nono) };
     await write(io, [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, ...pinned, "push", "origin", `${ref}:${ref}`], undefined, undefined, { env });
   }
   for (const p of due) pushed.add(p.key);
@@ -271,7 +270,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
             }
           });
         await step(io, `phases ${t.id}`, () => syncPhases(w, io, dir, !!pr, worker));
-        if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker));
+        if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker, secretNames(cfg)));
         // A feedback round ends when the agent writes pr.md again, after its push.
         const round = !!t.round && !existsSync(join(dir, t.id, ".tender", "run", "pr.md"));
         if (pr && !round) {
@@ -396,7 +395,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
           put(x.io, join(dir, `${id}.ended`), new Date().toISOString());
           return x.io.log(`stopped ${r.key}/${id}: ticket canceled; clone and files kept`);
         }
-        await dispose(x.io, r, dir, id, tenderDir);
+        await dispose(x.io, r, dir, id, tenderDir, secretNames(cfg));
         // After the clone, so a delete that fails keeps the transcripts too.
         for (const p of [...Object.values(AGENTS).map((a) => a.home(join(dir, id))), tmpHome(join(dir, id))]) remove(x.io, p);
         for (const f of readdirSync(dir)) {

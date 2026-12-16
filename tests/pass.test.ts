@@ -2382,14 +2382,15 @@ test("wip push: tracker secrets stay out of the rev-list's and the push's env; o
   expect(push!.GH_CONFIG_DIR).toBe(join(root, "acme/web/gh-1.gh"));
 });
 
-test("wip push: the rev-list check never lazy-fetches and gets no agent or repo secret, on none lanes too", async () => {
+test("wip push: the rev-list check never lazy-fetches, and neither it nor the push gets an agent secret or any repo's secret names, on none lanes too", async () => {
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : unpushed(a)));
   writePhases("gh-1", [phase("a", "done")]);
-  const cfg = config({ defaults: { sandbox: "none" }, ...BARE });
-  cfg.repos["acme/web"]!.secrets = repoSecret;
-  const [revList] = await withEnv(SESSION_SECRETS, () => envOf((a) => a.includes("rev-list"), (io) => pass(cfg, io, () => tr, tenderFixture()), io));
+  const cfg = config({ defaults: { sandbox: "none" }, ...BARE, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }] });
+  cfg.repos["acme/api"]!.secrets = repoSecret;
+  const [revList, push] = await withEnv(SESSION_SECRETS, () => envOf((a) => a.includes("rev-list") || a.includes("push"), (io) => pass(cfg, io, () => tr, tenderFixture()), io));
   noSessionSecrets(revList);
+  for (const k of Object.keys(SESSION_SECRETS)) expect(push).not.toHaveProperty(k);
   expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", "tender-check.json"), "utf8")).environment.allow_vars).toEqual(expect.arrayContaining(["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"]));
 });
 
@@ -2415,25 +2416,25 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   const run = io.run;
   io.run = (argv, cwd, secs, opts) => (argv.includes("push") && envs.push(opts!.env as Record<string, string>), run(argv, cwd, secs, opts));
   writePhases("gh-1", [phase("a", "todo")]);
-  await pushPhases(r, t, io, dir, "/tender", worker);
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect([fresh, cmds]).toEqual([[], []]);
   writePhases("gh-1", [phase("a", "done")]);
   rmSync(join(dir, "gh-1/.git"), { recursive: true, force: true });
   writeFileSync(join(dir, "gh-1/.git"), "gitdir: /elsewhere/.git\n");
-  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow(".git is not a directory");
+  await expect(pushPhases(r, t, io, dir, "/tender", worker, [])).rejects.toThrow(".git is not a directory");
   rmSync(join(dir, "gh-1/.git"));
   mkdirSync(join(dir, "gh-1/.git"));
   writeFileSync(join(dir, "gh-1.ghtoken"), "");
-  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("the hub refused this claim a GitHub token");
+  await expect(pushPhases(r, t, io, dir, "/tender", worker, [])).rejects.toThrow("the hub refused this claim a GitHub token");
   expect(cmds.filter((x) => x.startsWith("git "))).toEqual([`git -C ${r.path} for-each-ref --format=%(objectname) refs/remotes/origin/main`, `git -c core.commitGraph=false --git-dir=${dir}/gh-1/.git --work-tree=${dir}/gh-1 -C ${dir}/gh-1 rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip}`]);
   writeFileSync(join(dir, "gh-1.ghtoken"), "ghs_x");
-  await pushPhases(r, t, io, dir, "/tender", worker);
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(fresh).toEqual(["acme/web/gh-1", "acme/web/gh-1"]);
   expect(envs[0]).toMatchObject({ GIT_CONFIG_COUNT: "4", GIT_CONFIG_KEY_0: "credential.https://github.com.helper", GIT_CONFIG_VALUE_0: "", GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_2: "git@github.com:" });
   expect(envs[0]!.GIT_CONFIG_VALUE_1).toContain(`cat '${dir}/gh-1.ghtoken'`);
   rmSync(join(dir, "gh-1.ghtoken"));
   writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
-  await pushPhases(r, t, io, dir, "/tender", worker);
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(envs[1]).not.toHaveProperty("GIT_CONFIG_VALUE_1");
 });
 
@@ -2448,15 +2449,15 @@ test("wip push: a done phase with no commits beyond the base branch pushes nothi
   const { io, cmds: all } = fakeIo((a) => (a.includes("rev-list") ? { out: sha } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : undefined));
   const cmds = () => all.filter((x) => x.includes(" rev-list ") || x.includes(" push "));
   writePhases("gh-1", [phase("a", "done")]);
-  await pushPhases(r, t, io, dir, "/tender", worker);
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
   const revList = `nono run --no-rollback-prompt --profile /tender/nono/tender-check.json --read ${wt} --read ${root}/src-web/.git/objects -- ${GIT.join(" ")} -c core.commitGraph=false --git-dir=${wt}/.git --work-tree=${wt} -C ${wt} rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip}`;
   expect([fresh, cmds()]).toEqual([[], [revList]]);
   expect(JSON.parse(readFileSync(`${wt}.pushed`, "utf8"))).toEqual(["a"]);
   sha = `${"c".repeat(40)}\n`;
-  await pushPhases(r, t, io, dir, "/tender", worker);
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(cmds()).toHaveLength(1);
   writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
-  await pushPhases(r, t, io, dir, "/tender", worker);
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(fresh).toEqual(["acme/web/gh-1"]);
   expect(cmds()).toHaveLength(3);
   expect(cmds()[1]).toBe(revList);
@@ -2474,10 +2475,10 @@ test("wip push: a failed rev-list records nothing and pushes nothing; the next p
   const { io, cmds } = fakeIo((a) => (a.includes("rev-list") && fail ? { code: 128, err: "fatal: bad revision" } : unpushed(a)));
   writePhases("gh-1", [phase("a", "done")]);
   writeFileSync(join(dir, "gh-1.pushed"), '["x"]');
-  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("bad revision");
+  await expect(pushPhases(r, t, io, dir, "/tender", worker, [])).rejects.toThrow("bad revision");
   expect([fresh, cmds.filter((x) => x.includes(" push ")), readFileSync(join(dir, "gh-1.pushed"), "utf8")]).toEqual([[], [], '["x"]']);
   fail = false;
-  await pushPhases(r, t, io, dir, "/tender", worker);
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(cmds.filter((x) => x.includes(" push "))).toHaveLength(1);
   expect(JSON.parse(readFileSync(join(dir, "gh-1.pushed"), "utf8"))).toEqual(["x", "a"]);
 });
@@ -2506,7 +2507,7 @@ test("wip push: a stale origin/agent/<ID> in the clone does not hide commits bey
     return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
   });
   writePhases("gh-1", [phase("a", "done")]);
-  await pushPhases(config({ repos: [{ name: "acme/web", path: base, baseBranch: "main", sandbox: "none" }], ...BARE }).repos["acme/web"]!, { ...ticket(1), repo: "acme/web" }, io, dir, "/tender", { fresh: async () => {} });
+  await pushPhases(config({ repos: [{ name: "acme/web", path: base, baseBranch: "main", sandbox: "none" }], ...BARE }).repos["acme/web"]!, { ...ticket(1), repo: "acme/web" }, io, dir, "/tender", { fresh: async () => {} }, []);
   expect(sh("git", "-C", origin, "rev-parse", "agent/gh-1").stdout.toString().trim()).toBe(sh("git", "-C", wt, "rev-parse", "agent/gh-1").stdout.toString().trim());
 });
 

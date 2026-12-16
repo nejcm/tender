@@ -344,9 +344,9 @@ test("pre-push: the WIP push, run by real git, runs the clone's pre-push area ho
   const r = config({ repos: [{ name: "acme/web", path: base, baseBranch: "main", sandbox: "none" }], ...BARE }).repos["acme/web"]!;
   const t = { ...ticket(1), repo: "acme/web" };
   const worker = { fresh: async () => {} };
-  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("outside this task's declared area");
+  await expect(pushPhases(r, t, io, dir, "/tender", worker, [])).rejects.toThrow("outside this task's declared area");
   expect(sh(root, "git", "--git-dir", remote, "branch", "--list", agentBranch("gh-1"))).toBe("");
   writeFileSync(join(wt, ".git/hooks/pre-push"), prePush("main", { area: ["src/**"], taken: [] }), { mode: 0o755 });
-  await pushPhases(r, t, io, dir, "/tender", worker);
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(sh(root, "git", "--git-dir", remote, "rev-parse", agentBranch("gh-1"))).toBe(sh(wt, "git", "rev-parse", "HEAD"));
 });
