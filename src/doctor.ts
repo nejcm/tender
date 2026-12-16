@@ -6,7 +6,7 @@ import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { agentExeGrant, cloned, isolated, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import { secretEnv } from "./trackers/registry";
 import { GIT, quote, read, SYSTEMD } from "./util";
@@ -192,7 +192,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile and network mode in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, then lists the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -211,10 +211,10 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   }
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
-    const nets = new Map<AgentName, Map<string, Repo["network"]>>();
+    const nets = new Map<string, { agent: AgentName; repo: Repo }>();
     for (const r of nono) {
       const c = await configOf(io, r, say);
-      for (const a of agentsIn(c)) nets.set(a, (nets.get(a) ?? new Map()).set(JSON.stringify(r.network), r.network));
+      for (const agent of agentsIn(c)) nets.set(JSON.stringify([agent, r.network, !!isolationReason(agent, r.agentClis)]), { agent, repo: r });
       const skipped = openWarningSkipped(r, c);
       if (skipped) say(skipped);
     }
@@ -229,10 +229,10 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       // Stand-in secrets, so the probe shows nono drops them whether or not the host has them.
       const env = { ...process.env, HOME: io.home, TMPDIR: tmp, TMP: tmp, TEMP: tmp, ...Object.fromEntries([...secretEnv(), ...agentSecrets()].map((k) => [k, "tender-doctor"])) } as Record<string, string>;
       const auth = await Promise.all(AGENT_NAMES.map((n) => authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono: true, purpose: "probe" })));
-      for (const [agent, network] of [...nets].flatMap(([a, ns]) => [...ns.values()].map((n) => [a, n] as const))) {
+      for (const { agent, repo: { network, agentClis } } of nets.values()) {
         const profile = `tender-${agent}`;
         const path = join(dir, `${profile}.json`);
-        const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, []), agent);
+        const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, []), agent, agentClis);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
         const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network);
@@ -240,7 +240,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         refuseLoginGrants(io.home, grants);
         const res = await io.run([...nonoRun(path, tenderDir, grants), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
-        say(`${profile} (network ${netLabel(network)}):`);
+        say(`${profile} (network ${netLabel(network)}${resolved.linux.isolate ? ", isolated" : ""}):`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));
         // Each probe captures its own stderr, so this is nono's error or startsCheck's line (stand-in env, the profile's allowlist).
         const err = res.err.trim().split("\n");

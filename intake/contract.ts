@@ -27,8 +27,8 @@ export const globKey = (field: string, glob: string) => `contract:${field}:${glo
 async function configError(dir: string, parser: string, host: string | undefined, plugins: boolean) {
   if (!existsSync(parser)) return undefined;
   const { dirEntries, parseRepoConfig } = await import(parser);
-  const { checkProfile, loadConfig } = await import(join(dirname(parser), "config.ts"));
-  const profile = host ? checkProfile(await loadConfig(resolve(host), plugins), dir) : undefined;
+  const { checkTarget, loadConfig } = await import(join(dirname(parser), "config.ts"));
+  const profile = host ? checkTarget(await loadConfig(resolve(host), plugins), dir).profile : undefined;
   try {
     parseRepoConfig(dirEntries(dir), profile);
     return "";

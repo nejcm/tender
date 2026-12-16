@@ -72,8 +72,12 @@ export const nonoAuthProfile = (tenderDir: string, profile: string, auth: AuthRe
 };
 
 /** `p` in a network namespace of its own with a usable loopback when `agent`, or a helper CLI in `clis`, listens on one; nono then takes no port grant. */
-export const isolated = <T extends { linux?: object }>(p: T, agent: AgentName, clis: string[] = []): T => (needsIsolate(agent, clis) ? { ...p, linux: { ...p.linux, isolate: { network: true, loopback: true } } } : p);
-const needsIsolate = (agent: AgentName, clis: string[]) => !!AGENTS[agent].isolate || clis.some((c) => AGENT_CLIS[c]?.isolate);
+export const isolated = <T extends { linux?: object }>(p: T, agent: AgentName, clis: string[] = []): T => (isolationReason(agent, clis) ? { ...p, linux: { ...p.linux, isolate: { network: true, loopback: true } } } : p);
+export function isolationReason(agent: AgentName, clis: string[]) {
+  if (AGENTS[agent].isolate) return agent;
+  const helper = clis.find((c) => AGENT_CLIS[c]?.isolate);
+  return helper && `its agentClis helper ${helper}`;
+}
 
 const realPath = (p: string): string => {
   try {
@@ -472,8 +476,11 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const want = type?.needs;
   const needs: { ports: number[]; compose?: string } | undefined = source === undefined ? (existsSync(needsFile) ? JSON.parse(readFileSync(needsFile, "utf8")) : undefined) : want && { ports: allocatePorts(cfg, want.ports), ...(want.compose && { compose: want.compose }) };
   const ports = needs?.ports ?? [];
-  if (ports.length && nono && needsIsolate(r.agent, r.agentClis)) throw new Error(`${id}: ${AGENTS[r.agent].isolate ? r.agent : `its agentClis helper ${r.agentClis.find((c) => AGENT_CLIS[c]?.isolate)}`} runs in a network namespace of its own, where nono grants no ports, so its task type cannot take needs.ports`);
-  if (ports.length && nono) requireLandlock();
+  if (ports.length && nono) {
+    const reason = isolationReason(r.agent, r.agentClis);
+    if (reason) throw new Error(`${id}: ${reason} runs in a network namespace of its own, where nono grants no ports, so its task type cannot take needs.ports`);
+    requireLandlock();
+  }
   if (needs?.compose && !r.baseSha) throw new Error(`${id}: no base commit to read ${needs.compose} from`);
   const mcp = Object.fromEntries(r.mcp.map((n) => [n, cfg.mcpServers[n]!]));
   const servers = Object.values(mcp);

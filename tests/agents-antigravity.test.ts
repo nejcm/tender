@@ -536,7 +536,7 @@ test("a judge whose agy lives in the login store, or reaches it through a link, 
   expect(() => refuseLoginGrants(linkedHome, [["--read", join(realpathSync(root), ".antigravity-tender/login/.gemini")]])).toThrow(`reaches ${join(linkedHome, ".antigravity-tender/login")}`);
 });
 
-test("only antigravity runs in a network namespace of its own: its session and judge profiles get linux.isolate net and loopback, Claude's and Codex's do not", () => {
+test("antigravity sessions and judges and sessions with an agy helper get an isolated loopback", () => {
   const p = (name: string) => JSON.parse(readFileSync(join(TENDER_DIR, "nono", `${name}.json`), "utf8"));
   for (const name of ["tender-antigravity", "tender-judge", "tender-claude", "tender-codex"]) expect(p(name).linux.isolate).toBeUndefined();
   expect(isolated(p("tender-antigravity"), "antigravity").linux).toEqual({ af_unix_mediation: "pathname", isolate: { network: true, loopback: true } });
