@@ -16,7 +16,7 @@ beforeEach(() => void onPath("claude", "codex"));
 const bin = (name: string) => join(root, "bin", name);
 const SID = "0b5c2f0e-1d2a-4c3b-8e4f-5a6b7c8d9e0f";
 const wt = () => join(root, "acme/web/gh-1");
-const stores = () => ({ claude: join(root, "me/.claude"), codex: join(root, "me/.codex") });
+const stores = () => ({ claude: join(root, "me/.claude"), codex: join(root, "me/.codex"), antigravity: join(root, "me/.gemini") });
 const clone = (agent = "claude") => {
   worktree("gh-1");
   writeFileSync(join(root, "acme/web/gh-1.agent"), agent);

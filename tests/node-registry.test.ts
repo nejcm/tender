@@ -9,8 +9,9 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
-import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
+import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, TENDER_HOOK, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
+import { AGENTS } from "../src/agents";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
@@ -300,7 +301,45 @@ test("hook install merges the Codex node hooks into hooks.json, keeping the deve
   expect(JSON.stringify(s)).not.toContain("/old/tender");
 });
 
-test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX_HOME, and is idempotent", () => {
+test("hook install sets one named tender hook in Antigravity's hooks.json, keeping the developer's own and replacing an older tender path", () => {
+  const merge = (text: string, command: string) => AGENTS.antigravity.hooks.merge!(text, command, TENDER_HOOK);
+  const old = "cd / && exec '/old/tender' hook antigravity --config '/x/tender.json'";
+  const cmd = "cd / && exec '/new/tender' hook antigravity --config '/x/tender.json'";
+  const own = { guard: { PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "guard" }] }] }, hi: { enabled: false, SessionStart: [{ type: "command", command: "notify-send hi" }] } };
+  const once = merge(merge(JSON.stringify(own), old), cmd);
+  const s = JSON.parse(once);
+  expect(s).toEqual({ ...own, tender: JSON.parse(AGENTS.antigravity.hooks.print(cmd)).tender });
+  expect(s.tender.Stop).toEqual([{ type: "command", command: cmd, timeout: 10 }]);
+  expect(once).not.toContain("/old/tender");
+  expect(merge(once, cmd)).toBe(once);
+  const compact = JSON.stringify({ tender: s.tender, ...own });
+  expect(merge(compact, cmd)).toBe(compact);
+  expect(JSON.parse(merge(JSON.stringify({ ...own, tender: { Stop: [{ type: "command", command: old }] } }), cmd))).toEqual(s);
+  expect(JSON.parse(merge("", cmd))).toEqual(JSON.parse(AGENTS.antigravity.hooks.print(cmd)));
+  for (const foreign of ["my own thing", { PreInvocation: [{ type: "command", command: "mine" }] }, { Stop: [{ type: "command", command: old }, { type: "command", command: "mine" }] }, {}])
+    expect(() => merge(JSON.stringify({ ...own, tender: foreign }), cmd)).toThrow(`its "tender" hook is not tender's: rename or remove it`);
+  expect(() => merge("[]", cmd)).toThrow("not a JSON object");
+  expect(() => merge("{", cmd)).toThrow();
+});
+
+// Key for key what agy 1.5.32 sends; paths shortened.
+const agyPayload = (hookEventName: string, o: object = {}) => ({ conversationId: SID, rootConversationId: SID, workspacePaths: ["/w/web"], transcriptPath: `/h/.gemini/antigravity-cli/brain/${SID}/.system_generated/logs/transcript_full.jsonl`, artifactDirectoryPath: `/h/.gemini/antigravity-cli/brain/${SID}`, modelName: "claude-sonnet-5-5-low", lastUserInput: "say hi", hookEventName, cwd: "/w/web", ...o });
+
+test("an Antigravity session registers on SessionStart from agy's camelCase payload, re-registers on Stop, and Stop takes its inbox as a continue decision", () => {
+  const d = db();
+  expect(hook(d, NOW, "antigravity", agyPayload("SessionStart"), self, {}, repoOf)).toBe("");
+  expect(sessions(d).map(({ cli, id, address, repo, mode, busy }) => ({ cli, id, address, repo, mode, busy }))).toEqual([{ cli: "antigravity", id: SID, address: null, repo: "acme/web", mode: null, busy: 0 }]);
+  const stop = agyPayload("Stop", { executionNum: 0, terminationReason: "NO_TOOL_CALL", error: "", fullyIdle: true, continuationActive: false });
+  expect(hook(d, NOW + 1, "antigravity", stop, self, {}, repoOf)).toBe("");
+  enqueue(d, "antigravity", SID, "<hub-message>hi</hub-message>");
+  expect(JSON.parse(hook(d, NOW + 2, "antigravity", stop, self, {}, repoOf))).toEqual({ decision: "continue", reason: "<hub-message>hi</hub-message>" });
+  expect(pull(d, "antigravity", SID)).toEqual([]);
+  expect(sessions(d)).toHaveLength(1);
+  reap(d, NOW + 3, () => false);
+  expect(sessions(d)[0]!.dead_at).toBe(NOW + 3);
+});
+
+test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR, CODEX_HOME or ~/.gemini/config, and is idempotent", () => {
   const file = join(root, "claude", "settings.json");
   expect(installHooks(file, "c")).toBe(true);
   expect(installHooks(file, "c")).toBe(false);
@@ -308,17 +347,26 @@ test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX
   writeFileSync(cfgFile, JSON.stringify(raw({ runner: { hub: "http://h:1", token: `file:${join(root, "t")}` } })));
   const env = { ...process.env, HOME: root, CLAUDE_CONFIG_DIR: join(root, "cc"), CODEX_HOME: join(root, "cx") };
   const run = (cli: string) => Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "hook", "install", cli, "--config", cfgFile], { env, stdout: "pipe", stderr: "pipe" });
-  for (const [cli, out] of [["claude", join(root, "cc", "settings.json")], ["codex", join(root, "cx", "hooks.json")]] as const) {
+  for (const [cli, out] of [["claude", join(root, "cc", "settings.json")], ["codex", join(root, "cx", "hooks.json")], ["antigravity", join(root, ".gemini", "config", "hooks.json")]] as const) {
     const first = run(cli);
     expect(first.exitCode).toBe(0);
     expect(first.stderr.toString()).toStartWith(`write ${out}`);
     expect(readFileSync(out, "utf8")).toContain(`hook ${cli} --config '${cfgFile}'`);
     expect(run(cli).stderr.toString()).toStartWith(`ok    ${out}`);
   }
-  writeFileSync(join(root, "cc", "settings.json"), "{");
-  const bad = run("claude");
-  expect(bad.exitCode).toBe(1);
-  expect(bad.stderr.toString()).toStartWith(`skip ${join(root, "cc", "settings.json")}: `);
+  expect(Object.keys(JSON.parse(readFileSync(join(root, ".gemini", "config", "hooks.json"), "utf8")).tender)).toEqual(["SessionStart", "Stop"]);
+  for (const [cli, file] of [["claude", join(root, "cc", "settings.json")], ["antigravity", join(root, ".gemini", "config", "hooks.json")]] as const) {
+    writeFileSync(file, "{");
+    const bad = run(cli);
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr.toString()).toStartWith(`skip ${file}: `);
+  }
+  const agyFile = join(root, ".gemini", "config", "hooks.json");
+  for (const mine of ['{"tender":"my own thing"}', '{"tender":{"Stop":[{"type":"command","command":"mine"}]}}']) {
+    writeFileSync(agyFile, mine);
+    const foreign = run("antigravity");
+    expect([foreign.exitCode, foreign.stderr.toString(), readFileSync(agyFile, "utf8")]).toEqual([1, `skip ${agyFile}: its "tender" hook is not tender's: rename or remove it\n`, mine]);
+  }
 }, CLI_TIMEOUT);
 
 test("the node's observed report asks the hub to drop sessions outside its token's repos", async () => {

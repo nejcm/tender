@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, recordedAgent } from "../agents";
+import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, optedIn, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
 import { forgeOf } from "../forges";
@@ -206,9 +206,9 @@ export async function forgeLogin(cfg: Config, io: Io): Promise<ForgeLogin> {
   return { name: f.name, ok: !error, ...(error && { error }), ...(cfg.hub?.githubApp && { app: cfg.hub.githubApp.id }) };
 }
 
-/** The auth state of each agent `runner.auth` selects or whose CLI is installed; a `hub` source only once the hub has answered. */
-export const agentLogins = (cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(a), heard = true) =>
-  Object.fromEntries(AGENT_NAMES.filter((a) => cfg.agentAuth?.[a] || installed(a)).map((a) => [a, authState(cfg, { home }, a)] as const).filter(([, x]) => heard || x.source !== "hub")) as LocalAuth["agents"];
+/** The auth state of each agent `runner.auth` selects or that is opted in and whose CLI is installed; a `hub` source only once the hub has answered. */
+export const agentLogins = (cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(AGENTS[a].binary), heard = true) =>
+  Object.fromEntries(AGENT_NAMES.filter((a) => cfg.agentAuth?.[a] || (optedIn(cfg, a) && installed(a))).map((a) => [a, authState(cfg, { home }, a)] as const).filter(([, x]) => heard || x.source !== "hub")) as LocalAuth["agents"];
 
 // A hub drops a pause's `until` once it is past, so a stored `paused` may have none.
 const pausedUntil = (until: unknown) => (typeof until === "number" && Number.isFinite(until) ? ` until ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` : "");

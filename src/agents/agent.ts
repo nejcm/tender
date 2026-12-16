@@ -28,6 +28,8 @@ export type AuthResolution = {
   shellEnv?: string;
   sandboxSetup?: string;
   files?: (root?: string) => Record<string, string>;
+  /** The tokens its written files hold now, which a judge's output must not carry. */
+  tokens?: () => string[];
 };
 export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe" };
 /** What `tender auth` hands a source: the host env, whether stdin is a terminal, the end date `--expires` gives, a CLI run on it (its exit code), one pasted secret, and on a hub host the file beside its store that a hub-held login goes to. */
@@ -108,8 +110,18 @@ export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: 
 }
 
 export interface Agent {
-  /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here; `mcp`, the repo's MCP server names, which `<wt>.mcp.json` holds; `clone`, the unquoted `wt`, whose own agent config may be read. */
-  launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string; mcp?: string[]; clone?: string }): [env: string, argv: string[]];
+  /** The CLI's executable name, which PATH finds. */
+  binary: string;
+  /** Bare `tender auth --env`, `tender status` and setup's login TODOs skip it unless `runner.auth` names it, or `hub.judge.agent` does on a host with a runner (`optedIn`). */
+  optIn?: true;
+  /** It listens on loopback, which nono allows only in a network namespace of its own (`linux.isolate`), so its sessions and judge run in one. */
+  isolate?: true;
+  /** The host directory its login source keeps the login in, under `home`, which no sandbox grant may reach. */
+  loginStore?(home: string): string;
+  /** Removes the login copy its source left in `wt`'s sidecar, once the session no longer runs. */
+  dropLogin?(wt: string): void;
+  /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here; `mcp`, the repo's MCP server names, which `<wt>.mcp.json` holds; `clone`, the unquoted `wt`, whose own agent config may be read; `source`, its selected auth source. */
+  launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string; mcp?: string[]; clone?: string; source?: string }): [env: string, argv: string[]];
   /** The ticket's config dir and its subdir that holds every transcript of `wt`. */
   store(wt: string): [home: string, sub: string];
   /** Transcript files that may belong to `wt`; the caller matches them on the recorded cwd. */
@@ -145,16 +157,18 @@ export interface Agent {
   /** The node hooks: the config file in `userHome`, what `--print` shows, the session's native messaging address if the CLI has one, and a hook's inbox reply. */
   hooks: {
     file: string;
+    /** `hook install`'s merge of the node hook `command` into the file's text, when not withHooks's; `ours` matches any tender node hook command. */
+    merge?(text: string, command: string, ours: RegExp): string;
     print(command: string): string;
     address?(env: Record<string, string | undefined>, id: string): string | null;
     reply(event: string, text: string): object;
   };
   /** How the node hands a message to a live session of this CLI; without one its messages wait for the session's hook pull. */
   deliverer?(io: Pick<Io, "run">): Deliverer;
-  /** The judge call's argv, settings and verdict reader; `off` reads, before the call, the CLI features `argv` disables. */
+  /** The judge call's argv, settings and verdict reader; `off` reads, before the call, the CLI features `argv` disables; `source` is the selected auth source. */
   judge: {
     off?(io: Pick<Io, "run">, exe: string, env: Record<string, string>): Promise<string[]>;
-    argv(exe: string, model: string, prompt: string, dir: string, spec: Spec, off: string[]): string[];
+    argv(exe: string, model: string, prompt: string, dir: string, spec: Spec, off: string[], source?: string): string[];
     env(home: string, dir: string, spec: Spec): Record<string, string>;
     reply(out: string): unknown;
   };
@@ -177,17 +191,19 @@ export const nodeHooks = (command: string) => Object.fromEntries(["SessionStart"
 export const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined).map((k) => [k, o[k]]));
 
 // Hand-walked: Bun's recursive readdir follows symlinked dirs, so a planted link could loop or walk the whole disk.
-export function jsonl(dir: string, recursive = false): string[] {
+export function files(dir: string, ext: string, recursive = false): string[] {
   try {
     if (!lstatSync(dir).isDirectory()) return [];
     return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
       const p = join(dir, e.name);
-      return recursive && e.isDirectory() ? jsonl(p, true) : e.isFile() && e.name.endsWith(".jsonl") ? [p] : [];
+      return recursive && e.isDirectory() ? files(p, ext, true) : e.isFile() && e.name.endsWith(ext) ? [p] : [];
     });
   } catch {
     return [];
   }
 }
+
+export const jsonl = (dir: string, recursive = false) => files(dir, ".jsonl", recursive);
 
 const prim = (v: unknown) => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "");
 const KEYS = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "skill", "description", "prompt"];

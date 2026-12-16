@@ -2,15 +2,16 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Agent } from "./agent";
+import { antigravity } from "./antigravity";
 import { claude } from "./claude";
 import { codex } from "./codex";
 import { NODE_DB, openNodeDb, tx } from "../db";
 import { type AuthState, type FailureCause, type HubLoginState, MAX_PAUSE } from "../protocol";
 import type { AgentConfig, Config, Io } from "../types";
 
-export const AGENT_NAMES = ["claude", "codex"] as const;
+export const AGENT_NAMES = ["claude", "codex", "antigravity"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
-export const AGENTS: Record<AgentName, Agent> = { claude, codex };
+export const AGENTS: Record<AgentName, Agent> = { claude, codex, antigravity };
 export const DEFAULT_AGENT: AgentName = "claude";
 /** Other agent CLIs a repo's `agentClis` may grant: each exe's name, the home-relative dirs it writes and the hosts it calls with any method. Not `agent`, which can be another vendor's CLI. */
 export const AGENT_CLIS: Record<string, { dirs: string[]; hosts: string[] }> = {
@@ -91,10 +92,12 @@ export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, n
   if (p) return { source, status: "paused", reason: PAUSE[p.cause]!.reason, until: p.until };
   return h.status === "expiry" && !h.renews ? { source, status: "expiry", expires_at: h.expiresAt } : { source, status: "ok" };
 }
-/** `scripts/setup.sh`'s login TODOs: one per installed agent whose source is broken, none on a hub-only host, which runs no sessions. */
-export function authTodos(cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(a)) {
+/** Not opt-in, or opted in by `runner.auth` naming it, or by `hub.judge.agent` on a host with a runner, which runs the judge. */
+export const optedIn = (cfg: Pick<Config, "agentAuth" | "judge" | "runner">, agent: AgentName) => !AGENTS[agent].optIn || !!cfg.agentAuth?.[agent] || (!!cfg.runner && cfg.judge?.agent === agent);
+/** `scripts/setup.sh`'s login TODOs: one per installed, opted-in agent whose source is broken, none on a hub-only host, which runs no sessions. */
+export function authTodos(cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(AGENTS[a].binary)) {
   if (cfg.hub && !cfg.runner) return [];
-  return AGENT_NAMES.filter((a) => installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);
+  return AGENT_NAMES.filter((a) => optedIn(cfg, a) && installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);
 }
 const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" ? { status: "broken", reason: String(s.reason).slice(0, 500) } : s?.status === "ok" ? { status: "ok" } : undefined);
 /** Sets each `hub` source's health from the hub's `logins` answer. */

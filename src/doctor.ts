@@ -6,7 +6,7 @@ import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { agentExeGrant, cloned, nonoAuthProfile, nonoRun, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, isolated, nonoAuthProfile, nonoRun, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import { secretEnv } from "./trackers/registry";
 import { GIT, quote, read, SYSTEMD } from "./util";
@@ -101,9 +101,14 @@ export const script = (cs: Check[]) =>
   `set +x\nexport LC_ALL=C\nt() { o=$(bash -c "set +x; $2" 2>&1 </dev/null); r=$?; printf '%s\\t%s\\t%s\\n' "$1" "$r" "$(printf %s "$o" | tr '\\t\\n' '  ' | tail -c 300)"; }\n${cs.flatMap((c, i) => (c.skip ? [] : [`t ${i} ${quote(c.cmd)}`])).join("\n")}\n`;
 
 const STARTS_FAILED = "--version failed in the sandbox:";
-/** Runs the agent CLI as a session would, last, so its failure is the sandbox's exit code and its reason line. */
-export const startsCheck = (agent: AgentName, wt: string) =>
-  `${AGENTS[agent].launch(quote(wt), "", true)[0]}\no=$(${agent} --version 2>&1 </dev/null) || { echo "${agent} ${STARTS_FAILED} $(printf %s "$o" | tail -n1)" >&2; exit 1; }\n`;
+/** Runs the agent CLI as a session would, with its launch env and argv up to the CLI (such as `env HOME=<sidecar>`), last, so its failure is the sandbox's exit code and its reason line. */
+export function startsCheck(agent: AgentName, wt: string) {
+  const { binary } = AGENTS[agent];
+  const [env, argv] = AGENTS[agent].launch(quote(wt), "", true);
+  const at = argv.indexOf(binary);
+  if (at < 0) throw new Error(`${agent}: its launch argv does not run ${binary}`);
+  return `${env}\no=$(${argv.slice(0, at + 1).join(" ")} --version 2>&1 </dev/null) || { echo "${binary} ${STARTS_FAILED} $(printf %s "$o" | tail -n1)" >&2; exit 1; }\n`;
+}
 
 /** One verdict per probe from the script's output: FAIL if a run check failed or has no line, SKIP if none ran. */
 export function verdicts(cs: Check[], out: string) {
@@ -227,11 +232,11 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       for (const [agent, network] of [...nets].flatMap(([a, ns]) => [...ns.values()].map((n) => [a, n] as const))) {
         const profile = `tender-${agent}`;
         const path = join(dir, `${profile}.json`);
-        const resolved = netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, []);
+        const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, []), agent);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
         const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network);
-        const res = await io.run([...nonoRun(path, tenderDir, [...sessionGrants(wt, base), ...agentExeGrant(agent)]), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
+        const res = await io.run([...nonoRun(path, tenderDir, [...sessionGrants(wt, base), ...agentExeGrant(AGENTS[agent].binary)]), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile} (network ${netLabel(network)}):`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));

@@ -145,8 +145,8 @@ const str = (v: unknown, re: RegExp) => (typeof v === "string" && re.test(v) ? v
 
 /** Handles one hook call from `cli` with its stdin JSON: registers the session, unregisters it on SessionEnd, and on Stop or UserPromptSubmit returns the pending inbox as the hook's stdout. */
 export function hook(db: Database, now: number, cli: Cli, input: any, proc = sessionProcess(), env = process.env, repoOf = originRepo) {
-  const id = str(input?.session_id, ID);
-  const event = input?.hook_event_name;
+  const id = str(input?.session_id ?? input?.conversationId, ID);
+  const event = input?.hook_event_name ?? input?.hookEventName;
   if (!id) return "";
   if (event === "SessionEnd") return void unregister(db, now, cli, id), "";
   const repo = typeof input.cwd === "string" ? repoOf(input.cwd) : undefined;
@@ -160,7 +160,8 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   return JSON.stringify(AGENTS[cli].hooks.reply(event, text));
 }
 
-const TENDER_HOOK = new RegExp(`^cd \\/ && exec .* hook (?:${AGENT_NAMES.join("|")}) --config `);
+/** Any tender node hook's command, from any binary or config path. */
+export const TENDER_HOOK = new RegExp(`^cd \\/ && exec .* hook (?:${AGENT_NAMES.join("|")}) --config `);
 
 /** An agent CLI's `hooks.file` text with the node hook `command` on each of its events, replacing tender's older node hooks; other settings and hooks stay. */
 export function withHooks(text: string, command: string) {
@@ -185,7 +186,7 @@ export function withHooks(text: string, command: string) {
 }
 
 /** Merges the node hook `command` into `file`, the CLI's own config; false when it already had it. */
-export function installHooks(file: string, command: string) {
+export function installHooks(file: string, command: string, merge: (text: string, command: string, ours: RegExp) => string = withHooks) {
   let text = "";
   try {
     text = readFileSync(file, "utf8");
@@ -194,7 +195,7 @@ export function installHooks(file: string, command: string) {
   }
   let out: string;
   try {
-    out = withHooks(text, command);
+    out = merge(text, command, TENDER_HOOK);
   } catch (e) {
     throw new Error(`${file}: ${(e as Error).message}`);
   }

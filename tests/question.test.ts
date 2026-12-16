@@ -217,7 +217,7 @@ const answered = () => join(root, "acme/web/gh-1/.tender/run/answer.md");
 const question = () => join(root, "acme/web/gh-1/.tender/run/question.md");
 const inbox = () => join(root, "acme/web/gh-1/.tender/run/inbox");
 
-function deliver(opts: { agent?: string; authors?: string[]; open?: string[]; dry?: boolean; respond?: (a: string[]) => { code?: number; out?: string } | undefined } = {}) {
+function deliver(opts: { agent?: string; authors?: string[]; open?: string[]; dry?: boolean; respond?: (a: string[]) => { code?: number; out?: string } | undefined; state?: ReturnType<typeof liveStates> } = {}) {
   worktree("gh-1");
   writeFileSync(join(root, "acme/web/gh-1.agent"), opts.agent ?? "codex");
   const f = fakeTracker({ inProgress: [ticket(1)] });
@@ -232,7 +232,7 @@ function deliver(opts: { agent?: string; authors?: string[]; open?: string[]; dr
   const w = f.worker(cfg, io);
   const comments = w.comments;
   w.comments = (repo, id, after = 0) => (reads.push(after), comments(repo, id, after));
-  const run = () => pass(cfg, io, () => f.tr, tenderFixture(), async (_d, id) => (states.push(id), state));
+  const run = () => pass(cfg, io, () => f.tr, tenderFixture(), opts.state ?? (async (_d, id) => (states.push(id), state)));
   return {
     ...f, cmds, logs, reads, states, order, run, w,
     answer: (text = "Use Postgres") => {
@@ -713,6 +713,22 @@ test("message: no cursor means no read; with one, nothing until idle, then comme
   expect(d.reads).toEqual([0]);
   await d.run();
   expect(d.keys()).toHaveLength(3);
+});
+
+test("answer and message: an antigravity session's live state reads unknown, so neither reaches it", async () => {
+  const d = deliver({ agent: "antigravity", state: liveStates(root) });
+  ask("Which DB?");
+  await d.run();
+  d.answer();
+  steer(0);
+  listed(d, [c("m1", iso(at), "op", "do A")]);
+  await d.run();
+  await d.run();
+  expect(d.keys()).toEqual([]);
+  expect(d.sidecar()).toMatchObject({ askId: 1 });
+  expect(d.sidecar().answerId).toBeUndefined();
+  expect([answered(), message(), inbox()].map((p) => existsSync(p))).toEqual([false, false, false]);
+  expect(seen()).toBe(0);
 });
 
 test("message: unlisted, tender's own, authorless and already-seen comments are never sent; with no feedbackAuthors none is trusted", async () => {

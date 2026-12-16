@@ -35,6 +35,7 @@ export function codexState(wt: string, since: number, now: number): Live | undef
 }
 
 export const codex: Agent = {
+  binary: "codex",
   // Hook trust is keyed on the config file's path, so every fresh CODEX_HOME would skip the hooks tender seeds from the template.
   launch: (wt, prompt, nono, a = {}) => {
     const repoMcp = a.clone && codexRepoMcp(a.clone, codexHome(a.clone));

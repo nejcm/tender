@@ -35,6 +35,7 @@ link() {
 }
 
 mkdir -p ~/.claude-tender ~/.codex-tender ~/.tender/ws ~/.tender/repos
+mkdir -p -m 700 ~/.antigravity-tender
 link ~/.claude/CLAUDE.md ~/.claude-tender/CLAUDE.md
 link ~/.claude/AGENTS.md ~/.claude-tender/AGENTS.md
 link ~/.claude/skills ~/.claude-tender/skills
@@ -58,7 +59,6 @@ scripts/codex-hooks.sh ~/.codex-tender/config.toml
 
 for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout flock || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c"; exit 1; }; done
 gh auth status >/dev/null 2>&1 || { echo "MISSING: gh login (gh auth login)"; exit 1; }
-for c in claude codex; do command -v "$c" >/dev/null && echo "ok   $c" || echo "WARN: $c not on PATH; sessions that use it cannot start"; done
 [ "$(uname)" = Darwin ] || bun -e 'import { landlockAbi, landlockProblem } from "./src/session/needs"; const abi = landlockAbi(); console.log(landlockProblem(abi) ? `WARN: ${landlockProblem(abi)}` : `ok   Landlock ABI ${abi}`)'
 
 [ -e .env ] || { cp .env.example .env && echo "write .env (set LINEAR_API_KEY if you use Linear, PLANE_API_KEY if you use Plane, CLICKUP_API_KEY if you use ClickUp)"; }
@@ -76,6 +76,9 @@ if [ ! -e tender.json ]; then
   [ -n "$login" ] || echo "WARN: gh api user failed; feedbackAuthors left empty in tender.json: add your GitHub login, or answers and PR comments never reach sessions"
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
 fi
+
+clis=$(bun -e 'import { loadConfig } from "./src/config/config"; import { AGENT_NAMES, AGENTS, optedIn } from "./src/agents"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(AGENT_NAMES.filter((a) => optedIn(c, a)).map((a) => AGENTS[a].binary).join(" "))' 2>/dev/null || echo claude codex)
+for c in $clis; do command -v "$c" >/dev/null && echo "ok   $c" || echo "WARN: $c not on PATH; sessions that use it cannot start"; done
 
 sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(Object.values(c.repos).map((r) => r.sandbox).join(" "))' 2>/dev/null || echo nono none) "
 case $sandboxes in

@@ -1,0 +1,661 @@
+import { expect, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { AGENT_NAMES, AGENTS, agentSecrets, authTodos, optedIn } from "../src/agents";
+import { writeAuthFiles } from "../src/agents/agent";
+import { antigravityHome } from "../src/agents/antigravity";
+import { parseRepoConfig, type Entry } from "../src/config/repo-config";
+import { startsCheck } from "../src/doctor";
+import { SPECS } from "../src/intake-protocol";
+import { serviceJob } from "../src/service";
+import { agentLogins } from "../src/ui/status";
+import { runJudge } from "../src/session/intake";
+import { dropLogins, isolated, launcher, nonoAuthProfile, refuseLoginGrants, scopeUnit, start } from "../src/session/launcher";
+import { TENDER_DIR } from "../src/util";
+import { config, FAKE_API_KEY, fakeApiKey, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+
+useTempRoot();
+
+const agy = AGENTS.antigravity;
+const prompt = `"$(cat '/ws/p.md')"`;
+const file = (text: string): Entry => ({ name: "config.yaml", regular: true, size: Buffer.byteLength(text), text });
+const repoError = (text: string) => {
+  try {
+    parseRepoConfig([file(text)]);
+  } catch (e) {
+    return (e as Error).message;
+  }
+};
+const LOGIN_HOSTS = ["oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"];
+const FILE_TOKENS = ["AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent"];
+const login = agy.auth.login!;
+const loginStore = () => join(root, ".antigravity-tender/login");
+const TOKEN_FILE = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
+const FIX = "run `tender auth antigravity`";
+// agy 1.5.31's file token, as `tender auth antigravity` leaves it in the store.
+const agyToken = (token: object = { access_token: "ya29.fixture", token_type: "Bearer", refresh_token: "1//fixture-refresh", expiry: "2020-01-01T00:00:00Z" }) => ({ token, auth_method: "oauth", unified: true, id_token_email: "a@example.com", tier_display_name: "Pro" });
+const fakeAgyLogin = (body: object = agyToken(), mode = 0o600, text = JSON.stringify(body)) => {
+  const path = join(loginStore(), TOKEN_FILE);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, text, { mode });
+  chmodSync(path, mode);
+  return path;
+};
+const onlyOnPath = (...names: string[]) => {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const n of names) writeFileSync(join(bin, n), "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = bin;
+  return bin;
+};
+
+test("antigravity's node hooks: config/hooks.json, one named hook with flat SessionStart and Stop handlers timed in seconds, Stop's continue reply, no native address", () => {
+  const cmd = "cd / && exec '/bin/tender' hook antigravity --config '/x/tender.json'";
+  const handlers = [{ type: "command", command: cmd, timeout: 10 }];
+  expect(agy.hooks.file).toBe("config/hooks.json");
+  expect(JSON.parse(agy.hooks.print(cmd))).toEqual({ tender: { SessionStart: handlers, Stop: handlers } });
+  expect(agy.hooks.reply("Stop", "hi")).toEqual({ decision: "continue", reason: "hi" });
+  expect(agy.hooks.address).toBeUndefined();
+  expect(agy.deliverer).toBeUndefined();
+});
+
+test("antigravity launches agy interactively in Gemini API mode with HOME set to its sidecar, --model and --effort only when given", () => {
+  expect(agy.launch("'/ws/a'", prompt, true, { model: "gemini-4-neon-high", effort: "xhigh" })).toEqual([
+    "export CODEX_HOME='/ws/a'.codex CLAUDE_CONFIG_DIR='/ws/a'.claude CLAUDE_CODE_TMPDIR='/ws/a'.tmpdir",
+    ["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", "agy", "--settings", "'{\"modelProvider\":\"gemini\"}'", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "--model", "'gemini-4-neon-high'", "--effort", "'xhigh'", "-i", prompt],
+  ]);
+  expect(agy.launch("'/ws/a'", prompt, false)).toEqual(["export CODEX_HOME='/ws/a'.codex", ["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", "agy", "--settings", "'{\"modelProvider\":\"gemini\"}'", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "-i", prompt]]);
+});
+
+test("antigravity keeps its config under the sidecar's .gemini, takes efforts low to xhigh, and resumes with agy", () => {
+  expect(agy.binary).toBe("agy");
+  expect(agy.optIn).toBe(true);
+  expect(agy.home("/ws/a")).toBe("/ws/a.antigravity");
+  expect(antigravityHome("/ws/a")).toBe("/ws/a.antigravity");
+  expect(agy.store("/ws/a")).toEqual(["/ws/a.antigravity/.gemini", "antigravity-cli/conversations"]);
+  expect(agy.userHome({ HOME: "/elsewhere" }, "/home/u")).toBe("/home/u/.gemini");
+  expect(agy.efforts).toEqual(["low", "medium", "high", "xhigh"]);
+  expect(agy.envPrefixes).toEqual(["GEMINI", "GOOGLE_GEMINI", "ANTIGRAVITY", "AGY"]);
+  expect(agy.transcriptId.exec("0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e.db")?.[1]).toBe("0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e");
+  expect(agy.transcriptId.exec("x/0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e.db")).toBeNull();
+  expect(agy.resume("0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e", "go")).toEqual(["agy", "--resume", "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e"]);
+  expect(agy.resume(undefined, "go")).toEqual(["agy", "-i", "go"]);
+  expect(agy.transcripts("/ws/a", root)).toEqual([]);
+  expect([agy.events({ type: "assistant" }), agy.say({ type: "assistant" })]).toEqual([[], ""]);
+});
+
+test("transcripts lists only the regular .db files directly in the conversations dir, never through a symlinked dir from the sidecar down; live state is unknown", async () => {
+  const wt = join(root, "acme/web/gh-1");
+  const conv = join(antigravityHome(wt), ".gemini/antigravity-cli/conversations");
+  const id = "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e";
+  mkdirSync(join(conv, "nested"), { recursive: true });
+  for (const f of [`${id}.db`, `${id}.db-wal`, "s.jsonl", "nested/inner.db", "elsewhere.db"]) writeFileSync(join(f === "elsewhere.db" ? root : conv, f), "");
+  symlinkSync(join(root, "elsewhere.db"), join(conv, "link.db"));
+  expect(Bun.spawnSync(["mkfifo", join(conv, "fifo.db")]).exitCode).toBe(0);
+  expect(agy.transcripts(wt, root)).toEqual([join(conv, `${id}.db`)]);
+  expect(agy.transcriptId.exec(relative(conv, agy.transcripts(wt, root)[0]!))?.[1]).toBe(id);
+  expect(await (await agy.live(root, [wt]))(wt, 0, Date.now())).toBeUndefined();
+
+  const moved = join(root, "moved");
+  renameSync(conv, moved);
+  symlinkSync(moved, conv);
+  expect(agy.transcripts(wt, root)).toEqual([]);
+  rmSync(conv);
+  renameSync(moved, conv);
+  expect(agy.transcripts(wt, root)).toEqual([join(conv, `${id}.db`)]);
+  for (const dir of [".gemini", ".gemini/antigravity-cli"].map((d) => join(antigravityHome(wt), d))) {
+    const away = join(root, "away");
+    renameSync(dir, away);
+    symlinkSync(away, dir);
+    expect(agy.transcripts(wt, root)).toEqual([]);
+    rmSync(dir);
+    renameSync(away, dir);
+  }
+});
+
+test("a nono launcher runs env HOME=<sidecar> agy inside the sandbox, after the CODEX_HOME export", () => {
+  const c = config();
+  const s = launcher({ ...web(c), agent: "antigravity", model: "gemini-4-neon-high", effort: "high" }, "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", scopeUnit(c, "acme/web", "gh-1"), "/tender", "/b/bun");
+  const env = "export CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n";
+  expect(s).toContain(env);
+  expect(s).toContain(`--profile '/tender/nono/tender-antigravity.json' `);
+  expect(s).toContain(`--allow '/ws/web/gh-1.antigravity' `);
+  const run = ` -- env HOME='/ws/web/gh-1'.antigravity XDG_CONFIG_HOME='/ws/web/gh-1'.antigravity/.config XDG_DATA_HOME='/ws/web/gh-1'.antigravity/.local/share agy --settings '{"modelProvider":"gemini"}' --dangerously-skip-permissions --add-dir '/ws/web/gh-1' --model 'gemini-4-neon-high' --effort 'high' -i "$(cat '/ws/web/gh-1.prompt.md')"\n`;
+  expect(s).toEndWith(run);
+  expect(s.indexOf(env)).toBeLessThan(s.indexOf("nono run "));
+  expect(s.slice(0, s.indexOf("nono run "))).not.toMatch(/(^|\s)HOME=/);
+  expect(s).toContain("unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\n");
+});
+
+test("seed makes a fresh private .gemini when the session runs agy or is sandboxed, and only logs under dry run", () => {
+  const wt = join(root, "gh-1");
+  const home = antigravityHome(wt);
+  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  writeFileSync(join(home, "stale"), "x");
+  const { io, logs } = fakeIo();
+  agy.seed(io, wt, wt, { primary: true, nono: false });
+  expect(readdirSync(home, { recursive: true }).sort()).toEqual([".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/cache", ".gemini/antigravity-cli/cache/onboarding.json"]);
+  expect(JSON.parse(readFileSync(join(home, ".gemini/antigravity-cli/cache/onboarding.json"), "utf8"))).toEqual({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: true, onboardingComplete: true });
+  expect([statSync(home).mode & 0o777, statSync(join(home, ".gemini")).mode & 0o777, statSync(join(home, ".gemini/antigravity-cli/cache/onboarding.json")).mode & 0o777]).toEqual([0o700, 0o700, 0o600]);
+  agy.seed(io, join(root, "gh-2"), wt, { primary: false, nono: true });
+  expect(readdirSync(antigravityHome(join(root, "gh-2")))).toEqual([".gemini"]);
+  agy.seed(io, join(root, "gh-3"), wt, { primary: false, nono: false });
+  expect(() => statSync(antigravityHome(join(root, "gh-3")))).toThrow();
+  expect(logs).toEqual([`seed ${home}/.gemini`, `seed ${antigravityHome(join(root, "gh-2"))}/.gemini`]);
+  const dry = fakeIo(undefined, true);
+  agy.seed(dry.io, join(root, "gh-4"), wt, { primary: true, nono: true, mcp: { docs: { command: "docs-mcp" } as any } });
+  expect(dry.logs).toEqual(["antigravity does not load the repo's mcp servers yet: docs", `dry: seed ${antigravityHome(join(root, "gh-4"))}/.gemini`]);
+  expect(() => statSync(antigravityHome(join(root, "gh-4")))).toThrow();
+  const helper = fakeIo(undefined, true);
+  agy.seed(helper.io, join(root, "gh-5"), wt, { primary: false, nono: true, mcp: { docs: { command: "docs-mcp" } as any } });
+  expect(helper.logs).toEqual([`dry: seed ${antigravityHome(join(root, "gh-5"))}/.gemini`]);
+});
+
+test("seed links the host's mise, git and gh config into the sidecar where the host has them, never agy's own login", () => {
+  const host = join(root, "host");
+  for (const d of [".config/mise", ".config/gh", ".config/git", ".config/antigravity", ".local/share/mise", ".gemini"]) mkdirSync(join(host, d), { recursive: true });
+  writeFileSync(join(host, ".gitconfig"), "[user]\n");
+  writeFileSync(join(host, ".config/mise/config.toml"), "[tools]\n");
+  const wt = join(root, "gh-1");
+  agy.seed({ ...fakeIo().io, home: host }, wt, wt, { primary: true, nono: true });
+  const home = antigravityHome(wt);
+  const links = [".config/mise", ".config/gh", ".config/git", ".local/share/mise", ".gitconfig"];
+  expect(links.map((p) => readlinkSync(join(home, p)))).toEqual(links.map((p) => join(host, p)));
+  expect(readdirSync(join(home, ".config")).sort()).toEqual(["gh", "git", "mise"]);
+  expect(readdirSync(join(home, ".gemini"))).toEqual(["antigravity-cli"]);
+  expect(statSync(join(home, ".local")).mode & 0o777).toBe(0o700);
+  agy.seed({ ...fakeIo().io, home: host }, wt, wt, { primary: true, nono: true });
+  expect(readdirSync(join(host, ".config/mise"))).toEqual(["config.toml"]);
+  expect(readlinkSync(join(home, ".gitconfig"))).toBe(join(host, ".gitconfig"));
+});
+
+test("repo config takes agent antigravity with efforts low to xhigh, not max", () => {
+  expect(parseRepoConfig([file("agent: antigravity\n")])).toMatchObject({ agent: "antigravity" });
+  expect(parseRepoConfig([file("agent: { name: antigravity, model: gemini-4-neon-high, effort: xhigh }\n")])).toMatchObject({ agent: "antigravity", model: "gemini-4-neon-high", effort: "xhigh" });
+  expect(repoError("agent: { name: antigravity, effort: max }\n")).toBe("agent.effort: low | medium | high | xhigh for antigravity");
+});
+
+test("tender.json takes runner.auth.antigravity api-key or login and hub.judge.agent antigravity; the session env drops its keys", () => {
+  expect(config({ runner: { auth: { antigravity: "api-key" } } }).agentAuth).toEqual({ antigravity: "api-key" });
+  expect(config({ runner: { auth: { antigravity: "login" } } }).agentAuth).toEqual({ antigravity: "login" });
+  expect(() => config({ runner: { auth: { antigravity: "hub" } } })).toThrow("runner.auth.antigravity: api-key | login");
+  expect(Object.keys(agy.auth)[0]).toBe("api-key");
+  expect(config({ hub: { intake: { enabled: ["acme/web:scan"] }, judge: { agent: "antigravity", model: "gemini-4-neon-high" } } }).judge).toMatchObject({ agent: "antigravity" });
+  expect(() => config({ hub: { intake: { enabled: ["acme/web:scan"] }, judge: { agent: "agy", model: "m" } } })).toThrow('hub.judge.agent: "claude" | "codex" | "antigravity"');
+  expect(agentSecrets()).toEqual(expect.arrayContaining(["GEMINI_API_KEY", "GOOGLE_API_KEY"]));
+});
+
+test("the service PATH, the sandbox start check, setup's login TODOs and status's logins look up the agy binary, not the agent name", () => {
+  const bin = onlyOnPath("agy", "antigravity");
+  expect(serviceJob("run", ["/bin/tender"], "/c/tender.json", "/c", false).env!.PATH!.split(":")).toContain(bin);
+  expect(startsCheck("antigravity", "/ws/a")).toContain(`o=$(env HOME='/ws/a'.antigravity XDG_CONFIG_HOME='/ws/a'.antigravity/.config XDG_DATA_HOME='/ws/a'.antigravity/.local/share agy --version 2>&1 </dev/null) || { echo "agy --version failed in the sandbox:`);
+  const judged = config({ hub: { intake: { enabled: ["acme/web:scan"] }, judge: { agent: "antigravity", model: "m" } } });
+  const which = spyOn(Bun, "which").mockImplementation((n) => (n === "agy" ? join(bin, "agy") : null));
+  try {
+    expect(authTodos(judged, root)).toEqual(["TODO: bun tender.ts auth antigravity"]);
+    expect(Object.keys(agentLogins(judged, root))).toEqual(["antigravity"]);
+  } finally {
+    which.mockRestore();
+  }
+  rmSync(join(bin, "agy"));
+  expect(serviceJob("run", ["/bin/tender"], "/c/tender.json", "/c", false).env!.PATH!.split(":")).not.toContain(bin);
+});
+
+test("an antigravity judge runs under nono with only the Gemini API route and domain, agy's HOME its scratch home, and the phantom checked first", async () => {
+  const key = fakeApiKey("antigravity");
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  const exe = realpathSync(process.execPath);
+  try {
+    const { io } = fakeIo((argv, opts) => {
+      if (argv[0] === "mise") {
+        expect(argv).toEqual(["mise", "which", "agy"]);
+        return { out: process.execPath };
+      }
+      if (argv[0] !== "nono") return;
+      const profile = readFileSync(argv[4]!, "utf8");
+      const network = JSON.parse(profile).network;
+      expect(network.allow_domain).toEqual(["generativelanguage.googleapis.com"]);
+      expect(network.credentials).toEqual(["google_gemini"]);
+      expect(network.custom_credentials.google_gemini).toMatchObject({ credential_key: `file://${key}`, env_var: "GEMINI_API_KEY", inject_header: "x-goog-api-key" });
+      expect(opts?.env?.HOME).toBe(root);
+      expect(opts?.env?.GEMINI_API_KEY).toBeUndefined();
+      expect(profile + JSON.stringify(opts?.env)).not.toContain(FAKE_API_KEY);
+      const [shell, flag, setup, label, ...cmd] = argv.slice(argv.indexOf("--") + 1);
+      expect(cmd.slice(0, 9)).toEqual(["env", `HOME=${join(dirname(argv[4]!), "..", "home")}`, exe, "--settings", '{"modelProvider":"gemini"}', "--mode", "plan", "--output-format", "json"]);
+      expect(cmd.at(-2)).toBe("-p");
+      expect(cmd.at(-1)).toStartWith(SPECS.verdict.system);
+      expect(cmd.at(-1)).toEndWith("\n\np");
+      const phantom = "1234567890abcdef".repeat(4);
+      const boot = (k: string) => Bun.spawnSync([shell!, flag!, setup!, label!, "/bin/true"], { env: { ...opts?.env, GEMINI_API_KEY: k, NONO_PROXY_TOKEN: phantom } }).exitCode;
+      expect([boot(phantom), boot(FAKE_API_KEY)]).toEqual([0, 1]);
+      return { out: JSON.stringify({ status: "SUCCESS", response: '{"worth":1}' }) };
+    });
+    expect(await runJudge(config(), io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "gemini-4-neon-high", prompt: "p" })).toEqual({ reply: { worth: 1 } });
+    expect(readdirSync(join(root, ".intake"))).toEqual([]);
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("an antigravity nono session finds its own profile, Codex's but for its meta, with the Gemini route and host; every session profile denies the key file and none names ~/.gemini", async () => {
+  const key = fakeApiKey("antigravity");
+  const auth = await agy.auth["api-key"]!.resolve(fakeIo().io, { dir: antigravityHome(join(root, "w")), nono: true, purpose: "primary" });
+  const p = nonoAuthProfile(TENDER_DIR, "tender-antigravity", [auth]);
+  expect(p.meta.name).toBe("tender-antigravity");
+  expect(p.network.allow_domain).toContain("generativelanguage.googleapis.com");
+  expect(p.network.credentials).toEqual(["github", "github_git", "google_gemini"]);
+  expect(p.network.custom_credentials.google_gemini).toMatchObject({ credential_key: `file://${key}`, env_var: "GEMINI_API_KEY", inject_header: "x-goog-api-key" });
+  const profile = (name: string) => JSON.parse(readFileSync(join(TENDER_DIR, "nono", `${name}.json`), "utf8"));
+  for (const name of ["tender-claude", "tender-codex", "tender-antigravity"]) {
+    expect(profile(name).filesystem.deny).toEqual(expect.arrayContaining(["$HOME/.antigravity-tender/api-key", "$HOME/.antigravity-tender/login"]));
+    expect(JSON.stringify(profile(name).filesystem)).not.toContain(".gemini");
+  }
+  expect({ ...profile("tender-antigravity"), meta: undefined }).toEqual({ ...profile("tender-codex"), meta: undefined });
+});
+
+test("hub.judge.agent opts antigravity in as runner.auth does on a host with a runner; another judge agent, or a hub-only host, does not", () => {
+  const judged = (agent: string, over: object = {}) => config({ hub: { intake: { enabled: ["acme/web:scan"] }, judge: { agent, model: "m" } }, ...over });
+  expect(AGENT_NAMES.filter((a) => optedIn(config(), a))).toEqual(["claude", "codex"]);
+  expect(AGENT_NAMES.filter((a) => optedIn(config({ runner: { auth: { antigravity: "api-key" } } }), a))).toEqual([...AGENT_NAMES]);
+  expect(AGENT_NAMES.filter((a) => optedIn(judged("antigravity"), a))).toEqual([...AGENT_NAMES]);
+  expect(AGENT_NAMES.filter((a) => optedIn(judged("codex"), a))).toEqual(["claude", "codex"]);
+  expect(AGENT_NAMES.filter((a) => optedIn(judged("antigravity", { runner: undefined }), a))).toEqual(["claude", "codex"]);
+});
+
+test("a login launch drops Gemini API mode and keeps agy off the keyring, on its file token in the sidecar", () => {
+  expect(agy.launch("'/ws/a'", prompt, true, { source: "login" })[1]).toEqual(["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", ...FILE_TOKENS, "agy", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "-i", prompt]);
+  expect(agy.launch("'/ws/a'", prompt, true, { source: "api-key" })[1]).toEqual(agy.launch("'/ws/a'", prompt, true)[1]);
+  const c = config();
+  const s = launcher({ ...web(c), agent: "antigravity" }, "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", scopeUnit(c, "acme/web", "gh-1"), "/tender", "/b/bun", [], undefined, undefined, undefined, { source: "login" });
+  expect(s).toEndWith(` -- env HOME='/ws/web/gh-1'.antigravity XDG_CONFIG_HOME='/ws/web/gh-1'.antigravity/.config XDG_DATA_HOME='/ws/web/gh-1'.antigravity/.local/share ${FILE_TOKENS.join(" ")} agy --dangerously-skip-permissions --add-dir '/ws/web/gh-1' -i "$(cat '/ws/web/gh-1.prompt.md')"\n`);
+  expect(s).not.toContain("modelProvider");
+  expect(s).toContain(" GEMINI_API_KEY GOOGLE_API_KEY\n");
+});
+
+test("login health reads only agy's token file in a private store: ok with both tokens and a date expiry, past or not; broken, naming the file, otherwise", () => {
+  const { io } = fakeIo();
+  const health = () => login.health(io, true);
+  const broken = (why: string) => ({ status: "broken" as const, reason: expect.stringContaining(why) });
+  expect(health()).toEqual(broken(`no Antigravity login in ${loginStore()}: ${FIX}`));
+  const path = fakeAgyLogin();
+  expect(health()).toEqual({ status: "ok" });
+  const now = Date.now();
+  const token = (over: object) => agyToken({ access_token: "ya29.a", refresh_token: "1//r", expiry: "2030-01-01T00:00:00Z", ...over });
+  for (const expiry of [new Date(now - 1000).toISOString(), new Date(now).toISOString(), new Date(now + 3_600_000).toISOString(), "+275760-09-13T00:00:00.000Z"]) {
+    fakeAgyLogin(token({ expiry }));
+    expect(health()).toEqual({ status: "ok" });
+  }
+  const malformed = broken(`${path} holds no token.access_token, token.refresh_token and token.expiry date: ${FIX}`);
+  for (const body of [
+    { access_token: "ya29.a", refresh_token: "1//r", expiry: "2030-01-01T00:00:00Z" },
+    { mcpServers: { x: { token: { access_token: "ya29.a", refresh_token: "1//r", expiry: "2030-01-01T00:00:00Z" } } } },
+    token({ refresh_token: " \n" }),
+    token({ refresh_token: undefined }),
+    token({ access_token: "" }),
+    { token: { accessToken: "ya29.a", refreshToken: "1//r", expiryDate: "2030-01-01T00:00:00Z" } },
+    token({ expiry: undefined }),
+    token({ expiry: "soon" }),
+    token({ expiry: "+275760-09-13T00:00:00.001Z" }),
+    token({ expiry: "+999999-01-01T00:00:00Z" }),
+    token({ expiry: 1700000000000000000 }),
+    token({ expiry: now + 60_000 }),
+  ]) {
+    fakeAgyLogin(body);
+    expect(health()).toEqual(malformed);
+  }
+  fakeAgyLogin(undefined, 0o600, "{not json");
+  expect(health()).toEqual(malformed);
+  const padded = (n: number) => JSON.stringify({ ...agyToken(), pad: "x".repeat(n) });
+  const fits = padded(64 * 1024 - Buffer.byteLength(padded(0)));
+  fakeAgyLogin(undefined, 0o600, fits);
+  expect([Buffer.byteLength(fits), health()]).toEqual([64 * 1024, { status: "ok" }]);
+  const private600 = broken(`${path} must be a private regular file (mode 600, one link) of at most 64 KiB`);
+  fakeAgyLogin(undefined, 0o600, `${fits} `);
+  expect(health()).toEqual(private600);
+  fakeAgyLogin(undefined, 0o644);
+  expect(health()).toEqual(private600);
+  fakeAgyLogin();
+  linkSync(path, join(root, "hardlink"));
+  expect(health()).toEqual(private600);
+  rmSync(path);
+  expect(health()).toEqual(broken(`${path} is missing: ${FIX}`));
+  const outside = join(root, "outside");
+  mkdirSync(join(outside, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(outside, "antigravity-cli/antigravity-oauth-token-unified"), JSON.stringify(agyToken()), { mode: 0o600 });
+  symlinkSync(join(outside, "antigravity-cli/antigravity-oauth-token-unified"), path);
+  expect(health()).toEqual(broken(`${path} is unreadable`));
+  rmSync(join(loginStore(), ".gemini"), { recursive: true });
+  symlinkSync(outside, join(loginStore(), ".gemini"));
+  expect(health()).toEqual(broken(`${path} is unreadable (${join(loginStore(), ".gemini")} is not a directory)`));
+});
+
+test("the login store and its parent must be this user's mode 700 dirs, not links, for health, a copy and `tender auth`", async () => {
+  const { io } = fakeIo();
+  fakeAgyLogin();
+  const real = join(root, "elsewhere");
+  renameSync(loginStore(), real);
+  symlinkSync(real, loginStore());
+  const linked = `${loginStore()} must be a directory, not a link: remove it, then ${FIX}`;
+  expect(login.health(io, true)).toEqual({ status: "broken", reason: linked });
+  await expect(login.resolve(io, { dir: antigravityHome(join(root, "w")), nono: true, purpose: "primary" })).rejects.toThrow(linked);
+  const execs: string[][] = [];
+  await expect(login.store(io, { env: {}, tty: true, exec: async (argv) => (execs.push(argv), 0), paste: async () => "" })).rejects.toThrow(linked);
+  expect(execs).toEqual([]);
+  rmSync(loginStore());
+  renameSync(real, loginStore());
+  expect(login.health(io, true)).toEqual({ status: "ok" });
+  chmodSync(dirname(loginStore()), 0o755);
+  const open = `${dirname(loginStore())} must be this user's, with mode 700: chmod 700 ${dirname(loginStore())}`;
+  expect(login.health(io, true)).toEqual({ status: "broken", reason: open });
+  await expect(login.store(io, { env: {}, tty: true, exec: async (argv) => (execs.push(argv), 0), paste: async () => "" })).rejects.toThrow(open);
+  expect(execs).toEqual([]);
+});
+
+test("only the login source copies agy's token file and its empty session marker, and nothing else, into the sidecar, mode 600, for the session and the judge; a helper gets none, and the hosts are Google's login ones", async () => {
+  const { io } = fakeIo();
+  const wt = join(root, "w");
+  const dir = antigravityHome(wt);
+  await expect(login.resolve(io, { dir, nono: true, purpose: "primary" })).rejects.toThrow(FIX);
+  expect(await login.resolve(io, { dir, nono: true, purpose: "helper" })).toEqual({});
+  const token = fakeAgyLogin();
+  writeFileSync(`${token}-session`, "", { mode: 0o600 });
+  writeFileSync(join(loginStore(), ".gemini/mcp.json"), JSON.stringify(agyToken()), { mode: 0o600 });
+  const copy = join(dir, TOKEN_FILE);
+  for (const purpose of ["primary", "judge"] as const) {
+    const r = await login.resolve(io, { dir, nono: true, purpose });
+    expect([r.domains, r.routes, r.shellEnv, r.sandboxSetup]).toEqual([LOGIN_HOSTS, undefined, undefined, undefined]);
+    expect(Object.keys(r.files!())).toEqual([copy, `${copy}-session`]);
+    writeAuthFiles(r);
+    expect(readFileSync(`${copy}-session`, "utf8")).toBe("");
+    expect([readFileSync(copy, "utf8"), statSync(copy).mode & 0o777]).toEqual([readFileSync(token, "utf8"), 0o600]);
+    expect(readdirSync(join(dir, ".gemini"), { recursive: true }).sort()).toEqual(["antigravity-cli", "antigravity-cli/antigravity-oauth-token-unified", "antigravity-cli/antigravity-oauth-token-unified-session"]);
+    rmSync(dir, { recursive: true });
+  }
+  expect(await login.resolve(io, { dir, nono: true, purpose: "helper" })).toEqual({});
+  expect(await login.resolve(io, { dir, nono: true, purpose: "probe" })).toEqual({ domains: LOGIN_HOSTS });
+  fakeApiKey("antigravity");
+  expect((await agy.auth["api-key"]!.resolve(io, { dir, nono: true, purpose: "primary" })).files).toBeUndefined();
+  fakeAgyLogin(undefined, 0o600, JSON.stringify({ ...agyToken(), pad: "x".repeat(64 * 1024) }));
+  await expect(login.resolve(io, { dir, nono: true, purpose: "primary" })).rejects.toThrow("of at most 64 KiB");
+});
+
+test("the token copy never passes through a link in the sidecar: a linked .gemini or sidecar leaves the host's file alone", async () => {
+  const { io } = fakeIo();
+  fakeAgyLogin();
+  const host = join(root, "host-gemini");
+  const sentinel = join(host, "antigravity-cli/antigravity-oauth-token-unified");
+  mkdirSync(dirname(sentinel), { recursive: true });
+  writeFileSync(sentinel, "host's own");
+  const dir = antigravityHome(join(root, "w"));
+  mkdirSync(dir);
+  symlinkSync(host, join(dir, ".gemini"));
+  const r = await login.resolve(io, { dir, nono: true, purpose: "primary" });
+  expect(() => writeAuthFiles(r)).toThrow(`${join(dir, ".gemini")} is not a directory`);
+  rmSync(dir, { recursive: true });
+  symlinkSync(host, dir);
+  expect(() => writeAuthFiles(r)).toThrow(`${dir} is not a directory`);
+  expect(readFileSync(sentinel, "utf8")).toBe("host's own");
+  expect(readdirSync(host, { recursive: true }).sort()).toEqual(["antigravity-cli", "antigravity-cli/antigravity-oauth-token-unified"]);
+});
+
+test("dropLogin removes only the sidecar's token file, never through a link, and keeps the transcripts", () => {
+  const wt = join(root, "w");
+  const copy = join(antigravityHome(wt), TOKEN_FILE);
+  const db = join(antigravityHome(wt), `.gemini/antigravity-cli/conversations/${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}.db`);
+  mkdirSync(dirname(db), { recursive: true });
+  writeFileSync(db, "");
+  writeFileSync(copy, "{}");
+  writeFileSync(`${copy}-session`, "");
+  agy.dropLogin!(wt);
+  expect([existsSync(copy), existsSync(`${copy}-session`), existsSync(db)]).toEqual([false, false, true]);
+  agy.dropLogin!(wt);
+  agy.dropLogin!(join(root, "never-seeded"));
+  const host = join(root, "host-gemini");
+  mkdirSync(join(host, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(host, "antigravity-cli/antigravity-oauth-token-unified"), "host's own");
+  rmSync(join(antigravityHome(wt), ".gemini"), { recursive: true });
+  symlinkSync(host, join(antigravityHome(wt), ".gemini"));
+  const { io, logs } = fakeIo();
+  dropLogins(io, wt);
+  expect(readFileSync(join(host, "antigravity-cli/antigravity-oauth-token-unified"), "utf8")).toBe("host's own");
+  expect(logs).toEqual([`${wt}: login copy not removed: ${join(antigravityHome(wt), ".gemini")} is not a directory`]);
+});
+
+test("tender auth antigravity on the login source runs agy login --no-browser, then --status, in the store with the keyring unreachable and no Gemini key", async () => {
+  const { io } = fakeIo();
+  const execs: [string[], Record<string, string> | undefined][] = [];
+  const codes: number[] = [];
+  const exec = async (argv: string[], env?: Record<string, string>) => {
+    execs.push([argv, env]);
+    if (argv.includes("--no-browser")) fakeAgyLogin();
+    return codes.shift() ?? 0;
+  };
+  const flow = { env: {}, tty: true, exec, paste: async () => "" };
+  expect(await login.store(io, flow)).toBe(loginStore());
+  const store = loginStore();
+  const env = { HOME: store, XDG_CONFIG_HOME: `${store}/.config`, XDG_DATA_HOME: `${store}/.local/share`, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" };
+  const argv = (flag: string) => ["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", "agy", "login", flag];
+  expect(execs).toEqual([[argv("--no-browser"), env], [argv("--status"), env]]);
+  expect([statSync(store).mode & 0o777, statSync(dirname(store)).mode & 0o777]).toEqual([0o700, 0o700]);
+  expect(login.deviceAuth).toBeUndefined();
+  codes.push(1);
+  await expect(login.store(io, flow)).rejects.toThrow("`agy login` failed");
+  codes.push(0, 1);
+  await expect(login.store(io, flow)).rejects.toThrow("`agy login --status` reports no login");
+  rmSync(store, { recursive: true });
+  const elsewhere = async (a: string[], e?: Record<string, string>) => (a.includes("--no-browser") && (mkdirSync(join(e!.HOME!, "x"), { recursive: true }), writeFileSync(join(e!.HOME!, "x/blob"), "opaque")), 0);
+  await expect(login.store(io, { ...flow, exec: elsewhere })).rejects.toThrow(`${join(store, TOKEN_FILE)} is missing: ${FIX}`);
+  await expect(login.store(io, { ...flow, tty: false, exec: async () => { throw new Error("nothing in env"); } })).rejects.toThrow("nothing in env");
+});
+
+test("an antigravity judge on the login source runs agy without Gemini API mode or a key, on the copied token and Google's login hosts, in its own network namespace; a missing login fails before agy starts", async () => {
+  const cfg = config({ runner: { auth: { antigravity: "login" } } });
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  const exe = realpathSync(process.execPath);
+  try {
+    const failing = fakeIo((argv) => (argv[0] === "mise" ? { out: process.execPath } : undefined));
+    expect(await runJudge(cfg, failing.io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" })).toEqual({ error: expect.stringContaining(FIX) });
+    expect(failing.cmds.some((c) => c.startsWith("nono"))).toBe(false);
+    const token = fakeAgyLogin();
+    const { io } = fakeIo((argv, opts) => {
+      if (argv[0] === "mise") return { out: process.execPath };
+      if (argv[0] !== "nono") return;
+      const profile = JSON.parse(readFileSync(argv[4]!, "utf8"));
+      expect(profile.network.allow_domain).toEqual(LOGIN_HOSTS);
+      expect(profile.network.custom_credentials).toBeUndefined();
+      expect(profile.linux).toEqual({ af_unix_mediation: "pathname", isolate: { network: true, loopback: true } });
+      expect(profile.filesystem.deny).toContain("$HOME/.antigravity-tender/login");
+      expect(opts?.env?.GEMINI_API_KEY).toBeUndefined();
+      const home = join(dirname(argv[4]!), "..", "home");
+      const copy = join(home, TOKEN_FILE);
+      expect([readFileSync(copy, "utf8"), statSync(copy).mode & 0o777]).toEqual([readFileSync(token, "utf8"), 0o600]);
+      const cmd = argv.slice(argv.indexOf("--") + 1);
+      expect(cmd.slice(0, 9)).toEqual(["env", `HOME=${home}`, ...FILE_TOKENS, exe, "--mode", "plan", "--output-format", "json"]);
+      expect(cmd).not.toContain("--settings");
+      return { out: JSON.stringify({ status: "SUCCESS", response: '{"worth":1}' }) };
+    });
+    expect(await runJudge(cfg, io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" })).toEqual({ reply: { worth: 1 } });
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("an antigravity judge on the login source whose output holds a token of its copy, refreshed or not, is refused without the token", async () => {
+  const cfg = config({ runner: { auth: { antigravity: "login" } } });
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  try {
+    fakeAgyLogin();
+    const reply = (reason: string) => ({ out: JSON.stringify({ status: "SUCCESS", response: JSON.stringify({ worth: 1, reason }) }) });
+    let logs: string[] = [];
+    const judge = async (run: (copy: string) => { code?: number; out: string; err?: string }) => {
+      const fake = fakeIo((argv) => (argv[0] === "mise" ? { out: process.execPath } : argv[0] === "nono" ? run(join(dirname(argv[4]!), "..", "home", TOKEN_FILE)) : undefined));
+      logs = fake.logs;
+      return runJudge(cfg, fake.io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" });
+    };
+    const refused = { error: "antigravity's output holds a token of its login copy, so it is not passed on" };
+    expect(await judge(() => reply("see 1//fixture-refresh"))).toEqual(refused);
+    expect(await judge(() => ({ code: 1, out: "", err: "agy: ya29.fixture rejected" }))).toEqual(refused);
+    const refreshed = (copy: string) => (writeFileSync(copy, JSON.stringify(agyToken({ access_token: "ya29.refreshed", refresh_token: "1//fixture-refresh", expiry: "2030-01-01T00:00:00Z" }))), reply("ya29.refreshed"));
+    expect(await judge(refreshed)).toEqual(refused);
+    expect(await judge((copy) => (rmSync(copy), reply("1//fixture-refresh")))).toEqual(refused);
+    const replaced = (said: string) => (copy: string) => (rmSync(copy), writeFileSync(copy, JSON.stringify(agyToken({ access_token: "ya29.new", refresh_token: "1//fixture-refresh", expiry: "2030-01-01T00:00:00Z" }))), chmodSync(copy, 0o644), reply(said));
+    expect(await judge(replaced("1//fixture-refresh"))).toEqual(refused);
+    expect(await judge(replaced("fine"))).toEqual({ reply: { worth: 1, reason: "fine" } });
+    expect(logs).toEqual([expect.stringContaining("intake: antigravity's login copy was not re-read after its run, so only the tokens written before it are checked: ")]);
+    expect(await judge(() => reply("fine"))).toEqual({ reply: { worth: 1, reason: "fine" } });
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("a judge whose agy lives in the login store, or reaches it through a link, never starts; no grant may be, hold or lie in the store", async () => {
+  const cfg = config({ workspaceRoot: join(root, "ws"), runner: { auth: { antigravity: "login" } } });
+  fakeAgyLogin();
+  const inStore = join(loginStore(), "bin/agy");
+  mkdirSync(dirname(inStore), { recursive: true });
+  writeFileSync(inStore, "#!/bin/sh\n", { mode: 0o755 });
+  const alias = join(root, "tools");
+  symlinkSync(loginStore(), alias);
+  for (const exe of [inStore, join(alias, "bin/agy")]) {
+    const which = spyOn(Bun, "which").mockImplementation(((cmd: string) => (cmd === "agy" ? exe : null)) as typeof Bun.which);
+    try {
+      const { io, cmds } = fakeIo();
+      expect(await runJudge(cfg, io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" })).toEqual({ error: `--read ${dirname(inStore)} reaches ${loginStore()}, which no sandbox may read` });
+      expect(cmds.some((c) => c.startsWith("nono"))).toBe(false);
+      expect(readdirSync(join(root, "ws/.intake"))).toEqual([]);
+    } finally {
+      which.mockRestore();
+    }
+  }
+  const refused = (path: string) => () => refuseLoginGrants(root, [["--read", path]]);
+  for (const path of [loginStore(), `${loginStore()}/`, join(loginStore(), ".gemini"), dirname(loginStore()), root, "/", alias, join(alias, "x/y"), join(root, ".antigravity-tender/./login/../login")]) expect(refused(path)).toThrow(`reaches ${loginStore()}`);
+  for (const path of [join(root, ".antigravity-tender/api-key"), join(root, ".antigravity-tender/login-old"), join(root, "ws")]) expect(refused(path)).not.toThrow();
+  expect(() => refuseLoginGrants(root, [["--open-port", "20000"], ["--allow-domain", "https://hub.example.com/v1/**"]])).not.toThrow();
+  const linkedHome = join(root, "home-link");
+  symlinkSync(root, linkedHome);
+  expect(() => refuseLoginGrants(linkedHome, [["--read", join(realpathSync(root), ".antigravity-tender/login/.gemini")]])).toThrow(`reaches ${join(linkedHome, ".antigravity-tender/login")}`);
+});
+
+test("only antigravity runs in a network namespace of its own: its session and judge profiles get linux.isolate net and loopback, Claude's and Codex's do not", () => {
+  const p = (name: string) => JSON.parse(readFileSync(join(TENDER_DIR, "nono", `${name}.json`), "utf8"));
+  for (const name of ["tender-antigravity", "tender-judge", "tender-claude", "tender-codex"]) expect(p(name).linux.isolate).toBeUndefined();
+  expect(isolated(p("tender-antigravity"), "antigravity").linux).toEqual({ af_unix_mediation: "pathname", isolate: { network: true, loopback: true } });
+  expect(isolated(p("tender-judge"), "antigravity").linux.isolate).toEqual({ network: true, loopback: true });
+  for (const a of ["claude", "codex"] as const) expect(isolated(p("tender-judge"), a)).toEqual(p("tender-judge"));
+  expect(AGENT_NAMES.filter((a) => AGENTS[a].isolate)).toEqual(["antigravity"]);
+});
+
+const sidecarToken = () => join(root, "acme/web/gh-1.antigravity", TOKEN_FILE);
+
+test("a pass starts a login antigravity session, even beside a saved key: no Gemini API mode or route, the token copy in its sidecar, its own network namespace", async () => {
+  fakeApiKey("antigravity");
+  const token = fakeAgyLogin();
+  onPath("agy");
+  repoFiles["config.yaml"] = "agent: antigravity\n";
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(config({ runner: { auth: { antigravity: "login" } } }), io, () => tr, tenderFixture());
+  const wt = join(root, "acme/web/gh-1");
+  const script = readFileSync(`${wt}.sh`, "utf8");
+  const profile = JSON.parse(readFileSync(`${wt}.nono.json`, "utf8"));
+  expect(script).toContain(` ${FILE_TOKENS.join(" ")} agy --dangerously-skip-permissions `);
+  expect(script).not.toContain("--settings");
+  expect(script).not.toContain("modelProvider");
+  expect(profile.network.credentials).not.toContain("google_gemini");
+  expect(profile.network.custom_credentials.google_gemini).toBeUndefined();
+  expect(profile.network.allow_domain).toEqual(expect.arrayContaining(LOGIN_HOSTS));
+  expect(profile.linux.isolate).toEqual({ network: true, loopback: true });
+  expect([readFileSync(sidecarToken(), "utf8"), statSync(sidecarToken()).mode & 0o777]).toEqual([readFileSync(token, "utf8"), 0o600]);
+});
+
+test("a claude session's profile stays on the host's network namespace", async () => {
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  await pass(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a))).io, () => tr, tenderFixture());
+  expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.nono.json"), "utf8")).linux.isolate).toBeUndefined();
+});
+
+test("a login antigravity start whose claim no longer holds removes the token copy from the sidecar", async () => {
+  fakeAgyLogin();
+  repoFiles["config.yaml"] = "agent: antigravity\n";
+  const c = config({ runner: { auth: { antigravity: "login" } } });
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  let copied = false;
+  const lost = async () => ((copied = existsSync(sidecarToken())), false);
+  await expect(start(c, gh(c), web(c), ticket(1), tr, fakeIo(noPr).io, tenderFixture(), undefined, lost)).rejects.toThrow("its hub claim no longer holds or is unconfirmed");
+  expect([copied, existsSync(sidecarToken()), existsSync(join(root, "acme/web/gh-1.antigravity/.gemini"))]).toEqual([true, false, true]);
+  const broken = async () => ((copied = existsSync(sidecarToken())), Promise.reject(new Error("tmux: new-window failed")));
+  await expect(start(c, gh(c), web(c), ticket(1), tr, fakeIo(noPr).io, tenderFixture(), undefined, broken)).rejects.toThrow("tmux: new-window failed");
+  expect([copied, existsSync(sidecarToken())]).toEqual([true, false]);
+});
+
+test("a login antigravity start that fails after the token copy, before its window, removes the copy", async () => {
+  fakeAgyLogin();
+  repoFiles["config.yaml"] = "agent: antigravity\n";
+  const c = config({ runner: { auth: { antigravity: "login" } } });
+  worktree("gh-1");
+  mkdirSync(join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), join(root, "acme/web/gh-1/.tender"));
+  let opened = false;
+  const held = async () => ((opened = true), true);
+  await expect(start(c, gh(c), web(c), ticket(1), fakeTracker({ ready: [ticket(1)] }).tr, fakeIo(noPr).io, tenderFixture(), undefined, held)).rejects.toThrow(`open '${join(root, "acme/web/gh-1/.tender")}'`);
+  expect([opened, existsSync(join(root, "acme/web/gh-1.antigravity/.gemini")), existsSync(sidecarToken())]).toEqual([false, true, false]);
+});
+
+test("an exited antigravity session's token copy goes once its exit is reported", async () => {
+  worktree("gh-1");
+  mkdirSync(dirname(sidecarToken()), { recursive: true });
+  writeFileSync(sidecarToken(), "{}");
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  await pass(config(), fakeIo(noPr).io, () => tr, tenderFixture());
+  expect([existsSync(join(root, "acme/web/gh-1.ended")), existsSync(sidecarToken())]).toEqual([true, false]);
+});
+
+test("a session whose clone or base clone lies in the login store never starts", async () => {
+  fakeAgyLogin();
+  const c = config({ workspaceRoot: join(loginStore(), "ws"), runner: { auth: { antigravity: "login" } } });
+  const wt = join(loginStore(), "ws/acme/web/gh-1");
+  await expect(start(c, gh(c), web(c), ticket(1), fakeTracker({ ready: [ticket(1)] }).tr, fakeIo(noPr).io, tenderFixture(), undefined, async () => true)).rejects.toThrow(`--allow ${wt} reaches ${loginStore()}`);
+  expect(existsSync(`${wt}.sh`)).toBe(false);
+});
+
+test("a canceled antigravity session's token copy goes once its scope and window are stopped, never through a link; the transcripts stay", async () => {
+  const host = join(root, "host-gemini");
+  mkdirSync(join(host, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(host, "antigravity-cli/antigravity-oauth-token-unified"), "host's own");
+  for (const id of ["gh-1", "gh-2"]) worktree(id);
+  const db = join(root, "acme/web/gh-1.antigravity/.gemini/antigravity-cli/conversations/a.db");
+  mkdirSync(dirname(db), { recursive: true });
+  writeFileSync(db, "");
+  writeFileSync(sidecarToken(), "{}");
+  mkdirSync(join(root, "acme/web/gh-2.antigravity"));
+  symlinkSync(host, join(root, "acme/web/gh-2.antigravity/.gemini"));
+  const { tr } = fakeTracker({ inProgress: [ticket(1)], canceled: ["gh-1", "gh-2"] });
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect([existsSync(sidecarToken()), existsSync(db)]).toEqual([false, true]);
+  expect(readFileSync(join(host, "antigravity-cli/antigravity-oauth-token-unified"), "utf8")).toBe("host's own");
+  expect(logs).toContain(`[tender] ${join(root, "acme/web/gh-2")}: login copy not removed: ${join(root, "acme/web/gh-2.antigravity/.gemini")} is not a directory`);
+});
+
+test("a session whose mcp server reads the login store, directly or through a link, never starts", async () => {
+  fakeAgyLogin();
+  const alias = join(root, "configs");
+  symlinkSync(join(root, ".antigravity-tender"), alias);
+  for (const read of [loginStore(), join(alias, "login/.gemini")]) {
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+    await pass(config({ mcpServers: { docs: { url: "https://mcp.example.com/mcp", read: [read] } }, defaults: { sandbox: "nono", mcp: ["docs"] } }), io, () => tr, tenderFixture());
+    expect(logs.join("\n")).toContain(`--read ${read} reaches ${loginStore()}, which no sandbox may read`);
+    expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
+  }
+});
+
+test("an antigravity session whose task type needs ports never starts: nono grants none in its network namespace", async () => {
+  fakeAgyLogin();
+  repoFiles["config.yaml"] = "agent: antigravity\ntypes:\n  - { name: web, match: { labels: [web] }, instructions: instructions/default.md, needs: { ports: 1 } }\n";
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["web"] }] });
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config({ runner: { auth: { antigravity: "login" } } }), io, () => tr, tenderFixture());
+  expect(logs.join("\n")).toContain("gh-1: antigravity runs in a network namespace of its own, where nono grants no ports, so its task type cannot take needs.ports");
+  expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
+});

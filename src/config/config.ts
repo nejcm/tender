@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Config, Io, McpServer, Profile, Repo, Share, Source } from "../types";
 import { reserved, SECRET } from "./repo-config";
 import { defaultProfile, loadProfile } from "./profile";
-import { AGENT_CLIS, AGENT_NAMES, AGENTS, MODEL, type AgentName } from "../agents";
+import { AGENT_CLIS, AGENT_NAMES, AGENTS, authName, MODEL, type AgentName } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
 import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
 import { NATIVE } from "../node/tender";
@@ -36,12 +36,10 @@ export const feedbackWarnings = (cfg: Config) =>
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
 /** `uses`: the agents each repo's config runs sessions with, by repo key. */
 export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>) =>
-  Object.entries(cfg.agentAuth ?? {})
-    .filter(([, s]) => s === "api-key")
-    .flatMap(([a]) => {
-      const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none" && uses.get(r.key)?.has(a as AgentName)).map((r) => r.key);
-      return bare.length ? [`WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`] : [];
-    });
+  AGENT_NAMES.filter((a) => authName(cfg, a) === "api-key").flatMap((a) => {
+    const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none" && uses.get(r.key)?.has(a)).map((r) => r.key);
+    return bare.length ? [`WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`] : [];
+  });
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];

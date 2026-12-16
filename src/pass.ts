@@ -9,7 +9,7 @@ import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, handedOff, nonoRun, running, scopeUnit, secretNames, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
+import { claim, dropLogins, handedOff, nonoRun, running, scopeUnit, secretNames, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
@@ -308,6 +308,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const note = noteExcerpt(said ?? launch);
         if (!(await worker.exited(key, t.id, note, ending))) return;
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
+        dropLogins(io, join(dir, t.id));
         // The hub comments from the exit (`alert.session_dead`).
         put(io, ended, new Date().toISOString());
       });

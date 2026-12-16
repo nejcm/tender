@@ -37,7 +37,7 @@ test("repo config: every key parsed, every problem listed", () => {
   const yaml = 'agent: codex\nautoMerge: shadow\ncriticalPaths: ["src/billing/**"]\ntestPaths: [qa/**]\n';
   expect(parseRepoConfig([file("config.yaml", yaml)])).toMatchObject({ agent: "codex", autoMerge: "shadow", criticalPaths: ["src/billing/**"], testPaths: ["qa/**"] });
   const bad = errors([file("config.yaml", "agent: gpt\ntestCmd: make\nautoMerge: yes\ncriticalPaths: x\ntestPaths: [1]\nsandbox: none\nprompt: {}\nbyLabel: {}\n")]);
-  for (const k of ['agent: "claude" | "codex"', "testCmd: unknown key", "autoMerge:", "criticalPaths: list", "testPaths: list", "sandbox: unknown key", "prompt: unknown key", "byLabel: unknown key"]) expect(bad).toContain(k);
+  for (const k of ['agent: "claude" | "codex" | "antigravity"', "testCmd: unknown key", "autoMerge:", "criticalPaths: list", "testPaths: list", "sandbox: unknown key", "prompt: unknown key", "byLabel: unknown key"]) expect(bad).toContain(k);
   expect(errors([file("config.yaml", "agent: [")])).toContain("config.yaml: YAML Parse error");
   expect(errors([file("config.yaml", "- a\n- b\n")])).toContain("config.yaml: must be a mapping");
   expect(errors([file("config.yaml", "agent: codex\n---\nagent: claude\n")])).toContain("config.yaml: must be a mapping");
@@ -50,14 +50,14 @@ test("repo config: agent is a name or { name, model, effort }, checked per agent
   const c = parseRepoConfig([file("config.yaml", "types:\n  - name: big\n    match: { labels: [big] }\n    instructions: instructions/default.md\n    agent: { name: codex, model: gpt-5, effort: xhigh }\n  - name: quick\n    match: { labels: [quick] }\n    instructions: instructions/default.md\n    agent: claude\n")]);
   expect(c.types.filter((t) => t.agent).map((t) => [t.name, t.agent])).toEqual([["big", { name: "codex", model: "gpt-5", effort: "xhigh" }], ["quick", { name: "claude" }]]);
   const err = (y: string) => errors([file("config.yaml", y)]);
-  expect(err("agent:\n")).toBe('agent: "claude" | "codex" or { name, model, effort }');
-  expect(err("agent: [claude]\n")).toBe('agent: "claude" | "codex" or { name, model, effort }');
+  expect(err("agent:\n")).toBe('agent: "claude" | "codex" | "antigravity" or { name, model, effort }');
+  expect(err("agent: [claude]\n")).toBe('agent: "claude" | "codex" | "antigravity" or { name, model, effort }');
   expect(err("agent: { name: claude, args: [--yolo] }\n")).toBe("agent: mapping with name, model and effort");
-  expect(err("agent: { model: opus }\n")).toBe('agent.name: "claude" | "codex"');
+  expect(err("agent: { model: opus }\n")).toBe('agent.name: "claude" | "codex" | "antigravity"');
   for (const m of ["a b", "$(x)", "-m", "x".repeat(101)]) expect(err(`agent: { name: claude, model: ${JSON.stringify(m)} }\n`)).toBe("agent.model: model name like sonnet or gpt-5 ([A-Za-z0-9._:[]/-], at most 100 chars)");
   expect(err("agent: { name: claude, effort: minimal }\n")).toBe("agent.effort: low | medium | high | xhigh | max for claude");
   expect(err("agent: { name: codex, effort: max }\n")).toBe("agent.effort: minimal | low | medium | high | xhigh for codex");
-  expect(err("types:\n  - name: big\n    match: { labels: [big] }\n    instructions: instructions/default.md\n    agent: gpt\n")).toBe('types[0] (big).agent: "claude" | "codex" or { name, model, effort }');
+  expect(err("types:\n  - name: big\n    match: { labels: [big] }\n    instructions: instructions/default.md\n    agent: gpt\n")).toBe('types[0] (big).agent: "claude" | "codex" | "antigravity" or { name, model, effort }');
   for (const y of ["feedback: 3\n", "feedback: { rounds: 3 }\n"]) expect(err(y)).toStartWith("feedback: mapping with maxRounds");
   for (const n of [0, 11, 1.5, '"3"']) expect(err(`feedback: { maxRounds: ${n} }\n`)).toBe("feedback.maxRounds: integer 1-10");
 });
@@ -310,7 +310,7 @@ test("an invalid repo config starts nothing: logged once and commented once per 
   const c = config();
   await pass(c, io, () => tr, tenderFixture());
   await pass(c, io, () => tr, tenderFixture());
-  const invalid = (sha: string) => `[tender] acme/web: .tender/ on main at ${sha.slice(0, 12)} is invalid, so no tickets start:\n  agent: "claude" | "codex" or { name, model, effort }`;
+  const invalid = (sha: string) => `[tender] acme/web: .tender/ on main at ${sha.slice(0, 12)} is invalid, so no tickets start:\n  agent: "claude" | "codex" | "antigravity" or { name, model, effort }`;
   expect(logs.filter((l) => l.includes("is invalid"))).toEqual([invalid("a".repeat(40))]);
   expect(calls).toEqual([`comment gh-1 not started: acme/web's .tender/ at ${"a".repeat(12)} is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`]);
   expect(cmds.some((x) => / clone -q | new-window /.test(x))).toBe(false);
@@ -479,13 +479,13 @@ test("repo config: an intake rule naming any JIRA_ secret fails to parse", () =>
 });
 
 test("repo config: no env var a session or push profile passes through or sets can be a secret name", () => {
-  const names = ["tender-claude", "tender-codex", "tender-push"].flatMap((p) => {
+  const names = ["tender-claude", "tender-codex", "tender-antigravity", "tender-push"].flatMap((p) => {
     const env = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment;
     return [...env.allow_vars.map((v: string) => v.replace("*", "FOO")), ...Object.keys(env.set_vars ?? {})];
   });
   expect(names).toContain("LC_FOO");
   expect(names).toContain("GIT_CONFIG_VALUE_2");
-  for (const p of ["tender-claude", "tender-codex"]) expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment.allow_vars).toContain("NPM_CONFIG_CACHE");
+  for (const p of ["tender-claude", "tender-codex", "tender-antigravity"]) expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment.allow_vars).toContain("NPM_CONFIG_CACHE");
   expect(names.filter((n) => !reserved(n))).toEqual([]);
   for (const n of names) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${n}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
 });

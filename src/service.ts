@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { capturePath, install, render, type Job, type Schedule } from "@nejcm/oncue";
-import { AGENT_NAMES } from "./agents";
+import { AGENT_NAMES, AGENTS } from "./agents";
 import { forgeOf } from "./forges";
 
 export const JOBS: Record<string, { description: string; schedule: Schedule; hint: string; args?: string[] }> = {
@@ -46,7 +46,7 @@ const mac = process.platform === "darwin";
 /** The service job `name` running `tender` (its argv, before the subcommand) with `config` from `cwd`; without `plugins` the job loads none. */
 export function serviceJob(name: string, tender: [string, ...string[]], config: string, cwd: string, plugins: boolean): Job {
   const spec = JOBS[name]!;
-  const tools = ["bun", ...AGENT_NAMES, ...forgeOf().tools, "nono", "tmux", "git", ...(mac ? ["gtimeout", "flock"] : [])];
+  const tools = ["bun", ...AGENT_NAMES.map((n) => AGENTS[n].binary), ...forgeOf().tools, "nono", "tmux", "git", ...(mac ? ["gtimeout", "flock"] : [])];
   return {
     namespace: "tender",
     name,

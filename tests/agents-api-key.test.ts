@@ -58,6 +58,16 @@ test("runner auth accepts only listed sources, api-key on any lane", () => {
   expect(keyWarnings(config({ runner: { auth: { codex: "api-key" } } }), new Map([["acme/web", new Set(["codex"] as const)]]))).toEqual([]);
 });
 
+test("keyWarnings goes by each agent's selected source, so Antigravity's default api-key warns on a none repo without runner.auth", () => {
+  const bare = config({ ...BARE, defaults: { sandbox: "none" } });
+  expect(bare.agentAuth).toBeUndefined();
+  const uses = new Map([["acme/web", new Set(["claude", "codex", "antigravity"] as const)]]);
+  expect(keyWarnings(bare, uses)).toEqual(['WARN antigravity api-key: sandbox "none" sessions (acme/web) see the real key']);
+  expect(keyWarnings(bare, new Map([["acme/web", new Set(["claude"] as const)]]))).toEqual([]);
+  expect(keyWarnings(config({ runner: { auth: { antigravity: "api-key" } } }), uses)).toEqual([]);
+  expect(keyWarnings({ ...bare, agentAuth: { antigravity: "login" } }, uses)).toEqual([]);
+});
+
 test("a shared API-key source stores its env var or a pasted key as a private file, replacing a link", async () => {
   const source = apiKey("example", "dir/provider-key", { upstream: "https://api.example.com/v1", env_var: "EXAMPLE_API_KEY", credential_format: "{}" });
   const io = fakeIo().io;
@@ -118,4 +128,27 @@ test("an unsandboxed primary session's script exports the key from its private f
   expect([AGENTS.codex.auth["api-key"]!.health(io, false).status, run().exitCode]).toEqual(["broken", 1]);
   rmSync(path);
   expect(run().exitCode).toBe(1);
+});
+
+test("an unsandboxed primary Antigravity session's script exports GEMINI_API_KEY from its private file and runs a no-op setup", async () => {
+  const io = fakeIo().io;
+  const target = { dir: join(root, "a"), nono: false, purpose: "primary" } as const;
+  const source = AGENTS.antigravity.auth["api-key"]!;
+  const path = fakeApiKey("antigravity");
+  expect(path).toBe(join(root, ".antigravity-tender/api-key"));
+  const auth = await source.resolve(io, target);
+  expect(auth.sandboxSetup).toBe(":");
+  expect(await source.resolve(io, { ...target, purpose: "helper" })).toEqual({});
+  const argv = authCommand([auth], ["printenv", "GEMINI_API_KEY"], quote);
+  expect(argv.slice(0, 2)).toEqual(["/bin/bash", "-c"]);
+  const run = () => Bun.spawnSync(["/bin/bash", "-c", `${auth.shellEnv}exec ${argv.join(" ")}`], { env: { PATH: "/usr/bin:/bin", SHELLOPTS: "xtrace" } });
+  const ok = run();
+  expect([ok.exitCode, ok.stdout.toString()]).toEqual([0, `${FAKE_API_KEY}\n`]);
+  expect(ok.stderr.toString()).not.toContain(FAKE_API_KEY);
+  chmodSync(path, 0o644);
+  const bad = run();
+  expect([source.health(io, false).status, bad.exitCode, bad.stdout.toString()]).toEqual(["broken", 1, ""]);
+  expect(bad.stderr.toString()).toBe(`${path} must be a private API key file (chmod 600) of A-Za-z0-9._~+/=-\n`);
+  rmSync(path);
+  await expect(source.resolve(io, target)).rejects.toThrow("private, non-empty API key file");
 });

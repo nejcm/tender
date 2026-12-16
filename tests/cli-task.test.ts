@@ -371,7 +371,7 @@ test("task status, msg and msg ls take an optional leading task; hook install an
   expect(parseArgs(["msg", "ls", "T-1", "x"])).toMatchObject({ error: "usage: msg [<task>] <kind> <body> | msg ls [<task>]" });
   expect(parseArgs(["msg", "ls", "--mention", "owner"])).toEqual({ error: "msg ls does not take --mention" });
   expect(parseArgs(["hook", "install", "claude"])).toMatchObject({ cmd: "hook", id: "install", args: ["claude"] });
-  expect(parseArgs(["hook", "install", "vim"])).toEqual({ error: "usage: hook install claude | codex" });
+  expect(parseArgs(["hook", "install", "vim"])).toEqual({ error: "usage: hook install claude | codex | antigravity" });
   expect(parseArgs(["hook", "install", "claude", "--print"])).toEqual({ error: "hook install does not take --print" });
   expect(parseArgs(["agent", "new", "laptop", "--interactive", "--repos", "acme/web,acme/api"])).toMatchObject({ opts: { "--repos": "acme/web,acme/api" } });
   expect(parseArgs(["agent", "new", "laptop", "--repos", "acme/web, acme/api"])).toEqual({ error: "--repos must be owner/repo,… with no spaces" });

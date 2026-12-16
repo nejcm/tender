@@ -3,7 +3,7 @@
   "meta": {
     "name": "tender-judge",
     "version": "0.1.0",
-    "description": "tender: the intake judge, a headless Claude or Codex call with no tools, no repo and only its model provider's network; tender sets the provider network per run"
+    "description": "tender: the intake judge, a headless Claude or Codex call with no tools, or Antigravity in plan mode, with no repo and only its model provider's network; tender sets the provider network per run"
   },
   "extends": "default",
   "groups": {
@@ -97,6 +97,17 @@
       "/proc/loadavg",
       "/proc/version",
       "/proc/filesystems"
+    ],
+    "deny": [
+      "$HOME/.claude-tender/.credentials.json",
+      "$HOME/.claude-tender/oauth-token",
+      "$HOME/.codex-tender/auth.json",
+      "$HOME/.codex-tender/config.toml",
+      "$HOME/.codex-tender/hooks.json",
+      "$HOME/.claude-tender/api-key",
+      "$HOME/.codex-tender/api-key",
+      "$HOME/.antigravity-tender/api-key",
+      "$HOME/.antigravity-tender/login"
     ]
   },
   "environment": {

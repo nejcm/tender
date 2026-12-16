@@ -1,6 +1,6 @@
 # Agent Instructions
 
-tender starts sandboxed Claude Code or Codex sessions for ready tracker tickets and coordinates agents through a hub. Bun + TypeScript, no build step. Docs index: [README.md](README.md#docs).
+tender starts sandboxed Claude Code, Codex or Antigravity sessions for ready tracker tickets and coordinates agents through a hub. Bun + TypeScript, no build step. Docs index: [README.md](README.md#docs).
 
 - Alpha: until the first deployed hub, changes need no backwards compatibility (stores, hub API, node protocol, config); break and simplify freely.
 - Never start `tender runner run`, `node` or `hub serve` against a real tracker or hub to try a change; tests fake both.

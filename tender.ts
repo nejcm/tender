@@ -25,7 +25,7 @@ import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
-import { AGENT_NAMES, AGENTS, authName, clearPauses, DEVICE_AUTH, EXPIRES, hearHub, type AgentName } from "./src/agents";
+import { AGENT_NAMES, AGENTS, authName, clearPauses, DEVICE_AUTH, EXPIRES, hearHub, optedIn, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, ticketClone } from "./src/session/handoff";
 import { launchTool } from "./src/handoff/launch";
 import { toolNamed, toolNames } from "./src/handoff/registry";
@@ -510,7 +510,7 @@ async function main(argv: string[]) {
       throw new Error("nothing in env");
     };
     let failed = false;
-    for (const agent of fromEnv && id === undefined ? AGENT_NAMES : [id as AgentName]) {
+    for (const agent of fromEnv && id === undefined ? AGENT_NAMES.filter((n) => optedIn(cfg, n)) : [id as AgentName]) {
       const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
       if (fromEnv && source === "hub" && cfg.runner) {
         console.error(`${agent} hub: the hub holds this login, nothing to import`);
@@ -558,7 +558,7 @@ async function main(argv: string[]) {
     if (id === "install") {
       const file = join(AGENTS[cli].userHome(process.env, homedir()), AGENTS[cli].hooks.file);
       try {
-        return console.error(`${installHooks(file, command) ? "write" : "ok   "} ${file} (tender node hooks)`);
+        return console.error(`${installHooks(file, command, AGENTS[cli].hooks.merge) ? "write" : "ok   "} ${file} (tender node hooks)`);
       } catch (e) {
         console.error(`skip ${(e as Error).message}`);
         process.exit(1);

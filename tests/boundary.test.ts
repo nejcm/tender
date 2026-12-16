@@ -180,7 +180,7 @@ test("hub and shared intake modules never spawn a script or an agent", () => {
   expect(crossings("src/hub/x.ts", 'import { callJudge } from "../session/intake";', SPAWNS)).not.toEqual([]);
 });
 
-const AGENT_NAMED = /claude|codex|anthropic|openai|chatgpt/i;
+const AGENT_NAMED = /claude|codex|anthropic|openai|chatgpt|antigravity|gemini|\bagy\b/i;
 // These name instruction files a repo may hold, not CLIs tender runs.
 const AGENT_ALLOWED = new Set(["src/guardrail.ts", "src/review/merge.ts"]);
 

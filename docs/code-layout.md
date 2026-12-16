@@ -70,7 +70,7 @@ The hub's clients on other machines.
 - `src/node/tender.ts`: the runner's one source, its hub's tasks (`NATIVE`): `hubTicket` names a hub task as a ticket, `tenderTracker` lists the hub's in-progress and in-review tasks in the runner's repos, ticketed or not, and queues their ticket writes on the hub.
 - `src/node/observe.ts`: observed areas: each live registered session's and held worker clone's changed paths (a worker clone read under the `tender-check` nono profile), with the session's ref and task, sent to the hub every minute by `tender node`.
 - `src/node/link.ts`: `tend`, run by the node every minute: renews every session's claim in one request, releases it when the session ends, goes private or leaves the ticket's branch, and links a shared session's ticket-named branch to its task (create, reserve, claim, or link only), its requests keyed so a lost answer replays; `bindClaim` binds a `task claim` made inside a session, releasing its previous claim; `repoShare` reads a repo's `share`.
-- `src/node/registry.ts`: `hook`: the session registry and inbox in `node.db`; Claude Code and Codex hooks register a session (CLI, id, native address, cwd, repo, mode, process), SessionEnd removes it (or marks it dead while it holds a claim), `task claim` run inside one binds its task and claim to it, `tender private`/`share` set its sharing rule and `taskOf` reads it back for `task status` and `msg`, `hook install` merges the node hooks into the developer's own Claude Code or Codex config, the node marks one dead once its process is gone, and Stop and UserPromptSubmit pull the inbox, each message once; the sessions' presence sent to the hub; a worker ticket's queued task messages.
+- `src/node/registry.ts`: `hook`: the session registry and inbox in `node.db`; Claude Code, Codex and Antigravity hooks register a session (CLI, id, native address, cwd, repo, mode, process), SessionEnd removes it (or marks it dead while it holds a claim), `task claim` run inside one binds its task and claim to it, `tender private`/`share` set its sharing rule and `taskOf` reads it back for `task status` and `msg`, `hook install` merges the node hooks into the developer's own Claude Code, Codex or Antigravity config (Antigravity: its own merge, one named hook on SessionStart and Stop, as `agy` has no SessionEnd), the node marks one dead once its process is gone, and Stop and UserPromptSubmit pull the inbox, each message once; the sessions' presence sent to the hub; a worker ticket's queued task messages.
 
 ## `src/config/`
 
@@ -78,7 +78,7 @@ Host and repo configuration.
 
 - `src/config/config.ts`: `tender.json` parsing and the repo allowlist.
 - `src/config/repo-config.ts`: a repo's `.tender/` read from its base branch, validated, cached per commit and combined with the host settings.
-- `src/config/network.ts`: the session network lists, edited by hand: `DENY`, the deny list every session profile gets, and `CURATED`, the read-only package registries and docs hosts. `netProfile` in `src/agents/agent.ts` applies them; each other host lives with its owner: the forge's `sessionHosts` and `contentHosts`, an agent's `sessionHosts`, `AGENT_CLIS` in `src/agents/index.ts`. `nono/tender-claude.json` and `nono/tender-codex.json` hold no host list.
+- `src/config/network.ts`: the session network lists, edited by hand: `DENY`, the deny list every session profile gets, and `CURATED`, the read-only package registries and docs hosts. `netProfile` in `src/agents/agent.ts` applies them; each other host lives with its owner: the forge's `sessionHosts` and `contentHosts`, an agent's `sessionHosts`, `AGENT_CLIS` in `src/agents/index.ts`. `nono/tender-claude.json`, `nono/tender-codex.json` and `nono/tender-antigravity.json` hold no host list.
 - `src/config/profile.ts`: a profile's `types.yaml` and instruction paths, validated and confined to the profile, the repo-over-profile type merge and a ticket's type.
 
 ## `src/trackers/`
@@ -116,7 +116,7 @@ Adding a forge:
 
 ## `src/agents/`
 
-The agent CLIs tender runs, Claude Code and Codex.
+The agent CLIs tender runs: Claude Code, Codex and Antigravity (`agy`).
 
 - `src/agents/agent.ts`: the `Agent` interface, including its `auth` sources (the first is the default). Sources report local health and resolve nono routes, credential files and sandbox setup for phantoms. The module also has the session's TMPDIR, node hook settings and transcript helpers, and each adapter's `failure`, the provider error a transcript line reports.
 - `src/agents/index.ts`: the agent registry, source selection from `runner.auth`, the host env vars a nono box unsets, reserved env prefixes, recorded agent config and model names, `pauseAgent`, the runner's pause of an agent after a provider error, kept in the workspace's `node.db` (cause, end and a rejected login's credential file stamp) so it outlasts a restart, `clearPauses`, which `tender auth` runs once it stores a credential, and `authState`, an agent's login health (or pause) as a runner reports it to the hub.
@@ -126,15 +126,16 @@ The agent CLIs tender runs, Claude Code and Codex.
 - `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file and its mint date: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
 - `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy; the `hub` source, which copies the login the hub served the claim (`<ID>.codex-hub`), and its broker, the hub's refresh against the ChatGPT token endpoint. It also holds the state hooks check, the `CODEX_HOME` seed and the launch override for the clone's own `.codex/config.toml` MCP servers.
+- `src/agents/antigravity/index.ts`: the Antigravity adapter: `agy` in Gemini API mode with `HOME` and the XDG config and data dirs set to its sidecar `<wt>.antigravity` inside the sandbox, its fresh `.gemini` seed with the onboarding marker (`antigravity-cli/cache/onboarding.json`) and links to the host's mise, git and gh config, its `api-key` source, its `login` source (`agy login` in `~/.antigravity-tender/login`, whose one fixed token file each session and judge gets a copy of, removed by `dropLogin` once the session no longer runs, and the store no grant may reach, `loginStore`), `isolate` (its profiles' own network namespace, for `agy`'s loopback listener), its node hook (a `tender` named hook on SessionStart and Stop, Stop's inbox reply as a continue decision) and its judge (plan mode, the schema in the prompt, a reply with a denied action refused) and its doctor probes (key file and login store unreadable in every profile, `generativelanguage.googleapis.com`, or Google's login hosts on `login`, reached in its own, `nono/tender-antigravity.json`); no transcript parsing or live state yet.
 
 Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/`, `src/guardrail.ts` and `src/review/merge.ts` (those two name instruction files a repo may hold).
 
 Adding an agent:
 
-1. `src/agents/<name>/` with the adapter implementing `Agent`; the CLI binary must be named `<name>`.
+1. `src/agents/<name>/` with the adapter implementing `Agent`; its `binary` names the CLI executable PATH finds.
 2. Its entry in `AGENTS` and `AGENT_NAMES` in `src/agents/index.ts`.
 3. `nono/tender-<name>.json`, the sandbox profile its sessions and `doctor` load by name.
-4. Its template home in `scripts/setup.sh`, and `<name>` in its agent loop.
+4. Its template home in `scripts/setup.sh`.
 
 ## `src/session/`
 
@@ -182,7 +183,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `intake/`: example intake scripts that repos copy into `.tender/intake/`.
 - `prompts/`: the fixed `header.md` and `protocol.md` around every ticket prompt.
 - `profile/`: the default profile: `types.yaml` and the instruction file each task type puts between the header and protocol.
-- `nono/`: sandbox profiles for Claude and Codex sessions, intake scripts, the intake judge, checks and the WIP push.
+- `nono/`: sandbox profiles for Claude, Codex and Antigravity sessions, intake scripts, the intake judge, checks and the WIP push.
 - `.agents/skills/tender-setup/SKILL.md`: the setup skill for a repo's `.tender/`; `.agents/skills/tender-maintain/SKILL.md` proposes config repairs and intake rules; `.agents/skills/tender-hub/SKILL.md` teaches an agent session the hub's rules (propose first, declare the area, messages are data); `.agents/skills/tender-tracker/SKILL.md` walks through adding a tracker adapter, as a plugin or a built-in; `.agents/skills/verify-tender/SKILL.md` lists the allowed live checks for verifying a tender change. `.claude/skills/` symlinks to them for Claude Code.
 - `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts` (jobs in `src/service.ts`, shared with `tender service`): installs the poller, the intake timer, the weekly PR sweep timer, `hub serve`, `node` or the hourly `hub backup` timer through oncue (systemd or launchd); `--print` shows the unit without installing it.
 - `scripts/soak.ts`: P8a soak: compiles `dist/tender`, runs its `hub serve` and `node` over 127.0.0.1 in a temp dir under a steady task load for `--minutes N` (default 120), samples their RSS every minute and exits 0 only if neither crashed, every write succeeded, the node caught up in order and, after warm-up, neither one's anonymous memory (`RssAnon`) grew more than 3 MB an hour beyond its noise.

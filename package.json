@@ -1,7 +1,7 @@
 {
   "name": "tender",
   "private": true,
-  "description": "Start sandboxed Claude Code or Codex sessions for ready GitHub issues and Linear tickets",
+  "description": "Start sandboxed Claude Code, Codex or Antigravity sessions for ready GitHub issues and Linear tickets",
   "license": "MIT",
   "scripts": {
     "setup": "scripts/setup.sh",
