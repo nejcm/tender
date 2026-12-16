@@ -558,7 +558,7 @@ async function main(argv: string[]) {
     if (id === "install") {
       const file = join(AGENTS[cli].userHome(process.env, homedir()), AGENTS[cli].hooks.file);
       try {
-        return console.error(`${installHooks(file, command) ? "write" : "ok   "} ${file} (tender node hooks)`);
+        return console.error(`${installHooks(file, command, AGENTS[cli].hooks.install?.(command)) ? "write" : "ok   "} ${file} (tender node hooks)`);
       } catch (e) {
         console.error(`skip ${(e as Error).message}`);
         process.exit(1);

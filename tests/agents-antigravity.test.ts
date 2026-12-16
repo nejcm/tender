@@ -29,6 +29,17 @@ const onlyOnPath = (...names: string[]) => {
   return bin;
 };
 
+test("antigravity's node hooks: config/hooks.json, SessionStart and SessionEnd without a timeout, the additionalContext reply per event, no native address", () => {
+  const cmd = "cd / && exec '/bin/tender' hook antigravity --config '/x/tender.json'";
+  const group = [{ hooks: [{ type: "command", command: cmd }] }];
+  expect(agy.hooks.file).toBe("config/hooks.json");
+  expect(agy.hooks.install!(cmd)).toEqual({ SessionStart: group, SessionEnd: group });
+  expect(JSON.parse(agy.hooks.print(cmd))).toEqual({ hooks: { SessionStart: group, SessionEnd: group } });
+  for (const event of ["SessionStart", "SessionEnd", "Stop"]) expect(agy.hooks.reply(event, "hi")).toEqual({ hookSpecificOutput: { hookEventName: event, additionalContext: "hi" } });
+  expect(agy.hooks.address).toBeUndefined();
+  expect(agy.deliverer).toBeUndefined();
+});
+
 test("antigravity launches agy interactively with HOME set to its sidecar, --model and --effort only when given", () => {
   expect(agy.launch("'/ws/a'", prompt, true, { model: "gemini-4-neon-high", effort: "xhigh" })).toEqual([
     "export CODEX_HOME='/ws/a'.codex CLAUDE_CONFIG_DIR='/ws/a'.claude CLAUDE_CODE_TMPDIR='/ws/a'.tmpdir",

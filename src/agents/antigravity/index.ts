@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { type Agent, files, nodeHooks, tmpHome, UUID } from "../agent";
+import { type Agent, files, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
@@ -14,6 +14,8 @@ const API_KEY_SETUP = ":";
 export const antigravityHome = (wt: string) => `${wt}.antigravity`;
 const geminiDir = (wt: string) => join(antigravityHome(wt), ".gemini");
 const CONVERSATIONS = "antigravity-cli/conversations";
+// Register and unregister only: no event pulls the inbox. No timeout, as its unit (seconds or milliseconds) is unverified.
+const nodeGroups = (command: string) => Object.fromEntries(["SessionStart", "SessionEnd"].map((e) => [e, [{ hooks: [{ type: "command", command }] }]]));
 
 export const antigravity: Agent = {
   binary: "agy",
@@ -49,7 +51,8 @@ export const antigravity: Agent = {
   userHome: (_env, home) => join(home, ".gemini"),
   hooks: {
     file: "config/hooks.json",
-    print: (command) => JSON.stringify({ hooks: nodeHooks(command) }, null, 2),
+    install: nodeGroups,
+    print: (command) => JSON.stringify({ hooks: nodeGroups(command) }, null, 2),
     reply: (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }),
   },
   judge: {

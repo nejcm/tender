@@ -145,8 +145,8 @@ const str = (v: unknown, re: RegExp) => (typeof v === "string" && re.test(v) ? v
 
 /** Handles one hook call from `cli` with its stdin JSON: registers the session, unregisters it on SessionEnd, and on Stop or UserPromptSubmit returns the pending inbox as the hook's stdout. */
 export function hook(db: Database, now: number, cli: Cli, input: any, proc = sessionProcess(), env = process.env, repoOf = originRepo) {
-  const id = str(input?.session_id, ID);
-  const event = input?.hook_event_name;
+  const id = str(input?.session_id ?? input?.conversationId, ID);
+  const event = input?.hook_event_name ?? input?.hookEventName;
   if (!id) return "";
   if (event === "SessionEnd") return void unregister(db, now, cli, id), "";
   const repo = typeof input.cwd === "string" ? repoOf(input.cwd) : undefined;
@@ -163,7 +163,7 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
 const TENDER_HOOK = new RegExp(`^cd \\/ && exec .* hook (?:${AGENT_NAMES.join("|")}) --config `);
 
 /** An agent CLI's `hooks.file` text with the node hook `command` on each of its events, replacing tender's older node hooks; other settings and hooks stay. */
-export function withHooks(text: string, command: string) {
+export function withHooks(text: string, command: string, install: Record<string, object[]> = nodeHooks(command)) {
   const s = text.trim() ? JSON.parse(text) : {};
   if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("not a JSON object");
   s.hooks ??= {};
@@ -172,7 +172,7 @@ export function withHooks(text: string, command: string) {
   const commands = (g: any): unknown[] => (Array.isArray(g?.hooks) ? g.hooks.map((h: { command?: unknown }) => h?.command) : []);
   // A group of only tender node hooks, from an older binary or config path, is replaced.
   const stale = (g: any) => !g?.matcher && commands(g).length > 0 && commands(g).every((c) => typeof c === "string" && c !== command && TENDER_HOOK.test(c));
-  for (const [event, groups] of Object.entries(nodeHooks(command))) {
+  for (const [event, groups] of Object.entries(install)) {
     const have = (s.hooks[event] ??= []);
     if (!Array.isArray(have)) throw new Error(`hooks.${event} is not an array`);
     const kept = have.filter((g) => !stale(g));
@@ -185,7 +185,7 @@ export function withHooks(text: string, command: string) {
 }
 
 /** Merges the node hook `command` into `file`, the CLI's own config; false when it already had it. */
-export function installHooks(file: string, command: string) {
+export function installHooks(file: string, command: string, install?: Record<string, object[]>) {
   let text = "";
   try {
     text = readFileSync(file, "utf8");
@@ -194,7 +194,7 @@ export function installHooks(file: string, command: string) {
   }
   let out: string;
   try {
-    out = withHooks(text, command);
+    out = withHooks(text, command, install);
   } catch (e) {
     throw new Error(`${file}: ${(e as Error).message}`);
   }

@@ -11,6 +11,7 @@ import { NODE_DB } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
 import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
+import { AGENTS } from "../src/agents";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
@@ -300,7 +301,45 @@ test("hook install merges the Codex node hooks into hooks.json, keeping the deve
   expect(JSON.stringify(s)).not.toContain("/old/tender");
 });
 
-test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX_HOME, and is idempotent", () => {
+test("hook install merges only SessionStart and SessionEnd into Antigravity's hooks.json, keeping the developer's own and replacing an older tender path", () => {
+  const ours = (command: string) => AGENTS.antigravity.hooks.install!(command);
+  const old = "cd / && exec '/old/tender' hook antigravity --config '/x/tender.json'";
+  const cmd = "cd / && exec '/new/tender' hook antigravity --config '/x/tender.json'";
+  const own = { theme: "dark", hooks: { PreToolUse: [{ matcher: "shell", hooks: [{ type: "command", command: "guard" }] }], SessionStart: [{ hooks: [{ type: "command", command: "notify-send hi" }] }] } };
+  const once = withHooks(withHooks(JSON.stringify(own), old, ours(old)), cmd, ours(cmd));
+  const s = JSON.parse(once);
+  expect(s.theme).toBe("dark");
+  expect(Object.keys(s.hooks).sort()).toEqual(["PreToolUse", "SessionEnd", "SessionStart"]);
+  expect(s.hooks.PreToolUse).toEqual(own.hooks.PreToolUse);
+  expect(s.hooks.SessionStart).toEqual([...own.hooks.SessionStart, { hooks: [{ type: "command", command: cmd }] }]);
+  expect(s.hooks.SessionEnd).toEqual([{ hooks: [{ type: "command", command: cmd }] }]);
+  expect(once).not.toContain("/old/tender");
+  expect(withHooks(once, cmd, ours(cmd))).toBe(once);
+  expect(JSON.parse(AGENTS.antigravity.hooks.print(cmd))).toEqual(JSON.parse(withHooks("", cmd, ours(cmd))));
+  expect(() => withHooks("[]", cmd, ours(cmd))).toThrow("not a JSON object");
+  expect(() => withHooks('{"hooks":[]}', cmd, ours(cmd))).toThrow("hooks is not an object");
+  expect(() => withHooks('{"hooks":{"SessionEnd":{}}}', cmd, ours(cmd))).toThrow("hooks.SessionEnd is not an array");
+  expect(() => withHooks("{", cmd, ours(cmd))).toThrow();
+});
+
+test("an Antigravity session registers on SessionStart and SessionEnd removes it, from snake_case or camelCase payloads, with no inbox pull", () => {
+  const d = db();
+  enqueue(d, "antigravity", SID, "<hub-message>hi</hub-message>");
+  const extra = { transcript_path: "/x.db", timestamp: "2026-12-16T00:00:00Z", source: "startup" };
+  expect(hook(d, NOW, "antigravity", event("SessionStart", extra), self, {}, repoOf)).toBe("");
+  expect(sessions(d).map(({ cli, id, address, repo, mode }) => ({ cli, id, address, repo, mode }))).toEqual([{ cli: "antigravity", id: SID, address: null, repo: "acme/web", mode: "bypassPermissions" }]);
+  expect(hook(d, NOW + 1, "antigravity", event("PreToolUse"), self, {}, repoOf)).toBe("");
+  expect(hook(d, NOW + 2, "antigravity", event("SessionEnd"), self, {}, repoOf)).toBe("");
+  expect(sessions(d)).toEqual([]);
+  expect(pull(d, "antigravity", SID)).toEqual(["<hub-message>hi</hub-message>"]);
+  const camel = { conversationId: SID, hookEventName: "SessionStart", cwd: "/w/web", workspacePaths: ["/w/web"], transcriptPath: "/x.db" };
+  expect(hook(d, NOW + 3, "antigravity", camel, self, {}, repoOf)).toBe("");
+  expect(sessions(d).map(({ cli, id, repo }) => ({ cli, id, repo }))).toEqual([{ cli: "antigravity", id: SID, repo: "acme/web" }]);
+  expect(hook(d, NOW + 4, "antigravity", { ...camel, hookEventName: "SessionEnd" }, self, {}, repoOf)).toBe("");
+  expect(sessions(d)).toEqual([]);
+});
+
+test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR, CODEX_HOME or ~/.gemini/config, and is idempotent", () => {
   const file = join(root, "claude", "settings.json");
   expect(installHooks(file, "c")).toBe(true);
   expect(installHooks(file, "c")).toBe(false);
@@ -308,17 +347,20 @@ test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR or CODEX
   writeFileSync(cfgFile, JSON.stringify(raw({ runner: { hub: "http://h:1", token: `file:${join(root, "t")}` } })));
   const env = { ...process.env, HOME: root, CLAUDE_CONFIG_DIR: join(root, "cc"), CODEX_HOME: join(root, "cx") };
   const run = (cli: string) => Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "hook", "install", cli, "--config", cfgFile], { env, stdout: "pipe", stderr: "pipe" });
-  for (const [cli, out] of [["claude", join(root, "cc", "settings.json")], ["codex", join(root, "cx", "hooks.json")]] as const) {
+  for (const [cli, out] of [["claude", join(root, "cc", "settings.json")], ["codex", join(root, "cx", "hooks.json")], ["antigravity", join(root, ".gemini", "config", "hooks.json")]] as const) {
     const first = run(cli);
     expect(first.exitCode).toBe(0);
     expect(first.stderr.toString()).toStartWith(`write ${out}`);
     expect(readFileSync(out, "utf8")).toContain(`hook ${cli} --config '${cfgFile}'`);
     expect(run(cli).stderr.toString()).toStartWith(`ok    ${out}`);
   }
-  writeFileSync(join(root, "cc", "settings.json"), "{");
-  const bad = run("claude");
-  expect(bad.exitCode).toBe(1);
-  expect(bad.stderr.toString()).toStartWith(`skip ${join(root, "cc", "settings.json")}: `);
+  expect(Object.keys(JSON.parse(readFileSync(join(root, ".gemini", "config", "hooks.json"), "utf8")).hooks)).toEqual(["SessionStart", "SessionEnd"]);
+  for (const [cli, file] of [["claude", join(root, "cc", "settings.json")], ["antigravity", join(root, ".gemini", "config", "hooks.json")]] as const) {
+    writeFileSync(file, "{");
+    const bad = run(cli);
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr.toString()).toStartWith(`skip ${file}: `);
+  }
 }, CLI_TIMEOUT);
 
 test("the node's observed report asks the hub to drop sessions outside its token's repos", async () => {
