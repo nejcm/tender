@@ -2388,6 +2388,7 @@ test("wip push: the rev-list check never lazy-fetches, on none lanes too", async
   const cfg = config({ defaults: { sandbox: "none" }, ...BARE });
   const [revList] = await envOf((a) => a.includes("rev-list"), (io) => pass(cfg, io, () => tr, tenderFixture()), io);
   expect([revList?.GIT_NO_LAZY_FETCH, revList?.GIT_ALLOW_PROTOCOL]).toEqual(["1", ""]);
+  expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", "tender-check.json"), "utf8")).environment.allow_vars).toEqual(expect.arrayContaining(["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"]));
 });
 
 test("wip push: a fresh clone forgets the keys pushed and the phases sent for an earlier one", async () => {
