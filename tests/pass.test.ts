@@ -34,10 +34,15 @@ const ses = (c: Config, agent: AgentName = "claude") => ({ ...web(c), agent });
 // The launcher's agent line without the exit-writing `bash -c` between the scope and the agent.
 const unwrapped = (s: string) => s.replace(/bash -c '"\$@"; .*?' tender-session /s, "");
 
-test("launcher: nono reads the agent CLI that PATH finds, so a wrapper outside the profile's dirs still starts", () => {
+test("launcher: nono reads every agent CLI on PATH and its link target, so a dispatcher that runs the next one, linked into an install tree, still starts", () => {
   const wrapper = "/home/u/.local/state/omarchy/agent-accounts/bin/claude";
-  expect(agentExeGrant("claude", (cmd) => (cmd === "claude" ? wrapper : null))).toEqual([["--read-file", wrapper]]);
-  expect(agentExeGrant("codex", () => null)).toEqual([]);
+  const [dispatch, bin, pkg] = ["dispatch", "bin", "pkg/bin"].map((d) => join(realpathSync(root), d));
+  for (const d of [dispatch!, bin!, pkg!]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(dispatch!, "codex"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(pkg!, "codex"), "#!/bin/sh\n", { mode: 0o755 });
+  symlinkSync(join(pkg!, "codex"), join(bin!, "codex"));
+  expect(agentExeGrant("codex", `${dispatch}:relative:${bin}:${dispatch}`)).toEqual([dispatch, bin, pkg].map((d) => ["--read-file", join(d!, "codex")]));
+  expect(agentExeGrant("claude", `${dispatch}:${bin}`)).toEqual([]);
   const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", [], undefined, SYSTEMD, undefined, undefined, [["--read-file", wrapper]]);
   expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
 });
@@ -52,7 +57,8 @@ test("a nono start grants every agent CLI on PATH, so a session can run the othe
     rmSync(join(root, "acme"), { recursive: true });
     return sh;
   };
-  expect(await start("nono")).toContain(` --read-file '${bin}/claude' --read-file '${bin}/codex' --read-file '${bin}/agy' --allow '${root}/acme/web/gh-1' `);
+  const nono = await start("nono");
+  for (const exe of ["claude", "codex", "agy"]) expect(nono).toContain(` --read-file '${bin}/${exe}' `);
   expect(await start("none")).not.toContain("--read-file");
 });
 
@@ -1038,7 +1044,8 @@ test("a repo's agentClis grant each CLI's exe once and its existing dirs, and on
     return script;
   };
   const script = await start({ agentClis: ["opencode"] });
-  expect(script).toContain(` --read-file '${bin}/opencode' ${dirs.map((d) => `--allow '${d}'`).join(" ")} `);
+  expect(script).toContain(` --read-file '${bin}/opencode' `);
+  expect(script).toContain(` ${dirs.map((d) => `--allow '${d}'`).join(" ")} `);
   expect(script).not.toContain("cursor");
   expect(allow).toEqual(expect.arrayContaining(["opencode.ai", "openrouter.ai"]));
   writeFileSync(join(root, ".gemini"), "not a dir");
@@ -1051,6 +1058,28 @@ test("a repo's agentClis grant each CLI's exe once and its existing dirs, and on
   expect(files).toContain(`--allow '${dirs[2]}'`);
   expect(await start({})).not.toContain("opencode");
   expect(allow).not.toContain("openrouter.ai");
+});
+
+test("agentClis claude and codex add nothing to the session's own grants; agy adds your ~/.gemini and its hosts; tender's login stores stay denied", async () => {
+  const bin = onPath("claude", "codex", "agy");
+  for (const d of [".claude", ".codex", ".gemini"]) mkdirSync(join(root, d), { recursive: true });
+  const start = async (agentClis: string[]) => {
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    await pass(config({ defaults: { sandbox: "nono", agentClis } }), fakeIo(noPr).io, () => tr, tenderFixture());
+    const out = { script: readFileSync(join(root, "acme/web/gh-1.sh"), "utf8"), profile: JSON.parse(readFileSync(join(root, "acme/web/gh-1.nono.json"), "utf8")) };
+    rmSync(join(root, "acme"), { recursive: true });
+    return out;
+  };
+  const none = await start([]);
+  expect(await start(["claude", "codex"])).toEqual(none);
+  const all = await start(["claude", "codex", "agy"]);
+  for (const exe of ["claude", "codex", "agy"]) expect(all.script.split(`--read-file '${bin}/${exe}' `)).toHaveLength(2);
+  expect(all.script).toContain(`--allow '${join(root, ".gemini")}' `);
+  for (const d of [".claude", ".codex"]) expect(all.script).not.toContain(`'${join(root, d)}'`);
+  expect(all.script).toContain(`--allow '${root}/acme/web/gh-1.claude' --allow '${root}/acme/web/gh-1.codex' `);
+  expect(all.profile.network.allow_domain).toEqual(expect.arrayContaining(["cloudcode-pa.googleapis.com", "oauth2.googleapis.com"]));
+  expect(none.profile.network.allow_domain).not.toContain("cloudcode-pa.googleapis.com");
+  expect(all.profile.filesystem.deny).toEqual(expect.arrayContaining(["$HOME/.claude-tender/oauth-token", "$HOME/.claude-tender/api-key", "$HOME/.codex-tender/auth.json", "$HOME/.codex-tender/api-key", "$HOME/.antigravity-tender/api-key", "$HOME/.antigravity-tender/login"]));
 });
 
 test("every repo's secret names are unset in each session's script and kept off the tmux server, and every repo's secret files are denied in each session profile", async () => {

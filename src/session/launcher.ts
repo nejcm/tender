@@ -157,9 +157,10 @@ export const withoutSessionSecrets = (secrets: string[], env: Record<string, str
 };
 
 /** `--read-file` on the agent or MCP server CLI that PATH finds, granted for every agent so a session can run the other one: nono refuses to start one whose dir the profile does not grant, such as a wrapper under ~/.local/state. */
-export const agentExeGrant = (cmd: string, which = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" })): [string, string][] => {
-  const exe = which(cmd);
-  return exe ? [["--read-file", exe]] : [];
+// Every hit, links resolved: a dispatcher such as omarchy's agent-account wrapper runs the next `cmd` on PATH, which may link into an install tree under the home.
+export const agentExeGrant = (cmd: string, path = process.env.PATH ?? ""): [string, string][] => {
+  const hits = path.split(":").filter(isAbsolute).flatMap((d) => Bun.which(cmd, { PATH: d }) ?? []);
+  return [...new Set(hits.flatMap((f) => [f, realpathSync(f)]))].map((f) => ["--read-file", f]);
 };
 
 /** A claim's hub session token for its session's `tender` command, written by the runner: `{hub, task, token}`, empty once refused. */
