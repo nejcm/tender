@@ -129,7 +129,17 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       go?.();
       return (await write(io, ["gh", "api", "-X", "POST", `repos/${from.repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`, "--jq", ".html_url"])).trim();
     },
-    fileTicket: async (target, title, body, labels) => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim(),
+    async fileTicket(target, title, body, labels) {
+      const file = async () => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim();
+      try {
+        return await file();
+      } catch (e: any) {
+        if (!/could not add label: .* not found/.test(e.message)) throw e;
+        // Without --force, so an existing label keeps its color; `--` because a label may start with "-".
+        for (const x of labels) await write(io, ["gh", "label", "create", "--repo", target.repo, "--", x]).catch((err) => /already exists/.test(err.message) || io.log(`label ${x} not created on ${target.repo}: ${err.message}`));
+        return file();
+      }
+    },
     async findMarker(target, marker) {
       const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body`, "--json", "url,body"]));
       const url = found.find((i) => typeof i.body === "string" && hasMarker(i.body, marker))?.url;
