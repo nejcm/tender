@@ -3,6 +3,7 @@ import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync,
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants as OS } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { withoutTrackerSecrets } from "./trackers/registry";
 import type { Config, Io, Run, TicketComment, Tracker, With } from "./types";
 
 export const COMPILED = import.meta.dir.startsWith("/$bunfs/");
@@ -55,8 +56,8 @@ export const subdirs = (d: string) => (existsSync(d) ? readdirSync(d, { withFile
 export const diskRepos = (cfg: Config) => subdirs(cfg.workspaceRoot).filter((o) => !o.startsWith(".")).flatMap((o) => subdirs(join(cfg.workspaceRoot, o)).map((n) => `${o}/${n}`));
 
 // Second layer for tender's own git calls: hook files, fsmonitor, auto-gc and risky transports only, not every config that runs code.
-/** `env` with git kept off the network for reads: no lazy fetch in a partial clone (an empty GIT_ALLOW_PROTOCOL also stops it on git < 2.45). */
-export const localGit = (env: Record<string, string | undefined> = process.env) => ({ ...(env as Record<string, string>), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" });
+/** `env` (default: the runner's, without tracker secrets) with git kept off the network for reads: no lazy fetch in a partial clone (an empty GIT_ALLOW_PROTOCOL also stops it on git < 2.45). */
+export const localGit = (env: Record<string, string | undefined> = withoutTrackerSecrets()) => ({ ...(env as Record<string, string>), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" });
 
 export const GIT = ["git", ...["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=", "maintenance.auto=false", "protocol.ext.allow=never", "protocol.file.allow=never", "protocol.git.allow=never"].flatMap((c) => ["-c", c])];
 
