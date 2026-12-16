@@ -206,7 +206,7 @@ export async function forgeLogin(cfg: Config, io: Io): Promise<ForgeLogin> {
   return { name: f.name, ok: !error, ...(error && { error }), ...(cfg.hub?.githubApp && { app: cfg.hub.githubApp.id }) };
 }
 
-/** The auth state of each agent `runner.auth` selects or whose CLI is installed; a `hub` source only once the hub has answered. */
+/** The auth state of each agent `runner.auth` selects or, unless it is opt-in, whose CLI is installed; a `hub` source only once the hub has answered. */
 export const agentLogins = (cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(AGENTS[a].binary), heard = true) =>
   Object.fromEntries(AGENT_NAMES.filter((a) => cfg.agentAuth?.[a] || (!AGENTS[a].optIn && installed(a))).map((a) => [a, authState(cfg, { home }, a)] as const).filter(([, x]) => heard || x.source !== "hub")) as LocalAuth["agents"];
 

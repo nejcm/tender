@@ -92,7 +92,7 @@ export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, n
   if (p) return { source, status: "paused", reason: PAUSE[p.cause]!.reason, until: p.until };
   return h.status === "expiry" && !h.renews ? { source, status: "expiry", expires_at: h.expiresAt } : { source, status: "ok" };
 }
-/** `scripts/setup.sh`'s login TODOs: one per installed agent whose source is broken, none on a hub-only host, which runs no sessions. */
+/** `scripts/setup.sh`'s login TODOs: one per installed agent (an opt-in one only when `runner.auth` names it) whose source is broken, none on a hub-only host, which runs no sessions. */
 export function authTodos(cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(AGENTS[a].binary)) {
   if (cfg.hub && !cfg.runner) return [];
   return AGENT_NAMES.filter((a) => (cfg.agentAuth?.[a] || !AGENTS[a].optIn) && installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);

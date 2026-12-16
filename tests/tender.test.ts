@@ -532,7 +532,7 @@ test("auth stores env secrets as private files on the host, never echoing them",
   for (const r of [undated, malformed, claude, pipedClaude, codex, piped, bad]) for (const s of [token, key, "two words"]) expect(r.out).not.toContain(s);
 }, CLI_TIMEOUT);
 
-test("auth --env imports each agent's selected source from env, never runs a login or reads stdin, and names every agent with nothing; an opt-in agent only when runner.auth names it", async () => {
+test("auth --env imports each agent's selected source from env, never runs a login or reads stdin, and names every agent with nothing; an opt-in agent only when runner.auth names it or it is named", async () => {
   const cfg = join(root, "tender.json");
   const bin = join(root, "bin");
   mkdirSync(bin);
@@ -563,6 +563,14 @@ test("auth --env imports each agent's selected source from env, never runs a log
   expect([readFileSync(join(root, ".antigravity-tender/api-key"), "utf8"), statSync(join(root, ".antigravity-tender/api-key")).mode & 0o777]).toEqual([gemini, 0o600]);
   const namedNone = await run({ codex: "api-key", antigravity: "api-key" }, { CLAUDE_CODE_OAUTH_TOKEN: token, OPENAI_API_KEY: key });
   expect([namedNone.code, namedNone.out]).toEqual([1, expect.stringContaining("auth antigravity api-key: nothing in env")]);
+  rmSync(join(root, ".antigravity-tender"), { recursive: true });
+  const agyNone = await run({}, {}, {}, "antigravity");
+  expect([agyNone.code, agyNone.out]).toEqual([1, expect.stringContaining("auth antigravity api-key: nothing in env")]);
+  expect(existsSync(join(root, ".antigravity-tender/api-key"))).toBe(false);
+  const agy = await run({}, { GEMINI_API_KEY: gemini }, {}, "antigravity");
+  expect([agy.code, agy.out]).toEqual([0, expect.stringContaining(`antigravity api-key: stored ${join(root, ".antigravity-tender/api-key")}`)]);
+  for (const other of ["claude token", "codex login"]) expect(agy.out).not.toContain(other);
+  expect(readFileSync(join(root, ".antigravity-tender/api-key"), "utf8")).toBe(gemini);
   const one = await run({}, { CLAUDE_CODE_OAUTH_TOKEN: token }, {}, "claude");
   expect([one.code, one.out]).toEqual([0, expect.stringContaining("claude token: stored")]);
   expect(one.out).not.toContain("codex");
@@ -570,7 +578,7 @@ test("auth --env imports each agent's selected source from env, never runs a log
   expect([held.code, held.out]).toEqual([0, expect.stringContaining("codex hub: the hub holds this login, nothing to import")]);
   expect(existsSync(join(root, "ran"))).toBe(false);
   expect(readFileSync(join(root, ".codex-tender/api-key"), "utf8")).toBe(key);
-  for (const r of [ok, noKey, none, named, namedNone, one, held]) for (const s of [token, key, gemini]) expect(r.out).not.toContain(s);
+  for (const r of [ok, noKey, none, named, namedNone, agyNone, agy, one, held]) for (const s of [token, key, gemini]) expect(r.out).not.toContain(s);
 }, CLI_TIMEOUT);
 
 const oldNodeDb = (file: string) => {
