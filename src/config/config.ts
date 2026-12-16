@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { Config, Io, Profile, Repo, Share, Source } from "../types";
+import type { Config, Io, McpServer, Profile, Repo, Share, Source } from "../types";
+import { reserved, SECRET } from "./repo-config";
 import { defaultProfile, loadProfile } from "./profile";
 import { AGENT_NAMES, AGENTS, MODEL, type AgentName } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
@@ -41,11 +42,15 @@ export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>) =>
       const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none" && uses.get(r.key)?.has(a as AgentName)).map((r) => r.key);
       return bare.length ? [`WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`] : [];
     });
-export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev"];
+export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
-export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network"];
+export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network", "secrets", "mcp"];
+const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
+const SECRET_KEYS = ["file", "url", "header", "format"];
+const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 // nono 0.81.0 refuses a leading "*." combined with another "*"; elsewhere "*" must be one whole label.
 const validHost = (h: unknown) => {
@@ -163,6 +168,23 @@ export function parseConfig(raw: any, base: string): Config {
   // A developer's machine may have only the binary, without the checkout's profile/.
   const top = devOnly && defaults?.profile === undefined ? { dir: "", types: [] } : profile(defaults?.profile, "defaults.profile");
 
+  const strings = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(str));
+  const stringMap = (v: unknown) => v === undefined || (obj(v) && Object.values(v).every((x) => typeof x === "string"));
+  const https = (v: unknown) => typeof v === "string" && URL.canParse(v) && new URL(v).protocol === "https:" && validHost(new URL(v).hostname) && !new URL(v).hostname.includes("*");
+  check(raw.mcpServers === undefined || obj(raw.mcpServers), "mcpServers: object of server name to its definition");
+  const mcpServers: Record<string, McpServer> = {};
+  const paths = (v: unknown) => (Array.isArray(v) && v.every(str) ? v.map((p) => expand(p, base)) : v);
+  for (const [name, def] of Object.entries(obj(raw.mcpServers) ? raw.mcpServers : {})) {
+    const at = `mcpServers.${name}`;
+    check(MCP_NAME.test(name), `${at}: name of 1-64 letters, digits, "_" or "-"`);
+    const s = shaped(def, at, MCP_KEYS);
+    if (!s) continue;
+    check(str(s.command) ? s.url === undefined && s.headers === undefined && strings(s.args) && stringMap(s.env) : https(s.url) && s.command === undefined && s.args === undefined && s.env === undefined && stringMap(s.headers), `${at}: { command, args?, env? } or { url: "https://…", headers? }, args a string array, env and headers objects of strings`);
+    check(s.domains === undefined || (Array.isArray(s.domains) && s.domains.every(validHost)), `${at}.domains: array of lowercase hosts, as in network`);
+    for (const k of ["read", "allow"]) check(strings(s[k]), `${at}.${k}: array of paths`);
+    mcpServers[name] = { ...s, ...(s.read && { read: paths(s.read) }), ...(s.allow && { allow: paths(s.allow) }) };
+  }
+
   const fields = (v: Record<string, any>, at: string, key = "") => {
     for (const k of ["path", "baseBranch"]) check(v[k] === undefined || str(v[k]), `${at}.${k}: non-empty string`);
     const r = {
@@ -179,6 +201,8 @@ export function parseConfig(raw: any, base: string): Config {
       feedbackRounds: v.feedback === undefined ? 3 : v.feedback?.maxRounds,
       commitAuthor: or(v.commitAuthor, "host"),
       network: or(v.network, "open"),
+      secrets: obj(v.secrets) ? Object.fromEntries(Object.entries(v.secrets).map(([k, x]) => [k, obj(x) && str(x.file) ? { ...x, file: expand(x.file, base) } : x])) : or(v.secrets, {}),
+      mcp: or(v.mcp, []),
     };
     check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
     check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
@@ -191,6 +215,22 @@ export function parseConfig(raw: any, base: string): Config {
     check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
     check(["host", "agent"].includes(r.commitAuthor), `${at}.commitAuthor: "host" | "agent"`);
     check(["open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
+    check(obj(r.secrets), `${at}.secrets: object of env var name to { file, url, header?, format? }`);
+    for (const [k, x] of Object.entries(obj(r.secrets) ? r.secrets : {})) {
+      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_ or NONO_ names, PATH, HOME, …)`);
+      check(obj(x) && Object.keys(x).every((y) => SECRET_KEYS.includes(y)) && str(x.file) && https(x.url) && (x.header === undefined || (typeof x.header === "string" && HEADER.test(x.header))) && (x.format === undefined || (typeof x.format === "string" && x.format.includes("{}"))), `${at}.secrets.${k}: { file, url: "https://…", header?: a header name, format?: a template with "{}" }`);
+      const st = obj(x) && str(x.file) ? lstatSync(x.file, { throwIfNoEntry: false }) : undefined;
+      check(!st || (st.isFile() && (st.mode & 0o7777) === 0o600), `${at}.secrets.${k}.file: ${x?.file} must be a regular file of mode 600 (chmod 600), not a link`);
+      check(!obj(x) || !str(x.file) || st, `${at}.secrets.${k}.file: ${x?.file} does not exist`);
+    }
+    check(r.sandbox !== "none" || !obj(r.secrets) || !Object.keys(r.secrets).length, `${at}.secrets: needs sandbox "nono": a key reaches a session only as a nono phantom`);
+    check(Array.isArray(r.mcp) && r.mcp.every((n: unknown) => typeof n === "string" && Object.hasOwn(mcpServers, n)), `${at}.mcp: array of names in mcpServers`);
+    // Checked on each merged repo entry only: defaults may pick a server whose keys each repo sets.
+    for (const n of key && Array.isArray(r.mcp) ? r.mcp : []) {
+      const s = mcpServers[n] ?? {};
+      for (const [, x] of JSON.stringify(s).matchAll(/\$\{([^}]*)\}?/g)) check(obj(r.secrets) && Object.hasOwn(r.secrets, x!), `${at}.mcp: ${n} uses \${${x}}, which is not a name in ${at}.secrets ("\${NAME}" only, no default)`);
+      for (const [k, x] of Object.entries(s.env ?? {})) check(!obj(r.secrets) || !Object.hasOwn(r.secrets, k) || /^\$\{[A-Z][A-Z0-9_]*\}$/.test(x), `${at}.mcp: ${n}'s env.${k} must be "\${<a secrets name>}", never the key itself`);
+    }
     check(v.feedback === undefined || (obj(v.feedback) && Object.keys(v.feedback).every((k) => k === "maxRounds") && rounds(r.feedbackRounds)), `${at}.feedback: { maxRounds: integer 1-10 }`);
     return r;
   };
@@ -215,6 +255,8 @@ export function parseConfig(raw: any, base: string): Config {
     ats[key] = at;
   }
   const bare = keys.filter((k) => repos[k]!.sandbox === "none");
+  const keyed = keys.filter((k) => obj(repos[k]!.secrets) && Object.keys(repos[k]!.secrets).length);
+  check(!bare.length || !keyed.length, `repos: secrets (${keyed.join(", ")}) need every repo on this host under nono: a sandbox "none" session (${bare.join(", ")}) runs as the same user and could read their key files`);
   check(!bare.length || maxConcurrent === 1, `runner.maxConcurrent: must be 1 with sandbox "none" (${bare.join(", ")}): the container bounds one session only`);
   check(new Set(keys.map((k) => k.toLowerCase())).size === keys.length, "repos: names must be unique ignoring case");
   check(new Set(Object.values(repos).map((r) => r.path)).size === keys.length, "repos: paths must be unique");
@@ -327,6 +369,7 @@ export function parseConfig(raw: any, base: string): Config {
     ...(remote && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(dev?.share && { share: dev.share }) } }),
     ...(notify && { notify }),
     ...(sshAliases && { sshAliases }),
+    mcpServers,
   };
 }
 

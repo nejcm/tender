@@ -28,7 +28,31 @@ export interface Repo {
   commitAuthor: "host" | "agent";
   /** Session egress: `open` any host but the profile's deny list, `closed` the profile's hosts plus provider, hub and credential routes, or those plus these hosts. */
   network: "open" | "closed" | string[];
+  /** API keys by env var, each reaching sessions only as a nono phantom that the proxy swaps for the file's value on requests to `url`. */
+  secrets: Record<string, Secret>;
+  /** Names in `Config.mcpServers` that the repo's sessions get. */
+  mcp: string[];
   profile: Profile;
+}
+
+/** `file` is absolute; `header` and `format` unset take nono's defaults. */
+export interface Secret {
+  file: string;
+  url: string;
+  header?: string;
+  format?: string;
+}
+
+/** A stdio (`command`) or remote (`url`) MCP server, plus the hosts it needs and its extra sandbox paths, absolute. */
+export interface McpServer {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  domains?: string[];
+  read?: string[];
+  allow?: string[];
 }
 
 /** `instructions` is the resolved file inside the profile; only `default` has no `match`. */
@@ -142,6 +166,8 @@ export interface Config {
   notify?: string[];
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
   sshAliases?: string[];
+  /** The host's MCP servers, which a repo's `mcp` picks by name. */
+  mcpServers: Record<string, McpServer>;
 }
 
 export interface Ticket {

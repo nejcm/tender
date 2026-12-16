@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { feedbackWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
@@ -19,7 +20,7 @@ test("config: defaults applied and errors listed", () => {
   expect(c.reposRoot).toMatch(/\/\.tender\/repos$/);
   expect(c.sources[0]).toEqual({ name: "web", tracker: "github", readyLabel: "agent", needsHumanLabel: "needs-human", inProgressLabel: "in-progress", inReviewLabel: "in-review", readyToMergeLabel: "ready-to-merge" });
   expect(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }).sources[0]).toEqual({ name: "web", tracker: "linear", readyLabel: "agent", needsHumanLabel: "needs-human", team: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", done: ["Done"] });
-  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", network: "open", profile: defaultProfile() });
+  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", network: "open", secrets: {}, mcp: [], profile: defaultProfile() });
   const c2 = config({ reposRoot: "/r", repos: ["acme/web", { name: "acme/api", maxConcurrent: 1, baseBranch: "dev" }] });
   expect(web(c2).path).toBe("/r/acme/web");
   expect(c2.repos["acme/api"]).toMatchObject({ path: "/r/acme/api", sandbox: "nono", maxConcurrent: 1, baseBranch: "dev" });
@@ -187,6 +188,49 @@ test("config: network per repo entry, else defaults, else open; hosts follow non
   expect(web(config({ defaults: { sandbox: "nono", network: "closed" }, repos: [{ name: "acme/web", network: hosts }] }))).toMatchObject({ network: hosts });
   for (const v of [[], ["api*.x.com"], ["*.*"], ["*"], ["*.*.example.com"], ["*.foo.*.example.com"], ["**.x.com"], ["*example.com"], ["a..com"], ["Example.com"], ["https://example.com"], ["example.com:443"], "all", null]) expect(() => config({ repos: [{ name: "acme/web", network: v }] })).toThrow("repos[0] (acme/web).network: ");
   expect(() => config({ defaults: { sandbox: "nono", network: ["*.*"] } })).toThrow("defaults.network: ");
+});
+
+test("config: mcpServers on the host, secrets and mcp per repo; files private, urls https, names and ${VAR} references checked", () => {
+  const key = join(root, "fc-key");
+  writeFileSync(key, "k", { mode: 0o600 });
+  const fc = { file: key, url: "https://api.firecrawl.dev" };
+  const mcpServers = { firecrawl: { command: "firecrawl-mcp", env: { FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY}" }, read: ["~/ro"] }, remote: { url: "https://mcp.example.com/mcp", headers: { "X-Team": "a" } } };
+  const ok = config({ mcpServers, defaults: { sandbox: "nono", secrets: { FIRECRAWL_API_KEY: fc } }, repos: [{ name: "acme/web", mcp: ["firecrawl", "remote"] }] });
+  expect(web(ok)).toMatchObject({ secrets: { FIRECRAWL_API_KEY: fc }, mcp: ["firecrawl", "remote"] });
+  expect(ok.mcpServers.firecrawl!.read).toEqual([join(homedir(), "ro")]);
+  expect(web(config())).toMatchObject({ secrets: {}, mcp: [] });
+  expect(config().mcpServers).toEqual({});
+  const bad = (over: object, msg: string) => expect(() => config(over)).toThrow(msg);
+  bad({ mcpServers: { firecrawl: mcpServers.firecrawl }, repos: [{ name: "acme/web", mcp: ["firecrawl"] }] }, "repos[0] (acme/web).mcp: firecrawl uses ${FIRECRAWL_API_KEY}, which is not a name in repos[0] (acme/web).secrets");
+  bad({ repos: [{ name: "acme/web", mcp: ["nope"] }] }, "repos[0] (acme/web).mcp: array of names in mcpServers");
+  for (const v of [{}, { command: "x", url: "https://a.b" }, { url: "http://a.b" }, { url: "https://a.b", env: {} }, { command: "x", args: [1] }, { command: "x", headers: {} }]) bad({ mcpServers: { s: v } }, "mcpServers.s: { command, args?, env? } or { url: \"https://…\", headers? }");
+  bad({ mcpServers: { s: { command: "x", type: "stdio" } } }, "mcpServers.s.type: not a mcpServers.s key");
+  bad({ mcpServers: { s: { command: "x", domains: ["*.*"] } } }, "mcpServers.s.domains: ");
+  bad({ mcpServers: { "a b": { command: "x" } } }, "mcpServers.a b: name of 1-64");
+  for (const k of ["ANTHROPIC_API_KEY", "GITHUB", "PATH", "lower", "NONO_X"]) bad({ repos: [{ name: "acme/web", secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
+  for (const v of [{ file: key }, { ...fc, url: "http://api.firecrawl.dev" }, { ...fc, format: "Bearer" }, { ...fc, header: "a b" }, { ...fc, extra: 1 }]) bad({ repos: [{ name: "acme/web", secrets: { FC: v } }] }, "repos[0] (acme/web).secrets.FC: { file, url");
+  bad({ repos: [{ name: "acme/web", secrets: { FC: { ...fc, file: join(root, "none") } } }] }, `repos[0] (acme/web).secrets.FC.file: ${join(root, "none")} does not exist`);
+  chmodSync(key, 0o640);
+  bad({ repos: [{ name: "acme/web", secrets: { FC: fc } }] }, `repos[0] (acme/web).secrets.FC.file: ${key} must be a regular file of mode 600`);
+  chmodSync(key, 0o600);
+  symlinkSync(key, join(root, "fc-link"));
+  bad({ repos: [{ name: "acme/web", secrets: { FC: { ...fc, file: join(root, "fc-link") } } }] }, "of mode 600 (chmod 600), not a link");
+  bad({ ...BARE, repos: [{ name: "acme/web", sandbox: "none", secrets: { FC: fc } }] }, 'repos[0] (acme/web).secrets: needs sandbox "nono"');
+  for (const url of ["https://*/mcp", "https://%2a/mcp", "https://*.example.com/mcp"]) {
+    bad({ mcpServers: { s: { url } } }, "mcpServers.s: { command, args?, env? } or { url: ");
+    bad({ repos: [{ name: "acme/web", secrets: { FC: { ...fc, url } } }] }, "repos[0] (acme/web).secrets.FC: { file, url");
+  }
+  for (const env of [{ FIRECRAWL_API_KEY: "the-key-itself" }, { FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY:-the-key}" }, { OTHER: "${FIRECRAWL_API_KEY:-x}" }]) expect(() => config({ mcpServers: { firecrawl: { command: "firecrawl-mcp", env } }, defaults: { sandbox: "nono", secrets: { FIRECRAWL_API_KEY: fc } }, repos: [{ name: "acme/web", mcp: ["firecrawl"] }] })).toThrow("repos[0] (acme/web).mcp: firecrawl");
+  for (const mode of [0o4600, 0o400, 0o700, 0o200]) {
+    chmodSync(key, mode);
+    bad({ repos: [{ name: "acme/web", secrets: { FC: fc } }] }, "must be a regular file of mode 600");
+  }
+  chmodSync(key, 0o600);
+  const mixed = { ...BARE, repos: [{ name: "acme/web", secrets: { FC: fc } }, { name: "acme/api", path: "/b", sandbox: "none" }] };
+  bad(mixed, 'repos: secrets (acme/web) need every repo on this host under nono: a sandbox "none" session (acme/api)');
+  bad({ ...mixed, defaults: { sandbox: "none" }, repos: [{ name: "acme/web", sandbox: "nono", secrets: { FC: fc } }, { name: "acme/api", path: "/b" }] }, "repos: secrets (acme/web) need every repo");
+  expect(web(config({ mcpServers, defaults: { sandbox: "nono", mcp: ["firecrawl"] }, repos: [{ name: "acme/web", secrets: { FIRECRAWL_API_KEY: fc } }] })).mcp).toEqual(["firecrawl"]);
+  bad({ mcpServers, defaults: { sandbox: "nono", mcp: ["firecrawl"] } }, "repos[0] (acme/web).mcp: firecrawl uses ${FIRECRAWL_API_KEY}");
 });
 
 test("config: a profile in defaults or on a repo entry, each validated once; tender's own by default", () => {

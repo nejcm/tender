@@ -81,7 +81,9 @@ Get `owner/name` from `git remote get-url origin`, and print the entry for the u
 - `"owner/name"`, which takes the host's `defaults`; or
 - `{ "name": "owner/name", "autoMerge": "<mode>" }`, with the mode chosen in step 2, to set this repo's ceiling to that mode.
 
-Sessions reach any host but a short deny list of paste and tunnel sites (`network: "open"`, the default), so a prompt-injected session could send the repo's code anywhere. For a private repo, or one whose tickets come from untrusted reporters, add `"network": "closed"` to the entry, or a list of the extra hosts its sessions need, such as `"network": ["docs.example.com", "*.npmjs.org"]`.
+Sessions reach any host but a short deny list of paste and tunnel sites (`network: "open"`, the default), so a prompt-injected session could send the repo's code anywhere. For a private repo, or one whose tickets come from untrusted reporters, add `"network": "closed"` to the entry, or a list of the extra hosts its sessions need, such as `"network": ["docs.example.com", "*.npmjs.org"]`. Only the nono sandbox enforces `network`: with `"sandbox": "none"` the session's egress is whatever its container allows.
+
+If the repo's sessions need an MCP server or a tool's API key, define the server once in the host's top-level `mcpServers` and add `"mcp": ["<name>"]` to the entry, and each key as `"secrets": { "<ENV_VAR>": { "file": "~/…", "url": "https://<api host>" } }` (a mode 600 file outside the repo and any path a session reads, on a host with no `sandbox: "none"` repo; the session sees only a nono phantom). Never put a key itself in `tender.json` or a server's `env`; reference it there as `"${<ENV_VAR>}"`. See `docs/config.md` (`mcpServers`).
 
 Sessions commit as the host's git identity (`commitAuthor: "host"`, the default). `"commitAuthor": "agent"` on the entry makes tender's agent identity, `tender@tender.invalid`, the author instead; if the repo has a ruleset that restricts author emails or a CLA check, which reject that address, keep it on `host`, and set `"commitAuthor": "host"` on the entry when the host's `defaults` select `agent`.
 

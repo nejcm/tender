@@ -45,6 +45,7 @@ The top level holds only the keys more than one role reads today.
 | `hub` | object | none | makes this machine a hub, see [`hub`](#hub) |
 | `runner` | object | none | lets this machine run sessions (`run`, `open`, `resume`), see [`runner`](#runner) |
 | `dev` | object | none | a developer's client of a hub, see [`dev`](#dev) |
+| `mcpServers` | object | `{}` | this host's MCP servers, which a repo's `mcp` picks by name, see [`mcpServers`](#mcpservers) |
 
 ### `repos` and `defaults`
 
@@ -63,7 +64,9 @@ A `repos` entry is `"owner/name"` or `{ "name": "owner/name", …settings }`. Ea
 | `stallMinutes` | positive integer | `30` | a session `working` with no transcript write for this long is parked, see [Stalled](lifecycle.md) |
 | `feedback` | `{ "maxRounds": 1-10 }` | `{ "maxRounds": 3 }` | PR feedback rounds before the ticket is parked; the repo's `feedback.maxRounds` overrides it whatever `autoMerge` is, see [PR feedback](lifecycle.md#pr-feedback) |
 | `commitAuthor` | `host` \| `agent` | `host` | who session commits name as author: `host`, this host's git identity as author and committer; `agent`, tender's agent identity with the agent and model as author, the host's as committer, plus a `Co-authored-by` trailer for the task's linked human. See [Sandbox](sandbox.md) "Commit author" |
-| `network` | `"open"` \| `"closed"` \| array of hosts | `"open"` | where sessions may connect under nono: `"open"`, any host but the session profiles' `deny_domain` list; `"closed"`, only the profile's hosts (`github.com`, `api.github.com`, `chatgpt.com`, `auth.openai.com`) plus the agents' provider, hub and credential-route hosts; a non-empty array of lowercase hosts, added to the closed list: `"docs.example.com"`, `"*.example.com"` (subdomains; no other `*` in that host) or `"jenkins.*.example.com"` (`*` as one whole label after the first). Set `"closed"` or a list for a private repo or one whose tickets come from untrusted reporters, see [Sandbox](sandbox.md#network). Intake, the judge, the WIP push and cleanup checks keep their own fixed lists |
+| `network` | `"open"` \| `"closed"` \| array of hosts | `"open"` | where sessions may connect under nono: `"open"`, any host but the session profiles' `deny_domain` list; `"closed"`, only the profile's hosts (`github.com`, `api.github.com`, `chatgpt.com`, `auth.openai.com`) plus the agents' provider, hub and credential-route hosts and the repo's MCP servers' `domains` and `url` hosts; a non-empty array of lowercase hosts, added to the closed list: `"docs.example.com"`, `"*.example.com"` (subdomains; no other `*` in that host) or `"jenkins.*.example.com"` (`*` as one whole label after the first). Set `"closed"` or a list for a private repo or one whose tickets come from untrusted reporters, see [Sandbox](sandbox.md#network). Intake, the judge, the WIP push and cleanup checks keep their own fixed lists |
+| `secrets` | object of env var name to `{ "file", "url", "header"?, "format"? }` | `{}` | API keys for the repo's sessions, each only as a nono phantom: the session sees a placeholder in the env var, and nono's proxy puts the `file`'s value into the `header` (default `Authorization`) of every request to `url`'s host (`https://` only), formatted by `format` (`{}` stands for the key; default `Bearer {}` for `Authorization`, else `{}`), whether or not the request carries the header. `file` is a regular file of mode 600 (`chmod 600`; `~` expands), checked at load; each start refuses it if any group, other or special mode bit is set, holding one key of `A-Za-z0-9._~+/=-`. Every repo's secret files are denied in every session profile, so keep them outside any path a session can read (its clone, the templates, `~/.bun`, `~/.local/share/mise`, an MCP server's `read` or `allow`): nono refuses to start a session whose grant covers one. A host with any `sandbox: "none"` repo refuses `secrets` on every repo, since that session runs as the same user with no deny. The name must not be reserved (agent, tracker, `GITHUB_`, `TENDER_` and `NONO_` names, `PATH`, `HOME`, …). The host joins the closed list. Needs `sandbox: "nono"`. E.g. `{ "FIRECRAWL_API_KEY": { "file": "~/.config/tender/firecrawl-key", "url": "https://api.firecrawl.dev" } }`, see [API keys](auth.md#keys-for-tools-and-mcp-servers) |
+| `mcp` | array of names | `[]` | the [`mcpServers`](#mcpservers) entries Claude sessions get, through `<ID>.mcp.json` and `--strict-mcp-config`. A `${VAR}` in an entry must be a plain `${NAME}` naming one of the repo's `secrets` (checked on each repo entry after `defaults` merge in, so `defaults` may pick a server whose key each repo sets), and an `env` key that is a `secrets` name must be such a reference |
 | `profile` | path | tender's `profile/` | this repo's [profile](#profile), validated at startup; `defaults.profile` is also the one `check --config` uses for a clone not in `repos`. A `dev`-only config without one reads none |
 
 ### `hub`
@@ -231,6 +234,28 @@ A dev-only config, a developer's machine that joins the hub without running work
 
 ```json
 { "host": "laptop", "dev": { "hub": "http://hub.tailnet:7420", "token": "file:node.token" } }
+```
+
+### `mcpServers`
+
+MCP servers are defined once per host and opted in per repo with [`mcp`](#repos-and-defaults). Nothing is imported from `~/.claude.json` or `~/.codex/config.toml`. Each entry is Claude's server shape, a local command or a remote URL, plus where it may reach and read in the sandbox:
+
+| key | type | |
+|---|---|---|
+| `mcpServers.<name>.command` | string | the stdio server's executable; the launcher adds `--read-file` on the one the runner's `PATH` finds, so nono starts it. Prefer an installed, pinned binary: `npx`/`bunx` also need their cache, `allow: ["~/.npm"]` or `["~/.bun/install/cache"]` |
+| `mcpServers.<name>.args` | array of strings | its arguments |
+| `mcpServers.<name>.env` | object of strings | its environment; a key goes in as `"${FIRECRAWL_API_KEY}"`, naming one of the repo's `secrets` (plain `${NAME}`, no default), so the server gets the phantom, never the key |
+| `mcpServers.<name>.url` | `https://` URL | a remote (HTTP) server instead of `command`; its host joins the closed list. Leave its auth header out and give its key as a `secrets` entry on that host: nono adds the header to every request there |
+| `mcpServers.<name>.headers` | object of strings | headers for `url` |
+| `mcpServers.<name>.domains` | array of hosts | hosts the server reaches, added to a `"closed"` or listed [`network`](#repos-and-defaults) (same host rules) |
+| `mcpServers.<name>.read` | array of paths | extra read-only grants (`--read`) in the sandbox; `~` expands |
+| `mcpServers.<name>.allow` | array of paths | extra read-write grants (`--allow`) |
+
+Names are 1-64 letters, digits, `_` or `-`; a `url` must name a concrete host (no `*`). When its repo's `mcp` is non-empty, a session's Claude gets `--mcp-config <ID>.mcp.json --strict-mcp-config`, so only these servers load: not the repo's own `.mcp.json`, which a PR could plant, nor your user config. The file (mode 600) holds only the Claude fields above, so a `${VAR}` stays a reference. Pin server versions in `command` or `args`: a server's tool descriptions steer the agent, and an update can change them.
+
+```json
+"mcpServers": { "firecrawl": { "command": "firecrawl-mcp", "env": { "FIRECRAWL_API_KEY": "${FIRECRAWL_API_KEY}" } } },
+"defaults": { "sandbox": "nono", "secrets": { "FIRECRAWL_API_KEY": { "file": "~/.config/tender/firecrawl-key", "url": "https://api.firecrawl.dev" } }, "mcp": ["firecrawl"] }
 ```
 
 ## Repo config

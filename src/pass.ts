@@ -9,7 +9,7 @@ import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, handedOff, nonoRun, running, scopeUnit, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
+import { claim, handedOff, nonoRun, running, scopeUnit, secretNames, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
@@ -335,9 +335,9 @@ async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: Hu
 /** One poll of `worker`'s hub tasks: each starts only under the hub lease it claims first. */
 export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TENDER_DIR, state = liveStates()) {
   if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
-    // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker or agent secret.
+    // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker, agent or repo secret.
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
-    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: Object.fromEntries(Object.entries(withoutTrackerSecrets()).filter(([k]) => !agentSecrets().includes(k))) }).catch((e) => io.log(`tmux: ${e.message}`));
+    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: Object.fromEntries(Object.entries(withoutTrackerSecrets()).filter(([k]) => ![...agentSecrets(), ...secretNames(cfg)].includes(k))) }).catch((e) => io.log(`tmux: ${e.message}`));
   worker.newPass();
   worker.auth(authStates(cfg, io));
   const x = native(cfg, io, worker);

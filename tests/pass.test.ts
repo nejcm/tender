@@ -822,6 +822,73 @@ test("a session profile follows the repo's network: open by default with the den
   expect((await net(["docs.example.com", "*.npmjs.org"])).allow_domain).toEqual([...closed, "docs.example.com", "*.npmjs.org"]);
 });
 
+test("a repo's secrets reach the session as nono routes and its mcp picks as <ID>.mcp.json, the flags and the grants; the key never lands in a file or the log", async () => {
+  const bin = onPath("firecrawl-mcp");
+  const key = join(root, "firecrawl-key");
+  writeFileSync(key, FAKE_API_KEY, { mode: 0o600 });
+  const secrets = { FIRECRAWL_API_KEY: { file: key, url: "https://api.firecrawl.dev" } };
+  const mcpServers = { firecrawl: { command: "firecrawl-mcp", args: ["--stdio"], env: { FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY}" }, domains: ["docs.firecrawl.dev"], read: [join(root, "ro")], allow: [join(root, "rw")] }, remote: { url: "https://mcp.example.com/mcp" } };
+  const start = async (repo: object) => {
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    const { io, logs } = fakeIo(noPr);
+    await pass(config({ mcpServers, defaults: { sandbox: "nono", network: "closed", ...repo } }), io, () => tr, tenderFixture());
+    const wt = join(root, "acme/web/gh-1");
+    const mcp = existsSync(`${wt}.mcp.json`) ? readFileSync(`${wt}.mcp.json`, "utf8") : undefined;
+    const out = { script: readFileSync(`${wt}.sh`, "utf8"), profile: readFileSync(`${wt}.nono.json`, "utf8"), mcp, mode: mcp && statSync(`${wt}.mcp.json`).mode & 0o777, logs: logs.join("\n"), wt };
+    rmSync(join(root, "acme"), { recursive: true });
+    return out;
+  };
+  const { script, profile, mcp, mode, logs, wt } = await start({ secrets, mcp: ["firecrawl", "remote"] });
+  const net = JSON.parse(profile).network;
+  expect(net.credentials).toContain("firecrawl_api_key");
+  expect(net.custom_credentials.firecrawl_api_key).toEqual({ upstream: "https://api.firecrawl.dev", env_var: "FIRECRAWL_API_KEY", endpoint_rules: [{ method: "*", path: "/**" }], credential_key: `file://${key}` });
+  expect(net.allow_domain).toEqual(expect.arrayContaining(["api.firecrawl.dev", "docs.firecrawl.dev", "mcp.example.com"]));
+  expect(JSON.parse(mcp!)).toEqual({ mcpServers: { firecrawl: { command: "firecrawl-mcp", args: ["--stdio"], env: { FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY}" } }, remote: { type: "http", url: "https://mcp.example.com/mcp" } } });
+  expect(mode).toBe(0o600);
+  expect(script).toContain(` --mcp-config '${wt}'.mcp.json --strict-mcp-config `);
+  expect(script).toContain(` --read-file '${wt}.mcp.json' --read-file '${bin}/firecrawl-mcp' --read '${root}/ro' --allow '${root}/rw' `);
+  expect(script.split("\n").find((l) => l.startsWith("unset ") && l.includes("FIRECRAWL_API_KEY"))).toBeDefined();
+  expect(script + profile + mcp + logs).not.toContain(FAKE_API_KEY);
+  const plain = await start({});
+  expect(plain.mcp).toBeUndefined();
+  expect(plain.script).not.toContain("mcp");
+  expect(JSON.parse(plain.profile).network.credentials).not.toContain("firecrawl_api_key");
+});
+
+test("every repo's secret names are unset in each session's script and kept off the tmux server, and every repo's secret files are denied in each session profile", async () => {
+  const key = join(root, "keys", "probe");
+  mkdirSync(join(root, "keys"), { recursive: true });
+  writeFileSync(key, FAKE_API_KEY, { mode: 0o600 });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), secrets: { PROBE_KEY: { file: key, url: "https://api.example.com" } } }] });
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  const prev = process.env.PROBE_KEY;
+  process.env.PROBE_KEY = "runner-copy";
+  try {
+    const { io } = fakeIo((a) => (a[1] === "has-session" ? { code: 1 } : noPr(a)));
+    const seen = await envOf((a) => a.includes("new-session"), (io) => pass(cfg, io, () => tr, tenderFixture()), io);
+    expect("PROBE_KEY" in seen[0]!).toBe(false);
+  } finally {
+    prev === undefined ? delete process.env.PROBE_KEY : (process.env.PROBE_KEY = prev);
+  }
+  const wt = join(root, "acme/web/gh-1");
+  expect(readFileSync(`${wt}.sh`, "utf8").split("\n").find((l) => l.startsWith("unset ") && l.includes(" PROBE_KEY"))).toBeDefined();
+  const p = JSON.parse(readFileSync(`${wt}.nono.json`, "utf8"));
+  expect(p.filesystem.deny).toContain(key);
+  expect(p.network.credentials).not.toContain("probe_key");
+});
+
+test("a start fails before anything is written when a secret file is no longer private", async () => {
+  const key = join(root, "firecrawl-key");
+  writeFileSync(key, FAKE_API_KEY, { mode: 0o600 });
+  const cfg = config({ defaults: { sandbox: "nono", secrets: { FIRECRAWL_API_KEY: { file: key, url: "https://api.firecrawl.dev" } } } });
+  chmodSync(key, 0o644);
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  const { io, logs } = fakeIo(noPr);
+  await pass(cfg, io, () => tr, tenderFixture());
+  expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
+  expect(logs.join("\n")).toContain(`${key} must be a private, non-empty API key file (chmod 600)`);
+});
+
 test("an API-key launch on a sandbox none lane reads the key in its script, never writing it", async () => {
   repoFiles["config.yaml"] = "agent: codex\n";
   const key = fakeApiKey("codex");

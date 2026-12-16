@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authSource, authState, BrokenAuth, type AgentName, recordedAgentConfig } from "../agents";
-import { authCommand, authProfile, type AuthResolution, netProfile, tmpHome, writeAuthFiles } from "../agents/agent";
+import { authCommand, authProfile, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
+import { apiKey } from "../agents/api-key";
 import { repoDir, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
 import { labelAgent, typeFor } from "../config/profile";
@@ -111,9 +112,12 @@ export function sessionGrants(wt: string, base: string, ports: number[] = []): [
   return [["--allow", wt], ["--allow-unix-socket-subtree-bind", wt], ["--allow", tmp], ["--allow-unix-socket-subtree-bind", tmp], ...own, ["--read", join(base, ".git", "objects")], ...portGrants(ports)];
 }
 
-/** `--read-file` on the agent CLI that PATH finds, granted for every agent so a session can run the other one: nono refuses to start one whose dir the profile does not grant, such as a wrapper under ~/.local/state. */
-export const agentExeGrant = (agent: AgentName, which = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" })): [string, string][] => {
-  const exe = which(agent);
+/** Every repo's `secrets` names, which no session or tmux server may inherit from the runner's env. */
+export const secretNames = (cfg: Config) => [...new Set(Object.values(cfg.repos).flatMap((r) => Object.keys(r.secrets)))];
+
+/** `--read-file` on the agent or MCP server CLI that PATH finds, granted for every agent so a session can run the other one: nono refuses to start one whose dir the profile does not grant, such as a wrapper under ~/.local/state. */
+export const agentExeGrant = (cmd: string, which = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" })): [string, string][] => {
+  const exe = which(cmd);
   return exe ? [["--read-file", exe]] : [];
 };
 
@@ -134,7 +138,7 @@ const hubRule = (url: string) => {
 const exitWrite = (wt: string) => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > ${quote(`${wt}.exit`)}) 2>/dev/null`;
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[] }, exeGrant: [string, string][] = []) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "mcp">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[] }, exeGrant: [string, string][] = []) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
@@ -160,7 +164,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const command = authCommand(auth?.sources ?? [], cmd, quote);
   // A bash inside the scope writes it once the agent returns, so the pane's process stays the scope's and a hang-up writes nothing; the trap covers failures before the `exec`, which a hang-up's status 0 is not.
   const exitWriter = ["bash", "-c", quote(`"$@"; s=$?; ${exitWrite(wt)}; exit $s`), "tender-session"];
-  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${secretEnv().join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}exec ${[...scope, ...exitWriter, ...wrap, ...shim, ...command].join(" ")}\n`;
+  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}exec ${[...scope, ...exitWriter, ...wrap, ...shim, ...command].join(" ")}\n`;
 }
 
 /** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */
@@ -387,6 +391,8 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   if (kib > MAX_PROMPT_KIB) throw new Error(`${id}: prompt is ${Math.ceil(kib)} KiB, over ${MAX_PROMPT_KIB} KiB`);
   const auth: Partial<Record<AgentName, AuthResolution>> = {};
   for (const n of AGENT_NAMES) auth[n] = await authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono, purpose: n === r.agent ? "primary" : "helper" });
+  // apiKey reads its file under home; a relative path reaches any absolute one.
+  const secrets = nono ? await Promise.all(Object.entries(r.secrets).map(([env, s]) => apiKey(env.toLowerCase(), relative(io.home, s.file), { upstream: s.url, env_var: env, ...(s.header && { inject_header: s.header }), ...(s.format && { credential_format: s.format }), endpoint_rules: [{ method: "*", path: "/**" }] }).resolve(io, { dir: wt, nono, purpose: "primary" }))) : [];
   const needsFile = join(dir, `${id}.needs`);
   // A fresh start gets new ports; a resume keeps the ones its session already had.
   if (source !== undefined) remove(io, needsFile);
@@ -480,10 +486,21 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   } else if (r.commitAuthor === "host" && !io.dry) dropCoAuthorHook(wt, io.log);
   put(io, promptFile, text);
   const profile = nono ? `${wt}.nono.json` : undefined;
-  const sources = Object.values(auth);
-  if (profile) put(io, profile, JSON.stringify(netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources), r.network, [])), 0o600);
+  const sources = [...Object.values(auth), ...secrets];
+  const servers = r.mcp.map((n) => cfg.mcpServers[n]!);
+  const mcpFile = `${wt}.mcp.json`;
+  if (servers.length) put(io, mcpFile, JSON.stringify({ mcpServers: Object.fromEntries(r.mcp.map((n, i) => [n, { ...(servers[i]!.url && { type: "http" }), ...pick(servers[i], ["command", "args", "env", "url", "headers"]) }])) }), 0o600);
+  else remove(io, mcpFile);
+  const mcpDomains = servers.flatMap((s) => [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]);
+  if (profile) {
+    const p = netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources), r.network, mcpDomains);
+    // nono refuses to start when a grant covers a denied file, so a key under a readable dir fails closed.
+    p.filesystem.deny = [...new Set([...(p.filesystem.deny ?? []), ...Object.values(cfg.repos).flatMap((x) => Object.values(x.secrets).map((s) => s.file))])];
+    put(io, profile, JSON.stringify(p), 0o600);
+  }
+  const grants: [string, string][] = [...AGENT_NAMES.flatMap((a) => agentExeGrant(a)), ...(servers.length ? [["--read-file", mcpFile] as [string, string]] : []), ...servers.flatMap((s) => [...(s.command ? agentExeGrant(s.command) : []), ...(s.read ?? []).map((p): [string, string] => ["--read", p]), ...(s.allow ?? []).map((p): [string, string] => ["--allow", p])])];
   remove(io, `${wt}.exit`);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources }, AGENT_NAMES.flatMap((a) => agentExeGrant(a))), 0o755);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources, secrets: secretNames(cfg) }, grants), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (source !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);

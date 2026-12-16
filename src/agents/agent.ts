@@ -16,7 +16,7 @@ export type CredentialRoute = {
   credential_key: string;
   env_var: string;
   inject_header?: string;
-  credential_format: string;
+  credential_format?: string;
   endpoint_rules?: { method: string; path: string }[];
 };
 export type AuthResolution = {
@@ -80,8 +80,8 @@ export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: 
 }
 
 export interface Agent {
-  /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here. */
-  launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string }): [env: string, argv: string[]];
+  /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here; `mcp`, the repo's MCP server names, which `<wt>.mcp.json` holds. */
+  launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string; mcp?: string[] }): [env: string, argv: string[]];
   /** The ticket's config dir and its subdir that holds every transcript of `wt`. */
   store(wt: string): [home: string, sub: string];
   /** Transcript files that may belong to `wt`; the caller matches them on the recorded cwd. */
