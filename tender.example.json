@@ -22,8 +22,7 @@
         "lead@acme.com"
       ],
       "network": [
-        "docs.acme.com",
-        "*.npmjs.org"
+        "docs.acme.com"
       ]
     }
   ],

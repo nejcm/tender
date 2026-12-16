@@ -26,8 +26,8 @@ export interface Repo {
   feedbackRounds: number;
   /** Who session commits name as author: the host's git identity, or tender's agent identity with the agent and model. */
   commitAuthor: "host" | "agent";
-  /** Session egress: `open` any host but the profile's deny list, `closed` the profile's hosts plus provider, hub and credential routes, or those plus these hosts. */
-  network: "open" | "closed" | string[];
+  /** Session egress: `closed` the profile's hosts plus provider, hub and credential routes; `curated` those plus `CURATED` and the forge's `contentHosts`, read-only; a list, curated plus these hosts, read-only; `open` any host but the profile's deny list. */
+  network: "curated" | "open" | "closed" | string[];
   /** API keys by env var, each reaching sessions only as a nono phantom that the proxy swaps for the file's value on requests to `url`. */
   secrets: Record<string, Secret>;
   /** Names in `Config.mcpServers` that the repo's sessions get. */

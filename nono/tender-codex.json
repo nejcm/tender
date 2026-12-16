@@ -172,10 +172,21 @@
     ]
   },
   "network": {
-    "network_profile": "codex",
     "allow_domain": [
       "github.com",
-      "api.github.com",
+      {
+        "domain": "api.github.com",
+        "endpoints": [
+          {
+            "method": "GET",
+            "path": "/**"
+          },
+          {
+            "method": "HEAD",
+            "path": "/**"
+          }
+        ]
+      },
       "chatgpt.com",
       "auth.openai.com"
     ],

@@ -2,11 +2,12 @@ import { expect, setSystemTime, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
+import { forgeOf } from "../src/forges";
 import { canonCache } from "../src/forges/github";
 import { agentExeGrant, hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, socketWarning, sweepScopes } from "../src/session/launcher";
 import { seedClaude } from "../src/agents/claude";
 import { claudeToken } from "../src/agents/claude/auth";
-import { writeAuthFiles } from "../src/agents/agent";
+import { CURATED, netProfile, writeAuthFiles } from "../src/agents/agent";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
 import { AGENTS, type AgentName, authState, pauseAgent, recordedAgentConfig } from "../src/agents";
@@ -831,7 +832,7 @@ test("an API-key launch composes the supplied profile with both providers' route
   expect(cmds.some((c) => c.startsWith("tmux new-window"))).toBe(true);
 });
 
-test("a session profile follows the repo's network: open by default with the deny list, closed as the template plus provider hosts, or closed plus an allowlist", async () => {
+test("a session profile follows the repo's network: curated by default, closed as the template plus provider hosts, a list as curated plus its hosts, open with the deny list", async () => {
   const net = async (network?: unknown) => {
     const { tr } = fakeTracker({ ready: [ticket(1)] });
     await pass(config(network === undefined ? {} : { defaults: { sandbox: "nono", network } }), fakeIo(noPr).io, () => tr, tenderFixture());
@@ -840,12 +841,29 @@ test("a session profile follows the repo's network: open by default with the den
     return p;
   };
   const template = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", "tender-claude.json"), "utf8")).network;
-  const open = await net();
+  const open = await net("open");
   expect(open.allow_domain).toEqual(["*"]);
   expect(open.deny_domain).toEqual(["pastebin.com", "*.pastebin.com", "webhook.site", "*.webhook.site", "requestbin.com", "*.requestbin.com", "*.ngrok.io", "*.ngrok-free.app", "transfer.sh", "*.trycloudflare.com"]);
   const closed = [...template.allow_domain, "api.anthropic.com"];
   expect((await net("closed")).allow_domain).toEqual(closed);
-  expect((await net(["docs.example.com", "*.npmjs.org"])).allow_domain).toEqual([...closed, "docs.example.com", "*.npmjs.org"]);
+  const readOnly = (domain: string) => ({ domain, endpoints: [{ method: "GET", path: "/**" }, { method: "HEAD", path: "/**" }] });
+  expect(template.network_profile).toBeUndefined();
+  expect(closed.filter((d) => typeof d !== "string")).toEqual([readOnly("api.github.com")]);
+  const curated = [...closed, ...[...CURATED, ...forgeOf().contentHosts].map(readOnly)];
+  expect((await net()).allow_domain).toEqual(curated);
+  expect((await net("curated")).allow_domain).toEqual(curated);
+  expect((await net(["docs.example.com", "*.npmjs.org", "bun.sh", "github.com", "api.github.com"])).allow_domain).toEqual([...curated, readOnly("docs.example.com"), readOnly("*.npmjs.org")]);
+  const withMcp = netProfile({ network: { allow_domain: [...closed] } }, "curated", [], ["bun.sh", "api.github.com"]).network.allow_domain;
+  expect(withMcp.filter((d) => (typeof d === "string" ? d : d.domain) === "bun.sh" || (typeof d === "string" ? d : d.domain) === "api.github.com")).toEqual(["bun.sh", "api.github.com"]);
+  const allowOf = (network: string | string[], extra: string[] = []) => netProfile({ network: { allow_domain: [...closed] } }, network as never, forgeOf().contentHosts, extra).network.allow_domain!;
+  const anyMethod = (domain: string) => ({ domain, endpoints: [{ method: "*", path: "/**" }] });
+  expect(allowOf(["*.com"])).toEqual([...closed.map((d) => (typeof d === "string" ? anyMethod(d) : d)), ...[...CURATED, ...forgeOf().contentHosts].map(readOnly), readOnly("*.com")]);
+  const mcpWild = allowOf("curated", ["*.npmjs.org"]);
+  expect(mcpWild).toContain("*.npmjs.org");
+  expect(mcpWild.some((d) => typeof d !== "string" && d.domain === "registry.npmjs.org")).toBe(false);
+  expect(allowOf(["*.org"], ["*.npmjs.org"])).toEqual(expect.arrayContaining([anyMethod("*.npmjs.org"), readOnly("*.org")]));
+  expect(allowOf(["*.org"], ["httpbin.*"])).toEqual(expect.arrayContaining([anyMethod("httpbin.*"), readOnly("*.org")]));
+  expect(allowOf(["*.readthedocs.io", "docs.*"], ["*.cursor.sh", "docs.python.org", "*.github.com"])).toEqual(expect.arrayContaining(["*.cursor.sh", "docs.python.org", "*.github.com", "github.com"]));
 });
 
 test("a repo's secrets reach the session as nono routes and its mcp picks as <ID>.mcp.json, the flags and the grants; the key never lands in a file or the log", async () => {
@@ -887,16 +905,19 @@ test("a repo's agentClis grant each CLI's exe and its existing dirs, and only th
   const bin = onPath("opencode", "cursor-agent");
   const dirs = [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"].map((d) => join(root, d));
   for (const d of [...dirs, join(root, ".cursor")]) mkdirSync(d, { recursive: true });
+  let allow: unknown[] = [];
   const start = async (repo: object) => {
     const { tr } = fakeTracker({ ready: [ticket(1)] });
     await pass(config({ defaults: { sandbox: "nono", ...repo } }), fakeIo(noPr).io, () => tr, tenderFixture());
     const script = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
+    allow = JSON.parse(readFileSync(join(root, "acme/web/gh-1.nono.json"), "utf8")).network.allow_domain;
     rmSync(join(root, "acme"), { recursive: true });
     return script;
   };
   const script = await start({ agentClis: ["opencode"] });
   expect(script).toContain(` --read-file '${bin}/opencode' ${dirs.map((d) => `--allow '${d}'`).join(" ")} `);
   expect(script).not.toContain("cursor");
+  expect(allow).toEqual(expect.arrayContaining(["opencode.ai", "openrouter.ai"]));
   writeFileSync(join(root, ".gemini"), "not a dir");
   rmSync(join(root, ".cache"), { recursive: true });
   writeFileSync(join(root, ".cache"), "not a dir");
@@ -905,6 +926,7 @@ test("a repo's agentClis grant each CLI's exe and its existing dirs, and only th
   expect(files).not.toContain(dirs[3]!);
   expect(files).toContain(`--allow '${dirs[2]}'`);
   expect(await start({})).not.toContain("opencode");
+  expect(allow).not.toContain("openrouter.ai");
 });
 
 test("every repo's secret names are unset in each session's script and kept off the tmux server, and every repo's secret files are denied in each session profile", async () => {

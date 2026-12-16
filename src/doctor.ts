@@ -4,7 +4,7 @@ import { feedbackWarnings, keyWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
-import { netProfile, tmpHome } from "./agents/agent";
+import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
 import { agentExeGrant, cloned, nonoAuthProfile, nonoRun, sessionGrants } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
@@ -42,8 +42,7 @@ const curl = (host: string) => `curl -sS -o /dev/null -m 20 -w '%{http_code}' ht
 const reaches = (_: number, out: string) => /^[1-5]\d\d$/.test(out.trim());
 // nono's proxy answers a host outside the profile's network with a 403 to CONNECT.
 const refused = (code: number, out: string) => code > 0 && code < 126 && /response 403\b/.test(out);
-// A leading `*.` stands for one or more labels, any other `*` for one.
-const covers = (pattern: string, host: string) => new RegExp(`^${pattern.replace(/\./g, "\\.").replace(/^\*\\\./, "(?:[^.]+\\.)+").replace(/\*/g, "[^.]+")}$`).test(host);
+const CURATED_PROBE = "bun.sh";
 const netLabel = (network: Repo["network"]) => (typeof network === "string" ? network : `[${network.join(", ")}]`);
 
 function netChecks(network: Repo["network"], agent: AgentName): Check[] {
@@ -52,6 +51,13 @@ function netChecks(network: Repo["network"], agent: AgentName): Check[] {
     return [
       { probe, what: `example.com (a 403 means a network.deny_domain entry in nono/tender-${agent}.json covers it)`, cmd: curl("example.com"), pass: reaches },
       { probe, what: "pastebin.com", cmd: curl("pastebin.com"), pass: refused },
+    ];
+  }
+  if (network === "curated") {
+    const probe = `network curated: ${CURATED_PROBE} reaches, example.com is refused`;
+    return [
+      { probe, what: CURATED_PROBE, cmd: curl(CURATED_PROBE), pass: reaches },
+      { probe, what: "example.com", cmd: curl("example.com"), pass: refused },
     ];
   }
   const listed = network !== "closed" && network.some((p) => covers(p, "example.com"));
@@ -221,7 +227,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       for (const [agent, network] of [...nets].flatMap(([a, ns]) => [...ns.values()].map((n) => [a, n] as const))) {
         const profile = `tender-${agent}`;
         const path = join(dir, `${profile}.json`);
-        const resolved = netProfile(nonoAuthProfile(tenderDir, profile, auth), network, []);
+        const resolved = netProfile(nonoAuthProfile(tenderDir, profile, auth), network, forgeOf().contentHosts, []);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
         const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network);

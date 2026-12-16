@@ -24,6 +24,7 @@ test("a shared API-key source serves a private file only through a nono route", 
   expect(source.health(io, true).status).toBe("broken");
   await expect(source.resolve(io, target)).rejects.toThrow("private, non-empty API key file");
   expect(await source.resolve(io, { ...target, purpose: "helper" })).toEqual({});
+  expect(await source.resolve(io, { ...target, purpose: "probe" })).toEqual({ domains: ["api.example.com"] });
   writeFileSync(path, "example-key", { mode: 0o600 });
   expect(source.health(io, true)).toEqual({ status: "ok" });
   expect(await source.resolve(io, target)).toEqual({

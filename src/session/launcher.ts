@@ -492,14 +492,14 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   const mcpFile = `${wt}.mcp.json`;
   if (servers.length) put(io, mcpFile, JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(mcp).map(([n, s]) => [n, { ...(s.url && { type: "http" }), ...pick(s, ["command", "args", "env", "url", "headers"]) }])) }), 0o600);
   else remove(io, mcpFile);
-  const mcpDomains = servers.flatMap((s) => [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]);
+  const writeHosts = [...servers.flatMap((s) => [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]), ...r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)];
   if (profile) {
-    const p = netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources), r.network, mcpDomains);
+    const p = netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources), r.network, forgeOf(r.key).contentHosts, writeHosts);
     // nono refuses to start when a grant covers a denied file, so a key under a readable dir fails closed.
     p.filesystem.deny = [...new Set([...(p.filesystem.deny ?? []), ...Object.values(cfg.repos).flatMap((x) => Object.values(x.secrets).map((s) => s.file))])];
     put(io, profile, JSON.stringify(p), 0o600);
   }
-  const clis = r.agentClis.flatMap((c): [string, string][] => [...agentExeGrant(c), ...AGENT_CLIS[c]!.map((d) => join(io.home, d)).filter((d) => existsSync(d) && statSync(d).isDirectory()).map((d): [string, string] => ["--allow", d])]);
+  const clis = r.agentClis.flatMap((c): [string, string][] => [...agentExeGrant(c), ...AGENT_CLIS[c]!.dirs.map((d) => join(io.home, d)).filter((d) => existsSync(d) && statSync(d).isDirectory()).map((d): [string, string] => ["--allow", d])]);
   const grants: [string, string][] = [...AGENT_NAMES.flatMap((a) => agentExeGrant(a)), ...clis, ...(servers.length ? [["--read-file", mcpFile] as [string, string]] : []), ...servers.flatMap((s) => [...(s.command ? agentExeGrant(s.command) : []), ...(s.read ?? []).map((p): [string, string] => ["--read", p]), ...(s.allow ?? []).map((p): [string, string] => ["--allow", p])])];
   remove(io, `${wt}.exit`);
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources, secrets: secretNames(cfg) }, grants), 0o755);
