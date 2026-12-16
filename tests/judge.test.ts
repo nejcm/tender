@@ -180,7 +180,7 @@ test("parseVerdict: strict shape, null or absent duplicateOf, unknown refs dropp
   expect(() => parseVerdict([], [])).toThrow("verdict: must be");
   expect(() => agentReply("claude", JSON.stringify({ is_error: true, result: "rate limited" }))).toThrow("claude: rate limited");
   expect(agentReply("codex", '{"worth":1}')).toEqual({ worth: 1 });
-  expect(() => agentReply("codex", "Sorry, I can't do that.")).toThrow("codex answered no JSON: Sorry, I can't do that.");
+  expect(() => agentReply("codex", "Sorry,\n  I can't.")).toThrow("codex answered no JSON: Sorry, I can't.");
   expect(() => parseVerdict({ worth: "1", fixable: 1, size: "m", reason: "" }, [])).toThrow("verdict: must be");
 });
 
