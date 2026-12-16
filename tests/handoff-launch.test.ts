@@ -19,12 +19,6 @@ beforeEach(() => {
 afterEach(() => (log.mockRestore(), warn.mockRestore()));
 const WARNING = "the clone was written inside the sandbox; x opens it with your own login, settings and permissions";
 
-test("[] prints the clone, with or without --exec, and runs nothing", async () => {
-  for (const exec of [false, true]) expect(await launchTool("x", root, [], { exec, env: {} })).toBeUndefined();
-  expect(printed).toEqual([root, root]);
-  expect(warned).toEqual([]);
-});
-
 test("without --exec it warns on stderr, prints the paste-safe line and runs nothing", async () => {
   const out = join(root, "ran");
   expect(await launchTool("x", root, ["sh", "-c", "touch \"$1\"", "sh", out], { exec: false, env: {} })).toBeUndefined();
@@ -35,10 +29,16 @@ test("without --exec it warns on stderr, prints the paste-safe line and runs not
 
 test("--exec warns on stderr, runs the argv in the clone with exactly the env given and returns its exit code", async () => {
   const out = join(root, "env");
-  expect(await launchTool("x", root, ["sh", "-c", '{ pwd; env; } > "$1"; exit 3', "sh", out], { exec: true, env: { PATH: process.env.PATH, ONLY: "1" } })).toBe(3);
+  process.env.TENDER_TEST_LEAK = "1";
+  try {
+    expect(await launchTool("x", root, ["sh", "-c", '{ pwd; env; } > "$1"; exit 3', "sh", out], { exec: true, env: { PATH: process.env.PATH, ONLY: "1" } })).toBe(3);
+  } finally {
+    delete process.env.TENDER_TEST_LEAK;
+  }
   const seen = readFileSync(out, "utf8");
   expect(seen).toStartWith(`${root}\n`);
   expect(seen).toContain("ONLY=1");
+  expect(seen).not.toContain("TENDER_TEST_LEAK");
   expect(printed).toEqual([]);
   expect(warned).toEqual([WARNING]);
 });

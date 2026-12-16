@@ -14,10 +14,9 @@ export interface HandoffContext {
   bin(name: string): string;
 }
 
-/** A way to continue a handed-off clone: `check` before anything is parked, `argv` once after the stop; `[]` prints the clone path. */
+/** A way to continue a handed-off clone: `check` before anything is parked, `argv` once after the stop. */
 export interface HandoffTool {
   name: string;
-  summary: string;
   check?(ctx: HandoffContext): void;
   argv(ctx: HandoffContext): string[];
 }
@@ -36,10 +35,10 @@ export function findBin(name: string, clone: string, path = "") {
   return found;
 }
 
-/** `argv` as `tool` returned it, refused unless every word is a string without NUL and the first is not empty. */
+/** `argv` as `tool` returned it, refused unless every word is a string without NUL and a first word exists and is not empty. */
 export function checkArgv(tool: string, argv: unknown): string[] {
   if (!Array.isArray(argv)) throw new Error(`${tool}: the command is not a list`);
   if (argv.some((w) => typeof w !== "string" || w.includes("\0"))) throw new Error(`${tool}: every word of the command must be a string without NUL`);
-  if (argv.length && !argv[0]) throw new Error(`${tool}: the command's first word is empty`);
+  if (!argv[0]) throw new Error(`${tool}: the command's first word is missing or empty`);
   return argv;
 }

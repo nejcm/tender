@@ -10,7 +10,6 @@ const SCRIPT = [
 
 export const t3: HandoffTool = {
   name: "t3",
-  summary: "T3 Code: adds the clone as a project and starts a thread with the continue prompt",
   check: (c) => void [c.bin("t3"), c.bin("sh")],
   argv: (c) => [c.bin("sh"), "-c", SCRIPT, "sh", c.bin("t3"), `${c.repo}/${c.id}`, c.prompt],
 };

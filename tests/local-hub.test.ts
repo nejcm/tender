@@ -398,6 +398,15 @@ test("a second tender runner open of a handed-off task is accepted, so a failed 
   expect(h.row()).toEqual({ state: "in_review", paused: 1 });
 }, 20_000);
 
+test("tender runner open runs the tool's command only with --exec, exiting with its code", async () => {
+  const h = single(Date.now());
+  await inReview(h);
+  const c = cli(h);
+  writeFileSync(join(root, "bin/t3"), '#!/bin/sh\n[ "$1" = thread ] && exit 5\nexit 0\n', { mode: 0o755 });
+  expect(c.run("runner", "open", "T-1", "--tool", "t3").code).toBe(0);
+  expect(c.run("runner", "open", "T-1", "--tool", "t3", "--exec").code).toBe(5);
+}, 20_000);
+
 test("tender runner resume on a local hub checks the hub's task first: a hand-off canceled meanwhile opens no window and keeps its marker", async () => {
   const h = single(Date.now());
   const git = (...a: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a]).exitCode).toBe(0);
