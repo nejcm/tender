@@ -96,7 +96,13 @@ export const codex: Agent = {
       writeFileSync(join(home, "schema.json"), JSON.stringify(spec.schema));
       return { CODEX_HOME: home };
     },
-    reply: (out) => JSON.parse(out),
+    reply: (out) => {
+      try {
+        return JSON.parse(out);
+      } catch {
+        throw new Error(`codex answered no JSON: ${clean(out)}`);
+      }
+    },
   },
   doctor: (home, primary, source) => {
     const domains = source === "api-key" ? ["api.openai.com"] : ["chatgpt.com", "auth.openai.com"];
