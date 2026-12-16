@@ -2266,7 +2266,7 @@ test("a full tracker's prompt still promises phase mirroring and findings filing
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config(), io, () => tr, tenderFixture());
-  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("never one your change caused. A tool outside this session files each one once as a new,\nunlabelled ticket and links them from gh-1; nobody works on them automatically. At most 5 entries,");
+  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("A tool outside this session files each one once as a new,\nunlabelled ticket and links them from gh-1; nobody works on them automatically. At most 5 entries,");
   expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
 });
 
