@@ -23,7 +23,7 @@ Never the real config, repos, trackers or logins.
 ## Environment
 
 - **Sandboxed lanes:** one Linux VM with Landlock (ABI 4 or later) and nono, set up with `scripts/setup.sh` ([Requirements](setup.md#1-requirements)); repos use `sandbox: "nono"`. `tender runner doctor` passes before any scenario.
-- **`none` lane:** a host where nono cannot run, with a kernel or container runtime without Landlock (or a seccomp profile that blocks it), running a runner with `sandbox: "none"`; a rootless container on a Landlock kernel still runs nono, so a container alone is not this lane. Config load allows `none` only on a runner of a served hub with `runner.maxConcurrent: 1` and no `hub` section ([On a VM](setup.md#on-a-vm)), so this lane joins the VM's `hub serve`.
+- **`none` lane:** a host where nono cannot run, with a kernel or container runtime without Landlock (or a seccomp profile that blocks it), running a runner with `sandbox: "none"`; a rootless container on a Landlock kernel still runs nono, so a container alone is not this lane. This lane joins the VM's `hub serve` ([On a VM](setup.md#on-a-vm)).
 
 ## Reset
 

@@ -213,7 +213,6 @@ export function parseConfig(raw: any, base: string): Config {
     };
     check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
     check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
-    check(r.sandbox !== "none" || (run?.hub !== undefined && !hub), `${at}.sandbox: "none" needs runner.hub and no "hub" section: with none, a session could read a hub's store and tokens on this host`);
     check(r.maxConcurrent === undefined || posInt(r.maxConcurrent), `${at}.maxConcurrent: positive integer`);
     check(r.maxInReview === undefined || posInt(r.maxInReview), `${at}.maxInReview: positive integer`);
     check(AUTO_MERGE.includes(r.autoMerge), `${at}.autoMerge: ${AUTO_MERGE.map((m) => `"${m}"`).join(" | ")}`);
@@ -267,7 +266,6 @@ export function parseConfig(raw: any, base: string): Config {
   const bare = keys.filter((k) => repos[k]!.sandbox === "none");
   const keyed = keys.filter((k) => obj(repos[k]!.secrets) && Object.keys(repos[k]!.secrets).length);
   check(!bare.length || !keyed.length, `repos: secrets (${keyed.join(", ")}) need every repo on this host under nono: a sandbox "none" session (${bare.join(", ")}) runs as the same user and could read their key files`);
-  check(!bare.length || maxConcurrent === 1, `runner.maxConcurrent: must be 1 with sandbox "none" (${bare.join(", ")}): the container bounds one session only`);
   check(new Set(keys.map((k) => k.toLowerCase())).size === keys.length, "repos: names must be unique ignoring case");
   check(new Set(Object.values(repos).map((r) => r.path)).size === keys.length, "repos: paths must be unique");
   // Cleanup deletes `<ID>.*` in a repo's workspace dir, and intake attempt dirs under `.intake`, so no base clone may sit there.

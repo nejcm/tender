@@ -142,7 +142,7 @@ export const lin = (c: Config, i = 0) => c.sources[i] as LinearSource;
 export const src = (over: object = {}) => ({ name: "web", tracker: "github", ...over });
 /** `runner.hub` and `runner.token`: a runner of a remote hub. */
 export const NODE = { hub: "http://hub", token: "file:node.token" };
-/** What `sandbox: "none"` needs: a remote hub, no `hub` section and one session at a time. */
+/** A runner of a remote hub with no `hub` section, one session at a time. */
 export const BARE = { hub: undefined, runner: { ...NODE, maxConcurrent: 1 } };
 /** A solo host; a `hub` or `runner` in `over` merges into its section, `undefined` drops it. */
 export const raw = (over: Record<string, any> = {}) => {

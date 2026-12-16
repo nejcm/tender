@@ -47,17 +47,20 @@ test("config: defaults applied and errors listed", () => {
   expect(err(raw({ defaultHost: true }))).toContain("defaultHost: unknown top-level key");
 });
 
-test("sandbox none only on a runner of a remote hub with no hub section, one session at a time", () => {
-  const needs = 'repos[0] (acme/web).sandbox: "none" needs runner.hub and no "hub" section';
-  expect(() => config({ defaults: { sandbox: "none" }, runner: { maxConcurrent: 1 } })).toThrow(needs);
-  expect(() => config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], runner: { maxConcurrent: 1 } })).toThrow(needs);
-  expect(() => config({ defaults: { sandbox: "none" }, runner: { ...NODE, maxConcurrent: 1 } })).toThrow(needs);
-  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: undefined, dev: NODE })).toThrow(needs);
-  expect(web(config({ defaults: { sandbox: "none" }, ...BARE })).sandbox).toBe("none");
-  const one = 'runner.maxConcurrent: must be 1 with sandbox "none" (acme/web)';
-  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: NODE })).toThrow(one);
-  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: { ...NODE, maxConcurrent: 2 } })).toThrow(one);
-  expect(() => config({ repos: [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b", sandbox: "none" }], hub: undefined, runner: { ...NODE, maxConcurrent: 3 } })).toThrow('must be 1 with sandbox "none" (acme/api)');
+test("sandbox none loads on any host shape and any runner.maxConcurrent; other sandbox values are refused", () => {
+  const two = [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b", sandbox: "none" }];
+  for (const [over, max] of [
+    [{ defaults: { sandbox: "none" }, runner: { maxConcurrent: 3 } }, 3],
+    [{ defaults: { sandbox: "none" }, runner: { ...NODE, maxConcurrent: 2 } }, 2],
+    [{ defaults: { sandbox: "none" }, hub: undefined, runner: { ...NODE, maxConcurrent: 4 } }, 4],
+    [{ repos: two, runner: { maxConcurrent: 3 } }, 3],
+  ] as const) {
+    const c = config(over);
+    expect(c.maxConcurrent).toBe(max);
+    expect(Object.values(c.repos).some((r) => r.sandbox === "none")).toBe(true);
+  }
+  expect(config({ repos: two, runner: { maxConcurrent: 3 } }).repos["acme/web"]!.sandbox).toBe("nono");
+  for (const sandbox of ["vm", "None", ""]) expect(() => config({ defaults: { sandbox }, runner: { maxConcurrent: 2 } })).toThrow('defaults.sandbox: "nono" | "none" (here or in defaults)');
 });
 
 test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
@@ -154,6 +157,8 @@ test.skipIf(process.getuid?.() === 0)("a repo path that cannot be resolved for a
 test("example config validates", () => {
   const raw = JSON.parse(readFileSync(join(TENDER_DIR, "tender.example.json"), "utf8"));
   expect(parseConfig(raw, TENDER_DIR).sources.length).toBeGreaterThan(0);
+  const none = { ...raw, defaults: { ...raw.defaults, sandbox: "none" }, repos: [{ name: "acme/web", feedbackAuthors: [] }], hub: { ...raw.hub, sources: [] } };
+  expect(web(parseConfig(none, TENDER_DIR)).sandbox).toBe("none");
 });
 
 test("config: repo overrides of the wrong type are rejected, not replaced by defaults", () => {
