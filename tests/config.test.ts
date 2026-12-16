@@ -246,8 +246,8 @@ test("config: an MCP server named __proto__ is an ordinary name a repo can pick"
 });
 
 test("config: agentClis takes names from the fixed table; an MCP server takes a secret reference only where every agent can pass it", () => {
-  expect(web(config({ defaults: { sandbox: "nono", agentClis: ["opencode", "cursor-agent", "agy"] } })).agentClis).toEqual(["opencode", "cursor-agent", "agy"]);
-  for (const v of [["agent"], "opencode", [1]]) expect(() => config({ defaults: { sandbox: "nono", agentClis: v } })).toThrow('defaults.agentClis: array of "cursor-agent", "opencode", "agy"');
+  expect(web(config({ defaults: { sandbox: "nono", agentClis: ["opencode", "cursor-agent", "agy", "claude", "codex"] } })).agentClis).toEqual(["opencode", "cursor-agent", "agy", "claude", "codex"]);
+  for (const v of [["agent"], "opencode", [1]]) expect(() => config({ defaults: { sandbox: "nono", agentClis: v } })).toThrow('defaults.agentClis: array of "claude", "codex", "cursor-agent", "opencode", "agy"');
   const ok = { command: "x", env: { K: "${K}", MODE: "fast" } };
   const http = { url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer ${K}", "X-Key": "${K}", "X-Team": "a" } };
   expect(Object.keys(config({ mcpServers: { ok, http } }).mcpServers)).toEqual(["ok", "http"]);

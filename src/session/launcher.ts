@@ -11,7 +11,7 @@ import { labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
-import { agentBranch, findBun, GIT, inDir, inRun, readIn, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { agentBranch, findBun, GIT, inDir, inRun, readIn, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, writableBy, write, writeRun } from "../util";
 import { secretEnv, withoutTrackerSecrets } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { historyFrame } from "./question";
@@ -156,11 +156,30 @@ export const withoutSessionSecrets = (secrets: string[], env: Record<string, str
   return Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !dropped.has(k)));
 };
 
-/** `--read-file` on the agent or MCP server CLI that PATH finds, granted for every agent so a session can run the other one: nono refuses to start one whose dir the profile does not grant, such as a wrapper under ~/.local/state. */
-export const agentExeGrant = (cmd: string, which = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" })): [string, string][] => {
-  const exe = which(cmd);
-  return exe ? [["--read-file", exe]] : [];
-};
+const cliDirs = (home: string, r: Repo) => r.agentClis.flatMap((c) => AGENT_CLIS[c]!.dirs.map((d) => join(home, d)));
+const pathDirs = (path = process.env.PATH ?? "") => path.split(":").filter(isAbsolute);
+
+/** A dispatcher can run the next CLI on PATH. Never follow one planted in a session-writable directory. */
+export function agentExeGrant(cfg: Config, home: string, commands: string[], path?: string): [string, string][] {
+  const writable = [intakeRoot(cfg)];
+  for (const r of Object.values(cfg.repos)) {
+    writable.push(repoDir(cfg, r.key));
+    if (r.sandbox === "nono") writable.push(...cliDirs(home, r), ...r.mcp.flatMap((n) => cfg.mcpServers[n]!.allow ?? []));
+  }
+  const files = new Set<string>();
+  const dirs = new Set(pathDirs(path));
+  for (const cmd of new Set(commands)) {
+    for (const dir of dirs) {
+      const exe = Bun.which(cmd, { PATH: dir });
+      if (!exe) continue;
+      const target = realpathSync(exe);
+      if (writableBy([resolve(exe), realpathSync(dir), target], writable)) continue;
+      files.add(exe);
+      files.add(target);
+    }
+  }
+  return [...files].map((f) => ["--read-file", f]);
+}
 
 /** A claim's hub session token for its session's `tender` command, written by the runner: `{hub, task, token}`, empty once refused. */
 export const hubTokenFile = (dir: string, id: string) => join(dir, `${id}.hubtoken`);
@@ -458,10 +477,21 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const mcp = Object.fromEntries(r.mcp.map((n) => [n, cfg.mcpServers[n]!]));
   const servers = Object.values(mcp);
   const mcpFile = `${wt}.mcp.json`;
-  const exes = [...new Set([...AGENT_NAMES.map((a) => AGENTS[a].binary), ...r.agentClis])];
-  const clis = r.agentClis.flatMap((c) => AGENT_CLIS[c]!.dirs.map((d) => join(io.home, d)).filter((d) => existsSync(d) && statSync(d).isDirectory()).map((d): [string, string] => ["--allow", d]));
-  const grants: [string, string][] = [...exes.flatMap((c) => agentExeGrant(c)), ...clis, ...(servers.length ? [["--read-file", mcpFile] as [string, string]] : []), ...servers.flatMap((s) => [...(s.command ? agentExeGrant(s.command) : []), ...(s.read ?? []).map((p): [string, string] => ["--read", p]), ...(s.allow ?? []).map((p): [string, string] => ["--allow", p])])];
-  if (nono) refuseLoginGrants(io.home, [...grants, ...sessionGrants(wt, r.path, ports)]);
+  const grants: [string, string][] = [];
+  if (nono) {
+    grants.push(...agentExeGrant(cfg, io.home, [...AGENT_NAMES.map((a) => AGENTS[a].binary), ...r.agentClis]));
+    for (const path of new Set(cliDirs(io.home, r))) {
+      if (existsSync(path) && statSync(path).isDirectory()) grants.push(["--allow", path]);
+    }
+    if (servers.length) grants.push(["--read-file", mcpFile]);
+    for (const s of servers) {
+      const exe = s.command && Bun.which(s.command, { PATH: pathDirs().join(":") });
+      if (exe) grants.push(["--read-file", exe]);
+      for (const p of s.read ?? []) grants.push(["--read", p]);
+      for (const p of s.allow ?? []) grants.push(["--allow", p]);
+    }
+    refuseLoginGrants(io.home, [...grants, ...sessionGrants(wt, r.path, ports)]);
+  }
   let bun = needs?.compose ? findBun([cfg.workspaceRoot]) : "";
   // No window means any scope left under this name is a stale session, still writing the clone it is about to share.
   await stopScope(cfg, io, r.key, id);
@@ -551,8 +581,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const sources = [...Object.values(auth), ...secrets];
   if (servers.length) put(io, mcpFile, JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(mcp).map(([n, s]) => [n, { ...(s.url && { type: "http" }), ...pick(s, ["command", "args", "env", "url", "headers"]) }])) }), 0o600);
   else remove(io, mcpFile);
-  const writeHosts = [...servers.flatMap((s) => [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]), ...r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)];
   if (profile) {
+    const writeHosts = [...servers.flatMap((s) => [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]), ...r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)];
     const p = isolated(netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources, sessionHosts(forgeOf(r.key))), r.network, forgeOf(r.key).contentHosts, writeHosts), r.agent);
     // nono refuses to start when a grant covers a denied file, so a key under a readable dir fails closed.
     p.filesystem.deny = [...new Set([...(p.filesystem.deny ?? []), ...Object.values(cfg.repos).flatMap((x) => Object.values(x.secrets).map((s) => s.file))])];

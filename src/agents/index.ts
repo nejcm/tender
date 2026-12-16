@@ -13,8 +13,11 @@ export const AGENT_NAMES = ["claude", "codex", "antigravity"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
 export const AGENTS: Record<AgentName, Agent> = { claude, codex, antigravity };
 export const DEFAULT_AGENT: AgentName = "claude";
-/** Other agent CLIs a repo's `agentClis` may grant: each exe's name, the home-relative dirs it writes and the hosts it calls with any method. Not `agent`, which can be another vendor's CLI. */
+/** Agent CLIs a repo's `agentClis` may grant: each exe's name, the home-relative dirs it writes and the hosts it calls with any method. Not `agent`, which can be another vendor's CLI. */
 export const AGENT_CLIS: Record<string, { dirs: string[]; hosts: string[] }> = {
+  // Both already use the session's config dirs and any available credentials.
+  claude: { dirs: [], hosts: [] },
+  codex: { dirs: [], hosts: [] },
   "cursor-agent": { dirs: [".cursor", ".config/cursor", ".local/share/cursor-agent"], hosts: ["cursor.com", "*.cursor.com", "*.cursor.sh"] },
   opencode: {
     dirs: [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"],

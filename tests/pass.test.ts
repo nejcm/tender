@@ -19,7 +19,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E } from "./helpers";
+import { BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E } from "./helpers";
 
 useTempRoot();
 
@@ -34,12 +34,55 @@ const ses = (c: Config, agent: AgentName = "claude") => ({ ...web(c), agent });
 // The launcher's agent line without the exit-writing `bash -c` between the scope and the agent.
 const unwrapped = (s: string) => s.replace(/bash -c '"\$@"; .*?' tender-session /s, "");
 
-test("launcher: nono reads the agent CLI that PATH finds, so a wrapper outside the profile's dirs still starts", () => {
+test("launcher: nono reads every agent CLI on PATH and its link target, so a dispatcher that runs the next one, linked into an install tree, still starts", () => {
   const wrapper = "/home/u/.local/state/omarchy/agent-accounts/bin/claude";
-  expect(agentExeGrant("claude", (cmd) => (cmd === "claude" ? wrapper : null))).toEqual([["--read-file", wrapper]]);
-  expect(agentExeGrant("codex", () => null)).toEqual([]);
+  const [dispatch, bin, pkg] = ["dispatch", "bin", "pkg/bin"].map((d) => join(realpathSync(root), d));
+  for (const d of [dispatch!, bin!, pkg!]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(dispatch!, "codex"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(pkg!, "codex"), "#!/bin/sh\n", { mode: 0o755 });
+  symlinkSync(join(pkg!, "codex"), join(bin!, "codex"));
+  expect(agentExeGrant(config(), root, ["codex"], `${dispatch}:relative:${bin}:${dispatch}`)).toEqual([dispatch, bin, pkg].map((d) => ["--read-file", join(d!, "codex")]));
+  expect(agentExeGrant(config(), root, ["claude"], `${dispatch}:${bin}`)).toEqual([]);
   const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", [], undefined, SYSTEMD, undefined, undefined, [["--read-file", wrapper]]);
   expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
+});
+
+test("CLI grants skip broken links, directories, non-executables and paths a different session can write", () => {
+  const bin = onPath();
+  const clone = join(root, "acme/web/gh-2");
+  const alias = join(root, "alias");
+  mkdirSync(clone, { recursive: true });
+  symlinkSync(clone, alias);
+  symlinkSync(root, join(bin, "claude"));
+  symlinkSync("agy", join(bin, "agy"));
+  writeFileSync(join(bin, "opencode"), "private", { mode: 0o600 });
+  writeFileSync(join(clone, "codex"), "#!/bin/sh\n", { mode: 0o755 });
+  symlinkSync(join(clone, "codex"), join(bin, "codex"));
+  symlinkSync("/bin/sh", join(clone, "claude"));
+  expect(agentExeGrant(config(), root, ["claude", "codex", "agy", "opencode"], `${bin}:${clone}:${alias}:${root}/missing`)).toEqual([]);
+});
+
+test("only nono repos make helper and MCP write directories ineligible for CLI grants", () => {
+  const bin = join(root, ".gemini");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "codex"), "#!/bin/sh\n", { mode: 0o755 });
+  const grants = (sandbox: string, settings: object) => {
+    const c = config({ ...BARE, mcpServers: { tool: { command: "tool", allow: [bin] } }, repos: ["acme/web", { name: "acme/api", sandbox, ...settings }] });
+    return agentExeGrant(c, root, ["codex"], bin);
+  };
+  for (const settings of [{ agentClis: ["agy"] }, { mcp: ["tool"] }]) {
+    expect(grants("nono", settings)).toEqual([]);
+    expect(grants("none", settings)).toContainEqual(["--read-file", join(bin, "codex")]);
+  }
+});
+
+test("a later CLI linked into the Antigravity login store stops a nono start before launch", async () => {
+  const store = cliInLoginStore("codex");
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  const { io, logs } = fakeIo(noPr);
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(logs.join("\n")).toContain(`reaches ${store}, which no sandbox may read`);
+  expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
 });
 
 test("a nono start grants every agent CLI on PATH, so a session can run the other agent; a sandbox none start does not", async () => {
@@ -47,12 +90,13 @@ test("a nono start grants every agent CLI on PATH, so a session can run the othe
   const start = async (sandbox: string) => {
     const { tr } = fakeTracker({ ready: [ticket(1)] });
     const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
-    await pass(config({ defaults: { sandbox }, ...(sandbox === "none" && BARE) }), io, () => tr, tenderFixture());
+    await pass(config({ defaults: { sandbox, agentClis: ["claude", "codex", "agy"] }, ...(sandbox === "none" && BARE) }), io, () => tr, tenderFixture());
     const sh = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
     rmSync(join(root, "acme"), { recursive: true });
     return sh;
   };
-  expect(await start("nono")).toContain(` --read-file '${bin}/claude' --read-file '${bin}/codex' --read-file '${bin}/agy' --allow '${root}/acme/web/gh-1' `);
+  const nono = await start("nono");
+  for (const exe of ["claude", "codex", "agy"]) expect(nono).toContain(` --read-file '${bin}/${exe}' `);
   expect(await start("none")).not.toContain("--read-file");
 });
 
@@ -991,6 +1035,9 @@ test("a read-only wildcard leaves its apex and ancestor writable hosts plain", (
 
 test("a repo's secrets reach the session as nono routes and its mcp picks as <ID>.mcp.json, the flags and the grants; the key never lands in a file or the log", async () => {
   const bin = onPath("firecrawl-mcp");
+  const shadow = join(root, "firecrawl-mcp");
+  writeFileSync(shadow, "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = `${bin}:${root}:${process.env.PATH}`;
   const key = join(root, "firecrawl-key");
   writeFileSync(key, FAKE_API_KEY, { mode: 0o600 });
   const secrets = { FIRECRAWL_API_KEY: { file: key, url: "https://api.firecrawl.dev" } };
@@ -1015,6 +1062,7 @@ test("a repo's secrets reach the session as nono routes and its mcp picks as <ID
   expect(JSON.parse(mcp!)).toEqual({ mcpServers: { firecrawl: { command: "firecrawl-mcp", args: ["--stdio"], env: { FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY}" } }, remote: { type: "http", url: "https://mcp.example.com/mcp" } } });
   expect(mode).toBe(0o600);
   expect(script).toContain(` --mcp-config '${wt}'.mcp.json --strict-mcp-config `);
+  expect(script).not.toContain(shadow);
   expect(script).toContain(` --read-file '${wt}.mcp.json' --read-file '${bin}/firecrawl-mcp' --read '${root}/ro' --allow '${root}/rw' `);
   expect(script.split("\n").find((l) => l.startsWith("unset ") && l.includes("FIRECRAWL_API_KEY"))).toBeDefined();
   expect(script + profile + mcp + logs).not.toContain(FAKE_API_KEY);
@@ -1038,7 +1086,8 @@ test("a repo's agentClis grant each CLI's exe once and its existing dirs, and on
     return script;
   };
   const script = await start({ agentClis: ["opencode"] });
-  expect(script).toContain(` --read-file '${bin}/opencode' ${dirs.map((d) => `--allow '${d}'`).join(" ")} `);
+  expect(script).toContain(` --read-file '${bin}/opencode' `);
+  expect(script).toContain(` ${dirs.map((d) => `--allow '${d}'`).join(" ")} `);
   expect(script).not.toContain("cursor");
   expect(allow).toEqual(expect.arrayContaining(["opencode.ai", "openrouter.ai"]));
   writeFileSync(join(root, ".gemini"), "not a dir");
@@ -1051,6 +1100,28 @@ test("a repo's agentClis grant each CLI's exe once and its existing dirs, and on
   expect(files).toContain(`--allow '${dirs[2]}'`);
   expect(await start({})).not.toContain("opencode");
   expect(allow).not.toContain("openrouter.ai");
+});
+
+test("agentClis claude and codex add nothing to the session's own grants; agy adds your ~/.gemini and its hosts; tender's login stores stay denied", async () => {
+  const bin = onPath("claude", "codex", "agy");
+  for (const d of [".claude", ".codex", ".gemini"]) mkdirSync(join(root, d), { recursive: true });
+  const start = async (agentClis: string[]) => {
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    await pass(config({ defaults: { sandbox: "nono", agentClis } }), fakeIo(noPr).io, () => tr, tenderFixture());
+    const out = { script: readFileSync(join(root, "acme/web/gh-1.sh"), "utf8"), profile: JSON.parse(readFileSync(join(root, "acme/web/gh-1.nono.json"), "utf8")) };
+    rmSync(join(root, "acme"), { recursive: true });
+    return out;
+  };
+  const none = await start([]);
+  expect(await start(["claude", "codex"])).toEqual(none);
+  const all = await start(["claude", "codex", "agy", "agy"]);
+  for (const exe of ["claude", "codex", "agy"]) expect(all.script.split(`--read-file '${bin}/${exe}' `)).toHaveLength(2);
+  expect(all.script.split(`--allow '${join(root, ".gemini")}' `)).toHaveLength(2);
+  for (const d of [".claude", ".codex"]) expect(all.script).not.toContain(`'${join(root, d)}'`);
+  expect(all.script).toContain(`--allow '${root}/acme/web/gh-1.claude' --allow '${root}/acme/web/gh-1.codex' `);
+  expect(all.profile.network.allow_domain).toEqual(expect.arrayContaining(["cloudcode-pa.googleapis.com", "oauth2.googleapis.com"]));
+  expect(none.profile.network.allow_domain).not.toContain("cloudcode-pa.googleapis.com");
+  expect(all.profile.filesystem.deny).toEqual(expect.arrayContaining(["$HOME/.claude-tender/oauth-token", "$HOME/.claude-tender/api-key", "$HOME/.codex-tender/auth.json", "$HOME/.codex-tender/api-key", "$HOME/.antigravity-tender/api-key", "$HOME/.antigravity-tender/login"]));
 });
 
 test("every repo's secret names are unset in each session's script and kept off the tmux server, and every repo's secret files are denied in each session profile", async () => {

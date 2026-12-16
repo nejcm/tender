@@ -1,7 +1,7 @@
 import type { Row } from "../src/ui/status";
 import { afterEach, beforeEach, expect } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -125,6 +125,16 @@ export function onPath(...names: string[]) {
   for (const n of names) writeFileSync(join(bin, n), "#!/bin/sh\n", { mode: 0o755 });
   process.env.PATH = `${bin}:${PATH}`;
   return bin;
+}
+
+export function cliInLoginStore(name: string) {
+  const bin = onPath(name);
+  const store = join(root, ".antigravity-tender/login");
+  mkdirSync(store, { recursive: true });
+  writeFileSync(join(store, "secret"), "private", { mode: 0o700 });
+  symlinkSync(join(store, "secret"), join(root, name));
+  process.env.PATH = `${bin}:${root}`;
+  return store;
 }
 
 export const gh = (c: Config = config()) => c.sources[0] as GitHubSource;
