@@ -477,6 +477,7 @@ test("repo config: no env var a session or push profile passes through or sets c
   });
   expect(names).toContain("LC_FOO");
   expect(names).toContain("GIT_CONFIG_VALUE_2");
+  for (const p of ["tender-claude", "tender-codex"]) expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment.allow_vars).toContain("NPM_CONFIG_CACHE");
   expect(names.filter((n) => !reserved(n))).toEqual([]);
   for (const n of names) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${n}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
 });
