@@ -151,7 +151,10 @@ export function sessionGrants(wt: string, base: string, ports: number[] = []): [
 /** Every repo's `secrets` names, which no session or tmux server may inherit from the runner's env. */
 export const secretNames = (cfg: Config) => [...new Set(Object.values(cfg.repos).flatMap((r) => Object.keys(r.secrets)))];
 /** The runner's env without tracker, agent or `secrets` names: the tmux server's, and git reads' of a session clone. */
-export const withoutSessionSecrets = (secrets: string[], env: Record<string, string | undefined> = process.env) => Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !agentSecrets().includes(k) && !secrets.includes(k)));
+export const withoutSessionSecrets = (secrets: string[], env: Record<string, string | undefined> = process.env) => {
+  const dropped = new Set([...agentSecrets(), ...secrets]);
+  return Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !dropped.has(k)));
+};
 
 /** `--read-file` on the agent or MCP server CLI that PATH finds, granted for every agent so a session can run the other one: nono refuses to start one whose dir the profile does not grant, such as a wrapper under ~/.local/state. */
 export const agentExeGrant = (cmd: string, which = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" })): [string, string][] => {
