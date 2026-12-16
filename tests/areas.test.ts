@@ -328,6 +328,8 @@ test("pre-push: the WIP push, run by real git, runs the clone's pre-push area ho
   sh(wt, "git", "commit", "-qm", "base");
   sh(wt, "git", "push", "-q", "origin", "main");
   sh(wt, "git", "fetch", "-q", "origin");
+  const base = join(root, "base-web");
+  sh(root, "git", "clone", "-q", remote, base);
   sh(wt, "git", "checkout", "-qb", agentBranch("gh-1"));
   mkdirSync(join(wt, "src"));
   writeFileSync(join(wt, "src/a.ts"), "a");
@@ -339,7 +341,7 @@ test("pre-push: the WIP push, run by real git, runs the clone's pre-push area ho
   // Lets the test's local remote through GIT's protocol.file=never.
   const local = (argv: string[]) => argv.filter((x, i) => x !== "protocol.file.allow=never" && argv[i + 1] !== "protocol.file.allow=never");
   const io: Io = { dry: false, home: root, fetch: (() => Promise.reject(new Error("no network"))) as any, log: (m) => logs.push(m), run: (argv, ...rest) => spawnRun(local(argv), ...rest) };
-  const r = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }).repos["acme/web"]!;
+  const r = config({ repos: [{ name: "acme/web", path: base, baseBranch: "main", sandbox: "none" }], ...BARE }).repos["acme/web"]!;
   const t = { ...ticket(1), repo: "acme/web" };
   const worker = { fresh: async () => {} };
   await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("outside this task's declared area");

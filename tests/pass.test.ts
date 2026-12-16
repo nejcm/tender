@@ -2494,7 +2494,7 @@ test("wip push: a stale origin/agent/<ID> in the clone does not hide commits bey
     return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
   });
   writePhases("gh-1", [phase("a", "done")]);
-  await pushPhases(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }).repos["acme/web"]!, { ...ticket(1), repo: "acme/web" }, io, dir, "/tender", { fresh: async () => {} });
+  await pushPhases(config({ repos: [{ name: "acme/web", path: base, baseBranch: "main", sandbox: "none" }], ...BARE }).repos["acme/web"]!, { ...ticket(1), repo: "acme/web" }, io, dir, "/tender", { fresh: async () => {} });
   expect(sh("git", "-C", origin, "rev-parse", "agent/gh-1").stdout.toString().trim()).toBe(sh("git", "-C", wt, "rev-parse", "agent/gh-1").stdout.toString().trim());
 });
 
