@@ -36,8 +36,8 @@ Phases file: `.tender/run/phases.json` in this clone (git ignores `.tender/run/`
 - Add new phases by appending entries; do not delete entries. Rewrite the whole file as valid JSON.
 - Mark every finished phase `done` before you write the PR file.
 
-Findings file: `.tender/run/findings.json` in this clone (git ignores `.tender/run/`; never commit it), out-of-scope
-problems you noticed but did not touch. {{filing}}At most 5 entries,
+Findings file: `.tender/run/findings.json` in this clone (git ignores `.tender/run/`; never commit it), problems
+outside the ticket that your change neither caused nor exposed, noticed but not touched. {{filing}}At most 5 entries,
 `title` one line (max 120 chars), `body` what and where, short (max 4000 chars). Mention no one. Format:
 
 ```json
