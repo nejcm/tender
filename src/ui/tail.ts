@@ -2,7 +2,7 @@ import { closeSync, constants as C, existsSync, fstatSync, openSync, readlinkSyn
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentName, AGENTS, recordedAgent } from "../agents";
-import type { Agent } from "../agents/agent";
+import { type Agent, jsonl } from "../agents/agent";
 import type { Failure } from "../agents/failure";
 import { repoDir, validRepo } from "../config/config";
 import type { Config } from "../types";
@@ -153,6 +153,18 @@ const ownedBy = (a: Agent, wt: string, home: string, since: number) =>
 /** Newest transcript written for `wt` since `since` (ms) whose recorded cwd is `wt`. */
 export function transcript(wt: string, agent?: AgentName, home = homedir(), since = 0) {
   return newest((agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => ownedBy(a, wt, home, since) ?? []));
+}
+
+/** Last write (ms) to any transcript `transcript()` could pick, or under its same-named dir, where an agent may keep that session's subagent transcripts. */
+export function stamp(wt: string, agent?: AgentName, home = homedir(), since = 0) {
+  const files = (agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => {
+    const listed = new Set(a.transcripts(wt, home));
+    const owned = [...listed].filter((p) => (mtime(p) ?? -1) >= since && headCwd(p, a.cwd) === wt);
+    // A transcript the agent lists already had its cwd checked, so a nested one recorded for another worktree is not counted again.
+    return [...owned, ...owned.flatMap((p) => jsonl(p.replace(/\.jsonl$/, ""), true)).filter((f) => !listed.has(f))];
+  });
+  const writes = files.map((f) => mtime(f) ?? 0);
+  return writes.length ? Math.max(...writes) : undefined;
 }
 
 /** Worktree paths for a ticket id; falls back to configured repos so a finished ticket's transcript is still found. */

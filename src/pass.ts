@@ -9,13 +9,13 @@ import { tmpHome } from "./agents/agent";
 import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, handedOff, nonoRun, running, scopeUnit, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
+import { claim, handedOff, nonoRun, running, scopeUnit, secretNames, start, stopSession, sweepScopes, takesIntake, windows, winName } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose } from "./session/dispose";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion } from "./session/question";
-import { lastFailure, lastSay, transcript } from "./ui/tail";
+import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { withoutTrackerSecrets } from "./trackers/registry";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -202,7 +202,7 @@ async function storeNotes(worker: Worker, key: string, dir: string, id: string) 
   if (handoff) await worker.attach(key, id, "notes", { handoff });
 }
 
-export const RESUME = "No activity in this session for a while. If a command or tool call is hanging, stop it and go on with the task; if you are blocked, ask in .tender/run/question.md.";
+export const RESUME = "If a command is hung (no output and no progress), stop it; a long review or test run that is progressing can keep going. If you are blocked, ask in .tender/run/question.md.";
 
 // Transcript writes, not tmux activity: the agent's spinner redraws the pane while it is busy, even when stuck.
 // One resume prompt half way (`<ID>.resumed`, kept until it stops working); `<ID>.stall` holds the stamp reported, so one stall gets one comment.
@@ -215,8 +215,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   const resumed = join(dir, `${t.id}.resumed`);
   if (!quiet(started, limit / 2)) return;
   if ((await state(dir, t.id, now, true)) !== "working") return remove(io, resumed);
-  const tx = transcript(wt, recordedAgent(dir, t.id), io.home, started);
-  const at = Math.max(started, (tx ? mtime(tx) : undefined) ?? 0);
+  const at = Math.max(started, stamp(wt, recordedAgent(dir, t.id), io.home, started) ?? 0);
   if (!/^@\d+$/.test(win)) return;
   if (!quiet(at)) {
     if (!quiet(at, limit / 2) || existsSync(resumed)) return;
@@ -335,9 +334,9 @@ async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: Hu
 /** One poll of `worker`'s hub tasks: each starts only under the hub lease it claims first. */
 export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TENDER_DIR, state = liveStates()) {
   if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
-    // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker or agent secret.
+    // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker, agent or repo secret.
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
-    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: Object.fromEntries(Object.entries(withoutTrackerSecrets()).filter(([k]) => !agentSecrets().includes(k))) }).catch((e) => io.log(`tmux: ${e.message}`));
+    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: Object.fromEntries(Object.entries(withoutTrackerSecrets()).filter(([k]) => ![...agentSecrets(), ...secretNames(cfg)].includes(k))) }).catch((e) => io.log(`tmux: ${e.message}`));
   worker.newPass();
   worker.auth(authStates(cfg, io));
   const x = native(cfg, io, worker);

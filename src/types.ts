@@ -26,7 +26,35 @@ export interface Repo {
   feedbackRounds: number;
   /** Who session commits name as author: the host's git identity, or tender's agent identity with the agent and model. */
   commitAuthor: "host" | "agent";
+  /** Session egress: `closed` the forge's and agent CLIs' `sessionHosts` plus provider, hub and credential routes; `curated` those plus `CURATED` and the forge's `contentHosts`, read-only; a list, curated plus these hosts, read-only; `open` any host but `DENY`. */
+  network: "curated" | "open" | "closed" | string[];
+  /** API keys by env var, each reaching sessions only as a nono phantom that the proxy swaps for the file's value on requests to `url`. */
+  secrets: Record<string, Secret>;
+  /** Names in `Config.mcpServers` that the repo's sessions get. */
+  mcp: string[];
+  /** Names in `AGENT_CLIS` whose exe and real login dirs the repo's nono sessions get. */
+  agentClis: string[];
   profile: Profile;
+}
+
+/** `file` is absolute; `header` and `format` unset take nono's defaults. */
+export interface Secret {
+  file: string;
+  url: string;
+  header?: string;
+  format?: string;
+}
+
+/** A stdio (`command`) or remote (`url`) MCP server, plus the hosts it needs and its extra sandbox paths, absolute. */
+export interface McpServer {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  domains?: string[];
+  read?: string[];
+  allow?: string[];
 }
 
 /** `instructions` is the resolved file inside the profile; only `default` has no `match`. */
@@ -140,6 +168,8 @@ export interface Config {
   notify?: string[];
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
   sshAliases?: string[];
+  /** The host's MCP servers, which a repo's `mcp` picks by name. */
+  mcpServers: Record<string, McpServer>;
 }
 
 export interface Ticket {

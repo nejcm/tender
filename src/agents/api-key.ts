@@ -45,7 +45,8 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
       const state = health(io, nono);
       if (state.status === "broken") {
         if (purpose === "primary" || purpose === "judge") throw new Error(state.reason);
-        return {};
+        // Doctor's reach probe still needs the host: preflight already reports the key.
+        return purpose === "probe" ? { domains: [new URL(route.upstream).hostname] } : {};
       }
       if (!nono) {
         if (purpose !== "primary") return {};

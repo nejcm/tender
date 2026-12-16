@@ -5,7 +5,8 @@ import type { Deliverer } from "../node/deliver";
 import type { Failure } from "./failure";
 import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live } from "../session/state";
-import type { Io } from "../types";
+import type { Io, McpServer, Repo } from "../types";
+import { CURATED, DENY } from "../config/network";
 import { clean, save } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
@@ -16,9 +17,11 @@ export type CredentialRoute = {
   credential_key: string;
   env_var: string;
   inject_header?: string;
-  credential_format: string;
+  credential_format?: string;
   endpoint_rules?: { method: string; path: string }[];
 };
+/** A plain host takes any method; an object one only its endpoints, which nono checks by intercepting TLS. */
+export type AllowDomain = string | { domain: string; endpoints: { method: string; path: string }[] };
 export type AuthResolution = {
   routes?: Record<string, CredentialRoute>;
   domains?: string[];
@@ -49,7 +52,7 @@ export interface AuthSource {
   file?: string;
 }
 
-export function authProfile<T extends { network?: { allow_domain?: string[]; credentials?: string[]; custom_credentials?: Record<string, unknown> } }>(profile: T, auth: AuthResolution[]): T {
+export function authProfile<T extends { network?: { allow_domain?: AllowDomain[]; credentials?: string[]; custom_credentials?: Record<string, unknown> } }>(profile: T, auth: AuthResolution[]): T {
   for (const { routes, domains } of auth) {
     if (routes || domains) {
       const net = (profile.network ??= {});
@@ -63,6 +66,38 @@ export function authProfile<T extends { network?: { allow_domain?: string[]; cre
   return profile;
 }
 
+const hostOf = (d: AllowDomain) => (typeof d === "string" ? d : d.domain);
+const readOnly = (domain: string): AllowDomain => ({ domain, endpoints: ["GET", "HEAD"].map((method) => ({ method, path: "/**" })) });
+const anyMethod = (domain: string): AllowDomain => ({ domain, endpoints: [{ method: "*", path: "/**" }] });
+/** Whether host pattern `pattern` matches `host`: a leading `*.` stands for one or more labels, any other `*` for one. */
+export const covers = (pattern: string, host: string) => new RegExp(`^${pattern.replace(/\./g, "\\.").replace(/^\*\\\./, "(?:[^.]+\\.)+").replace(/\*/g, "[^.]+")}$`).test(host);
+const overlaps = (a: string, b: string) => {
+  const [x, y] = [a, b].map((p) => p.split(".").reverse());
+  const [ox, oy] = [x, y].map((p) => p.length > 1 && p.at(-1) === "*");
+  const [fx, fy] = [ox ? x.slice(0, -1) : x, oy ? y.slice(0, -1) : y];
+  const lengthsFit = fx.length === fy.length ? ox === oy : fx.length < fy.length ? ox : oy;
+  return lengthsFit && fx.every((l, i) => i >= fy.length || l === fy[i] || l === "*" || fy[i] === "*");
+};
+
+/** A session profile's `allow_domain` for the repo's `network`, `contentHosts` its forge's: the profile's hosts and `extraDomains` any method, curated and listed hosts read-only; `DENY` applies under every mode. */
+export function netProfile<T extends { network?: { allow_domain?: AllowDomain[]; deny_domain?: string[] } }>(profile: T, network: Repo["network"], contentHosts: string[], extraDomains: string[]): T {
+  const net = (profile.network ??= {});
+  net.deny_domain = DENY;
+  if (network === "open") {
+    net.allow_domain = ["*"];
+    return profile;
+  }
+  const own = [...new Set([...(net.allow_domain ?? []), ...extraDomains])];
+  const writable = own.filter((d) => typeof d === "string");
+  const taken = new Set(own.map(hostOf));
+  const listed = network === "closed" ? [] : [...new Set([...CURATED, ...contentHosts, ...(network === "curated" ? [] : network)])].filter((h) => !taken.has(h)).map(readOnly);
+  const entries = [...own, ...listed].filter((d) => typeof d === "string" || d.domain.includes("*") || !writable.some((w) => covers(w, d.domain)));
+  const restricted = entries.filter((d) => typeof d !== "string").map(hostOf);
+  // nono 0.81.0 applies only the endpoint entries that match a host and ignores its plain entry, so a writable host a restricted pattern overlaps needs an any-method entry.
+  net.allow_domain = entries.map((d) => (typeof d === "string" && restricted.some((r) => overlaps(d, r)) ? anyMethod(d) : d));
+  return profile;
+}
+
 export function writeAuthFiles(auth: AuthResolution, root?: string) {
   for (const [path, data] of Object.entries(auth.files?.(root) ?? {})) save(path, data);
 }
@@ -73,8 +108,8 @@ export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: 
 }
 
 export interface Agent {
-  /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here. */
-  launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string }): [env: string, argv: string[]];
+  /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here; `mcp`, the repo's MCP server names, which `<wt>.mcp.json` holds; `clone`, the unquoted `wt`, whose own agent config may be read. */
+  launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string; mcp?: string[]; clone?: string }): [env: string, argv: string[]];
   /** The ticket's config dir and its subdir that holds every transcript of `wt`. */
   store(wt: string): [home: string, sub: string];
   /** Transcript files that may belong to `wt`; the caller matches them on the recorded cwd. */
@@ -87,8 +122,10 @@ export interface Agent {
   home(wt: string): string;
   /** Env prefixes a repo script secret may not use. */
   envPrefixes: string[];
-  /** Makes the session's config dir fresh at each start. */
-  seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean }): void;
+  /** Hosts its CLI calls with any method whatever the login source; every nono session gets them, since any session may run any agent CLI. */
+  sessionHosts?: string[];
+  /** Makes the session's config dir fresh at each start; `mcp`, the repo's picked MCP servers by name. */
+  seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean; mcp?: Record<string, McpServer> }): void;
   /** Its credential sources; the first is the default. */
   auth: Record<string, AuthSource>;
   /** One transcript line as tail events, [kind, detail]; [] for any other shape. */
@@ -122,7 +159,7 @@ export interface Agent {
     reply(out: string): unknown;
   };
   /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent, `source` its selected auth source. */
-  doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] } };
+  doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] }; note?: string };
   /** Its first-run checklist lines, [check, applies only with the sandbox]. */
   manual: [string, boolean][];
 }

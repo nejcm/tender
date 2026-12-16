@@ -140,6 +140,10 @@ export interface Forge {
   tools: string[];
   /** What the sandbox check expects of the host's CLI. */
   sandboxProbe: string;
+  /** Hosts serving its repos' raw files, archives and release assets, which a `"curated"` session reaches. */
+  contentHosts: string[];
+  /** Hosts every nono session reaches for its git remote and API, as nono `allow_domain` entries; the session profiles' credential routes point at them. */
+  sessionHosts: (string | { domain: string; endpoints: { method: string; path: string }[] })[];
   /** The PR feed over `repos`, each held to its `bases` entry, else its default branch. */
   prFeed(io: Io, repos: string[], bases: Record<string, string>): PrFeed;
   /** Where a worker host keeps its claim's hub-minted token. */

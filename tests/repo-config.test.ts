@@ -6,7 +6,7 @@ import type { Pr } from "../src/forges/forge";
 import { mergeDecision } from "../src/review/merge";
 import { checkProfile } from "../src/config/config";
 import { defaultProfile, loadProfile, typeFor } from "../src/config/profile";
-import { combine, configCache, dirEntries, type Entry, gitEntries, loadSession, parseRepoConfig, promptFor, repoConfig } from "../src/config/repo-config";
+import { combine, configCache, dirEntries, type Entry, gitEntries, loadSession, parseRepoConfig, promptFor, repoConfig, reserved } from "../src/config/repo-config";
 import { GIT, TENDER_DIR } from "../src/util";
 import { memoryDb } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
@@ -468,6 +468,27 @@ test("tender check validates a working tree's .tender/ against a profile and pri
 
 test("repo config: an intake rule naming any JIRA_ secret fails to parse", () => {
   for (const s of ["JIRA_API_TOKEN", "JIRA_EMAIL", "JIRA_X"]) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${s}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
+});
+
+test("repo config: no env var a session or push profile passes through or sets can be a secret name", () => {
+  const names = ["tender-claude", "tender-codex", "tender-push"].flatMap((p) => {
+    const env = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment;
+    return [...env.allow_vars.map((v: string) => v.replace("*", "FOO")), ...Object.keys(env.set_vars ?? {})];
+  });
+  expect(names).toContain("LC_FOO");
+  expect(names).toContain("GIT_CONFIG_VALUE_2");
+  for (const p of ["tender-claude", "tender-codex"]) expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment.allow_vars).toContain("NPM_CONFIG_CACHE");
+  expect(names.filter((n) => !reserved(n))).toEqual([]);
+  for (const n of names) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${n}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
+});
+
+test("repo config: no env var nono sets for its proxy, CA bundles or browser helper can be a secret name, and the error names it", () => {
+  // Probed under env -i: nono 0.81.0 with a credential route and a GET-only host; BROWSER with the composed tender-codex profile.
+  const nono = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "AWS_CA_BUNDLE", "GIT_SSL_CAINFO", "BROWSER", "NONO_PROXY_TOKEN", "NONO_NO_PROXY", "NONO_CAP_FILE"];
+  expect(nono.filter((n) => !reserved(n))).toEqual([]);
+  expect(reserved("TOOL_KEY")).toBe(false);
+  expect(errors([file("config.yaml", "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [SERVICE_BASE_URL]\n    network: [service.example.com]\n")])).toBe("");
+  for (const n of nono) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [TOOL_KEY, ${n}]\n`)])).toContain(`intake[0] (errs).secrets: env var names (no GH_, GITHUB_, LINEAR_, JIRA_, PLANE_, CLICKUP_ or other reserved names); reserved: ${n}`);
 });
 
 test("repo config: a registered adapter's tracker block parses through its parseRepo, and its secrets are reserved", async () => {

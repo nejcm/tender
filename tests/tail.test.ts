@@ -5,7 +5,7 @@ import { AGENT_NAMES, AGENTS, type AgentName } from "../src/agents";
 import { claudeDir, claudeHome } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
 import { argSummary } from "../src/agents/agent";
-import { events, fit, KIND, lastSay, newest, tail, transcript, worktreesFor } from "../src/ui/tail";
+import { events, fit, KIND, lastSay, newest, stamp, tail, transcript, worktreesFor } from "../src/ui/tail";
 import { clean } from "../src/util";
 import { claudeFile, config, root, useTempRoot, worktree } from "./helpers";
 
@@ -103,6 +103,26 @@ test("transcript finds the newest claude file, or the codex session whose meta c
   expect(transcript(wt, "codex", root)).toBe(join(sd, "rollout-mine.jsonl"));
   expect(transcript(wt, "codex", root, 5_000_000)).toBeUndefined();
   expect(transcript(wt, undefined, root)).toBe(join(cd, "new.jsonl"));
+});
+
+test("stamp counts a Claude session's subagent files, but not a nested Codex rollout recorded for another worktree", () => {
+  const wt = join(root, "acme/web/PER-1");
+  const s = claudeFile(wt, "s.jsonl", claudeText);
+  utimesSync(s, 1000, 1000);
+  mkdirSync(join(claudeDir(wt), "s/subagents"), { recursive: true });
+  writeFileSync(join(claudeDir(wt), "s/subagents/agent-a.jsonl"), claudeText);
+  utimesSync(join(claudeDir(wt), "s/subagents/agent-a.jsonl"), 2000, 2000);
+  expect(stamp(wt, "claude", root)).toBe(2_000_000);
+
+  const sd = join(codexHome(wt), "sessions/2026/12/16");
+  mkdirSync(join(sd, "rollout-a"), { recursive: true });
+  writeFileSync(join(sd, "rollout-a.jsonl"), `${codexMeta(wt)}\n`);
+  writeFileSync(join(sd, "rollout-a/rollout-not-mine.jsonl"), `${codexMeta("/elsewhere")}\n`);
+  writeFileSync(join(sd, "rollout-a/rollout-mine.jsonl"), `${codexMeta(wt)}\n`);
+  utimesSync(join(sd, "rollout-a.jsonl"), 1000, 1000);
+  utimesSync(join(sd, "rollout-a/rollout-mine.jsonl"), 1500, 1500);
+  utimesSync(join(sd, "rollout-a/rollout-not-mine.jsonl"), 3000, 3000);
+  expect(stamp(wt, "codex", root)).toBe(1_500_000);
 });
 
 test("worktreesFor rejects traversal and unsafe ids, finds the worktree on disk, else falls back to configured repos", () => {

@@ -12,6 +12,16 @@ export const AGENT_NAMES = ["claude", "codex"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
 export const AGENTS: Record<AgentName, Agent> = { claude, codex };
 export const DEFAULT_AGENT: AgentName = "claude";
+/** Other agent CLIs a repo's `agentClis` may grant: each exe's name, the home-relative dirs it writes and the hosts it calls with any method. Not `agent`, which can be another vendor's CLI. */
+export const AGENT_CLIS: Record<string, { dirs: string[]; hosts: string[] }> = {
+  "cursor-agent": { dirs: [".cursor", ".config/cursor", ".local/share/cursor-agent"], hosts: ["cursor.com", "*.cursor.com", "*.cursor.sh"] },
+  opencode: {
+    dirs: [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"],
+    // nono 0.81.0's llm_apis group, which the session profiles' network_profile gave before tender listed hosts itself.
+    hosts: ["opencode.ai", "*.opencode.ai", "models.dev", "api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "aiplatform.googleapis.com", "api.groq.com", "api.mistral.ai", "api.cohere.com", "api.together.xyz", "api.fireworks.ai", "api.deepseek.com", "api.perplexity.ai", "inference.cerebras.ai", "openrouter.ai", "api.x.ai"],
+  },
+  agy: { dirs: [".gemini"], hosts: ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "generativelanguage.googleapis.com"] },
+};
 export const DEVICE_AUTH = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.deviceAuth));
 export const EXPIRES = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.expires));
 

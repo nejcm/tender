@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { State } from "../src/session/state";
 import { agentLogins, authLines, dur, forgeLogin, label, rows, table } from "../src/ui/status";
@@ -39,6 +39,19 @@ test("running, ended and orphan rows with runtime, idle, phases and PR", () => {
   expect(t[2]).toMatch(/ended\s+ended\s+9m\s+-\s+-\s+held$/);
   expect(t[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+orphan\s/);
   expect(table([])).toBe("no worktrees");
+});
+
+test("idle counts a write to the session's subagent transcript", () => {
+  worktree("PER-1");
+  at(join(dir(), "PER-1.sh"), T - 3600);
+  const s = claudeFile(join(dir(), "PER-1"), "s.jsonl", '{"type":"assistant"}');
+  utimesSync(s, T - 1200, T - 1200);
+  const sub = join(s.replace(/\.jsonl$/, ""), "subagents");
+  mkdirSync(sub, { recursive: true });
+  at(join(sub, "agent-a.jsonl"), T - 5);
+  const working = () => ({ state: "working" as const, since: (T - 1800) * 1000, waitingFor: null });
+  const [r] = rows(config(), wins("PER-1"), root, T * 1000, { claude: working });
+  expect([r!.transcript, r!.idleMs, r!.state]).toEqual([s, 5_000, "working"]);
 });
 
 test("a handed-off ticket shows as handoff, not orphan; a window or an end marker still wins", () => {

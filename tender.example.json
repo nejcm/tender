@@ -20,6 +20,9 @@
       "feedbackAuthors": [
         "octocat",
         "lead@acme.com"
+      ],
+      "network": [
+        "docs.acme.com"
       ]
     }
   ],

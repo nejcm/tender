@@ -19,7 +19,7 @@ The poll, intake and the helpers every folder shares.
 - `src/judge.ts`: the hub half of the intake judge: ticket selection, the prompt, the judge task it proposes for a runner (`ask`), verdict validation, the comment and the labeling decision. It never calls an agent.
 - `src/guardrail.ts`: the hub half of guardrail proposals: merged agent PRs with feedback from events, the operator's comments from GitHub, the judge task with its own schema, the kind and prose-file guards and the filing.
 - `src/prs.ts`: `prs`: open-PR listing, classes, the orphan check and close, the report and digest issue.
-- `src/doctor.ts`: `doctor`: the read-only preflight (`preflight`: config warnings, the hub's status for a host with a hub URL, each source's first `changes` read through the `probe` `tender.ts` passes, `probeSources` in `src/local.ts`, the forge login, repo clones or lookups, agent logins), then the automatable first-run checklist probes, run in a throwaway `.doctor-XXXXXX/` sandbox per nono profile in use with a session's grants, their PASS, FAIL or SKIP verdicts, and the manual checks.
+- `src/doctor.ts`: `doctor`: the read-only preflight (`preflight`: config warnings, the hub's status for a host with a hub URL, each source's first `changes` read through the `probe` `tender.ts` passes, `probeSources` in `src/local.ts`, the forge login, repo clones or lookups, agent logins), then the automatable first-run checklist probes, run in a throwaway `.doctor-XXXXXX/` sandbox per nono profile and `network` mode in use with a session's grants, the open-network note (the private-repo warning is skipped while visibility is not cached), their PASS, FAIL or SKIP verdicts, and the manual checks.
 - `src/stats.ts`: `stats`: merged and reverted agent PRs per trust path from GitHub, shadow, judge and recheck agreement from events in the hub's store (`hub.db`, else `tender.db`), the recommendation thresholds and the table, and with `--by type` a table per task type.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): the schema, created whole in a new file, and the best-effort event recorder; `node.db`'s schema and open path; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
 - `src/notify.ts`: `notify`: wraps the event recorder to run the configured command, without blocking, on `park`, `question` and `ready-to-merge`, with the event JSON on stdin, its process group killed after 10 s through `processGroup`; a failure is logged, never retried.
@@ -78,6 +78,7 @@ Host and repo configuration.
 
 - `src/config/config.ts`: `tender.json` parsing and the repo allowlist.
 - `src/config/repo-config.ts`: a repo's `.tender/` read from its base branch, validated, cached per commit and combined with the host settings.
+- `src/config/network.ts`: the session network lists, edited by hand: `DENY`, the deny list every session profile gets, and `CURATED`, the read-only package registries and docs hosts. `netProfile` in `src/agents/agent.ts` applies them; each other host lives with its owner: the forge's `sessionHosts` and `contentHosts`, an agent's `sessionHosts`, `AGENT_CLIS` in `src/agents/index.ts`. `nono/tender-claude.json` and `nono/tender-codex.json` hold no host list.
 - `src/config/profile.ts`: a profile's `types.yaml` and instruction paths, validated and confined to the profile, the repo-over-profile type merge and a ticket's type.
 
 ## `src/trackers/`
@@ -103,14 +104,14 @@ Adding a forge:
 - `src/forges/<name>/` implementing every non-optional `Forge` member, its PR reads mapped to `Pr`, `PrFile` and `Check`.
 - A `repos[].forge` config key, or the host inferred from the clone's origin, and `forgeOf` choosing by it.
 - `prompts/protocol.md` and `prompts/header.md` text, worded for GitHub today, as `{{forge…}}` variables.
-- A nono profile per agent (`nono/tender-*.json`) with the forge's API host, git credential helper and token env.
+- Its `sessionHosts` (git remote and API hosts) and `contentHosts`, and a nono profile per agent (`nono/tender-*.json`) with its git credential helper, credential routes and token env.
 - The CLI checks and login in `scripts/setup.sh` and `scripts/run.sh`.
 - `repoToken` only if the hub should mint per-claim tokens for it; it takes a `GithubApp` today, so the hub's App config needs a forge-neutral shape first.
 - Route the calls that use `forgeOf()` with no repo, which all get GitHub today:
   - by the session's repo: the launcher's `RESTART`, `CONTINUE` and `RELAUNCH` prompt fragments (built once at module load, `src/session/launcher.ts`) and the sandbox env line (`sessionEnv` in `launcher`);
   - by the URL's host, for calls that have only a PR URL: `prKey` in `src/hub/tasks.ts` (`prOwner`, `addRef`, `report`), `sameRepo` in the gate's `foreign` and `parsePr`/`prKey` in its merge-marker `reconcile` (`src/hub/gate.ts`), and `isPrUrl` in `src/ui/dash.ts` and `src/ui/status.ts`;
   - by the remote's host: `remoteRepo` in `originRepo` (`src/config/config.ts`), which names a session's repo and `check`'s profile, and in `tend` (`src/node/link.ts`), which verifies it; `sshAliases` from `tender.json` is passed through as the hosts that stand for this one;
-  - over every configured repo's forge: the service's tool list (`tools`, `src/service.ts`) and doctor's sandbox probe text (`sandboxProbe`, `src/doctor.ts`).
+  - over every configured repo's forge: the service's tool list (`tools`, `src/service.ts`) and doctor's sandbox probe text (`sandboxProbe`, `src/doctor.ts`) and its network profile (`sessionHosts` and `contentHosts`, which `launch()` already takes from the session's repo).
 - `prFeed`: the hub's PR intake for its repos, the watch `<name>.prs` on the route `/v1/hooks/<name>`; PRs a worker reports itself (`/v1/tasks/:id/report`) skip it. `watches` adds it only when no GitHub source carries the PRs, so a second forge also needs `watches` to add its feed beside a GitHub source.
 
 ## `src/agents/`
@@ -124,7 +125,7 @@ The agent CLIs tender runs, Claude Code and Codex.
 - `src/agents/claude/index.ts`: the Claude adapter, its config seeding, live state, inbox hook and waiter, judge call, node hooks and doctor probes.
 - `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file and its mint date: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
-- `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy; the `hub` source, which copies the login the hub served the claim (`<ID>.codex-hub`), and its broker, the hub's refresh against the ChatGPT token endpoint. It also holds the state hooks check and `CODEX_HOME` seed.
+- `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy; the `hub` source, which copies the login the hub served the claim (`<ID>.codex-hub`), and its broker, the hub's refresh against the ChatGPT token endpoint. It also holds the state hooks check, the `CODEX_HOME` seed and the launch override for the clone's own `.codex/config.toml` MCP servers.
 
 Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/`, `src/guardrail.ts` and `src/review/merge.ts` (those two name instruction files a repo may hold).
 

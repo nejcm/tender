@@ -96,11 +96,13 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
 export const INTAKE_KEYS = ["name", "run", "args", "every", "maxPerRun", "secrets", "network", "autoLabel", "labels", "recheck", "recheckAfter", "private", "loopback", "judge"];
 /** A `categories` fact listing SECURITY, as splinter's lints do: such a finding never gets the ready label. */
 export const securityFact = (v: unknown) => typeof v === "string" && v.toUpperCase().split(",").some((c) => c.trim() === "SECURITY");
-const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
-// No gh token and no tracker key ever reach a script: every tracker's `<SYSTEM>_` prefix and secret names; the rest is the environment tender sets itself.
+export const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
+// No gh token and no tracker key ever reach a script: every tracker's `<SYSTEM>_` prefix and secret names; the rest is the environment tender sets itself, a session profile passes through or sets, or nono 0.81.0 sets (proxy, CA bundles, browser helper).
 const trackerPrefixes = () => ["GH", ...adapters().filter((a) => a.parse).map((a) => a.system.toUpperCase().replace(/-/g, "_"))];
-const reserved = (k: string) =>
-  [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", ...agentPrefixes()].some((p) => k.startsWith(`${p}_`)) || secretEnv().includes(k) || /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP)$/.test(k);
+export const reserved = (k: string) =>
+  [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", "LC", "GIT_CONFIG", ...agentPrefixes()].some((p) => k.startsWith(`${p}_`)) ||
+  secretEnv().includes(k) ||
+  /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP|USER|LOGNAME|SHELL|TERM|COLORTERM|XDG_(RUNTIME_DIR|CONFIG_HOME|DATA_HOME|CACHE_HOME)|NPM_CONFIG_CACHE|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)|HTTPS?_PROXY|NO_PROXY|NODE_USE_ENV_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|AWS_CA_BUNDLE|GIT_SSL_CAINFO|BROWSER)$/.test(k);
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 // No comma: gh --label splits on it.
@@ -123,7 +125,8 @@ function parseIntake(raw: unknown, check: Check): IntakeRule[] {
     check(list(rule.args, (x) => typeof x === "string" && x.length <= 200 && !/\p{Cc}/u.test(x)), `${at}.args: at most 20 strings of at most 200 chars, no control characters`);
     for (const k of ["every", "recheckAfter"] as const) check(typeof rule[k] === "string" && DURATION.test(rule[k]), `${at}.${k}: duration like 15m, 1h or 1d`);
     check(Number.isInteger(rule.maxPerRun) && rule.maxPerRun > 0 && rule.maxPerRun <= 20, `${at}.maxPerRun: integer 1-20`);
-    check(list(rule.secrets, (x) => typeof x === "string" && SECRET.test(x) && !reserved(x)), `${at}.secrets: env var names (no ${trackerPrefixes().map((p) => `${p}_`).join(", ")} or other reserved names)`);
+    const taken = Array.isArray(rule.secrets) ? rule.secrets.filter((x) => typeof x === "string" && SECRET.test(x) && reserved(x)) : [];
+    check(list(rule.secrets, (x) => typeof x === "string" && SECRET.test(x) && !reserved(x)), `${at}.secrets: env var names (no ${trackerPrefixes().map((p) => `${p}_`).join(", ")} or other reserved names)${taken.length ? `; reserved: ${taken.join(", ")}` : ""}`);
     check(list(rule.network, (x) => typeof x === "string" && DOMAIN.test(x)), `${at}.network: list of lowercase host names the script may reach`);
     check(list(rule.autoLabel, (x) => obj(x) && Object.keys(x).length > 0 && Object.entries(x).every(([k, v]) => FACT.test(k) && (typeof v === "string" || Number.isFinite(v)))), `${at}.autoLabel: list of { fact: value, minFact: number } rules`);
     check(list(rule.labels, (x) => typeof x === "string" && LABEL.test(x), 5), `${at}.labels: at most 5 label names, no commas or colons`);
