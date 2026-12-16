@@ -110,7 +110,7 @@ export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: 
 export interface Agent {
   /** The CLI's executable name, which PATH finds. */
   binary: string;
-  /** Bare `tender auth --env`, `tender status` and setup's login TODOs skip it unless `runner.auth` names it. */
+  /** Bare `tender auth --env`, `tender status` and setup's login TODOs skip it unless `runner.auth` or `hub.judge.agent` names it (`optedIn`). */
   optIn?: true;
   /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here; `mcp`, the repo's MCP server names, which `<wt>.mcp.json` holds; `clone`, the unquoted `wt`, whose own agent config may be read. */
   launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string; mcp?: string[]; clone?: string }): [env: string, argv: string[]];

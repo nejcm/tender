@@ -20,7 +20,7 @@ const ID_TOKEN = `x.${Buffer.from('{"sub":"fixture-user"}').toString("base64url"
 const PHANTOM = "0123456789abcdef".repeat(4);
 const SETUP_TOKEN = `sk-ant-oat01-fixture-setup-token${"f".repeat(80)}`;
 const SECRETS = [ACCESS, REFRESH, FAKE_API_KEY, SETUP_TOKEN];
-const BASE_ROUTES = ["claude", "codex", "judge"].flatMap((p) => Object.keys(JSON.parse(readFileSync(join(TENDER_DIR, "nono", `tender-${p}.json`), "utf8")).network?.custom_credentials ?? {}));
+const BASE_ROUTES = ["claude", "codex", "antigravity", "judge"].flatMap((p) => Object.keys(JSON.parse(readFileSync(join(TENDER_DIR, "nono", `tender-${p}.json`), "utf8")).network?.custom_credentials ?? {}));
 const fixtures = {
   claude: {
     file: CLAUDE_TOKEN,
@@ -200,6 +200,12 @@ test("authTodos names each installed agent whose selected source is broken, and 
   expect(authTodos({ ...runner, agentAuth: { codex: "hub", antigravity: "api-key" } }, root, all)).toEqual(["TODO: bun tender.ts auth antigravity"]);
   expect(authTodos({ ...runner, agentAuth: { antigravity: "api-key" } }, root, (a) => a !== "antigravity")).toEqual(["TODO: bun tender.ts auth codex"]);
   expect(authTodos({ ...config(), runner: undefined }, root, all)).toEqual([]);
+});
+
+test("authTodos names an installed Antigravity whose key is missing once hub.judge.agent names it", () => {
+  const judged = config({ hub: { intake: { enabled: ["acme/web:scan"] }, judge: { agent: "antigravity", model: "m" } } });
+  expect(authTodos(judged, root, () => true)).toContain("TODO: bun tender.ts auth antigravity");
+  expect(authTodos(judged, root, (a) => a !== "antigravity")).not.toContain("TODO: bun tender.ts auth antigravity");
 });
 
 test("pauseAgent reads the agent paused until one end fixed when the pause starts, the parsed reset or the cause's default, held to 6 hours; a cause that pauses nothing reads ok", () => {

@@ -154,3 +154,9 @@ test("status reads each selected or installed agent's auth and the forge login l
   expect(authLines({ agents: { claude: { source: "token", status: "expiry", expires_at: Date.parse("2027-01-01") } }, forge: ok })).toEqual(["auth claude token  expires 2027-01-01", "forge github  logged in  App 7"]);
   expect([8.64e15, -8.64e15].map((expires_at) => authLines({ agents: { claude: { source: "token", status: "expiry", expires_at } }, forge: ok })[0])).toEqual(["auth claude token  expires +275760-09-13", "auth claude token  expires -271821-04-20"]);
 });
+
+test("status lists an installed Antigravity that hub.judge.agent names, as one runner.auth names", () => {
+  const judged = config({ hub: { intake: { enabled: ["acme/web:scan"] }, judge: { agent: "antigravity", model: "m" } } });
+  expect(Object.keys(agentLogins(judged, root, () => true))).toEqual(["claude", "codex", "antigravity"]);
+  expect(Object.keys(agentLogins(judged, root, (a) => a !== "antigravity"))).toEqual(["claude", "codex"]);
+});

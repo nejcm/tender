@@ -92,10 +92,12 @@ export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, n
   if (p) return { source, status: "paused", reason: PAUSE[p.cause]!.reason, until: p.until };
   return h.status === "expiry" && !h.renews ? { source, status: "expiry", expires_at: h.expiresAt } : { source, status: "ok" };
 }
-/** `scripts/setup.sh`'s login TODOs: one per installed agent (an opt-in one only when `runner.auth` names it) whose source is broken, none on a hub-only host, which runs no sessions. */
+/** Not opt-in, or opted in by `runner.auth` or `hub.judge.agent` naming it. */
+export const optedIn = (cfg: Pick<Config, "agentAuth" | "judge">, agent: AgentName) => !AGENTS[agent].optIn || !!cfg.agentAuth?.[agent] || cfg.judge?.agent === agent;
+/** `scripts/setup.sh`'s login TODOs: one per installed, opted-in agent whose source is broken, none on a hub-only host, which runs no sessions. */
 export function authTodos(cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(AGENTS[a].binary)) {
   if (cfg.hub && !cfg.runner) return [];
-  return AGENT_NAMES.filter((a) => (cfg.agentAuth?.[a] || !AGENTS[a].optIn) && installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);
+  return AGENT_NAMES.filter((a) => optedIn(cfg, a) && installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);
 }
 const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" ? { status: "broken", reason: String(s.reason).slice(0, 500) } : s?.status === "ok" ? { status: "ok" } : undefined);
 /** Sets each `hub` source's health from the hub's `logins` answer. */

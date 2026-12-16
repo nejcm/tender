@@ -1,0 +1,226 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nolabs-ai/nono/main/crates/nono-cli/data/nono-profile.schema.json",
+  "meta": {
+    "name": "tender-antigravity",
+    "version": "0.1.0",
+    "description": "tender: Antigravity (agy) in its own session clone with its own HOME, CODEX_HOME and Claude config dir, read-only user instructions, skills and template"
+  },
+  "extends": "default",
+  "groups": {
+    "include": [
+      "git_config",
+      "mise_manager",
+      "bun_runtime",
+      "node_runtime"
+    ],
+    "exclude": [
+      "system_write_linux",
+      "system_read_linux_core"
+    ]
+  },
+  "linux": {
+    "af_unix_mediation": "pathname"
+  },
+  "workdir": {
+    "access": "none"
+  },
+  "filesystem": {
+    "write": [
+      "/dev/null",
+      "/dev/zero",
+      "/dev/full",
+      "/dev/tty",
+      "/dev/stdout",
+      "/dev/stderr",
+      "/dev/fd",
+      "/proc/self/fd"
+    ],
+    "read": [
+      "/bin",
+      "/sbin",
+      "/usr/bin",
+      "/usr/sbin",
+      "/usr/local/bin",
+      "/lib",
+      "/lib64",
+      "/lib/x86_64-linux-gnu",
+      "/lib/aarch64-linux-gnu",
+      "/usr/lib",
+      "/usr/lib64",
+      "/usr/lib/x86_64-linux-gnu",
+      "/usr/lib/aarch64-linux-gnu",
+      "/usr/local/lib",
+      "/usr/local/lib64",
+      "/etc/resolv.conf",
+      "/run/systemd/resolve",
+      "/etc/hosts",
+      "/etc/nsswitch.conf",
+      "/etc/gai.conf",
+      "/etc/group",
+      "/etc/ssl",
+      "/etc/pki",
+      "/etc/ca-certificates",
+      "/var/lib/ca-certificates",
+      "/etc/crypto-policies",
+      "/etc/fonts",
+      "/etc/ld.so.cache",
+      "/etc/ld.so.conf",
+      "/etc/ld.so.conf.d",
+      "/etc/localtime",
+      "/etc/timezone",
+      "/etc/locale.conf",
+      "/etc/locale.gen",
+      "/etc/alternatives",
+      "/etc/os-release",
+      "/etc/passwd",
+      "/etc/services",
+      "/etc/mime.types",
+      "/etc/manpath.config",
+      "/etc/man_db.conf",
+      "/var/cache/man",
+      "/run/systemd/userdb",
+      "/usr/share",
+      "/usr/share/locale",
+      "/usr/share/locale-langpack",
+      "/usr/share/zoneinfo",
+      "/usr/share/terminfo",
+      "/usr/share/ca-certificates",
+      "/lib/terminfo",
+      "/etc/terminfo",
+      "/dev/null",
+      "/dev/zero",
+      "/dev/random",
+      "/dev/urandom",
+      "/dev/full",
+      "/dev/tty",
+      "/dev/console",
+      "/dev/stdin",
+      "/dev/stdout",
+      "/dev/stderr",
+      "/dev/fd",
+      "/proc/self",
+      "/proc/cpuinfo",
+      "/proc/meminfo",
+      "/proc/stat",
+      "/proc/loadavg",
+      "/proc/version",
+      "/proc/filesystems",
+      "$HOME/.claude-tender/plugins",
+      "$HOME/.claude-tender/skills",
+      "$HOME/.codex-tender/skills",
+      "$HOME/.claude/skills",
+      "$HOME/.agents/skills",
+      "/usr/share/omarchy/default/agents",
+      "$HOME/.local/share/mise",
+      "$HOME/.bun"
+    ],
+    "read_file": [
+      "$HOME/.claude-tender/settings.json",
+      "$HOME/.claude-tender/CLAUDE.md",
+      "$HOME/.claude-tender/AGENTS.md",
+      "$HOME/.codex-tender/AGENTS.md",
+      "$HOME/.claude/CLAUDE.md",
+      "$HOME/.claude/AGENTS.md"
+    ],
+    "deny": [
+      "$HOME/.claude-tender/.credentials.json",
+      "$HOME/.claude-tender/oauth-token",
+      "$HOME/.codex-tender/auth.json",
+      "$HOME/.codex-tender/config.toml",
+      "$HOME/.codex-tender/hooks.json",
+      "$HOME/.claude-tender/api-key",
+      "$HOME/.codex-tender/api-key",
+      "$HOME/.antigravity-tender/api-key"
+    ]
+  },
+  "environment": {
+    "set_vars": {
+      "GIT_CONFIG_COUNT": "3",
+      "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
+      "GIT_CONFIG_VALUE_0": "!f() { echo username=x-access-token; echo \"password=$GITHUB_GIT_TOKEN\"; }; f",
+      "GIT_CONFIG_KEY_1": "url.https://github.com/.insteadOf",
+      "GIT_CONFIG_VALUE_1": "git@github.com:",
+      "GIT_CONFIG_KEY_2": "url.https://github.com/.insteadOf",
+      "GIT_CONFIG_VALUE_2": "ssh://git@github.com/"
+    },
+    "allow_vars": [
+      "PATH",
+      "TENDER_PORT_*",
+      "HOME",
+      "USER",
+      "LOGNAME",
+      "SHELL",
+      "TERM",
+      "COLORTERM",
+      "LANG",
+      "LC_*",
+      "TZ",
+      "TMPDIR",
+      "TMP",
+      "TEMP",
+      "XDG_RUNTIME_DIR",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_CACHE_HOME",
+      "NPM_CONFIG_CACHE",
+      "CLAUDE_CONFIG_DIR",
+      "CLAUDE_CODE_TMPDIR",
+      "CODEX_HOME",
+      "GH_CONFIG_DIR",
+      "GIT_AUTHOR_NAME",
+      "GIT_AUTHOR_EMAIL",
+      "GIT_COMMITTER_NAME",
+      "GIT_COMMITTER_EMAIL"
+    ]
+  },
+  "network": {
+    "credentials": [
+      "github",
+      "github_git"
+    ],
+    "custom_credentials": {
+      "github": {
+        "upstream": "https://api.github.com",
+        "credential_key": "cmd://github",
+        "env_var": "GH_TOKEN",
+        "credential_format": "token {}",
+        "endpoint_rules": [
+          {
+            "method": "GET",
+            "path": "/repos/**"
+          },
+          {
+            "method": "GET",
+            "path": "/user"
+          }
+        ]
+      },
+      "github_git": {
+        "upstream": "https://github.com",
+        "credential_key": "cmd://github_git",
+        "env_var": "GITHUB_GIT_TOKEN",
+        "inject_mode": "basic_auth"
+      }
+    }
+  },
+  "credential_capture": {
+    "github": {
+      "command": [
+        "/bin/sh",
+        "-c",
+        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\") && [ -n \"$t\" ] && printf '%s' \"$t\"; else exec env -u GH_CONFIG_DIR gh auth token; fi"
+      ],
+      "timeout_secs": 5,
+      "cache_ttl_secs": 900
+    },
+    "github_git": {
+      "command": [
+        "/bin/sh",
+        "-c",
+        "f=\"${GH_CONFIG_DIR}token\"; if [ -n \"$GH_CONFIG_DIR\" ] && [ -e \"$f\" ]; then t=$(cat \"$f\"); else t=$(env -u GH_CONFIG_DIR gh auth token); fi && [ -n \"$t\" ] && printf 'x-access-token:%s' \"$t\""
+      ],
+      "timeout_secs": 5,
+      "cache_ttl_secs": 900
+    }
+  }
+}

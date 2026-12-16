@@ -129,7 +129,8 @@
       "$HOME/.codex-tender/config.toml",
       "$HOME/.codex-tender/hooks.json",
       "$HOME/.claude-tender/api-key",
-      "$HOME/.codex-tender/api-key"
+      "$HOME/.codex-tender/api-key",
+      "$HOME/.antigravity-tender/api-key"
     ]
   },
   "environment": {

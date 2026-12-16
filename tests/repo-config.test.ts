@@ -479,13 +479,13 @@ test("repo config: an intake rule naming any JIRA_ secret fails to parse", () =>
 });
 
 test("repo config: no env var a session or push profile passes through or sets can be a secret name", () => {
-  const names = ["tender-claude", "tender-codex", "tender-push"].flatMap((p) => {
+  const names = ["tender-claude", "tender-codex", "tender-antigravity", "tender-push"].flatMap((p) => {
     const env = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment;
     return [...env.allow_vars.map((v: string) => v.replace("*", "FOO")), ...Object.keys(env.set_vars ?? {})];
   });
   expect(names).toContain("LC_FOO");
   expect(names).toContain("GIT_CONFIG_VALUE_2");
-  for (const p of ["tender-claude", "tender-codex"]) expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment.allow_vars).toContain("NPM_CONFIG_CACHE");
+  for (const p of ["tender-claude", "tender-codex", "tender-antigravity"]) expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment.allow_vars).toContain("NPM_CONFIG_CACHE");
   expect(names.filter((n) => !reserved(n))).toEqual([]);
   for (const n of names) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${n}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
 });

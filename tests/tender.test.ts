@@ -581,6 +581,15 @@ test("auth --env imports each agent's selected source from env, never runs a log
   for (const r of [ok, noKey, none, named, namedNone, agyNone, agy, one, held]) for (const s of [token, key, gemini]) expect(r.out).not.toContain(s);
 }, CLI_TIMEOUT);
 
+test("bare auth --env takes Antigravity's key when hub.judge.agent names it", async () => {
+  const cfg = join(root, "tender.json");
+  writeFileSync(cfg, JSON.stringify(raw({ hub: { intake: { enabled: ["acme/web:scan"] }, judge: { agent: "antigravity", model: "m" } } })));
+  const env = { CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN_MINTED: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "" };
+  const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", "--env", "--config", cfg], { env: { ...process.env, ...env, HOME: root }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const out = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text());
+  expect([await p.exited, out]).toEqual([1, expect.stringContaining("auth antigravity api-key: nothing in env")]);
+}, CLI_TIMEOUT);
+
 const oldNodeDb = (file: string) => {
   const db = new Database(file);
   db.run(`PRAGMA application_id = ${0x746e6f64}`);

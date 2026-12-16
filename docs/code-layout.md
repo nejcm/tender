@@ -78,7 +78,7 @@ Host and repo configuration.
 
 - `src/config/config.ts`: `tender.json` parsing and the repo allowlist.
 - `src/config/repo-config.ts`: a repo's `.tender/` read from its base branch, validated, cached per commit and combined with the host settings.
-- `src/config/network.ts`: the session network lists, edited by hand: `DENY`, the deny list every session profile gets, and `CURATED`, the read-only package registries and docs hosts. `netProfile` in `src/agents/agent.ts` applies them; each other host lives with its owner: the forge's `sessionHosts` and `contentHosts`, an agent's `sessionHosts`, `AGENT_CLIS` in `src/agents/index.ts`. `nono/tender-claude.json` and `nono/tender-codex.json` hold no host list.
+- `src/config/network.ts`: the session network lists, edited by hand: `DENY`, the deny list every session profile gets, and `CURATED`, the read-only package registries and docs hosts. `netProfile` in `src/agents/agent.ts` applies them; each other host lives with its owner: the forge's `sessionHosts` and `contentHosts`, an agent's `sessionHosts`, `AGENT_CLIS` in `src/agents/index.ts`. `nono/tender-claude.json`, `nono/tender-codex.json` and `nono/tender-antigravity.json` hold no host list.
 - `src/config/profile.ts`: a profile's `types.yaml` and instruction paths, validated and confined to the profile, the repo-over-profile type merge and a ticket's type.
 
 ## `src/trackers/`
@@ -126,7 +126,7 @@ The agent CLIs tender runs, Claude Code and Codex.
 - `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file and its mint date: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
 - `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy; the `hub` source, which copies the login the hub served the claim (`<ID>.codex-hub`), and its broker, the hub's refresh against the ChatGPT token endpoint. It also holds the state hooks check, the `CODEX_HOME` seed and the launch override for the clone's own `.codex/config.toml` MCP servers.
-- `src/agents/antigravity/index.ts`: the Antigravity adapter: `agy` with `HOME` set to its sidecar `<wt>.antigravity` inside the sandbox, its fresh `.gemini` seed, its `api-key` source, its SessionStart/SessionEnd node hooks and its judge (plan mode, the schema in the prompt, a reply with a denied action refused); no transcript parsing, live state or doctor probes yet.
+- `src/agents/antigravity/index.ts`: the Antigravity adapter: `agy` with `HOME` and the XDG config and data dirs set to its sidecar `<wt>.antigravity` inside the sandbox, its fresh `.gemini` seed with links to the host's mise, git and gh config, its `api-key` source, its SessionStart/SessionEnd node hooks and its judge (plan mode, the schema in the prompt, a reply with a denied action refused) and its doctor probes (key file unreadable in every profile, `generativelanguage.googleapis.com` reached in its own, `nono/tender-antigravity.json`); no transcript parsing or live state yet.
 
 Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/`, `src/guardrail.ts` and `src/review/merge.ts` (those two name instruction files a repo may hold).
 
