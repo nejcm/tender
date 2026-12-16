@@ -8,7 +8,7 @@ import { propose } from "../src/hub/tasks";
 import { INTAKE_KIND } from "../src/protocol";
 import { header, type Line, palette } from "../src/ui/dash-view";
 import { type IntakeInfo, intakeChip, intakeInfo, intakeScreen, nextRun, tickAt } from "../src/ui/intake";
-import { config, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
+import { config, fakeIo, repoFiles, root, setBaseSha, useTempRoot, withLinearKey } from "./helpers";
 
 useTempRoot();
 
@@ -171,9 +171,9 @@ test("review: a named-rule run's .intake.lock is no heartbeat; render-path git n
   const envs: (Record<string, string> | undefined)[] = [];
   const run = s.io.run;
   s.io.run = (argv, cwd, secs, o) => (argv[0] === "git" && envs.push(o?.env), run(argv, cwd, secs, o));
-  expect((await s.info())!.timer).toBe("none");
+  expect((await withLinearKey(s.info))!.timer).toBe("none");
   expect(envs.length).toBeGreaterThan(1);
-  for (const e of envs) expect([e?.GIT_NO_LAZY_FETCH, e?.GIT_ALLOW_PROTOCOL]).toEqual(["1", ""]);
+  for (const e of envs) expect([e?.GIT_NO_LAZY_FETCH, e?.GIT_ALLOW_PROTOCOL, e?.LINEAR_API_KEY]).toEqual(["1", "", undefined]);
   expect(envs[0]?.PATH).toBe(process.env.PATH!);
 });
 
