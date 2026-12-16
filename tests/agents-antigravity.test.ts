@@ -542,6 +542,8 @@ test("only antigravity runs in a network namespace of its own: its session and j
   expect(isolated(p("tender-antigravity"), "antigravity").linux).toEqual({ af_unix_mediation: "pathname", isolate: { network: true, loopback: true } });
   expect(isolated(p("tender-judge"), "antigravity").linux.isolate).toEqual({ network: true, loopback: true });
   for (const a of ["claude", "codex"] as const) expect(isolated(p("tender-judge"), a)).toEqual(p("tender-judge"));
+  for (const a of ["claude", "codex"] as const) expect(isolated(p(`tender-${a}`), a, ["agy"]).linux.isolate).toEqual({ network: true, loopback: true });
+  expect(isolated(p("tender-claude"), "claude", ["claude", "codex", "cursor-agent", "opencode"])).toEqual(p("tender-claude"));
   expect(AGENT_NAMES.filter((a) => AGENTS[a].isolate)).toEqual(["antigravity"]);
 });
 
@@ -657,5 +659,14 @@ test("an antigravity session whose task type needs ports never starts: nono gran
   const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
   await pass(config({ runner: { auth: { antigravity: "login" } } }), io, () => tr, tenderFixture());
   expect(logs.join("\n")).toContain("gh-1: antigravity runs in a network namespace of its own, where nono grants no ports, so its task type cannot take needs.ports");
+  expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
+});
+
+test("a claude session of a repo whose agentClis list agy gets the same network namespace, so its task type cannot take needs.ports either", async () => {
+  repoFiles["config.yaml"] = "types:\n  - { name: web, match: { labels: [web] }, instructions: instructions/default.md, needs: { ports: 1 } }\n";
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["web"] }] });
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config({ defaults: { sandbox: "nono", agentClis: ["agy"] } }), io, () => tr, tenderFixture());
+  expect(logs.join("\n")).toContain("gh-1: its agentClis helper agy runs in a network namespace of its own, where nono grants no ports, so its task type cannot take needs.ports");
   expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
 });

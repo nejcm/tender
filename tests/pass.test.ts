@@ -1123,6 +1123,8 @@ test("agentClis claude and codex add nothing to the session's own grants; agy ad
   expect(all.script).toContain(`--allow '${root}/acme/web/gh-1.claude' --allow '${root}/acme/web/gh-1.codex' `);
   expect(all.profile.network.allow_domain).toEqual(expect.arrayContaining(["cloudcode-pa.googleapis.com", "oauth2.googleapis.com"]));
   expect(none.profile.network.allow_domain).not.toContain("cloudcode-pa.googleapis.com");
+  expect(none.profile.linux.isolate).toBeUndefined();
+  expect(all.profile.linux.isolate).toEqual({ network: true, loopback: true });
   expect(all.profile.filesystem.deny).toEqual(expect.arrayContaining(["$HOME/.claude-tender/oauth-token", "$HOME/.claude-tender/api-key", "$HOME/.codex-tender/auth.json", "$HOME/.codex-tender/api-key", "$HOME/.antigravity-tender/api-key", "$HOME/.antigravity-tender/login"]));
 });
 
