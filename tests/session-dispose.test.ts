@@ -56,7 +56,7 @@ test("every git read of the session's clone runs with lazy fetch and transports 
 
 const unpushed = (wt: string) => `${wt} has uncommitted, untracked or unpushed work; left in place`;
 
-test("keeps work the session's own config or refs would hide: untracked files, forged remote refs, a detached HEAD, other refs, replace refs, grafts, a moved core.worktree, a tree replace ref, a broken ref name, a linked worktree; fetched published branches and a merged PR's head counts as pushed", async () => {
+test("keeps work the session's own config or refs would hide: untracked files, forged remote refs, a detached HEAD, replace refs, grafts, a moved core.worktree, a tree replace ref, a broken ref name, a linked worktree; fetched published branches and a merged PR's head counts as pushed, and a commit only another tool's ref holds is not the session's", async () => {
   const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   const { origin, base, wts, outcomes } = await fixture(ids);
   const [wt1, wt2, wt3, wt4, wt5, wt6, wt7, wt8, wt9, wt10, wt11, wt12] = wts as [string, string, string, string, string, string, string, string, string, string, string, string];
@@ -64,7 +64,6 @@ test("keeps work the session's own config or refs would hide: untracked files, f
   writeFileSync(join(wt1, "new"), "x");
   git(wt2, "commit", "-q", "--allow-empty", "-m", "c");
   git(wt2, "update-ref", "refs/remotes/origin/main", "HEAD");
-  git(wt2, "reset", "-q", "--hard", "HEAD^");
   git(wt3, "commit", "-q", "--allow-empty", "-m", "c");
   git(wt3, "switch", "-q", "--detach");
   git(wt3, "branch", "-f", "agent/gh-3", "origin/main");
@@ -98,8 +97,8 @@ test("keeps work the session's own config or refs would hide: untracked files, f
   writeFileSync(join(wt12, ".git/info/exclude"), "lw\n");
   writeFileSync(join(wt12, "lw/new"), "x");
   const graft = (wt: string) => `${wt} has a graft file, commondir, linked worktree or submodule; left in place`;
-  expect(await outcomes()).toEqual([unpushed(wt1), unpushed(wt2), unpushed(wt3), unpushed(wt4), "removed", "removed", unpushed(wt7), unpushed(wt8), graft(wt9), "git failed", "git failed", graft(wt12)]);
-  expect(wts.map(existsSync)).toEqual([true, true, true, true, false, false, true, true, true, true, true, true]);
+  expect(await outcomes()).toEqual([unpushed(wt1), unpushed(wt2), unpushed(wt3), "removed", "removed", "removed", unpushed(wt7), unpushed(wt8), graft(wt9), "git failed", "git failed", graft(wt12)]);
+  expect(wts.map(existsSync)).toEqual([true, true, true, false, false, false, true, true, true, true, true, true]);
 });
 
 test("keeps a clone holding a nested repository, node_modules included, or a .git file pointer, a bare repo, or one made during the git checks, with the same key every time; a symlinked repo does not keep it", async () => {
@@ -150,4 +149,45 @@ test("removes a clone whose commits a person built on before the PR merged and i
   writeFileSync(join(root, "acme/web/gh-1.pr"), "https://github.com/acme/web/pull/8");
   writeFileSync(join(root, "acme/web/gh-2.pr"), "https://github.com/acme/web/pull/9");
   expect(await outcomes()).toEqual(["removed", unpushed(wts[1]!)]);
+});
+
+test("removes a handed-off clone despite another tool's refs, stale remote-tracking refs and an origin/main fetched past the base's; keeps local work and the session's own branch deleted unmerged; a file named HEAD or a ref that shortens to the session's tracking ref changes nothing", async () => {
+  const { origin, wts, outcomes } = await fixture([1, 2, 3, 4, 5, 6, 7]);
+  const [wt1, wt2, wt3, wt4, wt5, wt6, wt7] = wts as [string, string, string, string, string, string, string];
+  const person = join(root, "person");
+  const fetch = (wt: string) => git(wt, "-c", "protocol.file.allow=always", "fetch", "-q", "origin");
+  const push = (dir: string, ...refs: string[]) => git(dir, "-c", "protocol.file.allow=always", "push", "-q", "origin", ...refs);
+  git(wt1, "commit", "-q", "--allow-empty", "-m", "checkpoint");
+  git(wt1, "update-ref", "refs/t3/orchestration-v2/checkpoints/x", "HEAD");
+  git(wt1, "reset", "-q", "--hard", "origin/main");
+  expect(sh("git", "clone", "-q", origin, person).exitCode).toBe(0);
+  git(person, "switch", "-q", "-c", "fix/other");
+  git(person, "commit", "-q", "--allow-empty", "-m", "squash-merged");
+  push(person, "fix/other");
+  fetch(wt2);
+  git(origin, "update-ref", "-d", "refs/heads/fix/other");
+  git(person, "switch", "-q", "main");
+  git(person, "commit", "-q", "--allow-empty", "-m", "x");
+  push(person, "main");
+  fetch(wt3);
+  git(wt3, "merge", "-q", "--ff-only", "origin/main");
+  git(person, "commit", "-q", "--allow-empty", "-m", "y");
+  push(person, "main");
+  git(wt4, "switch", "-q", "-c", "side");
+  git(wt4, "commit", "-q", "--allow-empty", "-m", "local");
+  git(wt4, "switch", "-q", "agent/gh-4");
+  git(wt4, "update-ref", "refs/t3/orchestration-v2/checkpoints/x", "side");
+  git(wt5, "commit", "-q", "--allow-empty", "-m", "session");
+  push(wt5, "-u", "HEAD:refs/heads/agent/gh-5");
+  git(wt5, "switch", "-q", "--detach", "origin/main");
+  git(wt5, "branch", "-q", "-D", "agent/gh-5");
+  git(origin, "update-ref", "-d", "refs/heads/agent/gh-5");
+  writeFileSync(join(wt6, "HEAD"), "x");
+  git(wt6, "add", "HEAD");
+  git(wt6, "commit", "-q", "-m", "file named HEAD");
+  push(wt6, "HEAD:refs/heads/agent/gh-6");
+  git(wt7, "commit", "-q", "--allow-empty", "-m", "checkpoint");
+  git(wt7, "update-ref", "refs/refs/remotes/origin/agent/gh-7", "HEAD");
+  git(wt7, "reset", "-q", "--hard", "origin/main");
+  expect(await outcomes()).toEqual(["removed", "removed", "removed", unpushed(wt4), unpushed(wt5), "removed", "removed"]);
 });
