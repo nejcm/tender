@@ -15,7 +15,7 @@ tender runs no tests itself: CI gates every merge, and a medium or large change 
 
 ## 2. Ask the user
 
-- **Agent:** `claude` (the default) or `codex`, optionally with a model and effort: `agent: { name: claude, model: sonnet, effort: high }`. Quote a model with brackets: `model: "opus[1m]"`. Effort is `low`, `medium`, `high`, `xhigh` or `max` for Claude, `minimal`, `low`, `medium`, `high` or `xhigh` for Codex. Runner credentials are configured in `runner.auth` in `<tender.json>`. See tender's `docs/auth.md`.
+- **Agent:** `claude` (the default), `codex` or `antigravity` (Google's `agy`, a Gemini API key), optionally with a model and effort: `agent: { name: claude, model: sonnet, effort: high }`. Quote a model with brackets: `model: "opus[1m]"`. Effort is `low`, `medium`, `high`, `xhigh` or `max` for Claude, `minimal`, `low`, `medium`, `high` or `xhigh` for Codex, `low`, `medium`, `high` or `xhigh` for Antigravity. Antigravity is new and unverified against a real `agy`: its sessions get no answers or messages and no live state, so do not put it on a type that asks questions, such as `planned`. Runner credentials are configured in `runner.auth` in `<tender.json>`. See tender's `docs/auth.md`.
 - **Tracker:** offer **no tracker: hub tasks only** as the default, where work is added with `tender task new <owner/repo> <title>` and `tender runner run` works it on a local hub; or GitHub issues, which go to their own repo; or a Linear project: its name and optionally its team key (for example `ENG`); or a Plane project on a self-hosted Plane, whose work items name their repo with a `repo: owner/name` line or a `repo:owner/name` label (its source goes in `tender.json`, see tender's `docs/trackers/plane.md`); or a ClickUp Space, whose tasks name their repo the same way (see `docs/trackers/clickup.md`).
 - **Auto-merge:** suggest `shadow`, which posts what it would merge and never merges, or `off`. Use `intelligent` or `all` only if the user asks for it. The host's `autoMerge` for this repo in `tender.json` (default `off`) is a ceiling, and the lower of the two applies (`off < shadow < intelligent < all`).
 
@@ -59,6 +59,11 @@ types:
       labels: ["type:bug"]
     instructions: instructions/bug.md
     agent: { name: codex, effort: xhigh }
+  - name: docs
+    match:
+      labels: ["documentation"]
+    instructions: instructions/docs.md
+    agent: { name: antigravity, effort: high }
   - name: default
     instructions: instructions/default.md
     needs: { ports: 1 }
@@ -85,7 +90,7 @@ Sessions reach GitHub and their providers, plus, read-only, the main package reg
 
 If the repo's sessions need an MCP server or a tool's API key, define the server once in the host's top-level `mcpServers` and add `"mcp": ["<name>"]` to the entry, and each key as `"secrets": { "<ENV_VAR>": { "file": "~/…", "url": "https://<api host>" } }` (a mode 600 file outside the repo and any path a session reads, on a host with no `sandbox: "none"` repo; the session sees only a nono phantom). Never put a key itself in `tender.json` or a server's `env`; reference it there as `"${<ENV_VAR>}"`. See `docs/config.md` (`mcpServers`).
 
-If its sessions must run `cursor-agent`, `opencode` or `agy` as well, add `"agentClis": ["<name>"]` to the entry, after telling the user that the session then holds that CLI's real login, with no phantom. For a repo with untrusted reporters, leaving `agentClis` out is not enough when the host's `defaults` set it, since an entry without the key takes the `defaults` list: add `"agentClis": []` to the entry.
+If its sessions must run `cursor-agent`, `opencode` or `agy` as well, add `"agentClis": ["<name>"]` to the entry, after telling the user that the session then holds that CLI's real login, with no phantom. `"agy"` there is a helper on the user's own `~/.gemini` login, not `agent: antigravity`, whose sessions use a Gemini API key through nono. For a repo with untrusted reporters, leaving `agentClis` out is not enough when the host's `defaults` set it, since an entry without the key takes the `defaults` list: add `"agentClis": []` to the entry.
 
 Sessions commit as the host's git identity (`commitAuthor: "host"`, the default). `"commitAuthor": "agent"` on the entry makes tender's agent identity, `tender@tender.invalid`, the author instead; if the repo has a ruleset that restricts author emails or a CLA check, which reject that address, keep it on `host`, and set `"commitAuthor": "host"` on the entry when the host's `defaults` select `agent`.
 

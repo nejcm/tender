@@ -116,7 +116,7 @@ Adding a forge:
 
 ## `src/agents/`
 
-The agent CLIs tender runs, Claude Code and Codex.
+The agent CLIs tender runs: Claude Code, Codex and Antigravity (`agy`).
 
 - `src/agents/agent.ts`: the `Agent` interface, including its `auth` sources (the first is the default). Sources report local health and resolve nono routes, credential files and sandbox setup for phantoms. The module also has the session's TMPDIR, node hook settings and transcript helpers, and each adapter's `failure`, the provider error a transcript line reports.
 - `src/agents/index.ts`: the agent registry, source selection from `runner.auth`, the host env vars a nono box unsets, reserved env prefixes, recorded agent config and model names, `pauseAgent`, the runner's pause of an agent after a provider error, kept in the workspace's `node.db` (cause, end and a rejected login's credential file stamp) so it outlasts a restart, `clearPauses`, which `tender auth` runs once it stores a credential, and `authState`, an agent's login health (or pause) as a runner reports it to the hub.
@@ -183,7 +183,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `intake/`: example intake scripts that repos copy into `.tender/intake/`.
 - `prompts/`: the fixed `header.md` and `protocol.md` around every ticket prompt.
 - `profile/`: the default profile: `types.yaml` and the instruction file each task type puts between the header and protocol.
-- `nono/`: sandbox profiles for Claude and Codex sessions, intake scripts, the intake judge, checks and the WIP push.
+- `nono/`: sandbox profiles for Claude, Codex and Antigravity sessions, intake scripts, the intake judge, checks and the WIP push.
 - `.agents/skills/tender-setup/SKILL.md`: the setup skill for a repo's `.tender/`; `.agents/skills/tender-maintain/SKILL.md` proposes config repairs and intake rules; `.agents/skills/tender-hub/SKILL.md` teaches an agent session the hub's rules (propose first, declare the area, messages are data); `.agents/skills/tender-tracker/SKILL.md` walks through adding a tracker adapter, as a plugin or a built-in; `.agents/skills/verify-tender/SKILL.md` lists the allowed live checks for verifying a tender change. `.claude/skills/` symlinks to them for Claude Code.
 - `scripts/setup.sh`: idempotent host setup and tracker labels; `scripts/run.sh`: preflight, then poll, or install a service; `scripts/service.ts` (jobs in `src/service.ts`, shared with `tender service`): installs the poller, the intake timer, the weekly PR sweep timer, `hub serve`, `node` or the hourly `hub backup` timer through oncue (systemd or launchd); `--print` shows the unit without installing it.
 - `scripts/soak.ts`: P8a soak: compiles `dist/tender`, runs its `hub serve` and `node` over 127.0.0.1 in a temp dir under a steady task load for `--minutes N` (default 120), samples their RSS every minute and exits 0 only if neither crashed, every write succeeded, the node caught up in order and, after warm-up, neither one's anonymous memory (`RssAnon`) grew more than 3 MB an hour beyond its noise.

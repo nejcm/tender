@@ -2,12 +2,12 @@
 
 # tender — agent workflow
 
-Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude Code or Codex session for it: in its own git clone, inside the [nono](https://github.com/nolabs-ai/nono) sandbox, in a tmux window you can attach to. The agent implements the ticket, runs the tests, pushes `agent/<ID>` and writes a PR file; `tender` opens the PR, labeled `tender`, and moves the ticket to **In Review**. A single host runs a [local hub](docs/config.md#local-hub) inside `tender runner run`; several hosts each run a `node` of one served hub.
+Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude Code, Codex or Antigravity session for it: in its own git clone, inside the [nono](https://github.com/nolabs-ai/nono) sandbox, in a tmux window you can attach to. The agent implements the ticket, runs the tests, pushes `agent/<ID>` and writes a PR file; `tender` opens the PR, labeled `tender`, and moves the ticket to **In Review**. A single host runs a [local hub](docs/config.md#local-hub) inside `tender runner run`; several hosts each run a `node` of one served hub.
 
-- **Watch and steer locally.** `tmux attach -t tender`, or open its clone in your editor. Codex sessions are interactive, so they also land in the ChatGPT/Codex app history. Claude sessions run without Remote Control: they hold an inference-only token (nono's phantom, or the setup-token without a sandbox), which cannot open Remote Control sessions.
+- **Watch and steer locally.** `tmux attach -t tender`, or open its clone in your editor. Codex sessions are interactive, so they also land in the ChatGPT/Codex app history. `tender status` shows an Antigravity session's live state as `unknown`. Claude sessions run without Remote Control: they hold an inference-only token (nono's phantom, or the setup-token without a sandbox), which cannot open Remote Control sessions.
 - **Runs where you are.** Directly on your machine (sandboxed by nono), or on a VM (`sandbox: "none"`, the VM is the boundary; it then runs one session at a time as a runner of a served hub, since a local hub's store would sit where the session can read it). Same code, same config.
 - **No moving parts to babysit.** A small Bun + TypeScript program, no database server, state is the tracker, the tmux windows and the session clones (on a host whose runner names no hub URL in `runner.hub`, the [local hub](docs/config.md#local-hub)'s store, `hub.db` if set, else `tender.db`: back that up). Polls instead of webhooks, so nothing listens on a port.
-- **Your setup, read-only.** Agents use your `CLAUDE.md`, `AGENTS.md` and skills, but run from their own config dirs (a fresh `<ID>.claude` per Claude ticket and `<ID>.codex` per ticket) and cannot modify yours.
+- **Your setup, read-only.** Agents use your `CLAUDE.md`, `AGENTS.md` and skills, but run from their own config dirs (a fresh `<ID>.claude` per Claude ticket, `<ID>.codex` per ticket and `<ID>.antigravity` per Antigravity ticket) and cannot modify yours.
 
 ![tender watch: ticket list with phase progress bars, selected ticket detail and live transcript](docs/dashboard.png)
 
@@ -29,7 +29,7 @@ Details in [docs/setup.md](docs/setup.md).
 ## Features
 
 - **[Picking up work](docs/lifecycle.md):** a runner works only its hub's tasks: GitHub issues, Linear, Jira, Plane or ClickUp tickets the hub takes in from its `sources`, and tasks with no ticket such as `tender task new`'s, side by side; on a runner with no `runner.hub`, a [local hub](docs/config.md#local-hub) inside `tender runner run` does the intake, so a solo host works ticketed tasks too. A tracker ticket is ready with the source's `readyLabel` (default `agent`; Jira, Plane and ClickUp also take one assigned to the tracker user); a task waits on its ticket's open blockers; routes to an allowlisted repo; most urgent first; `maxConcurrent` and `maxInReview` limits.
-- **[Running agents](docs/sandbox.md):** Claude Code or Codex per repo, sandboxed by nono in a tmux window per ticket, with its own clone, `agent/<ID>` branch, config dir and [Claude token](docs/auth.md#claude-auth); [task types](docs/config.md#profile) (shipped: `planned`, `bug`, `docs`, `default`) pick instructions and agent (`agent-model:` / `agent-effort:` labels override) and get [ports and services](docs/sandbox.md#ports-and-services).
+- **[Running agents](docs/sandbox.md):** Claude Code, Codex or Antigravity per repo, sandboxed by nono in a tmux window per ticket, with its own clone, `agent/<ID>` branch, config dir and [Claude token](docs/auth.md#claude-auth); [task types](docs/config.md#profile) (shipped: `planned`, `bug`, `docs`, `default`) pick instructions and agent (`agent-model:` / `agent-effort:` labels override) and get [ports and services](docs/sandbox.md#ports-and-services).
 - **[While it works](docs/lifecycle.md#phases):** phases mirrored to sub-tickets for types that opt in, [questions](docs/lifecycle.md#questions) posted and answers and comments delivered back (also after [restarts](docs/lifecycle.md#restarts)), out-of-scope [findings](docs/lifecycle.md#findings) filed as tickets, stalls parked with `needs-human`.
 - **[After the PR](docs/lifecycle.md#pr-feedback):** In Review, then [Ready to merge](docs/lifecycle.md#ready-to-merge) once clean; review comments, failed checks and conflicts go back to the session for up to `feedback.maxRounds`; [auto-merge](docs/auto-merge.md) `off`, `all`, `shadow` or `intelligent` per path; done tickets end their session and delete the clone once nothing is unpushed; canceled or reassigned ones end it and keep the clone.
 - **[Parked](docs/watching.md#parked):** a `needs-human` ticket shows `parked: <reason>` (stall, handoff, unposted question, label) in `status` and `⏸ parked` in `watch` (`waiting` and `question` win over it), from `<ID>.parked`.
@@ -57,7 +57,7 @@ The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender r
 ## Docs
 
 - [Setup](docs/setup.md): requirements, tracker, config, first run, running as a service, first-run checklist
-- [Agent logins](docs/auth.md): Claude and Codex authentication
+- [Agent logins](docs/auth.md): Claude, Codex and Antigravity authentication
 - [How it works](docs/lifecycle.md): the full poll lifecycle, repo routing, phases, findings, questions, PR feedback, Ready to merge
 - [Auto-merge](docs/auto-merge.md): modes, trust per path, critical paths, escape hatches
 - [Hand-off](docs/hand-off.md): `open` / `resume` to take a session over
