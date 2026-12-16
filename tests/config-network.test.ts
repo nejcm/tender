@@ -7,7 +7,9 @@ import { covers } from "../src/agents/agent";
 
 const HOSTING = ["github.io", "vercel.app", "netlify.app", "pages.dev", "workers.dev", "readthedocs.io", "herokuapp.com", "glitch.me", "fly.dev", "onrender.com", "web.app", "firebaseapp.com", "surge.sh", "gitlab.io", "ngrok.io", "trycloudflare.com"];
 
-const allowed = [...CURATED, ...Object.values(AGENT_CLIS).flatMap((c) => c.hosts), ...Object.values(AGENTS).flatMap((a) => a.sessionHosts ?? []), ...forgeOf().sessionHosts.map((d) => (typeof d === "string" ? d : d.domain)), ...forgeOf().contentHosts];
+const sessionAndContent = [...Object.values(AGENTS).flatMap((a) => a.sessionHosts ?? []), ...forgeOf().sessionHosts.map((d) => (typeof d === "string" ? d : d.domain)), ...forgeOf().contentHosts];
+const allowed = [...CURATED, ...Object.values(AGENT_CLIS).flatMap((c) => c.hosts), ...sessionAndContent];
+const wildcardOrHosting = (h: string) => h.includes("*") || HOSTING.some((p) => covers(`*.${p}`, h) || h === p);
 
 test("every listed host passes the host validator", () => {
   const hosts = [...DENY, ...allowed];
@@ -15,7 +17,11 @@ test("every listed host passes the host validator", () => {
 });
 
 test("no curated host is a wildcard or a hosting platform anyone can deploy to", () => {
-  expect(CURATED.filter((h) => h.includes("*") || HOSTING.some((p) => covers(`*.${p}`, h) || h === p))).toEqual([]);
+  expect(CURATED.filter(wildcardOrHosting)).toEqual([]);
+});
+
+test("no forge content host or agent or forge session host is a wildcard or a hosting platform anyone can deploy to", () => {
+  expect(sessionAndContent.filter(wildcardOrHosting)).toEqual([]);
 });
 
 test("no allowed host is also denied", () => {

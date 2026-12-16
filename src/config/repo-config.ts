@@ -97,10 +97,10 @@ export const INTAKE_KEYS = ["name", "run", "args", "every", "maxPerRun", "secret
 /** A `categories` fact listing SECURITY, as splinter's lints do: such a finding never gets the ready label. */
 export const securityFact = (v: unknown) => typeof v === "string" && v.toUpperCase().split(",").some((c) => c.trim() === "SECURITY");
 export const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
-// No gh token and no tracker key ever reach a script: every tracker's `<SYSTEM>_` prefix and secret names; the rest is the environment tender sets itself.
+// No gh token and no tracker key ever reach a script: every tracker's `<SYSTEM>_` prefix and secret names; the rest is the environment tender sets itself or a session profile passes through.
 const trackerPrefixes = () => ["GH", ...adapters().filter((a) => a.parse).map((a) => a.system.toUpperCase().replace(/-/g, "_"))];
 export const reserved = (k: string) =>
-  [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", ...agentPrefixes()].some((p) => k.startsWith(`${p}_`)) || secretEnv().includes(k) || /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP)$/.test(k);
+  [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", "LC", ...agentPrefixes()].some((p) => k.startsWith(`${p}_`)) || secretEnv().includes(k) || /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP|USER|LOGNAME|SHELL|TERM|COLORTERM|XDG_(RUNTIME_DIR|CONFIG_HOME|DATA_HOME|CACHE_HOME)|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL))$/.test(k);
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 // No comma: gh --label splits on it.

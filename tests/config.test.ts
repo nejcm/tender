@@ -208,7 +208,7 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
   bad({ mcpServers: { s: { command: "x", type: "stdio" } } }, "mcpServers.s.type: not a mcpServers.s key");
   bad({ mcpServers: { s: { command: "x", domains: ["*.*"] } } }, "mcpServers.s.domains: ");
   bad({ mcpServers: { "a b": { command: "x" } } }, "mcpServers.a b: name of 1-64");
-  for (const k of ["ANTHROPIC_API_KEY", "GITHUB", "PATH", "lower", "NONO_X"]) bad({ repos: [{ name: "acme/web", secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
+  for (const k of ["ANTHROPIC_API_KEY", "GITHUB", "PATH", "lower", "NONO_X", "LC", "LC_FOO"]) bad({ repos: [{ name: "acme/web", secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   for (const v of [{ file: key }, { ...fc, url: "http://api.firecrawl.dev" }, { ...fc, format: "Bearer" }, { ...fc, header: "a b" }, { ...fc, extra: 1 }]) bad({ repos: [{ name: "acme/web", secrets: { FC: v } }] }, "repos[0] (acme/web).secrets.FC: { file, url");
   bad({ repos: [{ name: "acme/web", secrets: { FC: { ...fc, file: join(root, "none") } } }] }, `repos[0] (acme/web).secrets.FC.file: ${join(root, "none")} does not exist`);
   chmodSync(key, 0o640);

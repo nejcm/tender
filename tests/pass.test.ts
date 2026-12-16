@@ -916,6 +916,12 @@ test("a session profile follows the repo's network: curated by default, closed a
   expect(allowOf(["*.readthedocs.io", "docs.*"], ["*.cursor.sh", "docs.python.org", "*.github.com"])).toEqual(expect.arrayContaining(["*.cursor.sh", "docs.python.org", "*.github.com", "github.com"]));
 });
 
+test("a read-only wildcard leaves its apex and ancestor writable hosts plain", () => {
+  const allowOf = (network: string[]) => netProfile({ network: { allow_domain: ["github.com"] } }, network, [], []).network.allow_domain!;
+  expect(allowOf(["*.github.com"])).toContain("github.com");
+  expect(allowOf(["*.sub.github.com"])).toContain("github.com");
+});
+
 test("a repo's secrets reach the session as nono routes and its mcp picks as <ID>.mcp.json, the flags and the grants; the key never lands in a file or the log", async () => {
   const bin = onPath("firecrawl-mcp");
   const key = join(root, "firecrawl-key");

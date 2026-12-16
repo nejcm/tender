@@ -45,7 +45,7 @@ const refused = (code: number, out: string) => code > 0 && code < 126 && /respon
 const CURATED_PROBE = "bun.sh";
 const netLabel = (network: Repo["network"]) => (typeof network === "string" ? network : `[${network.join(", ")}]`);
 
-function netChecks(network: Repo["network"], agent: AgentName): Check[] {
+function netChecks(network: Repo["network"]): Check[] {
   if (network === "open") {
     const probe = "network open: example.com reaches, pastebin.com (deny list) is refused";
     return [
@@ -89,7 +89,7 @@ export function checks(home: string, tmp: string, repos: string[], agent: AgentN
     { probe: PROBE.env, what: "non-phantom token or key vars", cmd: ENV_REAL, pass: (c, out) => c === 0 && out.split(/\s+/).every((k) => !k || setVars.includes(k)) },
     ...secretEnv().map((k) => ({ probe: PROBE.env, what: k, cmd: `[ -z "\${${k}+x}" ] 2>/dev/null`, pass: (c: number) => c === 0 })),
     ...slots.flatMap(({ reach }) => reach?.domains.map((d) => ({ probe: reach.probe, what: d, cmd: curl(d), pass: reaches })) ?? []),
-    ...(network ? netChecks(network, agent) : []),
+    ...(network ? netChecks(network) : []),
     { probe: PROBE.tmux, what: "tmux list-sessions", cmd: "tmux -S /tmp/tmux-$(id -u)/default list-sessions", pass: denied },
     { probe: PROBE.tmp, what: "mktemp", cmd: "mktemp", pass: (c, out) => c === 0 && out.trim().startsWith(`${tmp}/`) },
     { probe: PROBE.tmp, what: "touch /tmp", cmd: 'f=/tmp/tender-doctor-$$; touch "$f" && { rm -f "$f"; true; }', pass: denied },

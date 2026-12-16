@@ -6,7 +6,7 @@ import type { Pr } from "../src/forges/forge";
 import { mergeDecision } from "../src/review/merge";
 import { checkProfile } from "../src/config/config";
 import { defaultProfile, loadProfile, typeFor } from "../src/config/profile";
-import { combine, configCache, dirEntries, type Entry, gitEntries, loadSession, parseRepoConfig, promptFor, repoConfig } from "../src/config/repo-config";
+import { combine, configCache, dirEntries, type Entry, gitEntries, loadSession, parseRepoConfig, promptFor, repoConfig, reserved } from "../src/config/repo-config";
 import { GIT, TENDER_DIR } from "../src/util";
 import { memoryDb } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
@@ -468,6 +468,13 @@ test("tender check validates a working tree's .tender/ against a profile and pri
 
 test("repo config: an intake rule naming any JIRA_ secret fails to parse", () => {
   for (const s of ["JIRA_API_TOKEN", "JIRA_EMAIL", "JIRA_X"]) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${s}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
+});
+
+test("repo config: no env var a session or push profile passes through can be a secret name", () => {
+  const names = ["tender-claude", "tender-codex", "tender-push"].flatMap((p) => JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `${p}.json`), "utf8")).environment.allow_vars.map((v: string) => v.replace("*", "FOO")));
+  expect(names).toContain("LC_FOO");
+  expect(names.filter((n) => !reserved(n))).toEqual([]);
+  for (const n of names) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${n}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
 });
 
 test("repo config: a registered adapter's tracker block parses through its parseRepo, and its secrets are reserved", async () => {
