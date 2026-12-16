@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { repoDir } from "../src/config/config";
+import type { Pr } from "../src/forges/forge";
+import { prFeedback } from "../src/hub/feedback";
 import { parsePhases, phaseProgress, syncPhases } from "../src/review/phases";
-import { config, fakeIo, hubTracker as fakeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, fakeTracker as nodeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, web, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
+import { nodeSetup, PR, t1 } from "./lifecycle";
 
 useTempRoot();
 
@@ -125,6 +129,73 @@ test("phases: start git-ignores .tender/run; cleanup removes the sidecar", async
   await pass(c, io, () => tr, tenderFixture());
   expect(readFileSync(join(root, "acme/web/gh-1/.tender/run/.gitignore"), "utf8")).toBe("*\n");
   expect(existsSync(join(root, "acme/web/gh-2.phases.json"))).toBe(false);
+});
+
+test("phases: a feedback round's fresh clone drops the sidecar, so no progress shows until the round writes; its stable keys are sent once, and a later round re-sending them creates nothing", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const { tr, calls } = nodeTracker({ ready: [t1()] });
+  h.db.run(`UPDATE tasks SET labels = '["type:planned"]' WHERE id = 1`);
+  await a.run(tr);
+  const dir = repoDir(a.cfg, "acme/web");
+  const write = (ps: unknown[]) => writeFileSync(join(dir, "gh-1/.tender/run/phases.json"), JSON.stringify(ps));
+  const openRound = (headSha: string) => {
+    const conflict = { number: 7, url: PR, state: "open", base: "main", headSha, mergeState: "dirty", checks: [] } as unknown as Pr;
+    const attempt = h.db.query<{ a: number }, []>("SELECT attempt_id AS a FROM tasks WHERE id = 1").get()!.a;
+    return prFeedback(h.db, h.now, fakeIo(() => undefined).io, { id: 1, slug: "acme/web", attempt }, web(config()), conflict, { rounds: async () => 3 });
+  };
+  const keys = () => h.db.query<{ n: number }, []>("SELECT count(DISTINCT json_extract(payload, '$.key')) AS n FROM outbox WHERE op = 'phase'").get()!.n;
+  const roundPhases = [phase("feedback", "done"), phase("review", "done", { title: "Skipped review: no reviewer of another family" })];
+  write([phase("plan", "done")]);
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = PR;
+  await a.run(tr);
+  a.live.wins = [];
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.phases.json"), "utf8"))).toEqual({ plan: "done" });
+  expect(await openRound("a")).toBe("round");
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).toContain("Record the round as phases `feedback` and, if the instructions before");
+  expect(existsSync(join(dir, "gh-1.phases.json"))).toBe(false);
+  expect(phaseProgress(dir, "gh-1")).toBeNull();
+  calls.length = 0;
+  const sent = a.fetched.length;
+  write(roundPhases);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.run(tr);
+  await a.run(tr);
+  expect(phaseProgress(dir, "gh-1")?.items.map((p) => p.title)).toEqual(["Do feedback", "Skipped review: no reviewer of another family"]);
+  expect(a.fetched.slice(sent).filter((p) => p.endsWith("/artifacts"))).toHaveLength(1);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.phases.json"), "utf8"))).toEqual({ feedback: "done", review: "done" });
+  expect(calls.filter((c) => c.startsWith("create "))).toEqual(["create gh-1 gh-1: Do feedback", "create gh-1 gh-1: Skipped review: no reviewer of another family"]);
+  expect(keys()).toBe(3);
+  writeFileSync(join(dir, "gh-1/.tender/run/pr.md"), "title\n\nbody\n");
+  await a.run(tr);
+  a.live.wins = [];
+  expect(h.state()).toBe("in_review");
+  expect(await openRound("b")).toBe("round");
+  await a.run(tr);
+  expect([a.starts(), existsSync(join(dir, "gh-1.phases.json"))]).toEqual([3, false]);
+  calls.length = 0;
+  write(roundPhases);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.run(tr);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.phases.json"), "utf8"))).toEqual({ feedback: "done", review: "done" });
+  expect([calls.filter((c) => c.startsWith("create ") || c.startsWith("set ")), keys()]).toEqual([[], 3]);
+});
+
+test("phases: a restart in the kept clone keeps the sidecar", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const { tr } = nodeTracker({ ready: [t1()] });
+  await a.run(tr);
+  await a.run(tr);
+  const dir = repoDir(a.cfg, "acme/web");
+  writeFileSync(join(dir, "gh-1.phases.json"), '{"plan":"done"}');
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  expect(a.logs).toContain(`[tender] reuse ${join(dir, "gh-1")}`);
+  expect(readFileSync(join(dir, "gh-1.phases.json"), "utf8")).toBe('{"plan":"done"}');
 });
 
 test("phases: a FIFO phases file is rejected without blocking the poller", async () => {

@@ -442,6 +442,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   if (!fresh) io.log(`reuse ${wt}`);
   else {
     remove(io, join(dir, `${id}.pushed`));
+    remove(io, join(dir, `${id}.phases.json`));
     await cloneSession(io, r, wt, branch, feedback !== undefined);
   }
   // After the clone: a lone `<ID>.source` would route a non-repo-native ticket to this repo with nothing to clean it up.

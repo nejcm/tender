@@ -2267,7 +2267,7 @@ test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruc
   expect(prompt).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.");
 });
 
-test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing for every type", async () => {
+test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing, restart keys and a feedback round's stable keys for every type", async () => {
   const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["type:planned"] }, ticket(2)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ runner: { maxConcurrent: 2 } }), io, () => tr, tenderFixture());
@@ -2276,9 +2276,13 @@ test("a full tracker's prompt promises phase mirroring only for a type with mirr
   expect(planned).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
   expect(def).toContain("It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. Format:");
   expect(def).not.toContain("mirrors each phase");
-  const progress = 'Record the work as phases in the phases file (below) before you start the first step: one phase per step of\nthe instructions before "When the work is done", and any review as its own phase. The file is your progress\nfor the operator. If those instructions say when to write the phases file or which phases it holds,\nthey win.\n\nPhases file:';
+  const progress = 'Record the work as phases in the phases file (below) before you start the first step: one phase per step of\nthe instructions before "When the work is done", and any review as its own phase. The file is your progress\nfor the operator. If those instructions say when to write the phases file or which phases it holds,\nthey win, within the rules below.\n\nPhases file:';
   for (const p of [planned, def]) expect(p).toContain(progress);
   expect(planned).toContain("Change no files and do not write the phases file yet.");
+  const kept = "Never rename a key or\n  reuse one for a different step; after a restart, keep the keys already in the phases file. `feedback` and\n  `review` are kept for a feedback round (below): use other keys before it.\n- `title`: one line, max 120 chars. `body`: max 4000 chars. At most 18 phases, so a feedback round can add its two:\n  group steps if there are more.";
+  const skipped = "If you skip a review,\n  mark its phase `done` and retitle it `Skipped review: <short reason>`.";
+  const round = 'Record the round as phases `feedback` and, if the instructions before "When the work is done" have a review, `review`\n(run or skipped): only these keys, the same every round, in place of the phases asked for above, whatever those\ninstructions say.';
+  for (const p of [planned, def]) for (const text of [kept, skipped, round]) expect(p).toContain(text);
   expect(["gh-1", "gh-2"].map((id) => JSON.parse(readFileSync(join(root, `acme/web/${id}.type`), "utf8")).mirrorPhases)).toEqual([true, undefined]);
 });
 
@@ -2376,13 +2380,15 @@ test("wip push: tracker secrets stay out of the rev-list's and the push's env; o
   expect(push!.GH_CONFIG_DIR).toBe(join(root, "acme/web/gh-1.gh"));
 });
 
-test("wip push: a fresh clone forgets the keys pushed for an earlier one", async () => {
+test("wip push: a fresh clone forgets the keys pushed and the phases sent for an earlier one", async () => {
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   mkdirSync(join(root, "acme/web"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1.pushed"), '["a"]');
+  writeFileSync(join(root, "acme/web/gh-1.phases.json"), '{"a":"done"}');
   await pass(config(), fakeIo(noPr).io, () => tr, tenderFixture());
   expect(existsSync(join(root, "acme/web/gh-1"))).toBe(true);
   expect(existsSync(join(root, "acme/web/gh-1.pushed"))).toBe(false);
+  expect(existsSync(join(root, "acme/web/gh-1.phases.json"))).toBe(false);
 });
 
 test("wip push: refreshes the claim's token only when a push is due; refuses a clone whose .git is not a directory; on a none lane uses the claim's App token file", async () => {
