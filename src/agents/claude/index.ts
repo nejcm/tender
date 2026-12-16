@@ -124,7 +124,12 @@ export const claude: Agent = {
     argv: (exe, model, prompt, _dir, spec) => [exe, "-p", prompt, "--model", model, "--system-prompt", spec.system, "--tools", "", "--strict-mcp-config", "--safe-mode", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(spec.schema)],
     env: (home, dir) => ({ CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_TMPDIR: join(dir, "tmp"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" }),
     reply: (out) => {
-      const o = JSON.parse(out);
+      let o;
+      try {
+        o = JSON.parse(out);
+      } catch {
+        throw new Error(`claude answered no JSON: ${clean(out, 200)}`);
+      }
       if (o?.is_error) throw new Error(`claude: ${clean(String(o.result ?? o.subtype), 200)}`);
       return o?.structured_output;
     },
