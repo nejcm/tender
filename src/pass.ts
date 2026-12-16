@@ -23,7 +23,7 @@ import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, Repo, Source, Ticket } from "./types";
 import { exitLines, noteExcerpt } from "./redact";
-import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
+import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, localGit, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
@@ -102,7 +102,7 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
   // Only the base clone's tip counts: the clone's other refs/remotes may be stale, and a missing base means push.
   const base = (await read(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${await baseBranch(io, r)}`])).trim();
   const check = nono ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", objects]]) : [];
-  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: withoutTrackerSecrets() })).trim();
+  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(withoutTrackerSecrets()) })).trim();
   if (ahead) {
     await worker.fresh(t.repo, t.id);
     // The push runs where the session's own would: its sandbox and credential, its pre-push hook.

@@ -5,7 +5,7 @@ import { repoConfig } from "../config/repo-config";
 import { hubFile, isStore, SCHEMA } from "../db";
 import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
-import { clean, GIT, mtime, read } from "../util";
+import { clean, GIT, localGit, mtime, read } from "../util";
 import { clip, cut, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
 import { dur } from "./status";
 
@@ -62,9 +62,9 @@ export const modeOf = (rule: IntakeRule, cfg: Config): Mode => (rule.autoLabel.l
 
 const origin = async (io: Io, path: string) => (await read(io, [...GIT, "-C", path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).trim().replace(/^origin\//, "");
 
-// Local git only: the base is tender.json's or the clone's origin/HEAD, never a fetch or the GitHub API. An empty GIT_ALLOW_PROTOCOL stops a partial clone's lazy fetch on git < 2.45 too.
+// Local git only: the base is tender.json's or the clone's origin/HEAD, never a fetch or the GitHub API.
 async function definitions(cfg: Config, parent: Io) {
-  const io: Io = { ...parent, run: (argv, cwd, secs, o) => parent.run(argv, cwd, secs, { ...o, env: { ...((o?.env ?? process.env) as Record<string, string>), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } }) };
+  const io: Io = { ...parent, run: (argv, cwd, secs, o) => parent.run(argv, cwd, secs, { ...o, env: localGit(o?.env) }) };
   const out = new Map<string, { rules?: IntakeRule[]; problem?: string }>();
   for (const r of Object.values(cfg.repos)) {
     try {
