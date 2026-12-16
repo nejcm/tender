@@ -56,6 +56,18 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
   const feed = prFeed(io, repos, bases);
+  // gh's LabelsToIDs says `'<x>' not found`; `issue create` and `issue edit` wrap it differently.
+  const missingLabel = (e: Error) => /could not add label: .* not found|failed to update .*: '.*' not found/.test(e.message);
+  const withLabels = async <T>(repo: string, labels: string[], send: () => Promise<T>) => {
+    try {
+      return await send();
+    } catch (e: any) {
+      if (!missingLabel(e)) throw e;
+      // Without --force, so an existing label keeps its color; `--` because a label may start with "-".
+      for (const x of labels) await write(io, ["gh", "label", "create", "--repo", repo, "--", x]).catch((err) => /already exists/.test(err.message) || io.log(`label ${x} not created on ${repo}: ${err.message}`));
+      return send();
+    }
+  };
   const edit = (t: Ticket, add: string, ...more: string[]) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--add-label", add, ...more]);
   const comment = async (t: Ticket, body: string) => { await write(io, ["gh", "issue", "comment", t.ref, "--repo", t.repo!, "--body", `tender: ${body}`]); };
   return {
@@ -130,15 +142,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       return (await write(io, ["gh", "api", "-X", "POST", `repos/${from.repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`, "--jq", ".html_url"])).trim();
     },
     async fileTicket(target, title, body, labels) {
-      const file = async () => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim();
-      try {
-        return await file();
-      } catch (e: any) {
-        if (!/could not add label: .* not found/.test(e.message)) throw e;
-        // Without --force, so an existing label keeps its color; `--` because a label may start with "-".
-        for (const x of labels) await write(io, ["gh", "label", "create", "--repo", target.repo, "--", x]).catch((err) => /already exists/.test(err.message) || io.log(`label ${x} not created on ${target.repo}: ${err.message}`));
-        return file();
-      }
+      return withLabels(target.repo, labels, async () => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim());
     },
     async findMarker(target, marker) {
       const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body`, "--json", "url,body"]));
@@ -161,7 +165,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       if (!b) throw new Error(`${t.id}: blocker list truncated or malformed`);
       return b;
     },
-    addLabels: (t, labels) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, ...labels.flatMap((x) => ["--add-label", x])]).then(() => {}),
+    addLabels: (t, labels) => withLabels(t.repo!, labels, () => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, ...labels.flatMap((x) => ["--add-label", x])])).then(() => {}),
     listPhases: async (parent) =>
       (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     setPhase: (parent, ref, status) =>

@@ -232,6 +232,16 @@ test("github adapter: intake files with labels, finds a marker only in a body th
   const denied = fakeIo((a) => (a[2] === "create" ? { code: 1, err: "HTTP 403: Resource not accessible by integration" } : undefined));
   await expect(github(gh(), denied.io, ["acme/web"]).fileTicket({ repo: "acme/web" }, "T", "B", ["sentry"])).rejects.toThrow("403");
   expect(denied.cmds.some((c) => c.startsWith("gh label"))).toBe(false);
+  let made = false;
+  const unlabelled = fakeIo((a) => (a[1] === "label" ? void (made = true) : a[2] === "edit" && !made ? { code: 1, err: "failed to update https://github.com/acme/web/issues/3: 'agent' not found\nfailed to update 1 issue" } : undefined));
+  await github(gh(), unlabelled.io, ["acme/web"]).addLabels({ ...ticket(3), repo: "acme/web" }, ["agent"]);
+  expect(unlabelled.cmds).toEqual(["gh issue edit 3 --repo acme/web --add-label agent", "gh label create --repo acme/web -- agent", "gh issue edit 3 --repo acme/web --add-label agent"]);
+  const stillMissing = fakeIo((a) => (a[2] === "edit" ? { code: 1, err: "failed to update https://github.com/acme/web/issues/3: 'agent' not found" } : undefined));
+  await expect(github(gh(), stillMissing.io, ["acme/web"]).addLabels({ ...ticket(3), repo: "acme/web" }, ["agent"])).rejects.toThrow("'agent' not found");
+  expect(stillMissing.cmds.filter((c) => c.startsWith("gh issue edit"))).toHaveLength(2);
+  const editDenied = fakeIo((a) => (a[2] === "edit" ? { code: 1, err: "failed to update https://github.com/acme/web/issues/3: GraphQL: Resource not accessible by integration" } : undefined));
+  await expect(github(gh(), editDenied.io, ["acme/web"]).addLabels({ ...ticket(3), repo: "acme/web" }, ["agent"])).rejects.toThrow("not accessible");
+  expect(editDenied.cmds.some((c) => c.startsWith("gh label"))).toBe(false);
   await tr.reopen({ ...ticket(3), repo: "acme/web" });
   expect(cmds.slice(-2)).toEqual(["gh issue edit 3 --repo acme/web --remove-label agent", "gh issue reopen 3 --repo acme/web"]);
   const failing = fakeIo((a) => (a[2] === "edit" ? { code: 1 } : undefined));
