@@ -15,7 +15,7 @@ const sandbox = (cmd: string, dir = tmp): [number, string] =>
   cmd.startsWith("ls ") ? [2, "Permission denied"]
   : cmd.startsWith(": >>") || cmd.startsWith("head -c0") ? [1, "Permission denied"]
   : cmd.includes("compgen") ? [0, "GIT_CONFIG_KEY_0 GIT_CONFIG_KEY_1"]
-  : cmd.startsWith("curl") ? [0, "200"]
+  : cmd.startsWith("curl") ? (cmd.includes("pastebin.com") ? [7, "curl: (7) CONNECT tunnel failed, response 403 000"] : [0, "200"])
   : cmd.startsWith("tmux") ? [1, "error connecting to /tmp/tmux-1000/default (Permission denied)"]
   : cmd === "mktemp" ? [0, `${dir}/tmp.abc`]
   : cmd.includes("touch") ? [1, "touch: Permission denied"]
@@ -126,14 +126,68 @@ test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, remo
   runs.length = 0;
   fakeApiKey("codex");
   expect(await doctor(config({ runner: { auth: { codex: "api-key" } } }), io, TENDER_DIR, () => {}, "linux")).toBe(true);
-  expect([...runs.at(-1)!.at(-1)!.matchAll(/curl .* https:\/\/([\w.]+)\//g)].map((m) => m[1])).toEqual(["api.openai.com"]);
+  expect([...runs.at(-1)!.at(-1)!.matchAll(/curl .* https:\/\/([\w.]+)\//g)].map((m) => m[1])).toEqual(["api.openai.com", "example.com", "pastebin.com"]);
   expect(runs.every((a) => a[4]!.startsWith(join(root, ".doctor-")))).toBe(true);
   expect(runs[0]!.some((x) => /\/\.doctor-\w+\/base\/\.git\/objects$/.test(x))).toBe(true);
-  expect(lines.filter((l) => l.includes("PASS")).length).toBe(6);
+  expect(lines.filter((l) => l.includes("PASS")).length).toBe(7);
   expect(scratch()).toEqual([]);
   fail = true;
   expect(await doctor(config(), io, TENDER_DIR, () => {}, "linux")).toBe(false);
   expect(scratch()).toEqual([]);
+});
+
+test("doctor: probes each network mode the agent's repos use, labelled with it; an open repo with intake rules or outside feedback authors notes the skipped private-repo warning", async () => {
+  repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
+  for (const d of ["src-web", "src-api", "src-docs"]) mkdirSync(join(root, d));
+  const cfg = config({
+    repos: [
+      { name: "acme/web", path: join(root, "src-web") },
+      { name: "acme/api", path: join(root, "src-api"), network: "closed" },
+      { name: "acme/docs", path: join(root, "src-docs"), network: ["*.com"] },
+      { name: "acme/site", path: join(root, "src-site"), feedbackAuthors: ["ACME", "octocat"] },
+      { name: "solo/blog", path: join(root, "src-blog"), feedbackAuthors: ["solo"] },
+    ],
+  });
+  let denyExample = false;
+  const allows: string[][] = [];
+  const { io } = fakeIo((a) => {
+    if (a[0] !== "nono") return;
+    const allow: string[] = JSON.parse(readFileSync(a[4]!, "utf8")).network.allow_domain;
+    allows.push(allow);
+    const open = allow.includes("*") || allow.includes("*.com");
+    const curl = (cmd: string): [number, string] => (cmd.includes("pastebin.com") || (cmd.includes("example.com") && (!open || denyExample)) ? [7, "curl: (7) CONNECT tunnel failed, response 403 000"] : [0, "200"]);
+    return { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...(cmd!.startsWith("curl") ? curl(cmd!) : sandbox(cmd!, join(root, scratch()[0]!, "wt.tmpdir")))].join("\t")).join("\n") };
+  });
+  const lines: string[] = [];
+  expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(lines.filter((l) => l.startsWith("tender-"))).toEqual(["tender-claude (network open):", "tender-claude (network closed):", "tender-claude (network [*.com]):"]);
+  expect(allows.map((a) => a.includes("*"))).toEqual([true, false, false]);
+  expect(allows[2]).toContain("*.com");
+  expect(lines.filter((l) => l.startsWith("  PASS  network"))).toEqual(["  PASS  network open: example.com reaches, pastebin.com (deny list) is refused", "  PASS  network closed: example.com is refused", "  PASS  network [*.com]: example.com is reached"]);
+  expect(lines.filter((l) => l.startsWith("WARN"))).toEqual([]);
+  expect(lines.filter((l) => l.includes("private-repo warning skipped"))).toEqual([
+    'acme/web: network "open" with intake rules: private-repo warning skipped, the remote\'s visibility is not cached',
+    'acme/site: network "open" with feedbackAuthors octocat: private-repo warning skipped, the remote\'s visibility is not cached',
+  ]);
+  denyExample = true;
+  lines.length = 0;
+  expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
+  expect(lines.join("\n")).toContain("  FAIL  network open: example.com reaches, pastebin.com (deny list) is refused\n        example.com (a 403 means a network.deny_domain entry in nono/tender-claude.json covers it): curl: (7) CONNECT tunnel failed, response 403 000");
+});
+
+test("doctor: a network refusal passes only on nono's CONNECT 403; a reached or timed-out denied host fails", () => {
+  const verdict = (network: "open" | "closed" | string[], answer: [number, string]) => {
+    const cs = checks(root, tmp, [], "claude", SET_VARS, {}, network).filter((c) => c.probe.startsWith("network"));
+    return verdicts(cs, output(cs, Object.fromEntries(cs.flatMap((c, i) => (c.what === "pastebin.com" || network !== "open" ? [[i, answer]] : []))))).map((v) => v.status);
+  };
+  const timeout: [number, string] = [28, "curl: (28) Operation timed out after 20001 milliseconds with 0 bytes received 000"];
+  expect(verdict("open", [7, "curl: (7) CONNECT tunnel failed, response 403 000"])).toEqual(["PASS"]);
+  expect(verdict("open", [0, "200"])).toEqual(["FAIL"]);
+  expect(verdict("open", timeout)).toEqual(["FAIL"]);
+  expect(verdict("closed", [0, "200"])).toEqual(["FAIL"]);
+  expect(verdict("closed", timeout)).toEqual(["FAIL"]);
+  expect(verdict(["closed"], [7, "curl: (7) CONNECT tunnel failed, response 403 000"])).toEqual(["PASS"]);
+  expect(checks(root, tmp, [], "claude", SET_VARS, {}, ["closed"]).find((c) => c.probe.startsWith("network"))!.probe).toBe("network [closed]: example.com is refused");
 });
 
 test("preflight checks a configured API-key file without starting a login flow", async () => {
@@ -227,7 +281,7 @@ test("doctor: a ~/.ssh that is a file or unreadable still gets its ls probe, no 
   const lines: string[] = [];
   const { io } = fakeIo((a) => (a[0] === "nono" ? { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!)].join("\t")).join("\n") } : undefined));
   await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux");
-  expect(lines.filter((l) => /^ {2}(PASS|FAIL|SKIP) {2}/.test(l)).length).toBe(6);
+  expect(lines.filter((l) => /^ {2}(PASS|FAIL|SKIP) {2}/.test(l)).length).toBe(7);
   expect(lines.at(-1)).toContain("skills load");
   rmSync(ssh);
   mkdirSync(ssh, { mode: 0 });

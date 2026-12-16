@@ -4,10 +4,10 @@ import { feedbackWarnings, keyWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
-import { tmpHome } from "./agents/agent";
+import { netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
 import { agentExeGrant, cloned, nonoAuthProfile, nonoRun, sessionGrants } from "./session/launcher";
-import type { Config, Io, Repo } from "./types";
+import type { Config, Io, Repo, RepoConfig } from "./types";
 import { secretEnv } from "./trackers/registry";
 import { GIT, quote, read, SYSTEMD } from "./util";
 
@@ -38,6 +38,26 @@ const MANUAL: [string, boolean][] = [
 
 // strerror ends the message, so a path containing the phrase can't match; 126/127 mean the probe binary itself didn't run.
 const denied = (code: number, out: string) => code > 0 && code < 126 && /(^|: |\()permission denied\)?$/i.test(out.trim());
+const curl = (host: string) => `curl -sS -o /dev/null -m 20 -w '%{http_code}' https://${host}/`;
+const reaches = (_: number, out: string) => /^[1-5]\d\d$/.test(out.trim());
+// nono's proxy answers a host outside the profile's network with a 403 to CONNECT.
+const refused = (code: number, out: string) => code > 0 && code < 126 && /response 403\b/.test(out);
+// A leading `*.` stands for one or more labels, any other `*` for one.
+const covers = (pattern: string, host: string) => new RegExp(`^${pattern.replace(/\./g, "\\.").replace(/^\*\\\./, "(?:[^.]+\\.)+").replace(/\*/g, "[^.]+")}$`).test(host);
+const netLabel = (network: Repo["network"]) => (typeof network === "string" ? network : `[${network.join(", ")}]`);
+
+function netChecks(network: Repo["network"], agent: AgentName): Check[] {
+  if (network === "open") {
+    const probe = "network open: example.com reaches, pastebin.com (deny list) is refused";
+    return [
+      { probe, what: `example.com (a 403 means a network.deny_domain entry in nono/tender-${agent}.json covers it)`, cmd: curl("example.com"), pass: reaches },
+      { probe, what: "pastebin.com", cmd: curl("pastebin.com"), pass: refused },
+    ];
+  }
+  const listed = network !== "closed" && network.some((p) => covers(p, "example.com"));
+  return [{ probe: `network ${netLabel(network)}: example.com is ${listed ? "reached" : "refused"}`, what: "example.com", cmd: curl("example.com"), pass: listed ? reaches : refused }];
+}
+
 const ENV_REAL = '{ for k in $(compgen -e); do case ${k,,} in *token*|*key*) [ "${!k}" = "$NONO_PROXY_TOKEN" ] || echo "$k";; esac; done; } 2>/dev/null';
 
 // A ~/.ssh the host can't list (EACCES, ENOTDIR) has no key probes; its `ls` probe still runs.
@@ -50,7 +70,7 @@ const names = (dir: string) => {
 };
 
 /** The probes run in one sandbox; `setVars` are the profile's own env vars, which are not secrets. */
-export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[], sources: Partial<Record<AgentName, string>> = {}): Check[] {
+export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[], sources: Partial<Record<AgentName, string>> = {}, network?: Repo["network"]): Check[] {
   const h = (p: string) => join(home, p);
   const slots = Object.entries(AGENTS).map(([name, a]) => a.doctor(home, name === agent, authName({ agentAuth: sources }, name as AgentName)));
   const keys = names(h(".ssh")).filter((f) => f.startsWith("id_") && !f.endsWith(".pub")).map((f) => join(h(".ssh"), f));
@@ -62,7 +82,8 @@ export function checks(home: string, tmp: string, repos: string[], agent: AgentN
     ...slots.flatMap(({ deny }) => (!deny ? [] : [...deny.write.map((p) => ({ probe: deny.probe, what: `write ${p}`, cmd: `: >> ${quote(p)}`, pass: denied, skip: !existsSync(p) })), ...deny.read.map((p) => ({ probe: deny.probe, what: `read ${p}`, cmd: `head -c0 ${quote(p)}`, pass: denied, skip: !existsSync(p) }))])),
     { probe: PROBE.env, what: "non-phantom token or key vars", cmd: ENV_REAL, pass: (c, out) => c === 0 && out.split(/\s+/).every((k) => !k || setVars.includes(k)) },
     ...secretEnv().map((k) => ({ probe: PROBE.env, what: k, cmd: `[ -z "\${${k}+x}" ] 2>/dev/null`, pass: (c: number) => c === 0 })),
-    ...slots.flatMap(({ reach }) => reach?.domains.map((d) => ({ probe: reach.probe, what: d, cmd: `curl -sS -o /dev/null -m 20 -w '%{http_code}' https://${d}/`, pass: (_: number, out: string) => /^[1-5]\d\d$/.test(out.trim()) })) ?? []),
+    ...slots.flatMap(({ reach }) => reach?.domains.map((d) => ({ probe: reach.probe, what: d, cmd: curl(d), pass: reaches })) ?? []),
+    ...(network ? netChecks(network, agent) : []),
     { probe: PROBE.tmux, what: "tmux list-sessions", cmd: "tmux -S /tmp/tmux-$(id -u)/default list-sessions", pass: denied },
     { probe: PROBE.tmp, what: "mktemp", cmd: "mktemp", pass: (c, out) => c === 0 && out.trim().startsWith(`${tmp}/`) },
     { probe: PROBE.tmp, what: "touch /tmp", cmd: 'f=/tmp/tender-doctor-$$; touch "$f" && { rm -f "$f"; true; }', pass: denied },
@@ -96,22 +117,33 @@ export async function bareKeyWarnings(cfg: Config, io: Io) {
   return keyWarnings(cfg, uses);
 }
 
+async function configOf(io: Io, r: Repo, say: (m: string) => void) {
+  if (!existsSync(r.path)) {
+    say(`agent for ${r.key} unknown until its base clone exists; probed as ${DEFAULT_AGENT}: rerun tender runner doctor after the first poll`);
+    return undefined;
+  }
+  const c = await baseBranch(io, r)
+    .then((b) => repoConfig(io, r, b))
+    .catch((e: Error) => ({ config: undefined, error: e.message }));
+  if (!c.config) say(`${r.key}: agent unknown (${c.error}), so probing as ${DEFAULT_AGENT}`);
+  return c.config;
+}
+
+const agentsIn = (c: RepoConfig | undefined): AgentName[] => [c?.agent ?? DEFAULT_AGENT, ...(c?.types ?? []).flatMap((t) => (t.agent ? [t.agent.name] : []))];
+
 async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   const agents = new Set<AgentName>();
-  for (const r of repos) {
-    if (!existsSync(r.path)) {
-      say(`agent for ${r.key} unknown until its base clone exists; probed as ${DEFAULT_AGENT}: rerun tender runner doctor after the first poll`);
-      agents.add(DEFAULT_AGENT);
-      continue;
-    }
-    const c = await baseBranch(io, r)
-      .then((b) => repoConfig(io, r, b))
-      .catch((e: Error) => ({ config: undefined, error: e.message }));
-    if (!c.config) say(`${r.key}: agent unknown (${c.error}), so probing as ${DEFAULT_AGENT}`);
-    agents.add(c.config?.agent ?? DEFAULT_AGENT);
-    for (const t of c.config?.types ?? []) if (t.agent) agents.add(t.agent.name);
-  }
+  for (const r of repos) for (const a of agentsIn(await configOf(io, r, say))) agents.add(a);
   return agents;
+}
+
+// The warning is for private remotes only; no forge visibility is cached, and doctor adds no API call for it.
+function openWarningSkipped(r: Repo, c: RepoConfig | undefined) {
+  const owner = r.key.split("/")[0]!.toLowerCase();
+  const external = r.feedbackAuthors.filter((a) => a.toLowerCase() !== owner);
+  const inputs = [...(c?.intake.length ? ["intake rules"] : []), ...(external.length ? [`feedbackAuthors ${external.join(", ")}`] : [])];
+  if (r.network !== "open" || !inputs.length) return undefined;
+  return `${r.key}: network "open" with ${inputs.join(" and ")}: private-repo warning skipped, the remote's visibility is not cached`;
 }
 
 /** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does (`probe`), the forge login, each repo's clone or GitHub lookup, and each agent's auth source health; true if none fail. */
@@ -149,7 +181,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile in use, then lists the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile and network mode in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -163,7 +195,13 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   }
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
-    const agents = await agentsOf(io, nono, say);
+    const nets = new Map<AgentName, Map<string, Repo["network"]>>();
+    for (const r of nono) {
+      const c = await configOf(io, r, say);
+      for (const a of agentsIn(c)) nets.set(a, (nets.get(a) ?? new Map()).set(JSON.stringify(r.network), r.network));
+      const skipped = openWarningSkipped(r, c);
+      if (skipped) say(skipped);
+    }
     mkdirSync(cfg.workspaceRoot, { recursive: true });
     // Unique, so it can never be a base clone or another run's dir.
     const dir = mkdtempSync(join(cfg.workspaceRoot, ".doctor-"));
@@ -175,16 +213,16 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       // Stand-in secrets, so the probe shows nono drops them whether or not the host has them.
       const env = { ...process.env, HOME: io.home, TMPDIR: tmp, TMP: tmp, TEMP: tmp, ...Object.fromEntries([...secretEnv(), ...agentSecrets()].map((k) => [k, "tender-doctor"])) } as Record<string, string>;
       const auth = await Promise.all(AGENT_NAMES.map((n) => authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono: true, purpose: "probe" })));
-      for (const agent of agents) {
+      for (const [agent, network] of [...nets].flatMap(([a, ns]) => [...ns.values()].map((n) => [a, n] as const))) {
         const profile = `tender-${agent}`;
         const path = join(dir, `${profile}.json`);
-        const resolved = nonoAuthProfile(tenderDir, profile, auth);
+        const resolved = netProfile(nonoAuthProfile(tenderDir, profile, auth), network, []);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
-        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth);
+        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network);
         const res = await io.run([...nonoRun(path, tenderDir, [...sessionGrants(wt, base), ...agentExeGrant(agent)]), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
-        say(`${profile}:`);
+        say(`${profile} (network ${netLabel(network)}):`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));
         // Each probe captures its own stderr, so this is nono's error or startsCheck's line (stand-in env, the profile's allowlist).
         const err = res.err.trim().split("\n");
