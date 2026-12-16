@@ -30,7 +30,7 @@ Details in [docs/setup.md](docs/setup.md).
 
 - **[Picking up work](docs/lifecycle.md):** a runner works only its hub's tasks: GitHub issues, Linear, Jira, Plane or ClickUp tickets the hub takes in from its `sources`, and tasks with no ticket such as `tender task new`'s, side by side; on a runner with no `runner.hub`, a [local hub](docs/config.md#local-hub) inside `tender runner run` does the intake, so a solo host works ticketed tasks too. A tracker ticket is ready with the source's `readyLabel` (default `agent`; Jira, Plane and ClickUp also take one assigned to the tracker user); a task waits on its ticket's open blockers; routes to an allowlisted repo; most urgent first; `maxConcurrent` and `maxInReview` limits.
 - **[Running agents](docs/sandbox.md):** Claude Code or Codex per repo, sandboxed by nono in a tmux window per ticket, with its own clone, `agent/<ID>` branch, config dir and [Claude token](docs/auth.md#claude-auth); [task types](docs/config.md#profile) (shipped: `planned`, `bug`, `docs`, `default`) pick instructions and agent (`agent-model:` / `agent-effort:` labels override) and get [ports and services](docs/sandbox.md#ports-and-services).
-- **[While it works](docs/lifecycle.md#phases):** phases mirrored to sub-tickets, [questions](docs/lifecycle.md#questions) posted and answers and comments delivered back (also after [restarts](docs/lifecycle.md#restarts)), out-of-scope [findings](docs/lifecycle.md#findings) filed as tickets, stalls parked with `needs-human`.
+- **[While it works](docs/lifecycle.md#phases):** phases mirrored to sub-tickets for types that opt in, [questions](docs/lifecycle.md#questions) posted and answers and comments delivered back (also after [restarts](docs/lifecycle.md#restarts)), out-of-scope [findings](docs/lifecycle.md#findings) filed as tickets, stalls parked with `needs-human`.
 - **[After the PR](docs/lifecycle.md#pr-feedback):** In Review, then [Ready to merge](docs/lifecycle.md#ready-to-merge) once clean; review comments, failed checks and conflicts go back to the session for up to `feedback.maxRounds`; [auto-merge](docs/auto-merge.md) `off`, `all`, `shadow` or `intelligent` per path; done tickets end their session and delete the clone once nothing is unpushed; canceled or reassigned ones end it and keep the clone.
 - **[Parked](docs/watching.md#parked):** a `needs-human` ticket shows `parked: <reason>` (stall, handoff, unposted question, label) in `status` and `⏸ parked` in `watch` (`waiting` and `question` win over it), from `<ID>.parked`.
 - **[Notify](docs/config.md#runner):** a `runner.notify` command in `tender.json` runs on each `park`, `question` and `ready-to-merge` event with the event as JSON on stdin (ntfy, `notify-send`, …).
@@ -47,7 +47,7 @@ The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender r
 
 1. clones the repo and makes a session clone on branch `agent/<ID>`;
 2. starts the agent in a tmux window, sandboxed by nono, with a prompt built from the ticket and the repo's `.tender/` config;
-3. mirrors the agent's phases, questions and findings to the tracker;
+3. mirrors the agent's phases (for types that opt in), questions and findings to the tracker;
 4. opens the PR from the agent's PR file and moves the ticket to In Review, ends the claim; review comments, failed checks and conflicts reopen the ticket as a feedback round (any runner, always in a fresh clone of the pushed branch), and the hub optionally auto-merges.
 
 ## History: `tender.db`

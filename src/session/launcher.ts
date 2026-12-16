@@ -326,7 +326,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   // Past every comment read here, so none is re-sent as a message.
   const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
-  await launch(cfg, io, ses, t.id, (vars) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
+  await launch(cfg, io, ses, t.id, (vars) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   // A feedback round's ticket stays In Review.
@@ -336,7 +336,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
 }
 
 const MIRROR = "A tool outside this session mirrors each phase as a sub-ticket of {{id}}, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. ";
-const NO_MIRROR = "Nothing mirrors them to the tracker; do not touch the tracker yourself. ";
+const NO_MIRROR = "It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. ";
 const FILING = "A tool outside this session files each one once as a new,\nunlabelled ticket and links them from {{id}}; nobody works on them automatically. ";
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
 const HUB = "The `tender` command in this session reaches the coordination hub for {{id}} only, while this claim holds: `tender task show`, `tender task status <text>`, `tender msg <kind> <body>`, `tender msg ls`, `tender asks`, `tender ask <question>` (the same as writing `.tender/run/question.md`), `tender artifact <kind> <json>`, and `tender task new <repo> <title> --body <text>` to propose a follow-up task under {{id}} (refused when {{id}} is itself a follow-up or a planning task). The `.tender/run/` files below stay the way to report phases and findings and open the PR.\n\n";
@@ -442,6 +442,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
   if (!fresh) io.log(`reuse ${wt}`);
   else {
     remove(io, join(dir, `${id}.pushed`));
+    remove(io, join(dir, `${id}.phases.json`));
     await cloneSession(io, r, wt, branch, feedback !== undefined);
   }
   // After the clone: a lone `<ID>.source` would route a non-repo-native ticket to this repo with nothing to clean it up.
@@ -456,7 +457,7 @@ async function launch(cfg: Config, io: Io, r: Session, id: string, prompt: (vars
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: seen }));
   }
   put(io, join(dir, `${id}.agent`), r.model || r.effort ? JSON.stringify({ name: r.agent, model: r.model, effort: r.effort }) : r.agent);
-  if (type) put(io, join(dir, `${id}.type`), JSON.stringify({ name: type.name, instructions: type.instructions }));
+  if (type) put(io, join(dir, `${id}.type`), JSON.stringify({ name: type.name, instructions: type.instructions, ...(type.mirrorPhases && { mirrorPhases: true }) }));
   if (needs) put(io, needsFile, JSON.stringify(needs));
   const services = needs?.compose ? join(dir, `${id}.compose`) : undefined;
   if (services) put(io, join(services, "job.json"), JSON.stringify({ project: composeProject(cfg, r.key, id), repo: r.path, sha: r.baseSha!, file: needs!.compose!, ports } satisfies ComposeJob));

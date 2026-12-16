@@ -474,7 +474,8 @@ test("an unreadable template login never aborts the pass", async () => {
 
 test("a type's agent replaces the repo's whole agent config, so a switch to codex drops claude's model and effort; resume keeps the recorded one", async () => {
   login(Date.now() + 5 * DAY);
-  repoFiles["config.yaml"] = 'agent:\n  name: claude\n  model: "opus[1m]"\n  effort: high\ntypes:\n  - { name: big, match: { labels: [big] }, instructions: instructions/default.md, agent: codex }\n';
+  const types = (mirror: boolean) => `types:\n  - { name: big, match: { labels: [big] }, instructions: instructions/default.md, agent: codex }\n  - { name: default, instructions: instructions/default.md, mirrorPhases: ${mirror} }\n`;
+  repoFiles["config.yaml"] = `agent:\n  name: claude\n  model: "opus[1m]"\n  effort: high\n${types(true)}`;
   const start = async (labels: string[]) => {
     const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels }] });
     const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
@@ -491,10 +492,14 @@ test("a type's agent replaces the repo's whole agent config, so a switch to code
   expect(base.sh).toContain(" --model 'opus[1m]' --effort 'high' \"$(cat ");
   writeFileSync(join(root, "acme/web/gh-1.agent"), JSON.stringify({ name: "codex", model: "gpt-5", effort: "minimal" }));
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
+  repoFiles["config.yaml"] = `agent:\n  name: claude\n${types(false)}`;
+  setBaseSha("d".repeat(40));
   await resume(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
   const sh = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
   expect(sh).toContain(`-- codex --no-daemon --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -m 'gpt-5' -c 'model_reasoning_effort="minimal"' -C `);
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.agent"), "utf8"))).toEqual({ name: "codex", model: "gpt-5", effort: "minimal" });
+  expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.type"), "utf8"))).toMatchObject({ name: "default", mirrorPhases: true });
+  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("mirrors each phase as a sub-ticket of gh-1");
 });
 
 test("agent-model: and agent-effort: labels override the type's agent; an invalid one keeps it and comments once; resume keeps the override", async () => {
@@ -2253,7 +2258,7 @@ test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruc
   const profile = join(root, "profile");
   mkdirSync(join(profile, "instructions"), { recursive: true });
   writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} for {{id}}.");
-  writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
+  writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md, mirrorPhases: true }\n");
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ defaults: { sandbox: "nono", profile } }), io, () => tr, tenderFixture());
@@ -2262,18 +2267,52 @@ test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruc
   expect(prompt).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.");
 });
 
-test("a full tracker's prompt still promises phase mirroring and findings filing", async () => {
-  const { tr } = fakeTracker({ ready: [ticket(1)] });
+test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing, restart keys and a feedback round's stable keys for every type", async () => {
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["type:planned"] }, ticket(2)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(config({ runner: { maxConcurrent: 2 } }), io, () => tr, tenderFixture());
+  const [planned, def] = ["gh-1", "gh-2"].map((id) => readFileSync(join(root, `acme/web/${id}.prompt.md`), "utf8"));
+  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`A tool outside this session files each one once as a new,\nunlabelled ticket and links them from ${id}; nobody works on them automatically. At most 5 entries,`);
+  expect(planned).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
+  expect(def).toContain("It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. Format:");
+  expect(def).not.toContain("mirrors each phase");
+  const progress = 'Record the work as phases in the phases file (below) before you start the first step: one phase per step of\nthe instructions before "When the work is done", and any review as its own phase. The file is your progress\nfor the operator. If those instructions say when to write the phases file or which phases it holds,\nthey win, within the rules below.\n\nPhases file:';
+  for (const p of [planned, def]) expect(p).toContain(progress);
+  expect(planned).toContain("Change no files and do not write the phases file yet.");
+  const kept = "Never rename a key or\n  reuse one for a different step; after a restart, keep the keys already in the phases file. `feedback` and\n  `review` are kept for a feedback round (below): use other keys before it.\n- `title`: one line, max 120 chars. `body`: max 4000 chars. At most 18 phases, so a feedback round can add its two:\n  group steps if there are more.";
+  const skipped = "If you skip a review,\n  mark its phase `done` and retitle it `Skipped review: <short reason>`.";
+  const round = 'Record the round as phases `feedback` and, if the instructions before "When the work is done" have a review, `review`\n(run or skipped): only these keys, the same every round, in place of the phases asked for above, whatever those\ninstructions say.';
+  for (const p of [planned, def]) for (const text of [kept, skipped, round]) expect(p).toContain(text);
+  expect(["gh-1", "gh-2"].map((id) => JSON.parse(readFileSync(join(root, `acme/web/${id}.type`), "utf8")).mirrorPhases)).toEqual([true, undefined]);
+});
+
+test("a type with mirrorPhases on a tracker without phases is not promised mirroring", async () => {
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["type:planned"] }] });
+  delete (tr as Partial<typeof tr>).createPhase;
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config(), io, () => tr, tenderFixture());
-  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("A tool outside this session files each one once as a new,\nunlabelled ticket and links them from gh-1; nobody works on them automatically. At most 5 entries,");
-  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
+  const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
+  expect(prompt).toContain("It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. Format:");
+  expect(prompt).not.toContain("mirrors each phase");
+});
+
+const baseTip = "b".repeat(40);
+const unpushed = (a: string[]) => (a.includes("rev-list") ? { out: `${"c".repeat(40)}\n` } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : noPr(a));
+
+test("a type without mirrorPhases files no sub-ticket and still pushes each done phase", async () => {
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : unpushed(a)));
+  writePhases("gh-1", [phase("a", "done")]);
+  writeFileSync(join(root, "acme/web/gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md" }));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(calls.filter((x) => x.startsWith("create") || x.startsWith("set"))).toEqual([]);
+  expect(cmds.filter((x) => x.includes(" push origin refs/heads/agent/gh-1:refs/heads/agent/gh-1"))).toHaveLength(1);
 });
 
 test("wip push: each phase moving to done pushes the session branch once, under the push profile with the clone's credential", async () => {
   const c = config();
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
-  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : unpushed(a)));
   const envs: (Record<string, string> | undefined)[] = [];
   const run = io.run;
   io.run = (argv, cwd, secs, opts) => (argv.includes("push") && envs.push(opts?.env), run(argv, cwd, secs, opts));
@@ -2298,7 +2337,7 @@ test("wip push: a refused push is logged and tried again next pass; the session 
   const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE });
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
   let refuse = true;
-  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a.includes("push") && refuse ? { code: 1, err: "tender: outside this task's declared area" } : noPr(a)));
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a.includes("push") && refuse ? { code: 1, err: "tender: outside this task's declared area" } : unpushed(a)));
   writePhases("gh-1", [phase("a", "done")]);
   await pass(c, io, () => tr, tenderFixture());
   expect(logs.some((l) => l.includes("push gh-1 failed: ") && l.includes("outside this task's declared area"))).toBe(true);
@@ -2321,6 +2360,7 @@ test("wip push: skipped while parked or handed off, and once a PR exists or was 
     if (a[1] === "pr") return { out: a.join(" ").includes("gh-3") ? '[{"url":"https://github.com/acme/web/pull/3","state":"OPEN"}]' : "[]" };
     if (a[0] === "gh" && a.includes("repos/acme/web/pulls")) return { out: JSON.stringify({ html_url: "https://github.com/acme/web/pull/4" }) };
     if (a.includes("ls-remote")) return { out: "abc\trefs/heads/agent/gh-4\n" };
+    return unpushed(a);
   });
   for (const id of ["gh-1", "gh-2", "gh-3", "gh-4"]) writePhases(id, [phase("a", "done")]);
   writeFileSync(join(root, "acme/web/gh-2.handoff"), "editor\n");
@@ -2330,22 +2370,26 @@ test("wip push: skipped while parked or handed off, and once a PR exists or was 
   expect(cmds.filter((x) => x.includes(" push "))).toEqual([]);
 });
 
-test("wip push: tracker secrets stay out of the push's env", async () => {
+test("wip push: tracker secrets stay out of the rev-list's and the push's env; only the push gets the clone's credential", async () => {
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : unpushed(a)));
   writePhases("gh-1", [phase("a", "done")]);
-  const [env, ...more] = await envOf((a) => a.includes("push"), (io) => pass(config(), io, () => tr, tenderFixture()), io);
+  const [revList, push, ...more] = await envOf((a) => a.includes("rev-list") || a.includes("push"), (io) => pass(config(), io, () => tr, tenderFixture()), io);
   expect(more).toEqual([]);
-  for (const k of SECRETS) expect(env).not.toHaveProperty(k);
+  for (const env of [revList, push]) for (const k of SECRETS) expect(env).not.toHaveProperty(k);
+  expect(revList!.GH_CONFIG_DIR).not.toBe(join(root, "acme/web/gh-1.gh"));
+  expect(push!.GH_CONFIG_DIR).toBe(join(root, "acme/web/gh-1.gh"));
 });
 
-test("wip push: a fresh clone forgets the keys pushed for an earlier one", async () => {
+test("wip push: a fresh clone forgets the keys pushed and the phases sent for an earlier one", async () => {
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   mkdirSync(join(root, "acme/web"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1.pushed"), '["a"]');
+  writeFileSync(join(root, "acme/web/gh-1.phases.json"), '{"a":"done"}');
   await pass(config(), fakeIo(noPr).io, () => tr, tenderFixture());
   expect(existsSync(join(root, "acme/web/gh-1"))).toBe(true);
   expect(existsSync(join(root, "acme/web/gh-1.pushed"))).toBe(false);
+  expect(existsSync(join(root, "acme/web/gh-1.phases.json"))).toBe(false);
 });
 
 test("wip push: refreshes the claim's token only when a push is due; refuses a clone whose .git is not a directory; on a none lane uses the claim's App token file", async () => {
@@ -2355,9 +2399,9 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   const fresh: string[] = [];
   const worker = { fresh: async (repo: string, id: string) => void fresh.push(`${repo}/${id}`) };
   const envs: Record<string, string>[] = [];
-  const { io, cmds } = fakeIo();
+  const { io, cmds } = fakeIo(unpushed);
   const run = io.run;
-  io.run = (argv, cwd, secs, opts) => (envs.push(opts!.env as Record<string, string>), run(argv, cwd, secs, opts));
+  io.run = (argv, cwd, secs, opts) => (argv.includes("push") && envs.push(opts!.env as Record<string, string>), run(argv, cwd, secs, opts));
   writePhases("gh-1", [phase("a", "todo")]);
   await pushPhases(r, t, io, dir, "/tender", worker);
   expect([fresh, cmds]).toEqual([[], []]);
@@ -2369,7 +2413,7 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   mkdirSync(join(dir, "gh-1/.git"));
   writeFileSync(join(dir, "gh-1.ghtoken"), "");
   await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("the hub refused this claim a GitHub token");
-  expect(cmds).toEqual([]);
+  expect(cmds.filter((x) => x.startsWith("git "))).toEqual([`git -C ${r.path} for-each-ref --format=%(objectname) refs/remotes/origin/main`, `git -c core.commitGraph=false --git-dir=${dir}/gh-1/.git --work-tree=${dir}/gh-1 -C ${dir}/gh-1 rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip}`]);
   writeFileSync(join(dir, "gh-1.ghtoken"), "ghs_x");
   await pushPhases(r, t, io, dir, "/tender", worker);
   expect(fresh).toEqual(["acme/web/gh-1", "acme/web/gh-1"]);
@@ -2379,6 +2423,79 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
   await pushPhases(r, t, io, dir, "/tender", worker);
   expect(envs[1]).not.toHaveProperty("GIT_CONFIG_VALUE_1");
+});
+
+test("wip push: a done phase with no commits beyond the base branch pushes nothing and refreshes no token; its key is recorded and not checked again", async () => {
+  const dir = join(root, "acme/web");
+  const wt = join(dir, "gh-1");
+  const t = { ...ticket(1), repo: "acme/web" };
+  const r = config().repos["acme/web"]!;
+  const fresh: string[] = [];
+  const worker = { fresh: async (repo: string, id: string) => void fresh.push(`${repo}/${id}`) };
+  let sha = "";
+  const { io, cmds: all } = fakeIo((a) => (a.includes("rev-list") ? { out: sha } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : undefined));
+  const cmds = () => all.filter((x) => x.includes(" rev-list ") || x.includes(" push "));
+  writePhases("gh-1", [phase("a", "done")]);
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  const revList = `nono run --no-rollback-prompt --profile /tender/nono/tender-check.json --read ${wt} --read ${root}/src-web/.git/objects -- ${GIT.join(" ")} -c core.commitGraph=false --git-dir=${wt}/.git --work-tree=${wt} -C ${wt} rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip}`;
+  expect([fresh, cmds()]).toEqual([[], [revList]]);
+  expect(JSON.parse(readFileSync(`${wt}.pushed`, "utf8"))).toEqual(["a"]);
+  sha = `${"c".repeat(40)}\n`;
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect(cmds()).toHaveLength(1);
+  writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect(fresh).toEqual(["acme/web/gh-1"]);
+  expect(cmds()).toHaveLength(3);
+  expect(cmds()[1]).toBe(revList);
+  expect(cmds()[2]).toEndWith(" push origin refs/heads/agent/gh-1:refs/heads/agent/gh-1");
+  expect(JSON.parse(readFileSync(`${wt}.pushed`, "utf8"))).toEqual(["a", "b"]);
+});
+
+test("wip push: a failed rev-list records nothing and pushes nothing; the next pass retries", async () => {
+  const dir = join(root, "acme/web");
+  const t = { ...ticket(1), repo: "acme/web" };
+  const r = config().repos["acme/web"]!;
+  const fresh: string[] = [];
+  const worker = { fresh: async (repo: string, id: string) => void fresh.push(`${repo}/${id}`) };
+  let fail = true;
+  const { io, cmds } = fakeIo((a) => (a.includes("rev-list") && fail ? { code: 128, err: "fatal: bad revision" } : unpushed(a)));
+  writePhases("gh-1", [phase("a", "done")]);
+  writeFileSync(join(dir, "gh-1.pushed"), '["x"]');
+  await expect(pushPhases(r, t, io, dir, "/tender", worker)).rejects.toThrow("bad revision");
+  expect([fresh, cmds.filter((x) => x.includes(" push ")), readFileSync(join(dir, "gh-1.pushed"), "utf8")]).toEqual([[], [], '["x"]']);
+  fail = false;
+  await pushPhases(r, t, io, dir, "/tender", worker);
+  expect(cmds.filter((x) => x.includes(" push "))).toHaveLength(1);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.pushed"), "utf8"))).toEqual(["x", "a"]);
+});
+
+test("wip push: a stale origin/agent/<ID> in the clone does not hide commits beyond the base from the push", async () => {
+  const origin = join(root, "origin.git");
+  const base = join(root, "src-web");
+  const dir = join(root, "acme/web");
+  const wt = join(dir, "gh-1");
+  const sh = (...a: string[]) => Bun.spawnSync(a, { stdout: "pipe", stderr: "pipe" });
+  const ok = (...a: string[]) => expect(sh(...a).exitCode).toBe(0);
+  rmSync(base, { recursive: true, force: true });
+  rmSync(wt, { recursive: true, force: true });
+  ok("git", "init", "-q", "--bare", "-b", "main", origin);
+  ok("git", "clone", "-q", origin, base);
+  ok("git", "-C", base, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i");
+  ok("git", "-C", base, "push", "-q", "origin", "HEAD:main");
+  ok("git", "clone", "-q", "-b", "main", origin, wt);
+  ok("git", "-C", wt, "checkout", "-q", "-b", "agent/gh-1");
+  ok("git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "work");
+  ok("git", "-C", wt, "push", "-q", "origin", "agent/gh-1");
+  ok("git", "-C", origin, "branch", "-q", "-D", "agent/gh-1");
+  const { io } = fakeIo((x) => {
+    if (x[0] !== "git") return undefined;
+    const r = sh(...GIT, "-c", "protocol.file.allow=always", ...x.slice(1));
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  });
+  writePhases("gh-1", [phase("a", "done")]);
+  await pushPhases(config({ repos: [{ name: "acme/web", path: base, baseBranch: "main", sandbox: "none" }], ...BARE }).repos["acme/web"]!, { ...ticket(1), repo: "acme/web" }, io, dir, "/tender", { fresh: async () => {} });
+  expect(sh("git", "-C", origin, "rev-parse", "agent/gh-1").stdout.toString().trim()).toBe(sh("git", "-C", wt, "rev-parse", "agent/gh-1").stdout.toString().trim());
 });
 
 test("a none lane's session script gives git the claim's App token file as its only github.com credential; no file keeps the host's, an empty one fails the start", () => {

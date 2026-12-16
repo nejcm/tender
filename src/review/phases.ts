@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Worker } from "../node/worker";
 import type { Io, Ticket } from "../types";
+import { withFile } from "../ui/tail";
 import { put, readRun } from "../util";
 
 export type PhaseStatus = "todo" | "in-progress" | "done";
@@ -73,10 +74,19 @@ export function phaseProgress(dir: string, id: string) {
   }
 }
 
+function mirrorsPhases(dir: string, id: string) {
+  const t = withFile(join(dir, `${id}.type`), (fd, st) => {
+    try {
+      return st.size <= 4096 ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
+    } catch {}
+  });
+  return typeof t?.name === "string" && typeof t.instructions === "string" && t.mirrorPhases === true;
+}
+
 // `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.
-/** Sends the agent's phases to the hub, which mirrors them as sub-tickets of a ticket whose tracker has them, whenever a phase is new or moved forward. */
+/** Sends the agent's phases to the hub, which mirrors them as sub-tickets of a ticket whose tracker has them and whose type mirrors phases, whenever a phase is new or moved forward. */
 export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: string, final: boolean, worker: Pick<Worker, "attach">) {
-  if (!t.hub?.phases) return;
+  if (!t.hub?.phases || !mirrorsPhases(dir, t.id)) return;
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
   const sidecar = join(dir, `${t.id}.phases.json`);
