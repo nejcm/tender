@@ -16,8 +16,10 @@ Once the PR is open, rewriting the file ends a feedback round (below); the PR ke
 Read GitHub only with `gh api repos/{{repo}}/...` (GET; no `-f`/`-F`, which turn it into a POST). `gh pr` and
 `gh issue` commands and every GitHub write fail in this session.
 
-If you split the work into phases, record them in the phases file (below) before you start the first one,
-and keep it current as you go.
+Record the work as phases in the phases file (below) before you start the first step: one phase per step of
+the instructions before "When the work is done", and any review as its own phase. The file is your progress
+for the operator. If those instructions say when to write the phases file or which phases it holds,
+they win.
 
 Phases file: `.tender/run/phases.json` in this clone (git ignores `.tender/run/`; never commit it).
 {{mirror}}Format:

@@ -84,7 +84,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
   }
 }
 
-/** Pushes `agent/<ID>` from the host once per phase the agent marks done, keys recorded in `<ID>.pushed`; a failed push throws and is tried again next pass. */
+/** Pushes `agent/<ID>` from the host once per phase the agent marks done while the clone has unpushed commits, keys recorded in `<ID>.pushed`; a failed push throws and is tried again next pass. */
 export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, tenderDir: string, worker: Pick<Worker, "fresh">) {
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
@@ -94,13 +94,20 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
   if (!due.length) return;
   const wt = join(dir, t.id);
   if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${wt}/.git is not a directory`);
-  await worker.fresh(t.repo, t.id);
   const ref = `refs/heads/${agentBranch(t.id)}`;
-  // The session controls this .git, so the push runs where the session's own would: its sandbox and credential, its pre-push hook.
   const nono = r.sandbox === "nono";
-  const box = nono ? nonoRun("tender-push", tenderDir, [["--allow", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
-  const env = { ...withoutTrackerSecrets(), ...forgeOf(t.repo).sessionEnv(wt, nono) };
-  await write(io, [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, "push", "origin", `${ref}:${ref}`], undefined, undefined, { env });
+  const objects = join(r.path, ".git", "objects");
+  const pinned = [`--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt];
+  // The session controls this .git, so on nono lanes git reads it read-only, with no network or credentials; a branch with nothing beyond origin would only leave an empty agent/<ID> on the remote.
+  const check = nono ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", objects]]) : [];
+  const unpushed = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, "--not", "--remotes=origin"], undefined, undefined, { env: withoutTrackerSecrets() })).trim();
+  if (unpushed) {
+    await worker.fresh(t.repo, t.id);
+    // The push runs where the session's own would: its sandbox and credential, its pre-push hook.
+    const box = nono ? nonoRun("tender-push", tenderDir, [["--allow", wt], ["--read", objects]]) : [];
+    const env = { ...withoutTrackerSecrets(), ...forgeOf(t.repo).sessionEnv(wt, nono) };
+    await write(io, [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, ...pinned, "push", "origin", `${ref}:${ref}`], undefined, undefined, { env });
+  }
   for (const p of due) pushed.add(p.key);
   put(io, file, JSON.stringify([...pushed]));
 }
