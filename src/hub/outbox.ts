@@ -3,7 +3,7 @@ import { append, tx } from "../db";
 import { foreignPr, forgeOf, prThread } from "../forges";
 import { createHash } from "node:crypto";
 import { MAX_FINDINGS, sanitized, unmention } from "../review/findings";
-import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK } from "../review/phases";
+import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK, ROUND_KEYS } from "../review/phases";
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
 import { clean, defang, excerpt, has, landed } from "../util";
 import { plugins } from "../trackers/plugins";
@@ -205,7 +205,7 @@ async function created(db: Database, r: Row, name: string, create: (go: () => vo
 }
 const skipped = (r: Row, why: string) => `outbox ${r.id} (T-${r.task_id} ${r.op}) skipped: ${why}`;
 
-/** Queues inside the caller's transaction what a holder's artifact mirrors on its task's ticket: each phase's sub-ticket at its status (a `done` held at `in-progress` until `final`), once per key and status and never moving back, and a finding's ticket once per content. Refuses a task's 21st phase key or 6th finding. */
+/** Queues inside the caller's transaction what a holder's artifact mirrors on its task's ticket: each phase's sub-ticket at its status (a `done` held at `in-progress` until `final`), once per key and status and never moving back, and a finding's ticket once per content. Refuses a task's 21st phase key besides the round keys, or 6th finding. */
 export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }) {
   const ref = ticketRef(db, h.taskId);
   if (!ref) return;
@@ -224,7 +224,8 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
     const status = !h.body.final && p.status === "done" ? "in-progress" : p.status;
     const key = (s: string) => `phase:T-${h.taskId}:${p.key}:${s}`;
     if (statuses.slice(RANK[status]).some((s) => queued(key(s)))) continue;
-    if (!statuses.some((s) => queued(key(s))) && count("SELECT count(DISTINCT json_extract(payload, '$.key')) AS n FROM outbox WHERE task_id = ? AND op = 'phase'") >= MAX_PHASES) throw new HubError("bad_request", 400, `T-${h.taskId} mirrors at most ${MAX_PHASES} phases`);
+    const capped = !ROUND_KEYS.includes(p.key) && !statuses.some((s) => queued(key(s)));
+    if (capped && count(`SELECT count(DISTINCT json_extract(payload, '$.key')) AS n FROM outbox WHERE task_id = ? AND op = 'phase' AND json_extract(payload, '$.key') NOT IN (${ROUND_KEYS.map((k) => `'${k}'`).join(", ")})`) >= MAX_PHASES) throw new HubError("bad_request", 400, `T-${h.taskId} mirrors at most ${MAX_PHASES} phases`);
     enqueue(db, at, actor, h.taskId, { op: "phase", ...p, status }, key(status), h, ref);
   }
 }

@@ -552,6 +552,20 @@ test("a phases artifact is validated and its task gets at most 20 phase keys", a
   expect(s.rows().length).toBe(20);
 });
 
+test("a feedback round's keys never count toward the task's 20 other phase keys, so a retry that picked new ones cannot crowd it out", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const keys = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status: "todo" }));
+  expect((await post("phases", { phases: keys(0, 10) }))[0]).toBe(200);
+  expect((await post("phases", { phases: keys(10, 8) }))[0]).toBe(200);
+  const round = [{ key: "feedback", title: "Feedback", status: "in-progress" }, { key: "review", title: "Review", status: "todo" }];
+  expect(await post("phases", { phases: round })).toEqual([200, expect.anything()]);
+  expect((await post("phases", { phases: keys(18, 2) }))[0]).toBe(200);
+  expect(await post("phases", { phases: round })).toEqual([200, expect.anything()]);
+  expect((await post("phases", { phases: keys(20, 1) }))[1]).toMatchObject({ error: "bad_request", message: "T-1 mirrors at most 20 phases" });
+  expect(s.rows().length).toBe(22);
+});
+
 test("a tracker without phases or createTicket skips the row once, with no error and no alert", async () => {
   const s = setup();
   const post = artifactPost(s);
