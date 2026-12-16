@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Config, Io, McpServer, Profile, Repo, Share, Source } from "../types";
 import { reserved, SECRET } from "./repo-config";
 import { defaultProfile, loadProfile } from "./profile";
-import { AGENT_NAMES, AGENTS, MODEL, type AgentName } from "../agents";
+import { AGENT_CLIS, AGENT_NAMES, AGENTS, MODEL, type AgentName } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
 import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
 import { NATIVE } from "../node/tender";
@@ -46,7 +46,7 @@ export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repo
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
-export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network", "secrets", "mcp"];
+export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
@@ -180,6 +180,10 @@ export function parseConfig(raw: any, base: string): Config {
     const s = shaped(def, at, MCP_KEYS);
     if (!s) continue;
     check(str(s.command) ? s.url === undefined && s.headers === undefined && strings(s.args) && stringMap(s.env) : https(s.url) && s.command === undefined && s.args === undefined && s.env === undefined && stringMap(s.headers), `${at}: { command, args?, env? } or { url: "https://…", headers? }, args a string array, env and headers objects of strings`);
+    const { env, headers, ...rest } = s;
+    const refs = (v: unknown) => JSON.stringify(v ?? null).includes("${");
+    // Some agents pass a server env vars only by their own name and expand nothing, so a reference must take a shape every agent can say.
+    check(!refs(rest) && Object.entries(env ?? {}).every(([k, x]) => !refs(k) && (!refs(x) || x === `\${${k}}`)) && Object.entries(headers ?? {}).every(([h, x]) => !refs(h) && (!refs(x) || /^\$\{[^}]*\}$/.test(x as string) || (h.toLowerCase() === "authorization" && /^Bearer \$\{[^}]*\}$/.test(x as string)))), `${at}: "\${NAME}" only as the whole value of env.NAME or of a header, or as "Bearer \${NAME}" in headers.Authorization`);
     check(s.domains === undefined || (Array.isArray(s.domains) && s.domains.every(validHost)), `${at}.domains: array of lowercase hosts, as in network`);
     for (const k of ["read", "allow"]) check(strings(s[k]), `${at}.${k}: array of paths`);
     mcpServers[name] = { ...s, ...(s.read && { read: paths(s.read) }), ...(s.allow && { allow: paths(s.allow) }) };
@@ -203,6 +207,7 @@ export function parseConfig(raw: any, base: string): Config {
       network: or(v.network, "open"),
       secrets: obj(v.secrets) ? Object.fromEntries(Object.entries(v.secrets).map(([k, x]) => [k, obj(x) && str(x.file) ? { ...x, file: expand(x.file, base) } : x])) : or(v.secrets, {}),
       mcp: or(v.mcp, []),
+      agentClis: or(v.agentClis, []),
     };
     check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
     check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
@@ -225,6 +230,7 @@ export function parseConfig(raw: any, base: string): Config {
     }
     check(r.sandbox !== "none" || !obj(r.secrets) || !Object.keys(r.secrets).length, `${at}.secrets: needs sandbox "nono": a key reaches a session only as a nono phantom`);
     check(Array.isArray(r.mcp) && r.mcp.every((n: unknown) => typeof n === "string" && Object.hasOwn(mcpServers, n)), `${at}.mcp: array of names in mcpServers`);
+    check(Array.isArray(r.agentClis) && r.agentClis.every((n: unknown) => typeof n === "string" && Object.hasOwn(AGENT_CLIS, n)), `${at}.agentClis: array of ${Object.keys(AGENT_CLIS).map((n) => `"${n}"`).join(", ")}`);
     // Checked on each merged repo entry only: defaults may pick a server whose keys each repo sets.
     for (const n of key && Array.isArray(r.mcp) ? r.mcp : []) {
       const s = mcpServers[n] ?? {};

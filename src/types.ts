@@ -32,6 +32,8 @@ export interface Repo {
   secrets: Record<string, Secret>;
   /** Names in `Config.mcpServers` that the repo's sessions get. */
   mcp: string[];
+  /** Names in `AGENT_CLIS` whose exe and real login dirs the repo's nono sessions get. */
+  agentClis: string[];
   profile: Profile;
 }
 

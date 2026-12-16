@@ -181,7 +181,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile and network mode in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, then lists the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile and network mode in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -192,6 +192,11 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
     const res = await io.run([...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "ls-remote", "-q", "origin", "HEAD"], undefined, 60, { env: noPrompt, detached: true });
     if (res.code !== 0) say(`${r.key}: git ls-remote origin failed: ${res.err.trim().split("\n").at(-1)}`);
     ok &&= res.code === 0;
+  }
+  // Every session seeds every agent's config dir, sandboxed or not.
+  for (const a of AGENT_NAMES) {
+    const note = AGENTS[a].doctor(io.home, true, authName(cfg, a)).note;
+    if (note) say(note);
   }
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {

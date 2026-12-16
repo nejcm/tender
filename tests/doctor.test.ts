@@ -136,6 +136,17 @@ test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, remo
   expect(scratch()).toEqual([]);
 });
 
+test("doctor: names the MCP servers the Codex session template loads whatever a repo's mcp, its agent or its sandbox", async () => {
+  mkdirSync(join(root, ".codex-tender"));
+  writeFileSync(join(root, ".codex-tender/config.toml"), '[mcp_servers.node_repl]\ncommand = "node"\n');
+  const note = `${join(root, ".codex-tender/config.toml")} has MCP servers every Codex session loads, whatever its repo's mcp: node_repl`;
+  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" }, ...BARE }), "linux"], [config(), "linux"], [config(), "darwin"]] as const) {
+    const lines: string[] = [];
+    await doctor(cfg, fakeIo().io, TENDER_DIR, (m) => lines.push(m), platform);
+    expect(lines.filter((l) => l === note).length).toBe(1);
+  }
+});
+
 test("doctor: probes each network mode the agent's repos use, labelled with it; an open repo with intake rules or outside feedback authors notes the skipped private-repo warning", async () => {
   repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
   for (const d of ["src-web", "src-api", "src-docs"]) mkdirSync(join(root, d));

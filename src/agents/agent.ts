@@ -5,7 +5,7 @@ import type { Deliverer } from "../node/deliver";
 import type { Failure } from "./failure";
 import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live } from "../session/state";
-import type { Io, Repo } from "../types";
+import type { Io, McpServer, Repo } from "../types";
 import { clean, save } from "../util";
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
@@ -94,8 +94,8 @@ export interface Agent {
   home(wt: string): string;
   /** Env prefixes a repo script secret may not use. */
   envPrefixes: string[];
-  /** Makes the session's config dir fresh at each start. */
-  seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean }): void;
+  /** Makes the session's config dir fresh at each start; `mcp`, the repo's picked MCP servers by name. */
+  seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean; mcp?: Record<string, McpServer> }): void;
   /** Its credential sources; the first is the default. */
   auth: Record<string, AuthSource>;
   /** One transcript line as tail events, [kind, detail]; [] for any other shape. */
@@ -129,7 +129,7 @@ export interface Agent {
     reply(out: string): unknown;
   };
   /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent, `source` its selected auth source. */
-  doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] } };
+  doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] }; note?: string };
   /** Its first-run checklist lines, [check, applies only with the sandbox]. */
   manual: [string, boolean][];
 }

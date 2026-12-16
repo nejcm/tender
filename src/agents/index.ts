@@ -12,6 +12,12 @@ export const AGENT_NAMES = ["claude", "codex"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
 export const AGENTS: Record<AgentName, Agent> = { claude, codex };
 export const DEFAULT_AGENT: AgentName = "claude";
+/** Other agent CLIs a repo's `agentClis` may grant: each exe's name and the home-relative dirs it writes. Not `agent`, which can be another vendor's CLI. */
+export const AGENT_CLIS: Record<string, string[]> = {
+  "cursor-agent": [".cursor", ".config/cursor", ".local/share/cursor-agent"],
+  opencode: [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"],
+  agy: [".gemini"],
+};
 export const DEVICE_AUTH = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.deviceAuth));
 export const EXPIRES = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.expires));
 

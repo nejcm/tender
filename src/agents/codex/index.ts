@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { type Agent, argSummary, jsonl, textOf, tmpHome, UUID } from "../agent";
 import { claudeHome } from "../claude";
 import { writeFileSync } from "node:fs";
-import { codexHooksWarning, codexHubSource, codexSource, seedCodex } from "./login";
+import { codexHooksWarning, codexHubSource, codexSource, codexTemplateMcp, seedCodex } from "./login";
 import { apiKey } from "../api-key";
 import type { Deliverer } from "../../node/deliver";
 import type { FailureCause } from "../../protocol";
@@ -44,10 +44,10 @@ export const codex: Agent = {
   efforts: ["minimal", "low", "medium", "high", "xhigh"],
   home: codexHome,
   envPrefixes: ["CODEX", "OPENAI"],
-  seed: (io, wt, root, { primary }) => {
+  seed: (io, wt, root, { primary, mcp }) => {
     const warning = primary && codexHooksWarning(io.home);
     if (warning) io.log(warning);
-    seedCodex(io, codexHome(wt), root);
+    seedCodex(io, codexHome(wt), root, mcp);
   },
   auth: {
     login: codexSource(codexHome),
@@ -98,7 +98,7 @@ export const codex: Agent = {
     const domains = source === "api-key" ? ["api.openai.com"] : ["chatgpt.com", "auth.openai.com"];
     return {
       deny: { probe: "reads of the Codex API-key file are denied", write: [], read: [join(home, API_KEY_FILE)] },
-      ...(primary && { reach: { probe: `Codex reaches ${domains.join(" and ")}`, domains } }),
+      ...(primary && { reach: { probe: `Codex reaches ${domains.join(" and ")}`, domains }, note: codexTemplateMcp(home) }),
     };
   },
   manual: [["a Codex session is in the app history", false]],

@@ -20,7 +20,7 @@ test("config: defaults applied and errors listed", () => {
   expect(c.reposRoot).toMatch(/\/\.tender\/repos$/);
   expect(c.sources[0]).toEqual({ name: "web", tracker: "github", readyLabel: "agent", needsHumanLabel: "needs-human", inProgressLabel: "in-progress", inReviewLabel: "in-review", readyToMergeLabel: "ready-to-merge" });
   expect(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }).sources[0]).toEqual({ name: "web", tracker: "linear", readyLabel: "agent", needsHumanLabel: "needs-human", team: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", done: ["Done"] });
-  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", network: "open", secrets: {}, mcp: [], profile: defaultProfile() });
+  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", network: "open", secrets: {}, mcp: [], agentClis: [], profile: defaultProfile() });
   const c2 = config({ reposRoot: "/r", repos: ["acme/web", { name: "acme/api", maxConcurrent: 1, baseBranch: "dev" }] });
   expect(web(c2).path).toBe("/r/acme/web");
   expect(c2.repos["acme/api"]).toMatchObject({ path: "/r/acme/api", sandbox: "nono", maxConcurrent: 1, baseBranch: "dev" });
@@ -231,6 +231,17 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
   bad({ ...mixed, defaults: { sandbox: "none" }, repos: [{ name: "acme/web", sandbox: "nono", secrets: { FC: fc } }, { name: "acme/api", path: "/b" }] }, "repos: secrets (acme/web) need every repo");
   expect(web(config({ mcpServers, defaults: { sandbox: "nono", mcp: ["firecrawl"] }, repos: [{ name: "acme/web", secrets: { FIRECRAWL_API_KEY: fc } }] })).mcp).toEqual(["firecrawl"]);
   bad({ mcpServers, defaults: { sandbox: "nono", mcp: ["firecrawl"] } }, "repos[0] (acme/web).mcp: firecrawl uses ${FIRECRAWL_API_KEY}");
+});
+
+test("config: agentClis takes names from the fixed table; an MCP server takes a secret reference only where every agent can pass it", () => {
+  expect(web(config({ defaults: { sandbox: "nono", agentClis: ["opencode", "cursor-agent", "agy"] } })).agentClis).toEqual(["opencode", "cursor-agent", "agy"]);
+  for (const v of [["agent"], "opencode", [1]]) expect(() => config({ defaults: { sandbox: "nono", agentClis: v } })).toThrow('defaults.agentClis: array of "cursor-agent", "opencode", "agy"');
+  const ok = { command: "x", env: { K: "${K}", MODE: "fast" } };
+  const http = { url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer ${K}", "X-Key": "${K}", "X-Team": "a" } };
+  expect(Object.keys(config({ mcpServers: { ok, http } }).mcpServers)).toEqual(["ok", "http"]);
+  for (const s of [{ command: "x", env: { OTHER: "${K}" } }, { command: "x", args: ["--key", "${K}"] }, { command: "${K}" }, { url: "https://mcp.example.com/mcp", headers: { "X-Key": "Token ${K}" } }, { url: "https://mcp.example.com/mcp", headers: { "X-Key": "Bearer ${K}" } }, { command: "x", read: ["/${K}"] }, { command: "x", env: { "${K}": "plain" } }, { url: "https://mcp.example.com/mcp", headers: { "${K}": "a" } }]) {
+    expect(() => config({ mcpServers: { s } })).toThrow('mcpServers.s: "${NAME}" only as the whole value of env.NAME or of a header, or as "Bearer ${NAME}" in headers.Authorization');
+  }
 });
 
 test("config: a profile in defaults or on a repo entry, each validated once; tender's own by default", () => {

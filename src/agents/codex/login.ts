@@ -3,7 +3,7 @@ import { closeSync, constants as C, copyFileSync, existsSync, fstatSync, mkdirSy
 import { dirname, join } from "node:path";
 import { pick, type AuthSource } from "../agent";
 import type { HubLoginState, LoginBroker } from "../../protocol";
-import type { Io } from "../../types";
+import type { Io, McpServer } from "../../types";
 import { inDir, once, write } from "../../util";
 
 /** The ChatGPT login sessions copy, relative to home; only the host holds and uses its refresh token. */
@@ -166,7 +166,50 @@ export function codexHooksWarning(home: string) {
   if (marks !== "be") return `${file} lacks tender's state hooks or their markers are damaged, so the session never reads idle and gets no answers or PR feedback: remove any damaged markers, then run \`scripts/codex-hooks.sh ~/.codex-tender/config.toml\``;
 }
 
-export function seedCodex(io: Io, dir: string, root: string) {
+// nono's proxy vars, which Codex keeps from a stdio server unless named in env_vars; its CA vars pass by default.
+const PROXY_ENV = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_USE_ENV_PROXY"];
+// JSON escapes every character a TOML basic string forbids except DEL.
+const tomlStr = (s: string) => JSON.stringify(s).replaceAll("\x7f", "\\u007F");
+const tomlArr = (a: string[]) => `[${a.map(tomlStr).join(", ")}]`;
+const tomlTable = (o: [string, string][]) => (o.length ? `{ ${o.map(([k, v]) => `${tomlStr(k)} = ${tomlStr(v)}`).join(", ")} }` : undefined);
+const ref = (v: string) => /^\$\{(.+)\}$/.exec(v)?.[1];
+const BEARER = /^Bearer \$\{(.+)\}$/;
+
+// A `${NAME}` reference becomes a variable Codex reads from the session env, which holds the phantom.
+function codexMcp(servers: Record<string, McpServer>) {
+  return Object.entries(servers).map(([name, s]) => {
+    const lines = [`[mcp_servers.${name}]`];
+    const put = (k: string, v: string | undefined) => v && lines.push(`${k} = ${v}`);
+    if (s.command) {
+      const env = Object.entries(s.env ?? {});
+      put("command", tomlStr(s.command));
+      put("args", s.args && tomlArr(s.args));
+      put("env", tomlTable(env.filter(([, v]) => !ref(v))));
+      put("env_vars", tomlArr([...env.flatMap(([, v]) => ref(v) ?? []), ...PROXY_ENV]));
+    } else {
+      const headers = Object.entries(s.headers ?? {});
+      const bearer = headers.find(([h, v]) => h.toLowerCase() === "authorization" && BEARER.test(v));
+      const rest = headers.filter((e) => e !== bearer);
+      put("url", tomlStr(s.url!));
+      put("bearer_token_env_var", bearer && tomlStr(BEARER.exec(bearer[1])![1]!));
+      put("http_headers", tomlTable(rest.filter(([, v]) => !ref(v))));
+      put("env_http_headers", tomlTable(rest.flatMap(([h, v]): [string, string][] => (ref(v) ? [[h, ref(v)!]] : []))));
+    }
+    return `\n${lines.join("\n")}\n`;
+  }).join("");
+}
+
+/** A note naming the template's own MCP servers, which every Codex session loads beside a repo's `mcp`. */
+export function codexTemplateMcp(home: string) {
+  const file = join(home, ".codex-tender/config.toml");
+  let names: string[] = [];
+  try {
+    names = Object.keys(parsed(readFileSync(file, "utf8"))?.mcp_servers ?? {});
+  } catch {}
+  if (names.length) return `${file} has MCP servers every Codex session loads, whatever its repo's mcp: ${names.join(", ")}`;
+}
+
+export function seedCodex(io: Io, dir: string, root: string, servers: Record<string, McpServer> = {}) {
   const tpl = join(io.home, ".codex-tender");
   io.log(`${io.dry ? "dry: " : ""}seed ${dir} from ${tpl}`);
   if (io.dry) return;
@@ -177,21 +220,23 @@ export function seedCodex(io: Io, dir: string, root: string) {
   // Copies, not links: Codex rewrites config.toml in place, and the template stays out of the sandbox.
   for (const f of ["config.toml", "hooks.json"]) if (existsSync(join(tpl, f))) copyFileSync(join(tpl, f), join(dir, f));
   const cfg = join(dir, "config.toml");
-  const old = existsSync(cfg) ? readFileSync(cfg, "utf8") : "";
-  if (trusted(old, root)) return;
-  // JSON escapes every character a TOML basic string forbids except DEL.
-  const next = `${old}\n[projects.${JSON.stringify(root).replaceAll("\x7f", "\\u007F")}]\ntrust_level = "trusted"\n`;
-  if (!trusted(next, root)) throw new Error(`${join(tpl, "config.toml")} cannot take a trust entry for ${root} (invalid TOML, an inline \`projects\` table, or that path already untrusted): fix it by hand`);
-  writeFileSync(cfg, next);
+  const copied = existsSync(cfg) ? readFileSync(cfg, "utf8") : "";
+  const old = copied + codexMcp(servers);
+  const next = trusted(old, root) ? old : `${old}\n[projects.${tomlStr(root)}]\ntrust_level = "trusted"\n`;
+  // TOML lets a later table define a parent the template left implicit, such as `[mcp_servers.x.env]`.
+  const clash = Object.keys(servers).some((n) => Object.hasOwn(parsed(copied)?.mcp_servers ?? {}, n));
+  if (clash || !trusted(next, root)) throw new Error(`${join(tpl, "config.toml")} cannot take a trust entry for ${root} (invalid TOML, an inline \`projects\` or \`mcp_servers\` table, a template server the repo's mcp also names, or that path already untrusted): fix it by hand`);
+  if (next !== copied) writeFileSync(cfg, next);
 }
 
-const trusted = (toml: string, root: string) => {
+const parsed = (toml: string): any => {
   try {
-    return (Bun.TOML.parse(toml) as any).projects?.[root]?.trust_level === "trusted";
+    return Bun.TOML.parse(toml);
   } catch {
-    return false;
+    return undefined;
   }
 };
+const trusted = (toml: string, root: string) => parsed(toml)?.projects?.[root]?.trust_level === "trusted";
 
 let codexFailed = { stamp: "", until: 0 };
 // Bun's parse errors can quote the token they choked on, so only the error's code or name is logged.

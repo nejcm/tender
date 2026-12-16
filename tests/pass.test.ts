@@ -720,6 +720,32 @@ test("seedCodex: the trust entry round-trips any path, keeps an existing one, an
   }
 });
 
+test("seedCodex: the picked MCP servers follow the template's config, a reference passed by name, and a template server of the same name is refused", () => {
+  const tpl = join(root, ".codex-tender");
+  const dir = join(root, "acme/web/gh-1.codex");
+  mkdirSync(tpl, { recursive: true });
+  const template = 'model = "m"\n\n[mcp_servers.node_repl]\ncommand = "node"\n';
+  writeFileSync(join(tpl, "config.toml"), template);
+  const servers = {
+    fire: { command: "firecrawl-mcp", args: ["--stdio"], env: { FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY}", MODE: 'a"b' }, domains: ["x.dev"], read: ["/ro"] },
+    remote: { url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer ${FIRECRAWL_API_KEY}", "X-Key": "${FIRECRAWL_API_KEY}", "X-Team": "a" } },
+  };
+  seedCodex(fakeIo().io, dir, "/r", servers);
+  const text = readFileSync(join(dir, "config.toml"), "utf8");
+  expect(text.startsWith(template)).toBe(true);
+  const proxy = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_USE_ENV_PROXY"];
+  const parsed = Bun.TOML.parse(text) as any;
+  expect(parsed.mcp_servers).toEqual({
+    node_repl: { command: "node" },
+    fire: { command: "firecrawl-mcp", args: ["--stdio"], env: { MODE: 'a"b' }, env_vars: ["FIRECRAWL_API_KEY", ...proxy] },
+    remote: { url: "https://mcp.example.com/mcp", bearer_token_env_var: "FIRECRAWL_API_KEY", http_headers: { "X-Team": "a" }, env_http_headers: { "X-Key": "FIRECRAWL_API_KEY" } },
+  });
+  expect(parsed.projects).toEqual({ "/r": { trust_level: "trusted" } });
+  expect(() => seedCodex(fakeIo().io, dir, "/r", { node_repl: servers.fire })).toThrow(`${tpl}/config.toml cannot take a trust entry for /r`);
+  writeFileSync(join(tpl, "config.toml"), '[mcp_servers.fire.env]\nEXTRA = "x"\n');
+  expect(() => seedCodex(fakeIo().io, dir, "/r", { fire: { command: "test" } })).toThrow(`${tpl}/config.toml cannot take a trust entry for /r`);
+});
+
 test.each([
   ["missing", () => rmSync(join(root, ".claude-tender/oauth-token"))],
   ["empty", () => writeFileSync(join(root, ".claude-tender/oauth-token"), " \n")],
@@ -834,11 +860,13 @@ test("a repo's secrets reach the session as nono routes and its mcp picks as <ID
     await pass(config({ mcpServers, defaults: { sandbox: "nono", network: "closed", ...repo } }), io, () => tr, tenderFixture());
     const wt = join(root, "acme/web/gh-1");
     const mcp = existsSync(`${wt}.mcp.json`) ? readFileSync(`${wt}.mcp.json`, "utf8") : undefined;
-    const out = { script: readFileSync(`${wt}.sh`, "utf8"), profile: readFileSync(`${wt}.nono.json`, "utf8"), mcp, mode: mcp && statSync(`${wt}.mcp.json`).mode & 0o777, logs: logs.join("\n"), wt };
+    const out = { script: readFileSync(`${wt}.sh`, "utf8"), profile: readFileSync(`${wt}.nono.json`, "utf8"), mcp, mode: mcp && statSync(`${wt}.mcp.json`).mode & 0o777, logs: logs.join("\n"), wt, codex: readFileSync(`${wt}.codex/config.toml`, "utf8") };
     rmSync(join(root, "acme"), { recursive: true });
     return out;
   };
-  const { script, profile, mcp, mode, logs, wt } = await start({ secrets, mcp: ["firecrawl", "remote"] });
+  const { script, profile, mcp, mode, logs, wt, codex } = await start({ secrets, mcp: ["firecrawl", "remote"] });
+  expect((Bun.TOML.parse(codex) as any).mcp_servers).toMatchObject({ firecrawl: { command: "firecrawl-mcp", env_vars: expect.arrayContaining(["FIRECRAWL_API_KEY"]) }, remote: { url: "https://mcp.example.com/mcp" } });
+  expect(codex).not.toContain(FAKE_API_KEY);
   const net = JSON.parse(profile).network;
   expect(net.credentials).toContain("firecrawl_api_key");
   expect(net.custom_credentials.firecrawl_api_key).toEqual({ upstream: "https://api.firecrawl.dev", env_var: "FIRECRAWL_API_KEY", endpoint_rules: [{ method: "*", path: "/**" }], credential_key: `file://${key}` });
@@ -853,6 +881,30 @@ test("a repo's secrets reach the session as nono routes and its mcp picks as <ID
   expect(plain.mcp).toBeUndefined();
   expect(plain.script).not.toContain("mcp");
   expect(JSON.parse(plain.profile).network.credentials).not.toContain("firecrawl_api_key");
+});
+
+test("a repo's agentClis grant each CLI's exe and its existing dirs, and only that repo's", async () => {
+  const bin = onPath("opencode", "cursor-agent");
+  const dirs = [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"].map((d) => join(root, d));
+  for (const d of [...dirs, join(root, ".cursor")]) mkdirSync(d, { recursive: true });
+  const start = async (repo: object) => {
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    await pass(config({ defaults: { sandbox: "nono", ...repo } }), fakeIo(noPr).io, () => tr, tenderFixture());
+    const script = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
+    rmSync(join(root, "acme"), { recursive: true });
+    return script;
+  };
+  const script = await start({ agentClis: ["opencode"] });
+  expect(script).toContain(` --read-file '${bin}/opencode' ${dirs.map((d) => `--allow '${d}'`).join(" ")} `);
+  expect(script).not.toContain("cursor");
+  writeFileSync(join(root, ".gemini"), "not a dir");
+  rmSync(join(root, ".cache"), { recursive: true });
+  writeFileSync(join(root, ".cache"), "not a dir");
+  const files = await start({ agentClis: ["agy", "opencode"] });
+  expect(files).not.toContain(".gemini");
+  expect(files).not.toContain(dirs[3]!);
+  expect(files).toContain(`--allow '${dirs[2]}'`);
+  expect(await start({})).not.toContain("opencode");
 });
 
 test("every repo's secret names are unset in each session's script and kept off the tmux server, and every repo's secret files are denied in each session profile", async () => {
