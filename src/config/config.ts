@@ -136,8 +136,8 @@ export function parseConfig(raw: any, base: string): Config {
   check(posInt(maxConcurrent), "runner.maxConcurrent: positive integer");
   check(run?.maxInReview === undefined || posInt(run.maxInReview), "runner.maxInReview: positive integer");
   for (const k of ["workspaceRoot", "reposRoot"]) check(raw[k] === undefined || str(raw[k]), `${k}: non-empty string`);
-  const reposRoot = expand(str(raw.reposRoot) ? raw.reposRoot : "~/agent-repos", base);
-  const workspaceRoot = expand(str(raw.workspaceRoot) ? raw.workspaceRoot : "~/agent-ws", base);
+  const reposRoot = expand(str(raw.reposRoot) ? raw.reposRoot : "~/.tender/repos", base);
+  const workspaceRoot = expand(str(raw.workspaceRoot) ? raw.workspaceRoot : "~/.tender/ws", base);
   const profiles = new Map<string, Profile>();
   const profile = (p: unknown, at: string): Profile | undefined => {
     if (p === undefined) return defaultProfile();

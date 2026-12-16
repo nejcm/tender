@@ -38,8 +38,8 @@ The top level holds only the keys more than one role reads today.
 | key | type | default | |
 |---|---|---|---|
 | `host` | string `[A-Za-z0-9._-]` | required | this machine's name, in every role's events and notifications; its runner takes any hub task its token's [scopes](hub-api.md#requests) cover; `host:` is an ordinary label. On a local hub it also names the run's agent, so it starts with a letter or digit and is at most 64 characters |
-| `workspaceRoot` | path | `~/agent-ws` | the runner's session clones (`<owner>/<name>/<ID>`), prompts, launchers, sidecars and `node.db`; the hub's default store (`tender.db`) and intake state |
-| `reposRoot` | path | `~/agent-repos` | `tender`-managed clones (`<owner>/<name>`), cloned when `run` starts; the hub's gate and intake read `.tender/` from them too |
+| `workspaceRoot` | path | `~/.tender/ws` | the runner's session clones (`<owner>/<name>/<ID>`), prompts, launchers, sidecars and `node.db`; the hub's default store (`tender.db`) and intake state |
+| `reposRoot` | path | `~/.tender/repos` | `tender`-managed clones (`<owner>/<name>`), cloned when `run` starts; the hub's gate and intake read `.tender/` from them too |
 | `defaults` | object | `{}` | per-repo settings applied to every entry in `repos` (no `path`), see [`repos` and `defaults`](#repos-and-defaults) |
 | `repos` | non-empty array | required with `hub` or `runner` | the allowlist; tickets for any other repo are skipped. The hub (intake, gate) and the runner (clones, caps) both read it, so a single host lists each repo once. A `dev`-only config may leave it out |
 | `hub` | object | none | makes this machine a hub, see [`hub`](#hub) |

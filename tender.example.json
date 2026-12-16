@@ -1,7 +1,7 @@
 {
   "host": "laptop",
-  "workspaceRoot": "~/agent-ws",
-  "reposRoot": "~/agent-repos",
+  "workspaceRoot": "~/.tender/ws",
+  "reposRoot": "~/.tender/repos",
   "defaults": {
     "sandbox": "nono",
     "autoMerge": "off"
