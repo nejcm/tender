@@ -325,7 +325,7 @@ test("the node token survives past SESSION_LIFE: the route re-mints it, and a ca
   expect(h.row().state).toBe("working");
 });
 
-// The real CLI over the harness's workspace, with tmux, systemctl, codex and gh stubbed; tmux calls are logged.
+// The real CLI over the harness's workspace, with tmux, systemctl, codex, t3 and gh stubbed; tmux calls are logged.
 const cli = (h: ReturnType<typeof single>) => {
   const file = join(root, "tender.json");
   writeFileSync(file, JSON.stringify(raw({ workspaceRoot: h.ws, repos: [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }], runner: { maxConcurrent: 4 }, hub: { sources: [] } })));
@@ -333,7 +333,7 @@ const cli = (h: ReturnType<typeof single>) => {
   mkdirSync(bin, { recursive: true });
   const tmuxLog = join(root, "tmux.log");
   writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "$@" >> ${tmuxLog}\nexit 0\n`, { mode: 0o755 });
-  for (const b of ["systemctl", "codex"]) writeFileSync(join(bin, b), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  for (const b of ["systemctl", "codex", "t3"]) writeFileSync(join(bin, b), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   // tender's git refuses file:// remotes; the test's origin is a local bare repo.
   writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a; do shift; [ "$a" = protocol.file.allow=never ] && a=protocol.file.allow=always; set -- "$@" "$a"; done\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
@@ -386,6 +386,25 @@ test("tender runner open on a local hub pauses the task, so the embedded gate ho
   h.clock.at = Date.now();
   await h.round();
   expect(h.row()).toEqual({ state: "in_review", paused: 1 });
+}, 20_000);
+
+test("a second tender runner open of a handed-off task is accepted, so a failed tool can be retried", async () => {
+  const h = single(Date.now());
+  await inReview(h);
+  const c = cli(h);
+  expect(c.run("runner", "open", "T-1", "--tool", "t3").code).toBe(0);
+  expect(c.run("runner", "open", "T-1", "--tool", "t3", "--exec").code).toBe(0);
+  expect(existsSync(join(h.ws, "acme/web/T-1.handoff"))).toBe(true);
+  expect(h.row()).toEqual({ state: "in_review", paused: 1 });
+}, 20_000);
+
+test("tender runner open runs the tool's command only with --exec, exiting with its code", async () => {
+  const h = single(Date.now());
+  await inReview(h);
+  const c = cli(h);
+  writeFileSync(join(root, "bin/t3"), '#!/bin/sh\n[ "$1" = thread ] && exit 5\nexit 0\n', { mode: 0o755 });
+  expect(c.run("runner", "open", "T-1", "--tool", "t3").code).toBe(0);
+  expect(c.run("runner", "open", "T-1", "--tool", "t3", "--exec").code).toBe(5);
 }, 20_000);
 
 test("tender runner resume on a local hub checks the hub's task first: a hand-off canceled meanwhile opens no window and keeps its marker", async () => {

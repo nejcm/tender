@@ -1,4 +1,4 @@
-import { expect, setSystemTime, test } from "bun:test";
+import { beforeEach, expect, setSystemTime, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
@@ -8,10 +8,11 @@ import { cancel, exited, LEASE, propose } from "../src/hub/tasks";
 import { LAUNCH_MARGIN } from "../src/protocol";
 import { handoff, nodePark } from "../src/session/handoff";
 import { resume, winName } from "../src/session/launcher";
-import { config, fakeTracker, root, src, useTempRoot, tenderFixture } from "./helpers";
+import { config, fakeTracker, onPath, root, src, useTempRoot, tenderFixture } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
+beforeEach(() => void onPath("claude"));
 
 const label = (g: ReturnType<typeof gateSetup>) => g.route("github", "acme/web#1")!.ticket.labels!.push("needs-human");
 
