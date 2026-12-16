@@ -74,19 +74,20 @@ export function phaseProgress(dir: string, id: string) {
   }
 }
 
-function mirrorsPhases(dir: string, id: string) {
+/** The task type recorded at start in `<dir>/<id>.type`; null if none or invalid. */
+export function savedType(dir: string, id: string) {
   const t = withFile(join(dir, `${id}.type`), (fd, st) => {
     try {
       return st.size <= 4096 ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
     } catch {}
   });
-  return typeof t?.name === "string" && typeof t.instructions === "string" && t.mirrorPhases === true;
+  return typeof t?.name === "string" && typeof t.instructions === "string" ? { name: t.name, instructions: t.instructions, mirrorPhases: t.mirrorPhases === true } : null;
 }
 
 // `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.
 /** Sends the agent's phases to the hub, which mirrors them as sub-tickets of a ticket whose tracker has them and whose type mirrors phases, whenever a phase is new or moved forward. */
 export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: string, final: boolean, worker: Pick<Worker, "attach">) {
-  if (!t.hub?.phases || !mirrorsPhases(dir, t.id)) return;
+  if (!t.hub?.phases || !savedType(dir, t.id)?.mirrorPhases) return;
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
   const sidecar = join(dir, `${t.id}.phases.json`);

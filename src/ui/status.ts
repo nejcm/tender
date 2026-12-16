@@ -9,7 +9,7 @@ import { handedOff, running, windows, winName } from "../session/launcher";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
 import { readParked } from "../session/parked";
 import { WOULD } from "../review/merge";
-import { phaseProgress, type PhaseStatus } from "../review/phases";
+import { phaseProgress, type PhaseStatus, savedType } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
 import type { AuthState } from "../protocol";
@@ -62,13 +62,9 @@ function savedPr(dir: string, id: string) {
   return url && forgeOf().isPrUrl(url) ? url : null;
 }
 
-function savedType(dir: string, id: string) {
-  const t = withFile(join(dir, `${id}.type`), (fd, st) => {
-    try {
-      return st.size <= 4096 ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
-    } catch {}
-  });
-  return typeof t?.name === "string" && typeof t.instructions === "string" ? { name: clean(t.name, 40), instructions: clean(t.instructions, 300) } : null;
+function typeOf(dir: string, id: string) {
+  const t = savedType(dir, id);
+  return t && { name: clean(t.name, 40), instructions: clean(t.instructions, 300) };
 }
 
 function parkedOf(dir: string, id: string) {
@@ -96,7 +92,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         id,
         repo: r.key,
         agent: agent ?? DEFAULT_AGENT,
-        type: savedType(dir, id),
+        type: typeOf(dir, id),
         session,
         state: live.state,
         stateSince: live.since,
