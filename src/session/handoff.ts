@@ -17,7 +17,7 @@ export function ticketClone(cfg: Config, target: string) {
   const [repo, id] = [i < 0 ? undefined : target.slice(0, i), target.slice(i + 1)];
   if (repo !== undefined && !validRepo(repo)) throw new Error(`invalid repo ${JSON.stringify(repo.slice(0, 70))}`);
   if (!SAFE_ID.test(id)) throw new Error(`invalid ticket id ${JSON.stringify(id.slice(0, 70))}`);
-  const keys = (repo ? [repo] : diskRepos(cfg)).filter((k) => lstatSync(join(repoDir(cfg, k), id), { throwIfNoEntry: false })?.isDirectory());
+  const keys = (repo ? [repo] : diskRepos(cfg).filter(validRepo)).filter((k) => lstatSync(join(repoDir(cfg, k), id), { throwIfNoEntry: false })?.isDirectory());
   if (keys.length > 1) throw new Error(`${id} is in several repos (${keys.sort().join(", ")}); use <owner/repo>/${id}`);
   if (!keys[0]) throw new Error(`${target} has no worktree`);
   return { key: keys[0], dir: repoDir(cfg, keys[0]), id, wt: join(repoDir(cfg, keys[0]), id) };
@@ -78,5 +78,5 @@ async function handoffLocked(cfg: Config, io: Io, target: string, tool: HandoffT
   await stopSession(cfg, io, key, id, wins);
   const session = agent && use.name === agent ? adopt(agent, wt, stores[agent]) : undefined;
   if (session) io.log("this history was written inside the sandbox; resuming it runs with your own login, settings and permissions");
-  return { key, id, wt, argv: checkArgv(use.name, use.argv(context(continuePrompt(), session))) };
+  return { key, id, wt, tool: use.name, argv: checkArgv(use.name, use.argv(context(continuePrompt(), session))) };
 }

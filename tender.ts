@@ -32,7 +32,7 @@ import { toolNamed, toolNames } from "./src/handoff/registry";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
-import { cloned, cloneAll, resume, windows } from "./src/session/launcher";
+import { cloned, cloneAll, resume, secretNames, windows } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { idle, pass } from "./src/pass";
@@ -176,8 +176,11 @@ export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity,
   return { code, out, err: timedOut ? `${cmd} timed out after ${secs}s ${err.trim()}`.trim() : err };
 };
 
-export const execHandoff = (wt: string, argv: string[], env: Record<string, string | undefined> = process.env) =>
-  launchTool(wt, argv, { exec: true, env: withoutTrackerSecrets(env) });
+/** Runs a hand-off's `argv` in the clone without tracker secrets, the repos' `secrets` or the pool secret; agent keys stay for the person's own CLI. */
+export const execHandoff = (cfg: Config, tool: string, wt: string, argv: string[], env: Record<string, string | undefined> = process.env) => {
+  const drop = new Set([...secretNames(cfg), "TENDER_POOL_SECRET"]);
+  return launchTool(tool, wt, argv, { exec: true, env: Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !drop.has(k))) });
+};
 
 /** The open descriptor holding `file`'s lock, closed to release it; undefined, with nothing left open, when another holds it. */
 export function lockFd(file: string, shared = false) {
@@ -844,7 +847,7 @@ async function main(argv: string[]) {
     });
     const unpark = isNative(h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
     console.error(`${h.key}/${h.id} is handed off; \`bun tender.ts runner resume ${h.key}/${h.id}\` gives it back${unpark}`);
-    const code = argv.includes("--exec") ? await execHandoff(h.wt, h.argv, env) : await launchTool(h.wt, h.argv, { exec: false, env });
+    const code = argv.includes("--exec") ? await execHandoff(cfg, h.tool, h.wt, h.argv, env) : await launchTool(h.tool, h.wt, h.argv, { exec: false, env });
     if (code === undefined) return;
     process.exit(code);
   }

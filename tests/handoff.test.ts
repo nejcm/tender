@@ -8,7 +8,7 @@ import { handoff, nodePark, ticketClone } from "../src/session/handoff";
 import { coAuthorHook, intakeRoot, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
-import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, fakePark, fakeHeld } from "./helpers";
+import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, onPath, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, fakePark, fakeHeld } from "./helpers";
 
 useTempRoot();
 
@@ -57,7 +57,7 @@ test("open: writes the hand-off, kills scope and window without keys, copies the
   const tx = claudeFile(wt(), `${SID}.jsonl`, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "hi" }] } }));
   const { io, cmds, logs } = tmux();
   const h = await handoff(config(), io, "gh-1", undefined, stores(), undefined, fakePark());
-  expect(h).toEqual({ key: "acme/web", id: "gh-1", wt: wt(), argv: ["claude", "--resume", SID] });
+  expect(h).toEqual({ key: "acme/web", id: "gh-1", wt: wt(), tool: "claude", argv: ["claude", "--resume", SID] });
   expect(logs.some((l) => l.includes("written inside the sandbox"))).toBe(true);
   expect(readFileSync(join(root, "acme/web/gh-1.handoff"), "utf8")).toBe("claude\n");
   expect(cmds).toEqual(["tmux list-windows -t =tender -F #{window_id} #{window_activity} #{window_name}", `systemctl --user kill --signal=KILL ${scopeUnit(config(), "acme/web", "gh-1")}`, "tmux kill-window -t @0"]);
@@ -89,7 +89,8 @@ test("open in another tool, or with no usable transcript, starts fresh with a pr
   expect(h.argv[1]).toContain(tx);
   expect(h.argv[1]).toContain(".tender/run/");
   expect(existsSync(stores().codex)).toBe(false);
-  expect((await handoff(config(), tmux().io, "gh-1", tool("t3"), stores(), undefined, fakePark())).argv).toEqual([]);
+  const t3 = join(onPath("t3"), "t3");
+  expect((await handoff(config(), tmux().io, "gh-1", tool("t3"), stores(), undefined, fakePark())).argv.slice(4)).toEqual([t3, "acme/web/gh-1", expect.stringContaining(".tender/run/")]);
   expect(readFileSync(join(root, "acme/web/gh-1.handoff"), "utf8")).toBe("t3\n");
 });
 
@@ -251,6 +252,7 @@ async function holdPass() {
 
 test("open waits for a running poll's lock, so a pass never acts on a hand-off it read before", async () => {
   clone();
+  onPath("t3");
   const release = await holdPass();
   const { io, cmds, logs } = tmux();
   const opening = handoff(config(), io, "gh-1", tool("t3"), stores(), undefined, fakePark());
@@ -294,6 +296,7 @@ test("open parks the ticket through the hub outbox, which labels it on the track
   const f = fakeTracker({ inProgress: [ticket(1)] });
   const { io } = tmux();
   await pass(config(), io, () => f.tr, tenderFixture());
+  onPath("t3");
   await handoff(config(), io, "gh-1", tool("t3"), stores(), undefined, nodePark(f.worker(config(), io)));
   expect(f.calls).toEqual([]);
   await pass(config(), tmux([]).io, () => f.tr, tenderFixture());

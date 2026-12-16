@@ -265,16 +265,19 @@ test("parseArgs takes hub serve, join, task and feed and rejects malformed ones"
   expect(parseArgs(["task", "show", "12"])).toEqual({ error: "12: a task is T-<n> or <system>:<external id>" });
 });
 
-test("open --exec runs the command in the clone without any tracker secret, keeps agent keys and returns the command's exit code", async () => {
+test("open --exec runs the command in the clone without any tracker secret, repo secret or the pool secret, keeps agent keys and returns the command's exit code", async () => {
   const out = join(root, "env");
-  const env = { PATH: process.env.PATH, KEEP: "1", ...Object.fromEntries([...SECRETS, ...agentSecrets()].map((k) => [k, "s3cret"])) };
-  expect(await execHandoff(root, ["sh", "-c", '{ pwd; env; } > "$1"', "sh", out], env)).toBe(0);
+  const dropped = [...SECRETS, "REPO_TOKEN", "TENDER_POOL_SECRET"];
+  const env = { PATH: process.env.PATH, KEEP: "1", ...Object.fromEntries([...dropped, ...agentSecrets()].map((k) => [k, "s3cret"])) };
+  const cfg = config();
+  cfg.repos["acme/web"]!.secrets = { REPO_TOKEN: { file: "/unused", url: "https://api.example.com" } };
+  expect(await execHandoff(cfg, "x", root, ["sh", "-c", '{ pwd; env; } > "$1"', "sh", out], env)).toBe(0);
   const seen = readFileSync(out, "utf8");
   expect(seen).toStartWith(`${root}\n`);
   expect(seen).toContain("KEEP=1");
-  expect(SECRETS.filter((k) => seen.includes(`${k}=`))).toEqual([]);
+  expect(dropped.filter((k) => seen.includes(`${k}=`))).toEqual([]);
   expect(agentSecrets().filter((k) => !seen.includes(`${k}=s3cret`))).toEqual([]);
-  expect(await execHandoff(root, ["sh", "-c", "exit 7"], env)).toBe(7);
+  expect(await execHandoff(cfg, "x", root, ["sh", "-c", "exit 7"], env)).toBe(7);
 });
 
 test("--ticket: a key a registered tracker takes passes as written, even with a leading digit; only a bare number gets its #", async () => {
