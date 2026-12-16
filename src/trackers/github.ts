@@ -56,7 +56,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
   const feed = prFeed(io, repos, bases);
-  // `gh issue create` and `gh issue edit` word a missing label differently.
+  // gh's LabelsToIDs says `'<x>' not found`; `issue create` and `issue edit` wrap it differently.
   const missingLabel = (e: Error) => /could not add label: .* not found|failed to update .*: '.*' not found/.test(e.message);
   const withLabels = async <T>(repo: string, labels: string[], send: () => Promise<T>) => {
     try {
