@@ -41,17 +41,18 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   const remote = new Map(advertised.split("\n").map((l) => l.split("\t").reverse() as [string, string]));
   const known = await write(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]);
   // A tip someone else pushed is missing here, and rev-list --ignore-missing would drop it; the clone reads the base's objects.
-  const others = [`refs/heads/${agentBranch(id)}`, prHead].filter((k): k is string => !!k && remote.has(k));
-  if (others.length) await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "--no-tags", "--refmap=", "origin", ...others], undefined, SLOW_SECS);
-  const tips = ["HEAD", `refs/heads/${branch}`, `refs/heads/${agentBranch(id)}`, prHead].map((k) => (k && remote.get(k)) ?? "");
+  const refs = ["HEAD", `refs/heads/${branch}`, `refs/heads/${agentBranch(id)}`, prHead].filter((k): k is string => !!k && remote.has(k));
+  if (refs.length) await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "--no-tags", "--refmap=", "origin", ...refs], undefined, SLOW_SECS);
+  const tips = refs.map((k) => remote.get(k)!);
   const pushed = [...new Set([...tips, ...known.split("\n")])].filter((h) => /^[0-9a-f]{40,64}$/.test(h));
   // A remote-tracking ref counts as pushed only while origin advertises it at the same SHA.
   const tracking = (await git("for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes")).split("\n").filter(Boolean).map((l) => l.split(" "));
+  const own = tracking.find(([, ref]) => ref === `refs/remotes/origin/${agentBranch(id)}`)?.[0];
   const unverified = tracking.filter(([sha, ref]) => remote.get(ref.replace(/^refs\/remotes\/origin\//, "refs/heads/")) !== sha).map(([, ref]) => `--exclude=${ref}`);
   // Grafts survive --no-replace-objects, commondir could move them out of reach, and linked worktrees and submodules are not checked.
   if (["info/grafts", "commondir", "worktrees", "modules"].some((f) => existsSync(join(wt, ".git", f)))) throw new Kept(`${wt} has a graft file, commondir, linked worktree or submodule; left in place`);
-  // A fresh clone has no tags (--revision, tagOpt=--no-tags), so any tag, stash or note is the session's own.
-  const checks = [["status", "--porcelain", "--ignore-submodules=none"], ["rev-list", "--ignore-missing", "--all", "--not", ...pushed, ...unverified, "--glob=refs/remotes/*"], ["for-each-ref", "--format=%(refname)", "refs/tags", "refs/stash", "refs/notes"], ["refs", "verify"]];
+  // A fresh clone has no tags (--revision, tagOpt=--no-tags), so any tag, stash, note or replace ref is the session's own.
+  const checks = [["status", "--porcelain", "--ignore-submodules=none"], ["rev-list", "--ignore-missing", "HEAD", "--branches", ...(own ? [own] : []), "--not", ...pushed, ...unverified, "--glob=refs/remotes/*", "--"], ["for-each-ref", "--format=%(refname)", "refs/tags", "refs/stash", "refs/notes", "refs/replace"], ["refs", "verify"]];
   for (const c of checks) if ((await git(...c)).trim()) throw new Kept(`${wt} has uncommitted, untracked or unpushed work; left in place`);
   // Last before rm, so a repo created during the git checks is still seen.
   let nested: string | undefined;
