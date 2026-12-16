@@ -15,7 +15,7 @@ import { AGENTS } from "../src/agents";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore, withLinearKey } from "./helpers";
+import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore, liveCheckoutEnv, noSessionSecrets, repoSecret, SESSION_SECRETS, withEnv } from "./helpers";
 
 useTempRoot();
 
@@ -247,18 +247,18 @@ test("observed paths: a held worker clone is read under the tender-check profile
   expect(f.cmds.some((c) => c.includes("/w/dead"))).toBe(false);
 });
 
-test("observed paths: a held worker clone's git reads never lazy-fetch; a live session's checkout keeps its own env", async () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], ...BARE });
+test("observed paths: a held worker clone's git reads never lazy-fetch; a live session's checkout may, and neither gets a tracker, agent or repo secret", async () => {
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }], ...BARE });
   const d = db();
   mkdirSync(join(root, "acme/web", "gh-1", ".git"), { recursive: true });
   d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', 1, 1, 'held', NULL, NULL)");
   register(d, NOW, { cli: "codex", id: "live", address: null, repo: "acme/web", mode: null, cwd: "/w/live" });
   const envs = new Map<string, Record<string, string> | undefined>();
-  const f = fakeIo((argv, o) => (envs.set(argv.includes("/w/live") ? "live" : "held", o?.env), { out: "" }));
-  await withLinearKey(() => observe(cfg, f.io, d));
-  const held = envs.get("held");
-  expect([held?.GIT_NO_LAZY_FETCH, held?.GIT_ALLOW_PROTOCOL, held?.LINEAR_API_KEY]).toEqual(["1", "", undefined]);
-  expect(envs.get("live")).toBeUndefined();
+  const f = fakeIo((argv, o) => (envs.set(argv.includes("/w/live") ? "live" : "held", o?.env && { ...o.env }), { out: "" }));
+  cfg.repos["acme/api"]!.secrets = repoSecret;
+  await withEnv(SESSION_SECRETS, () => observe(cfg, f.io, d));
+  noSessionSecrets(envs.get("held"));
+  liveCheckoutEnv(envs.get("live"));
 });
 
 test("tender task status and msg use the given task, else the one bound to this live session, else refuse", () => {

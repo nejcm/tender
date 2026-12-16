@@ -5,6 +5,7 @@ import { repoConfig } from "../config/repo-config";
 import { hubFile, isStore, SCHEMA } from "../db";
 import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
+import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, GIT, localGit, mtime, read } from "../util";
 import { clip, cut, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
 import { dur } from "./status";
@@ -64,7 +65,7 @@ const origin = async (io: Io, path: string) => (await read(io, [...GIT, "-C", pa
 
 // Local git only: the base is tender.json's or the clone's origin/HEAD, never a fetch or the GitHub API.
 async function definitions(cfg: Config, parent: Io) {
-  const io: Io = { ...parent, run: (argv, cwd, secs, o) => parent.run(argv, cwd, secs, { ...o, env: localGit(o?.env) }) };
+  const io: Io = { ...parent, run: (argv, cwd, secs, o) => parent.run(argv, cwd, secs, { ...o, env: localGit(withoutSessionSecrets(secretNames(cfg), o?.env)) }) };
   const out = new Map<string, { rules?: IntakeRule[]; problem?: string }>();
   for (const r of Object.values(cfg.repos)) {
     try {

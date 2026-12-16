@@ -14,7 +14,7 @@ import { hook, presence, pull, register, reportPresence, sessionProcess, setShar
 import { branchTicket, refRouter } from "../src/trackers";
 import { parseArgs, spawnRun } from "../tender";
 import { TENDER_DIR } from "../src/util";
-import { CLI_TIMEOUT, config, fakeIo, root, src, useTempRoot, withOdd, nodeStore } from "./helpers";
+import { CLI_TIMEOUT, config, fakeIo, liveCheckoutEnv, repoSecret, root, SESSION_SECRETS, src, useTempRoot, withEnv, withOdd, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -675,4 +675,16 @@ test("tend renews every session's claim in one request: a refused claim unbinds 
   expect(sent).toEqual([["T-1", "T-2"], ["T-1", "T-2"]]);
   expect(bound()).toEqual(["s null", "s2 T-2"]);
   expect(findTask(h.hubDb, "T-2")!.lease_expires_at).toBe(h.now() + LEASE);
+});
+
+test("tend reads a live checkout with no tracker, agent or repo secret, and leaves its lazy fetch alone", async () => {
+  const h = setup();
+  writeFileSync(join(h.project, "src", "x.ts"), "b\n");
+  const envs: (Record<string, string> | undefined)[] = [];
+  const io = { ...h.io, run: ((argv, cwd, secs, o) => (argv.includes(h.project) && envs.push(o?.env && { ...o.env }), spawnRun(argv, cwd, secs, o))) as typeof spawnRun };
+  const cfg = config({ repos: [{ name: "acme/web", path: h.project }, { name: "acme/api", path: join(root, "src-api") }] });
+  cfg.repos["acme/api"]!.secrets = repoSecret;
+  await withEnv(SESSION_SECRETS, () => tend(io, h.node, h.d, cfg));
+  expect(envs.length).toBeGreaterThan(3);
+  for (const e of envs) liveCheckoutEnv(e);
 });
