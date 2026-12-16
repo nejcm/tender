@@ -304,6 +304,7 @@ export const writePhases = (id: string, phases: unknown) => {
   mkdirSync(join(root, "acme/web", id, ".tender/run"), { recursive: true });
   writeFileSync(join(root, "acme/web", id, ".tender/run/phases.json"), typeof phases === "string" ? phases : JSON.stringify(phases));
 };
+export const mirrors = (id: string, repo = "acme/web") => writeFileSync(join(root, repo, `${id}.type`), JSON.stringify({ name: "planned", instructions: "planned.md", mirrorPhases: true }));
 export const phase = (key: string, status: unknown, over: object = {}) => ({ key, title: `Do ${key}`, body: "b", status, ...over });
 
 // Activity defaults to now: a window with recent output, so never idle.

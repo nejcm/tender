@@ -3,6 +3,7 @@ types:
   - name: planned
     match: { labels: ["type:planned"] }
     instructions: instructions/planned.md
+    mirrorPhases: true
   - name: bug
     match: { labels: ["type:bug"] }
     instructions: instructions/bug.md

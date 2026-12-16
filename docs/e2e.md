@@ -93,7 +93,7 @@ Spend cap for agent runs: ____
 
 | Scenario | Setup | Steps | Expected | Actual | Issue |
 | --- | --- | --- | --- | --- | --- |
-| Phases | *Both agents*; ticket with a plan | Run | Phases mirrored to sub-tickets ([Phases](lifecycle.md#phases)) | | |
+| Phases | *Both agents*; `type:planned` ticket with a plan | Run | Phases mirrored to sub-tickets ([Phases](lifecycle.md#phases)) | | |
 | Findings | *Both agents*; ticket that hits an out-of-scope bug | Run | Finding filed as its own ticket ([Findings](lifecycle.md#findings)) | | |
 | Question and answer | *Both agents*; ambiguous ticket | Answer the posted question on the ticket | Answer delivered, session continues ([Questions](lifecycle.md#questions)) | | |
 | PR feedback rounds | *Both agents*; open PR | Comments as the test reviewer until `feedback.maxRounds`, then one more batch | Each round delivered; the extra batch parks the ticket `needs-human` | | |

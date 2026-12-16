@@ -95,6 +95,8 @@ test("repo config: types replace the profile's by name in place, new ones go bef
   expect(err(`types:\n${t("c", "x", "instructions/a.md", ", needs: { ports: 0 }")}`)).toBe("types[0] (c).needs.ports: integer 1-10");
   expect(err(`types:\n${t("c", "x", "instructions/a.md", ", needs: { ports: 11, compose: ../x.yaml, port: 1 }")}`)).toBe("types[0] (c).needs: mapping with ports and compose\n  types[0] (c).needs.ports: integer 1-10\n  types[0] (c).needs.compose: a path inside the repo");
   expect(err(`types:\n${t("c", "x", "instructions/a.md", ", output: issue")}`)).toBe('types[0] (c).output: "pr"');
+  expect(parse(`types:\n${t("a", "x", "instructions/a.md", ", mirrorPhases: true")}${t("c", "y", "instructions/a.md", ", mirrorPhases: false")}`).map((x) => [x.name, x.mirrorPhases])).toEqual([["a", true], ["c", undefined], ["default", undefined]]);
+  for (const v of ['"yes"', "1", "[true]"]) expect(err(`types:\n${t("c", "x", "instructions/a.md", `, mirrorPhases: ${v}`)}`)).toBe("types[0] (c).mirrorPhases: true or false");
   expect(err(`types:\n${t("c", "x", "instructions/a.md")}${t("c", "y", "instructions/a.md")}`)).toBe("types: names must be unique");
   expect(err("types: { a: 1 }\n")).toBe("types: list of at most 50 types");
   expect(err("types:\n  - { name: Bad, match: { labels: [x] }, instructions: instructions/a.md }\n")).toBe("types[0] (Bad).name: required, [a-z0-9-]");
@@ -142,6 +144,7 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
   const read = (f: string) => readFileSync(f, "utf8").trim();
   const types = parseRepoConfig([]).types;
   expect(types.map((t) => [t.name, t.match?.labels])).toEqual([["planned", ["type:planned"]], ["bug", ["type:bug"]], ["docs", ["type:docs"]], ["default", undefined]]);
+  expect(types.map((t) => t.mirrorPhases)).toEqual([true, undefined, undefined, undefined]);
   for (const t of types) {
     expect(t.instructions).toBe(join(TENDER_DIR, "profile/instructions", `${t.name}.md`));
     expect(promptFor(t)).toBe([read(join(TENDER_DIR, "prompts/header.md")), read(t.instructions), read(join(TENDER_DIR, "prompts/protocol.md"))].join("\n\n") + "\n");

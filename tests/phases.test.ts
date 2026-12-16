@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parsePhases, phaseProgress, syncPhases } from "../src/review/phases";
-import { config, fakeIo, hubTracker as fakeTracker, noPr, phase, root, ticket, useTempRoot, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -33,6 +33,7 @@ test("phases: created once, status synced forward only, survives restart", async
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
   writePhases("gh-1", [phase("a", "in-progress"), phase("b", "todo")]);
+  mirrors("gh-1");
   await pass(c, io, () => tr, tenderFixture());
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["create gh-1 gh-1: Do a", "set sub-1 in-progress", "create gh-1 gh-1: Do b"]);
@@ -50,6 +51,7 @@ test("phases: done is held at in-progress until the PR exists, then closed befor
   let prs = "[]";
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[1] === "pr" ? { out: prs } : undefined));
   writePhases("gh-1", [phase("a", "done")]);
+  mirrors("gh-1");
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["create gh-1 gh-1: Do a", "set sub-1 in-progress"]);
   prs = '[{"url":"https://pr/1","state":"OPEN"}]';
@@ -63,6 +65,7 @@ test("phases: a sub-ticket created before a lost sidecar write is adopted by its
   subs.push({ ref: "sub-unmarked", title: "gh-1: Do b" }, { ref: "sub-old", title: "gh-1: Do a", body: "tender-phase: a" });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
   writePhases("gh-1", [phase("a", "in-progress"), phase("b", "todo")]);
+  mirrors("gh-1");
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["set sub-old in-progress", "create gh-1 gh-1: Do b"]);
 });
@@ -73,6 +76,7 @@ test("phases: same-titled phases adopt by key marker, never each other's sub-tic
   subs.push({ ref: "sub-b", title: "gh-1: Same", body: "b\n\ntender-phase: b" });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
   writePhases("gh-1", [phase("a", "in-progress", { title: "Same" }), phase("b", "todo", { title: "Same" })]);
+  mirrors("gh-1");
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["create gh-1 gh-1: Same", "set sub-1 in-progress"]);
   expect(subs.at(-1)!.body).toBe("b\n\ntender-phase: a");
@@ -85,6 +89,7 @@ test("phases: only the last body line is the key marker", async () => {
   subs.push({ ref: "sub-b", title: "gh-1: Same", body: "```\ntender-phase: a\n```\n\ntender-phase: b\n" });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
   writePhases("gh-1", [phase("a", "todo", { title: "Same", body: "  indented" }), phase("b", "todo", { title: "Same" })]);
+  mirrors("gh-1");
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["create gh-1 gh-1: Same"]);
   expect(subs[1]!.body).toBe("  indented\n\ntender-phase: a");
@@ -103,6 +108,7 @@ test("phases: bad or symlinked file is logged and the parent still moves to revi
   writePhases("gh-3", "[]");
   rmSync(join(root, "acme/web/gh-3/.tender/run/phases.json"));
   symlinkSync(join(root, "outside/phases.json"), join(root, "acme/web/gh-3/.tender/run/phases.json"));
+  for (const id of ["gh-1", "gh-2", "gh-3"]) mirrors(id);
   await pass(c, io, () => tr, tenderFixture());
   expect(logs.some((l) => l.includes("phases gh-1 failed: phases.json: must be a regular file"))).toBe(true);
   expect(logs.some((l) => l.includes("phases gh-2 failed: ENOTDIR"))).toBe(true);
@@ -126,6 +132,7 @@ test("phases: a FIFO phases file is rejected without blocking the poller", async
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
   const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
   worktree("gh-1");
+  mirrors("gh-1");
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   expect(Bun.spawnSync(["mkfifo", join(root, "acme/web/gh-1/.tender/run/phases.json")]).exitCode).toBe(0);
   await pass(c, io, () => tr, tenderFixture());
@@ -163,6 +170,7 @@ test("syncPhases: sends all phases once a phase is new or moved forward, done he
   const dir = join(root, "acme/web");
   const ps = [phase("a", "done"), phase("b", "todo")];
   writePhases("gh-1", ps);
+  mirrors("gh-1");
   await syncPhases(mirrored(), io, dir, false, worker);
   await syncPhases(mirrored(), io, dir, false, worker);
   expect(JSON.parse(readFileSync(join(dir, "gh-1.phases.json"), "utf8"))).toEqual({ a: "in-progress", b: "todo" });
@@ -180,6 +188,7 @@ test("syncPhases: nothing is sent or recorded when the hub mirrors no phases for
   const { sent, worker } = sink();
   const dir = join(root, "acme/web");
   writePhases("gh-1", [phase("a", "done")]);
+  mirrors("gh-1");
   await syncPhases(mirrored(false), fakeIo().io, dir, true, worker);
   await syncPhases({ ...ticket(1), repo: "acme/web" }, fakeIo().io, dir, true, worker);
   worker.attach = async () => Promise.reject(new Error("hub down"));
@@ -188,12 +197,29 @@ test("syncPhases: nothing is sent or recorded when the hub mirrors no phases for
   expect(existsSync(join(dir, "gh-1.phases.json"))).toBe(false);
 });
 
+test("syncPhases: only a type recorded with mirrorPhases mirrors; no key, no file or an unreadable file is false", async () => {
+  const { sent, worker } = sink();
+  const dir = join(root, "acme/web");
+  const type = (v: string) => writeFileSync(join(dir, "gh-1.type"), v);
+  writePhases("gh-1", [phase("a", "todo")]);
+  await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
+  for (const v of [JSON.stringify({ name: "default", instructions: "default.md" }), JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: "yes" }), JSON.stringify({ mirrorPhases: true }), JSON.stringify({ instructions: "x.md", mirrorPhases: true }), JSON.stringify({ name: "x", mirrorPhases: true }), "{not json", JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: true, pad: "x".repeat(4096) })]) {
+    type(v);
+    await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
+  }
+  expect([sent, existsSync(join(dir, "gh-1.phases.json"))]).toEqual([[], false]);
+  mirrors("gh-1");
+  await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
+  expect(sent).toHaveLength(1);
+});
+
 test("syncPhases: a hub 400 (its phase cap) is final: logged and recorded, so it is not sent every pass", async () => {
   const dir = join(root, "acme/web");
   const { io, logs } = fakeIo();
   let calls = 0;
   const worker = { attach: async () => (calls++, Promise.reject(Object.assign(new Error("hub: bad_request: T-1 mirrors at most 20 phases"), { status: 400 }))) } as any;
   writePhases("gh-1", [phase("a", "todo")]);
+  mirrors("gh-1");
   await syncPhases(mirrored(), io, dir, false, worker);
   await syncPhases(mirrored(), io, dir, false, worker);
   expect([calls, logs.filter((l) => l.includes("phases gh-1: the hub refused it")).length]).toEqual([1, 1]);

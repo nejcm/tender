@@ -474,7 +474,8 @@ test("an unreadable template login never aborts the pass", async () => {
 
 test("a type's agent replaces the repo's whole agent config, so a switch to codex drops claude's model and effort; resume keeps the recorded one", async () => {
   login(Date.now() + 5 * DAY);
-  repoFiles["config.yaml"] = 'agent:\n  name: claude\n  model: "opus[1m]"\n  effort: high\ntypes:\n  - { name: big, match: { labels: [big] }, instructions: instructions/default.md, agent: codex }\n';
+  const types = (mirror: boolean) => `types:\n  - { name: big, match: { labels: [big] }, instructions: instructions/default.md, agent: codex }\n  - { name: default, instructions: instructions/default.md, mirrorPhases: ${mirror} }\n`;
+  repoFiles["config.yaml"] = `agent:\n  name: claude\n  model: "opus[1m]"\n  effort: high\n${types(true)}`;
   const start = async (labels: string[]) => {
     const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels }] });
     const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
@@ -491,10 +492,14 @@ test("a type's agent replaces the repo's whole agent config, so a switch to code
   expect(base.sh).toContain(" --model 'opus[1m]' --effort 'high' \"$(cat ");
   writeFileSync(join(root, "acme/web/gh-1.agent"), JSON.stringify({ name: "codex", model: "gpt-5", effort: "minimal" }));
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
+  repoFiles["config.yaml"] = `agent:\n  name: claude\n${types(false)}`;
+  setBaseSha("d".repeat(40));
   await resume(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
   const sh = readFileSync(join(root, "acme/web/gh-1.sh"), "utf8");
   expect(sh).toContain(`-- codex --no-daemon --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -m 'gpt-5' -c 'model_reasoning_effort="minimal"' -C `);
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.agent"), "utf8"))).toEqual({ name: "codex", model: "gpt-5", effort: "minimal" });
+  expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.type"), "utf8"))).toMatchObject({ name: "default", mirrorPhases: true });
+  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("mirrors each phase as a sub-ticket of gh-1");
 });
 
 test("agent-model: and agent-effort: labels override the type's agent; an invalid one keeps it and comments once; resume keeps the override", async () => {
@@ -2253,7 +2258,7 @@ test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruc
   const profile = join(root, "profile");
   mkdirSync(join(profile, "instructions"), { recursive: true });
   writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} for {{id}}.");
-  writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
+  writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md, mirrorPhases: true }\n");
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ defaults: { sandbox: "nono", profile } }), io, () => tr, tenderFixture());
@@ -2262,12 +2267,36 @@ test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruc
   expect(prompt).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.");
 });
 
-test("a full tracker's prompt still promises phase mirroring and findings filing", async () => {
-  const { tr } = fakeTracker({ ready: [ticket(1)] });
+test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing for every type", async () => {
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["type:planned"] }, ticket(2)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(config({ runner: { maxConcurrent: 2 } }), io, () => tr, tenderFixture());
+  const [planned, def] = ["gh-1", "gh-2"].map((id) => readFileSync(join(root, `acme/web/${id}.prompt.md`), "utf8"));
+  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`A tool outside this session files each one once as a new,\nunlabelled ticket and links them from ${id}; nobody works on them automatically. At most 5 entries,`);
+  expect(planned).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
+  expect(def).toContain("Nothing mirrors them to the tracker; do not touch the tracker yourself. Format:");
+  expect(def).not.toContain("mirrors each phase");
+  expect(["gh-1", "gh-2"].map((id) => JSON.parse(readFileSync(join(root, `acme/web/${id}.type`), "utf8")).mirrorPhases)).toEqual([true, undefined]);
+});
+
+test("a type with mirrorPhases on a tracker without phases is not promised mirroring", async () => {
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["type:planned"] }] });
+  delete (tr as Partial<typeof tr>).createPhase;
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config(), io, () => tr, tenderFixture());
-  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("A tool outside this session files each one once as a new,\nunlabelled ticket and links them from gh-1; nobody works on them automatically. At most 5 entries,");
-  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
+  const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
+  expect(prompt).toContain("Nothing mirrors them to the tracker; do not touch the tracker yourself. Format:");
+  expect(prompt).not.toContain("mirrors each phase");
+});
+
+test("a type without mirrorPhases files no sub-ticket and still pushes each done phase", async () => {
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  writePhases("gh-1", [phase("a", "done")]);
+  writeFileSync(join(root, "acme/web/gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md" }));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(calls.filter((x) => x.startsWith("create") || x.startsWith("set"))).toEqual([]);
+  expect(cmds.filter((x) => x.includes(" push origin refs/heads/agent/gh-1:refs/heads/agent/gh-1"))).toHaveLength(1);
 });
 
 test("wip push: each phase moving to done pushes the session branch once, under the push profile with the clone's credential", async () => {
