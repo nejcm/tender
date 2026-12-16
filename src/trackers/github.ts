@@ -135,8 +135,8 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
         return await file();
       } catch (e: any) {
         if (!/could not add label: .* not found/.test(e.message)) throw e;
-        // Without --force, so an existing label keeps its color; its "already exists" is ignored, and a create that fails for another reason shows in the retry's error.
-        for (const x of labels) await write(io, ["gh", "label", "create", x, "--repo", target.repo]).catch(() => {});
+        // Without --force, so an existing label keeps its color; `--` because a label may start with "-".
+        for (const x of labels) await write(io, ["gh", "label", "create", "--repo", target.repo, "--", x]).catch((err) => /already exists/.test(err.message) || io.log(`label ${x} not created on ${target.repo}: ${err.message}`));
         return file();
       }
     },
