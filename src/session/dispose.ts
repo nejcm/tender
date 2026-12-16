@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { baseBranch, forgeOf } from "../forges";
 import type { Io, Repo } from "../types";
-import { agentBranch, GIT, Kept, SLOW_SECS, write } from "../util";
+import { agentBranch, GIT, Kept, localGit, SLOW_SECS, write } from "../util";
 import { nonoRun } from "./launcher";
 
 const SCAN_CAP = 100_000;
@@ -32,7 +32,7 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   // The session controls its .git (config, filters, commondir), so git checks it sandboxed: read-only, no network, no credentials; tender then deletes without git.
   // A planted filter can block git; the runner's deadline kills its whole process group.
   const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
-  const git = (...c: string[]) => write(io, [...box, ...GIT, "-c", "status.showUntrackedFiles=all", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c]);
+  const git = (...c: string[]) => write(io, [...box, ...GIT, "-c", "status.showUntrackedFiles=all", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit() });
   // Pushed means reachable from the real remote (its HEAD, the branch, the PR head) or the base's refs, never the clone's own refs/remotes.
   const pr = forgeOf(r.key).numberOf(existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "");
   const prHead = pr && forgeOf(r.key).headRef(pr);

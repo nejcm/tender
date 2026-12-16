@@ -5,7 +5,7 @@ import { repoDir } from "../config/config";
 import { MAX_AREA_PATHS } from "../protocol";
 import { nonoRun } from "../session/launcher";
 import type { Config, Io } from "../types";
-import { GIT, read, TENDER_DIR } from "../util";
+import { GIT, localGit, read, TENDER_DIR } from "../util";
 import { call } from "./cli";
 import { DEAD_MS } from "./client";
 
@@ -19,9 +19,9 @@ const fit = (paths: string[]) => {
   return paths.length <= MAX_AREA_PATHS ? paths : top.length <= MAX_AREA_PATHS ? top : ["**"];
 };
 
-async function listed(io: Io, git: string[], ahead: boolean) {
-  const paths = entries(await read(io, [...git, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"])).map((e) => e.slice(3));
-  if (ahead) paths.push(...entries(await read(io, [...git, "diff", "--name-only", "-z", "--no-relative", "origin/HEAD...HEAD", "--"]).catch(() => "")));
+async function listed(io: Io, git: string[], ahead: boolean, env?: Record<string, string>) {
+  const paths = entries(await read(io, [...git, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], undefined, undefined, { env })).map((e) => e.slice(3));
+  if (ahead) paths.push(...entries(await read(io, [...git, "diff", "--name-only", "-z", "--no-relative", "origin/HEAD...HEAD", "--"], undefined, undefined, { env }).catch(() => "")));
   return [...new Set(paths)];
 }
 
@@ -30,8 +30,8 @@ export const changed = (io: Io, git: string[], ahead: boolean) => listed(io, git
 /** The changed paths of each live session that is not private in its checkout, and of each held worker clone (under the tender-check nono profile on nono lanes, as cleanup reads them); with `full`, each session's ref, the task of either, a clone's attempt and whether its paths were cut to directories, unless its task, checkout or attempt changed while it was read. */
 export async function observe(cfg: Config, io: Io, db: Database, tenderDir = TENDER_DIR, full = false) {
   const out: { seen: Seen; was: string; now: () => string | null }[] = [];
-  const look = (repo: string, git: string[], ahead: boolean, more: { session_ref?: string; task?: string | null; attempt?: number }, was: string, now: () => string | null) =>
-    listed(io, git, ahead).then(
+  const look = (repo: string, git: string[], ahead: boolean, more: { session_ref?: string; task?: string | null; attempt?: number }, was: string, now: () => string | null, env?: Record<string, string>) =>
+    listed(io, git, ahead, env).then(
       (all) => {
         const paths = fit(all);
         if (!paths.length) return;
@@ -56,7 +56,7 @@ export async function observe(cfg: Config, io: Io, db: Database, tenderDir = TEN
     await look(a.repo, [...box, ...GIT, "--no-optional-locks", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt], false, { task: a.task, attempt: a.attempt_id }, JSON.stringify([a.task, a.attempt_id]), () => {
       const r = db.query<{ task: string; attempt_id: number }, [string, string]>("SELECT task, attempt_id FROM attempts WHERE repo = ? AND ticket = ? AND state = 'held'").get(a.repo, a.ticket);
       return JSON.stringify(r && [r.task, r.attempt_id]);
-    });
+    }, localGit());
   }
   // Checked after the last read: a session may have gone private, or a tend moved it to another task, while the others were read; moved paths still count for conflicts, attributed to nothing.
   return out.flatMap(({ seen: { repo, paths, truncated }, seen, was, now }) => {

@@ -9,23 +9,24 @@ import { config, fakeIo, root, tenderFixture, useTempRoot, web } from "./helpers
 
 useTempRoot();
 
-const sh = (...a: string[]) => Bun.spawnSync(a, { stdout: "pipe", stderr: "pipe" });
+const sh = (...a: string[]) => shEnv(undefined, ...a);
+const shEnv = (env: Record<string, string> | undefined, ...a: string[]) => Bun.spawnSync(a, { env, stdout: "pipe", stderr: "pipe" });
 const git = (dir: string, ...a: string[]) => expect(sh("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a).exitCode).toBe(0);
-const real = (x: string[]) => {
+const real = (x: string[], env?: Record<string, string>) => {
   const argv = x[0] === "nono" ? x.slice(x.indexOf("--") + 1) : x[0] === "git" ? [...GIT, "-c", "protocol.file.allow=always", ...x.slice(1)] : x;
-  const r = sh(...argv);
+  const r = shEnv(env, ...argv);
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 };
 
 // Session clones made the launcher's way from a base clone of a local origin; `hook` sees every command first.
-async function fixture(ids: number[], hook: (x: string[]) => unknown = () => undefined) {
+async function fixture(ids: number[], hook: (x: string[], env?: Record<string, string>) => unknown = () => undefined) {
   const origin = join(root, "origin.git");
   const base = join(root, "src-web");
   expect(sh("git", "init", "-q", "--bare", "-b", "main", origin).exitCode).toBe(0);
   expect(sh("git", "clone", "-q", origin, base).exitCode).toBe(0);
   git(base, "commit", "-q", "--allow-empty", "-m", "i");
   git(base, "push", "-q", "origin", "HEAD:main");
-  const { io } = fakeIo((x) => (hook(x), real(x)));
+  const { io } = fakeIo((x, o) => (hook(x, o?.env), real(x, o?.env)));
   const r = web(config({ repos: [{ name: "acme/web", path: base, baseBranch: "main" }] }));
   const dir = join(root, "acme/web");
   mkdirSync(dir, { recursive: true });
@@ -40,6 +41,14 @@ async function fixture(ids: number[], hook: (x: string[]) => unknown = () => und
   };
   return { origin, base, wts: ids.map((n) => join(dir, `gh-${n}`)), outcomes };
 }
+
+test("every git read of the session's clone runs with lazy fetch and transports off", async () => {
+  const envs: (Record<string, string> | undefined)[] = [];
+  const { outcomes } = await fixture([1], (x, env) => x.some((a) => a.startsWith("--git-dir=")) && envs.push(env));
+  expect(await outcomes()).toEqual(["removed"]);
+  expect(envs.length).toBeGreaterThan(3);
+  for (const e of envs) expect([e?.GIT_NO_LAZY_FETCH, e?.GIT_ALLOW_PROTOCOL]).toEqual(["1", ""]);
+});
 
 const unpushed = (wt: string) => `${wt} has uncommitted, untracked or unpushed work; left in place`;
 

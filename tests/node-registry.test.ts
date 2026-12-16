@@ -246,6 +246,20 @@ test("observed paths: a held worker clone is read under the tender-check profile
   expect(f.cmds.some((c) => c.includes("/w/dead"))).toBe(false);
 });
 
+test("observed paths: a held worker clone's git reads never lazy-fetch; a live session's checkout keeps its own env", async () => {
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], ...BARE });
+  const d = db();
+  mkdirSync(join(root, "acme/web", "gh-1", ".git"), { recursive: true });
+  d.run("INSERT INTO attempts VALUES ('acme/web', 'gh-1', 'T-1', 1, 1, 'held', NULL, NULL)");
+  register(d, NOW, { cli: "codex", id: "live", address: null, repo: "acme/web", mode: null, cwd: "/w/live" });
+  const envs = new Map<string, Record<string, string> | undefined>();
+  const f = fakeIo((argv, o) => (envs.set(argv.includes("/w/live") ? "live" : "held", o?.env), { out: "" }));
+  await observe(cfg, f.io, d);
+  const held = envs.get("held");
+  expect([held?.GIT_NO_LAZY_FETCH, held?.GIT_ALLOW_PROTOCOL]).toEqual(["1", ""]);
+  expect(envs.get("live")).toBeUndefined();
+});
+
 test("tender task status and msg use the given task, else the one bound to this live session, else refuse", () => {
   const d = db();
   expect(() => taskOf(undefined, undefined, self)).toThrow("no <task> given and none bound to this session");

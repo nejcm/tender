@@ -2381,6 +2381,16 @@ test("wip push: tracker secrets stay out of the rev-list's and the push's env; o
   expect(push!.GH_CONFIG_DIR).toBe(join(root, "acme/web/gh-1.gh"));
 });
 
+test("wip push: the rev-list check never lazy-fetches, on none lanes too", async () => {
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : unpushed(a)));
+  writePhases("gh-1", [phase("a", "done")]);
+  const cfg = config({ defaults: { sandbox: "none" }, ...BARE });
+  const [revList] = await envOf((a) => a.includes("rev-list"), (io) => pass(cfg, io, () => tr, tenderFixture()), io);
+  expect([revList?.GIT_NO_LAZY_FETCH, revList?.GIT_ALLOW_PROTOCOL]).toEqual(["1", ""]);
+  expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", "tender-check.json"), "utf8")).environment.allow_vars).toEqual(expect.arrayContaining(["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"]));
+});
+
 test("wip push: a fresh clone forgets the keys pushed and the phases sent for an earlier one", async () => {
   const { tr } = fakeTracker({ ready: [ticket(1)] });
   mkdirSync(join(root, "acme/web"), { recursive: true });

@@ -102,7 +102,9 @@
       "HOME",
       "LANG",
       "LC_*",
-      "TZ"
+      "TZ",
+      "GIT_NO_LAZY_FETCH",
+      "GIT_ALLOW_PROTOCOL"
     ]
   },
   "network": {
