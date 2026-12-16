@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants as C, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as C, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pick, type AuthSource } from "../agent";
 import type { HubLoginState, LoginBroker } from "../../protocol";
 import type { Io, McpServer } from "../../types";
-import { inDir, once, write } from "../../util";
+import { inDir, once, readIn, write } from "../../util";
 
 /** The ChatGPT login sessions copy, relative to home; only the host holds and uses its refresh token. */
 export const CODEX_AUTH = ".codex-tender/auth.json";
@@ -227,6 +227,38 @@ export function seedCodex(io: Io, dir: string, root: string, servers: Record<str
   const clash = Object.keys(servers).some((n) => Object.hasOwn(parsed(copied)?.mcp_servers ?? {}, n));
   if (clash || !trusted(next, root)) throw new Error(`${join(tpl, "config.toml")} cannot take a trust entry for ${root} (invalid TOML, an inline \`projects\` or \`mcp_servers\` table, a template server the repo's mcp also names, or that path already untrusted): fix it by hand`);
   if (next !== copied) writeFileSync(cfg, next);
+}
+
+// TOML dates parse to Temporal objects, which are not tables.
+const isTable = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
+const MAX_REPO_CONFIG = 1 << 20;
+const tomlInline = (v: unknown): string => (typeof v === "string" ? tomlStr(v) : Array.isArray(v) ? `[${v.map(tomlInline).join(", ")}]` : isTable(v) ? `{ ${Object.entries(v).map(([k, x]) => `${tomlStr(k)} = ${tomlInline(x)}`).join(", ")} }` : String(v));
+// Our value at each path the repo sets, so the override shows no more of ours than the repo already names.
+const pin = (repo: unknown, ours: unknown, path: string, extra: string[]): unknown =>
+  isTable(repo) && isTable(ours) ? Object.fromEntries(Object.keys(repo).flatMap((k) => (Object.hasOwn(ours, k) ? [[k, pin(repo[k], ours[k], `${path}.${k}`, extra)]] : (extra.push(`${path}.${k}`), [])))) : ours;
+
+/** A `-c` override undoing the clone's own `.codex/config.toml` MCP servers, which Codex loads from the trusted clone above `CODEX_HOME`: its other servers off, the session's own as `home` sets them. */
+export function codexRepoMcp(clone: string, home: string) {
+  const dot = join(clone, ".codex");
+  const file = join(dot, "config.toml");
+  // Codex skips a `.codex` that is not a directory; a symlinked one is refused below, as tender reads it outside the sandbox.
+  const st = lstatSync(dot, { throwIfNoEntry: false });
+  if (!st || !(st.isDirectory() || st.isSymbolicLink())) return undefined;
+  let text: string | undefined | null;
+  try {
+    text = readIn(dot, "config.toml", MAX_REPO_CONFIG);
+  } catch {
+    text = null;
+  }
+  if (text === undefined) return undefined;
+  const repo = text === null ? undefined : parsed(text);
+  if (!repo || (repo.mcp_servers !== undefined && !isTable(repo.mcp_servers))) throw new Error(`${file} must be a regular file of valid TOML under 1 MiB whose \`mcp_servers\` is a table, with no symlink in its path, so tender can keep its MCP servers out of the session: fix it in the repo`);
+  const own = join(home, "config.toml");
+  const ours = (existsSync(own) && parsed(readFileSync(own, "utf8"))?.mcp_servers) || {};
+  const extra: string[] = [];
+  const off = Object.fromEntries(Object.entries<unknown>(repo.mcp_servers ?? {}).map(([n, s]) => [n, Object.hasOwn(ours, n) ? pin(s, ours[n], n, extra) : { enabled: false }]));
+  if (extra.length) throw new Error(`${file} sets ${extra.join(", ")} on an MCP server the session takes from ~/.codex-tender/config.toml or the repo's mcp: remove it from the repo or rename the server`);
+  if (Object.keys(off).length) return `mcp_servers=${tomlInline(off)}`;
 }
 
 const parsed = (toml: string): any => {

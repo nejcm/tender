@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { type Agent, argSummary, jsonl, textOf, tmpHome, UUID } from "../agent";
 import { claudeHome } from "../claude";
 import { writeFileSync } from "node:fs";
-import { codexHooksWarning, codexHubSource, codexSource, codexTemplateMcp, seedCodex } from "./login";
+import { codexHooksWarning, codexHubSource, codexRepoMcp, codexSource, codexTemplateMcp, seedCodex } from "./login";
 import { apiKey } from "../api-key";
 import type { Deliverer } from "../../node/deliver";
 import type { FailureCause } from "../../protocol";
@@ -36,7 +36,10 @@ export function codexState(wt: string, since: number, now: number): Live | undef
 
 export const codex: Agent = {
   // Hook trust is keyed on the config file's path, so every fresh CODEX_HOME would skip the hooks tender seeds from the template.
-  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)}${nono ? ` CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}` : ""}`, ["codex", ...(nono ? ["--no-daemon"] : []), "--dangerously-bypass-hook-trust", "--sandbox", "danger-full-access", "--ask-for-approval", "never", ...(a.model ? ["-m", quote(a.model)] : []), ...(a.effort ? ["-c", quote(`model_reasoning_effort="${a.effort}"`)] : []), "-C", wt, prompt]],
+  launch: (wt, prompt, nono, a = {}) => {
+    const repoMcp = a.clone && codexRepoMcp(a.clone, codexHome(a.clone));
+    return [`export CODEX_HOME=${codexHome(wt)}${nono ? ` CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}` : ""}`, ["codex", ...(nono ? ["--no-daemon"] : []), "--dangerously-bypass-hook-trust", "--sandbox", "danger-full-access", "--ask-for-approval", "never", ...(a.model ? ["-m", quote(a.model)] : []), ...(a.effort ? ["-c", quote(`model_reasoning_effort="${a.effort}"`)] : []), ...(repoMcp ? ["-c", quote(repoMcp)] : []), "-C", wt, prompt]];
+  },
   store: (wt) => [codexHome(wt), "sessions"],
   transcripts: (wt) => jsonl(join(codexHome(wt), "sessions"), true),
   cwd: (o) => o?.type === "session_meta" && o.payload?.cwd,

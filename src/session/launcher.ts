@@ -145,7 +145,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   // Only tender's sources: its directory may hold the runner's token, config and .env.
   const hubGrants: [string, string][] = hub ? [["--read", join(tenderDir, "src")], ["--read-file", hub.file], ["--allow-domain", hubRule(hub.url)]] : [];
   const wrap = nono ? nonoRun(auth?.profile ?? `tender-${l.agent}`, tenderDir, [...exeGrant, ...sessionGrants(wt, l.path, ports), ...hubGrants], quote) : [];
-  const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, l);
+  const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, { ...l, clone: wt });
   // A private XDG cache by default: the host's ~/.cache stays out of the sandbox unless a repo's agentClis grants a dir in it.
   const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
   const box = `unset ${agentSecrets().join(" ")}\n${nono ? `export ${forgeEnv} XDG_CACHE_HOME=${quote(join(tmp, "cache"))}\n` : forgeEnv && `export ${forgeEnv}\n`}`;

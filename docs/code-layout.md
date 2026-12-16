@@ -124,7 +124,7 @@ The agent CLIs tender runs, Claude Code and Codex.
 - `src/agents/claude/index.ts`: the Claude adapter, its config seeding, live state, inbox hook and waiter, judge call, node hooks and doctor probes.
 - `src/agents/claude/auth.ts`: Claude's `token` source (a `claude setup-token` file and its mint date: a nono route, or the unsandboxed launch script's env) and the session `.claude.json`.
 - `src/agents/codex/index.ts`: the Codex adapter, its `CODEX_HOME`, live state from the hook state file, the judge call, its node hooks, the `codex queue` deliverer and its network probe.
-- `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy; the `hub` source, which copies the login the hub served the claim (`<ID>.codex-hub`), and its broker, the hub's refresh against the ChatGPT token endpoint. It also holds the state hooks check and `CODEX_HOME` seed.
+- `src/agents/codex/login.ts`: the Codex `login` source, its host refresh, account record and in-place refresh of a running session's copy; the `hub` source, which copies the login the hub served the claim (`<ID>.codex-hub`), and its broker, the hub's refresh against the ChatGPT token endpoint. It also holds the state hooks check, the `CODEX_HOME` seed and the launch override for the clone's own `.codex/config.toml` MCP servers.
 
 Core code reaches the CLIs through these; `tests/boundary.test.ts` fails on a CLI name outside `src/agents/`, `src/guardrail.ts` and `src/review/merge.ts` (those two name instruction files a repo may hold).
 

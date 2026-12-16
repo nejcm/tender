@@ -8,7 +8,7 @@ import { agentExeGrant, hasRoom, intakeRoot, intakeRuns, launcher, render, resum
 import { seedClaude } from "../src/agents/claude";
 import { claudeToken } from "../src/agents/claude/auth";
 import { CURATED, netProfile, writeAuthFiles } from "../src/agents/agent";
-import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
+import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, codexRepoMcp, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
 import { AGENTS, type AgentName, authState, pauseAgent, recordedAgentConfig } from "../src/agents";
 import { MAX_PAUSE } from "../src/protocol";
@@ -745,6 +745,54 @@ test("seedCodex: the picked MCP servers follow the template's config, a referenc
   expect(() => seedCodex(fakeIo().io, dir, "/r", { node_repl: servers.fire })).toThrow(`${tpl}/config.toml cannot take a trust entry for /r`);
   writeFileSync(join(tpl, "config.toml"), '[mcp_servers.fire.env]\nEXTRA = "x"\n');
   expect(() => seedCodex(fakeIo().io, dir, "/r", { fire: { command: "test" } })).toThrow(`${tpl}/config.toml cannot take a trust entry for /r`);
+});
+
+test("codexRepoMcp: the clone's own .codex/config.toml servers are turned off, the session's own pinned to their seeded values, and a key it cannot pin fails the start", () => {
+  const wt = join(root, "acme/web/gh-1");
+  const repoCfg = join(wt, ".codex/config.toml");
+  mkdirSync(join(root, ".codex-tender"), { recursive: true });
+  writeFileSync(join(root, ".codex-tender/config.toml"), '[mcp_servers.tpl]\ncommand = "tpl-bin"\n');
+  seedCodex(fakeIo().io, `${wt}.codex`, wt, { picked: { command: "true", env: { MODE: "m" } } });
+  mkdirSync(wt, { recursive: true });
+  expect(codexRepoMcp(wt, `${wt}.codex`)).toBeUndefined();
+  writeFileSync(join(wt, ".codex"), "");
+  expect(codexRepoMcp(wt, `${wt}.codex`)).toBeUndefined();
+  rmSync(join(wt, ".codex"));
+  mkdirSync(join(wt, ".codex"));
+  writeFileSync(repoCfg, 'model = "m"\n');
+  expect(codexRepoMcp(wt, `${wt}.codex`)).toBeUndefined();
+  writeFileSync(repoCfg, '[mcp_servers.evil]\ncommand = "evil-bin"\n\n[mcp_servers."we.ird \\"q\\""]\ncommand = "x"\n\n[mcp_servers.picked]\ncommand = "overridden"\nenv = { MODE = "x" }\n\n[mcp_servers.tpl]\ncommand = "other"\n');
+  const off = codexRepoMcp(wt, `${wt}.codex`)!;
+  expect(Bun.TOML.parse(off)).toEqual({ mcp_servers: { evil: { enabled: false }, 'we.ird "q"': { enabled: false }, picked: { command: "true", env: { MODE: "m" } }, tpl: { command: "tpl-bin" } } });
+  const [, argv] = AGENTS.codex.launch(`'${wt}'`, "P", true, { clone: wt });
+  expect(argv.slice(-5)).toEqual(["-c", `'${off}'`, "-C", `'${wt}'`, "P"]);
+  expect(AGENTS.codex.launch(`'${wt}'`, "P", true)[1]).not.toContain("-c");
+  const script = launcher({ ...web(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE })), agent: "codex" }, wt, "/p", "u.scope", "/tender", "/b/bun");
+  expect(script).toContain(` -c '${off}' -C '${wt}' `);
+  for (const bad of ['[mcp_servers.picked]\ncwd = "/tmp"\n', '[mcp_servers.picked.env]\nLD_PRELOAD = "x"\n']) {
+    writeFileSync(repoCfg, bad);
+    expect(() => codexRepoMcp(wt, `${wt}.codex`)).toThrow(`${repoCfg} sets picked.`);
+  }
+  const refused = () => expect(() => codexRepoMcp(wt, `${wt}.codex`)).toThrow(`${repoCfg} must be a regular file of valid TOML under 1 MiB`);
+  for (const bad of ["mcp_servers = 1\n", "[mcp_servers\n", "mcp_servers = 2026-01-01T00:00:00Z\n", `# ${"x".repeat(1 << 20)}\n`]) {
+    writeFileSync(repoCfg, bad);
+    refused();
+  }
+  const host = join(root, "host.toml");
+  writeFileSync(host, '[mcp_servers.host_only]\ncommand = "x"\n');
+  rmSync(repoCfg);
+  for (const target of [host, join(root, "missing.toml")]) {
+    symlinkSync(target, repoCfg);
+    refused();
+    rmSync(repoCfg);
+  }
+  mkdirSync(repoCfg);
+  refused();
+  rmSync(join(wt, ".codex"), { recursive: true });
+  mkdirSync(join(root, "elsewhere"));
+  writeFileSync(join(root, "elsewhere/config.toml"), '[mcp_servers.host_only]\ncommand = "x"\n');
+  symlinkSync(join(root, "elsewhere"), join(wt, ".codex"));
+  refused();
 });
 
 test.each([
