@@ -219,6 +219,14 @@ test("github adapter: intake files with labels, finds a marker only in a body th
   expect(cmds.at(-1)).toBe("gh issue create --repo acme/web --label sentry --title T --body B");
   const noLabel = fakeIo((a) => (a[2] === "create" ? { code: 1, err: "could not add label: 'sentry' not found" } : undefined));
   await expect(github(gh(), noLabel.io, ["acme/web"]).fileTicket({ repo: "acme/web" }, "T", "B", ["sentry"])).rejects.toThrow("'sentry' not found");
+  expect(noLabel.cmds.slice(-2)).toEqual(["gh label create sentry --repo acme/web", "gh issue create --repo acme/web --label sentry --title T --body B"]);
+  let created = false;
+  const missing = fakeIo((a) => (a[1] === "label" ? ((created = true), a[3] === "agent" ? { code: 1, err: "label with name \"agent\" already exists" } : undefined) : a[2] === "create" ? (created ? { out: "https://github.com/acme/web/issues/9\n" } : { code: 1, err: "could not add label: 'sentry' not found" }) : undefined));
+  expect(await github(gh(), missing.io, ["acme/web"]).fileTicket({ repo: "acme/web" }, "T", "B", ["agent", "sentry"])).toBe("https://github.com/acme/web/issues/9");
+  expect(missing.cmds.filter((c) => c.startsWith("gh label"))).toEqual(["gh label create agent --repo acme/web", "gh label create sentry --repo acme/web"]);
+  const denied = fakeIo((a) => (a[2] === "create" ? { code: 1, err: "HTTP 403: Resource not accessible by integration" } : undefined));
+  await expect(github(gh(), denied.io, ["acme/web"]).fileTicket({ repo: "acme/web" }, "T", "B", ["sentry"])).rejects.toThrow("403");
+  expect(denied.cmds.some((c) => c.startsWith("gh label"))).toBe(false);
   await tr.reopen({ ...ticket(3), repo: "acme/web" });
   expect(cmds.slice(-2)).toEqual(["gh issue edit 3 --repo acme/web --remove-label agent", "gh issue reopen 3 --repo acme/web"]);
   const failing = fakeIo((a) => (a[2] === "edit" ? { code: 1 } : undefined));
