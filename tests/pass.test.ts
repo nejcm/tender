@@ -187,7 +187,7 @@ export TMPDIR='/ws/it'\''s.tmpdir' TMP='/ws/it'\''s.tmpdir' TEMP='/ws/it'\''s.tm
 `;
   const token = `'${root}/.claude-tender/oauth-token'`;
   const claudeEnv = String.raw`{ set +x; } 2>/dev/null
-[[ -f ${token} && $(ls -ln ${token}) == -r[w-][x-]------* ]] && CLAUDE_CODE_OAUTH_TOKEN="$(cat ${token})" && CLAUDE_CODE_OAUTH_TOKEN=${"$"}{CLAUDE_CODE_OAUTH_TOKEN%"${"$"}{CLAUDE_CODE_OAUTH_TOKEN##*[!$'\r\n']}"} && _re='^[A-Za-z0-9._~+/=:@%?&,#;-]+$' && [[ $CLAUDE_CODE_OAUTH_TOKEN =~ $_re ]] && (( ${"$"}{#CLAUDE_CODE_OAUTH_TOKEN} <= 4096 )) && unset _re || { echo '${root}/.claude-tender/oauth-token must be a private API key file (chmod 600) of A-Za-z0-9._~+/=:@%?&,#;-' >&2; exit 1; }
+[[ -f ${token} && $(ls -ln ${token}) == -r[w-][x-]------* ]] && CLAUDE_CODE_OAUTH_TOKEN="$(cat ${token})" && CLAUDE_CODE_OAUTH_TOKEN=${"$"}{CLAUDE_CODE_OAUTH_TOKEN%"${"$"}{CLAUDE_CODE_OAUTH_TOKEN##*[!$'\r\n']}"} && _re='^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0-9._~+/=:@%?&,#;-]+$' && [[ $CLAUDE_CODE_OAUTH_TOKEN =~ $_re ]] && (( ${"$"}{#CLAUDE_CODE_OAUTH_TOKEN} <= 4096 )) && unset _re || { echo '${root}/.claude-tender/oauth-token must be a private API key file (chmod 600) of A-Za-z0-9._~+/=:@%?&,#;-' >&2; exit 1; }
 export CLAUDE_CODE_OAUTH_TOKEN
 export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
