@@ -8,6 +8,7 @@ import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
 import { agentExeGrant, cloned, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
+import { runnerPath } from "./service";
 import { secretEnv } from "./trackers/registry";
 import { GIT, quote, read, SYSTEMD } from "./util";
 
@@ -192,7 +193,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, then lists the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -213,6 +214,17 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       const message = helper();
       for (const r of listed) say(`${r.key}: ${message}`);
     }
+  }
+  const path = runnerPath();
+  for (const a of AGENT_NAMES) {
+    const { login } = AGENTS[a].doctor(io.home, true, authName(cfg, a));
+    if (!login) continue;
+    const exe = Bun.which(AGENTS[a].binary, { PATH: path });
+    const r = exe ? await login(io, exe) : { fail: `no ${AGENTS[a].binary} on the runner's PATH (${path})` };
+    if (r.warn) say(`WARN ${a} ${authName(cfg, a)}: ${r.warn}`);
+    if (r.fail) say(`${a} ${authName(cfg, a)} failed: ${r.fail}`);
+    else if (r.ok) say(`${a} ${authName(cfg, a)}: ${r.ok}`);
+    ok &&= !r.fail;
   }
   for (const w of noneWarnings(cfg)) say(w);
   if (!boxed) {

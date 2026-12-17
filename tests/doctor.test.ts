@@ -1,11 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type Check, checks, doctor, preflight, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
-import { BARE, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
+import { BARE, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot, withEnv } from "./helpers";
 import { TENDER_DIR } from "../src/util";
 import { noneWarnings } from "../src/config/config";
 
@@ -542,4 +542,75 @@ test("doctor: on the Antigravity login, names each nono repo whose agy helper ge
   chmodSync(join(root, ".antigravity-tender"), 0o700);
   writeFileSync(token, JSON.stringify({ token: { access_token: "a", refresh_token: "r", expiry: "2020-01-01T00:00:00Z" } }), { mode: 0o600 });
   expect(await notes()).toEqual(["acme/web: its agentClis helper agy runs on a copy of tender's Antigravity login in each session's <ID>.antigravity, which the session can read"]);
+});
+
+test("doctor: on the Antigravity login, runs agy login --status with the agy first on the runner's PATH on a scratch copy of the token, fails when it cannot read it, and warns when it is not the agy tender auth ran", async () => {
+  const cfg = config({ hub: undefined, runner: { ...BARE.runner, auth: { antigravity: "login" } } });
+  const store = join(root, ".antigravity-tender/login");
+  const token = join(store, ".gemini/antigravity-cli/antigravity-oauth-token-unified");
+  const text = JSON.stringify({ token: { access_token: "ya29.access", refresh_token: "1//refresh", expiry: "2020-01-01T00:00:00Z" } });
+  mkdirSync(dirname(token), { recursive: true, mode: 0o700 });
+  chmodSync(join(root, ".antigravity-tender"), 0o700);
+  writeFileSync(token, text, { mode: 0o600 });
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const exe = join(bin, "agy");
+  writeFileSync(exe, "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = bin;
+  const seen: { argv: string[]; cwd?: string; env?: Record<string, string>; copy?: string; session?: boolean }[] = [];
+  const run = async (status: { code?: number; out?: string; err?: string }) => {
+    const lines: string[] = [];
+    seen.length = 0;
+    const { io } = fakeIo();
+    io.run = async (argv, cwd, _secs, opts) => {
+      seen.push({ argv, cwd, env: opts?.env, ...(cwd && { copy: readFileSync(join(cwd, ".gemini/antigravity-cli/antigravity-oauth-token-unified"), "utf8"), session: existsSync(join(cwd, ".gemini/antigravity-cli/antigravity-oauth-token-unified-session")) }) });
+      return argv[1] === "--version" ? { code: 0, out: "1.5.17\n", err: "" } : { code: status.code ?? 0, out: status.out ?? "", err: status.err ?? "" };
+    };
+    const ok = await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "darwin");
+    return { ok, lines: lines.filter((l) => l.startsWith("antigravity") || l.startsWith("WARN antigravity")) };
+  };
+  const named = `the runner's agy ${exe} (1.5.17)`;
+  const passed = { ok: true, lines: [`antigravity login: ${named} reads tender's login`] };
+  expect(await withEnv({ GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k" }, () => run({ out: "Signed in as someone\n" }))).toEqual(passed);
+  const scratch = seen[1]!.cwd!;
+  expect(seen.map((s) => s.argv)).toEqual([[exe, "--version"], [exe, "login", "--status"]]);
+  expect([dirname(scratch), seen[1]!.copy, seen[1]!.session, existsSync(scratch)]).toEqual([join(root, ".antigravity-tender"), text, true, false]);
+  for (const s of seen) {
+    expect(s.env).toMatchObject({ HOME: scratch, XDG_CONFIG_HOME: `${scratch}/.config`, XDG_DATA_HOME: `${scratch}/.local/share`, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" });
+    expect(Object.keys(s.env!).filter((k) => k === "GEMINI_API_KEY" || k === "GOOGLE_API_KEY")).toEqual([]);
+  }
+  expect(readdirSync(store)).toEqual([".gemini"]);
+  expect(await run({ code: 2, err: 'Error: unexpected argument "login"\n' })).toEqual({ ok: false, lines: [`antigravity login failed: ${named} does not read tender's login: Error: unexpected argument "login"`] });
+  expect((await run({ out: "You are not logged into Antigravity\n", err: "Using file-based token storage\n" })).lines).toEqual([`antigravity login failed: ${named} does not read tender's login: You are not logged into Antigravity`]);
+  expect((await run({ code: 1, out: `${text}\n` })).lines).toEqual([`antigravity login failed: ${named} does not read tender's login: exit 1`]);
+  expect((await run({ out: `${"x".repeat(250)} 1//refresh not logged in\n` })).lines).toEqual([`antigravity login failed: ${named} does not read tender's login: exit 0`]);
+  writeFileSync(join(store, "tender-agy"), "/usr/bin/agy");
+  expect((await run({})).lines).toEqual([`WARN antigravity login: ${named} is not the agy \`tender auth antigravity\` ran, /usr/bin/agy`, ...passed.lines]);
+  symlinkSync(exe, join(root, "agy-link"));
+  writeFileSync(join(store, "tender-agy"), join(root, "agy-link"));
+  expect(await run({})).toEqual(passed);
+  // A stale agy beside claude comes first on the service PATH, though the shell finds the newer one first.
+  const stale = join(root, "stale");
+  mkdirSync(stale);
+  for (const n of ["claude", "agy"]) writeFileSync(join(stale, n), "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = `${bin}:${stale}`;
+  expect((await run({})).lines[0]).toBe(`WARN antigravity login: the runner's agy ${join(stale, "agy")} (1.5.17) is not the agy \`tender auth antigravity\` ran, ${join(root, "agy-link")}`);
+  const which = spyOn(Bun, "which").mockReturnValue(null);
+  try {
+    const missing = await run({});
+    expect([missing.ok, missing.lines[0]]).toEqual([false, expect.stringMatching(/^antigravity login failed: no agy on the runner's PATH \(/)]);
+  } finally {
+    which.mockRestore();
+  }
+  expect(seen).toEqual([]);
+  rmSync(token);
+  const broken = await run({});
+  expect([broken.lines, seen]).toEqual([[], []]);
+});
+
+test("doctor: on the Antigravity api-key source, runs no agy", async () => {
+  onPath("agy");
+  const { io, cmds } = fakeIo();
+  await doctor(config({ hub: undefined, runner: { ...BARE.runner, auth: { antigravity: "api-key" } } }), io, TENDER_DIR, () => {}, "darwin");
+  expect(cmds.filter((c) => c.includes("agy"))).toEqual([]);
 });
