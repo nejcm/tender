@@ -124,8 +124,10 @@ export const scopePrefix = (cfg: Config) => `tender-${createHash("sha256").updat
 export const scopeUnit = (cfg: Config, key: string, id: string) => `${scopePrefix(cfg)}:${key.replace("/", ":")}:${id}.scope`;
 
 /** SIGKILLs the session's scope, setsid'd children included (kill-window leaves them); throws if systemd --user is unreachable. */
-export const stopScope = (cfg: Config, io: Io, key: string, id: string) =>
-  !SYSTEMD ? Promise.resolve() : write(io, ["systemctl", "--user", "kill", "--signal=KILL", scopeUnit(cfg, key, id)]).catch((e) => {
+export const stopScope = (cfg: Config, io: Io, key: string, id: string) => (!SYSTEMD ? Promise.resolve() : killScope(io, scopeUnit(cfg, key, id)));
+
+const killScope = (io: Io, unit: string) =>
+  write(io, ["systemctl", "--user", "kill", "--signal=KILL", unit]).catch((e) => {
     if (!/ not loaded\.$/.test(e.message)) throw e;
   });
 
@@ -144,7 +146,7 @@ export async function sweepScopes(cfg: Config, io: Io, cgroup = cgroupOf) {
   const out = await read(io, ["systemctl", "--user", "list-units", "--type=scope", "--plain", "--no-legend", `${scopePrefix(cfg)}:*`]);
   const pids = await read(io, ["tmux", "list-panes", "-s", "-t", `=${cfg.tmuxSession}`, "-F", "#{pane_pid}"]);
   const live = new Set(pids.split("\n").filter(Boolean).map((pid) => /\/(tender-[^/]+\.scope)$/m.exec(cgroup(pid))?.[1]));
-  for (const unit of out.split("\n").map((l) => l.trim().split(/\s+/)[0])) if (unit && !live.has(unit)) await write(io, ["systemctl", "--user", "kill", "--signal=KILL", unit]);
+  for (const unit of out.split("\n").map((l) => l.trim().split(/\s+/)[0])) if (unit && !live.has(unit)) await killScope(io, unit);
 }
 
 // Room for tsx's `/tsx-<uid>/<pid>.pipe`, the longest socket suffix seen under a session's TMPDIR.
