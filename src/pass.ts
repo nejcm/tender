@@ -21,7 +21,7 @@ import { runTask } from "./session/intake";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Repo, Source, Ticket } from "./types";
-import { exitLines, noteExcerpt } from "./redact";
+import { exitLines, noteExcerpt, paneText } from "./redact";
 import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, localGit, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
@@ -249,8 +249,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
-  // The first row may be the tail of a line wrapped above the window, cut from its name.
-  const note = noteExcerpt(rows.split("\n").slice(1).join("\n"));
+  const note = noteExcerpt(paneText(rows));
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));

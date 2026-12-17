@@ -407,3 +407,16 @@ test("a stop retried after tender auth's clear pauses nothing again, kept in nod
     clearPauses(cfg, io, "claude");
   }
 });
+
+test("a retried stop of a second session that reused a running pause pauses nothing after tender auth's clear", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  const [s1, s2] = [Date.now() - 2000, Date.now() - 1000];
+  const end = pauseAgent(cfg, io, "claude", "quota", undefined, s1);
+  expect(pauseAgent(cfg, io, "claude", "quota", undefined, s2)).toBe(end);
+  clearPauses(cfg, io, "claude");
+  expect(pauseAgent(cfg, io, "claude", "quota", undefined, s2)).toBeUndefined();
+  expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+  expect(pauseAgent(cfg, io, "claude", "quota", undefined, Date.now() + 1000)).toBeGreaterThan(Date.now());
+});

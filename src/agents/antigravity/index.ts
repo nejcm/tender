@@ -223,9 +223,11 @@ export const antigravity: Agent = {
   dropLogin: (wt) => {
     const home = antigravityHome(wt);
     linkFree(home, TOKEN_FILE);
+    const rmFile = (f: string) => lstatSync(f, { throwIfNoEntry: false })?.isFile() && rmSync(f);
+    // The known files first: a dir without read permission still unlinks them but cannot be listed.
+    for (const f of [TOKEN_FILE, SESSION_FILE]) rmFile(join(home, f));
     const dir = join(home, dirname(TOKEN_FILE));
-    const leftTmp = existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith(`${basename(TOKEN_FILE)}.tmp-`)).map((f) => join(dir, f)) : [];
-    for (const f of [join(home, TOKEN_FILE), join(home, SESSION_FILE), ...leftTmp]) if (lstatSync(f, { throwIfNoEntry: false })?.isFile()) rmSync(f);
+    if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.startsWith(`${basename(TOKEN_FILE)}.tmp-`)) rmFile(join(dir, f));
   },
   auth: {
     "api-key": {

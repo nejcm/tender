@@ -102,7 +102,6 @@ function header(g: Gen, inside: "" | '"' | "'" | "bare" = "") {
 
 type Block = { escaped?: boolean; truncated?: boolean; quoteFree?: boolean; trail?: boolean };
 
-// A cut block is only redacted through its armour headers and unbroken run of 20+ character base64 lines, so its marker goes in one of those.
 function keyBlock(g: Gen, { escaped = false, truncated = false, quoteFree = false, trail = true }: Block = {}) {
   const type = g.pick(["", "RSA ", "OPENSSH ", "EC ", "ENCRYPTED ", "PGP "]);
   const label = `${type}PRIVATE KEY${type === "PGP " ? " BLOCK" : ""}`;

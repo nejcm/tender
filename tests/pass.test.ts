@@ -2148,6 +2148,18 @@ test("stall: a line wrapped across rows is joined, and the first row, which may 
   expect(d.calls[1]).not.toContain("PRIVATE");
 });
 
+test("stall: a capture that starts inside a key block drops its body through the END, as the exit note does", async () => {
+  for (const pane of [
+    "first continuation\nFAKEPGP0FAKEPGP0\n=AbCd\n-----END PGP PRIVATE KEY BLOCK-----\nwaiting\n",
+    "first continuation\n  FAKEPGP0FAKEPGP0\n  =AbCd\n  -----END PGP PRIVATE KEY BLOCK-----\nwaiting\n",
+  ]) {
+    const d = stall({ pane });
+    await d.run();
+    expect(d.calls[1]).toContain("```\nwaiting\n```");
+    expect(d.calls[1]).not.toContain("FAKEPGP0");
+  }
+});
+
 test("stall: a window whose launcher pane was swapped out is parked without capturing any pane", async () => {
   const d = stall({ swapped: true });
   await d.run();

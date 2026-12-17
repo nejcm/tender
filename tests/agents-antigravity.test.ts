@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { AGENT_NAMES, AGENTS, agentSecrets, authTodos, optedIn } from "../src/agents";
@@ -439,6 +440,24 @@ test("dropLogin removes tmp files an agy refresh left beside the copy, but no li
   symlinkSync(host, dirname(copy));
   expect(() => agy.dropLogin!(wt)).toThrow("is not a directory");
   expect(readdirSync(host)).toEqual(["antigravity-oauth-token-unified.tmp-1"]);
+});
+
+test("dropLogin removes the token and session files even when the dir cannot be listed for tmp files, then reports the listing error", () => {
+  const wt = join(root, "w");
+  const copy = join(antigravityHome(wt), TOKEN_FILE);
+  mkdirSync(dirname(copy), { recursive: true });
+  for (const f of [copy, `${copy}-session`, `${copy}.tmp-123`]) writeFileSync(f, "{}", { mode: 0o600 });
+  const list = spyOn(fs, "readdirSync").mockImplementation((() => {
+    throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  }) as unknown as typeof fs.readdirSync);
+  const { io, logs } = fakeIo();
+  try {
+    dropLogins(io, wt);
+  } finally {
+    list.mockRestore();
+  }
+  expect([existsSync(copy), existsSync(`${copy}-session`), existsSync(`${copy}.tmp-123`)]).toEqual([false, false, true]);
+  expect(logs).toEqual([`${wt}: login copy not removed: EACCES: permission denied`]);
 });
 
 test("tender auth antigravity on the login source runs the agy first on PATH with login --no-browser, then --status, in the store with the keyring unreachable and no Gemini key, and records that agy; --env refuses it with or without agy", async () => {

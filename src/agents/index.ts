@@ -74,7 +74,7 @@ function withNodeDb<T>(cfg: Config, fn: (db: Database) => T) {
 }
 const activePause = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
   existsSync(join(cfg.workspaceRoot, NODE_DB)) ? withNodeDb(cfg, (db) => live(cfg, io, agent, pauseOf(db, cfg, io, agent))) : undefined;
-/** Stops `agent`'s starts on this workspace, kept in its `node.db` across restarts, after a provider error ended its session started at `since` (ms): until `until` when it is ahead, else the cause's default, at most `MAX_PAUSE` from now; a running pause is kept when it is of the same cause or a rejected login's; otherwise this one replaces it when it is a rejected login or ends later. Answers the pause's end, the same one for the same session unless `clearPauses` ended it; none when the cause pauses nothing, or for `auth` when the credential was stored after that session started. */
+/** Stops `agent`'s starts on this workspace, kept in its `node.db` across restarts, after a provider error ended its session started at `since` (ms): until `until` when it is ahead, else the cause's default, at most `MAX_PAUSE` from now; a running pause is kept when it is of the same cause or a rejected login's; otherwise this one replaces it when it is a rejected login or ends later. Answers the pause's end, the same one for the same session unless `clearPauses` ended it, after which no session of its cause started before that clear pauses; none when the cause pauses nothing, or for `auth` when the credential was stored after that session started. */
 export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, cause: FailureCause, until: number | undefined, since: number) {
   const pause = PAUSE[cause];
   if (!pause) return undefined;
@@ -83,6 +83,8 @@ export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, 
     tx(db, () => {
       const was = pauseOf(db, cfg, io, agent);
       if (was?.since === since && was.cause === cause) return was.until || undefined;
+      // A cleared pause's `since` is when `tender auth` cleared it, so a session that shared it, stopped again, pauses nothing.
+      if (was?.until === 0 && was.cause === cause && since <= was.since) return undefined;
       if (cause === "auth" && path && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > since) return undefined;
       const now = Date.now();
       // The hub takes only an integer `until`; the transcript is agent-written.
@@ -94,9 +96,9 @@ export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, 
     }),
   );
 }
-/** Ends `agent`'s pauses on this workspace, under any source, once `tender auth` stored its credential, keeping each row so a retried stop of the same session pauses nothing; creates no `node.db`. */
+/** Ends `agent`'s pauses on this workspace, under any source, once `tender auth` stored its credential, keeping each row so a retried stop of a session of the same cause started before it pauses nothing; creates no `node.db`. */
 export const clearPauses = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
-  existsSync(join(cfg.workspaceRoot, NODE_DB)) && withNodeDb(cfg, (db) => db.run("UPDATE pauses SET until = 0 WHERE home = ? AND agent = ?", [io.home, agent]));
+  existsSync(join(cfg.workspaceRoot, NODE_DB)) && withNodeDb(cfg, (db) => db.run("UPDATE pauses SET until = 0, since = MAX(since, ?) WHERE home = ? AND agent = ?", [Date.now(), io.home, agent]));
 /** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), else paused while a provider error's pause lasts (a rejected login reads broken), and an expiry the host renews itself reads ok. */
 export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, nono?: boolean): AuthState {
   const modes = nono === undefined ? [...new Set(Object.values(cfg.repos).map((r) => r.sandbox === "nono"))] : [nono];
