@@ -200,14 +200,14 @@ test("an unsandboxed primary session's script exports the key from its private f
   rmSync(join(dir, "auth.json"));
   chmodSync(path, 0o644);
   const bad = run();
-  expect([bad.exitCode, bad.stdout.toString(), bad.stderr.toString()]).toEqual([1, "", `${path} must be a private API key file (chmod 600) of A-Za-z0-9._~+/=-\n`]);
+  expect([bad.exitCode, bad.stdout.toString(), bad.stderr.toString()]).toEqual([1, "", `${path} must be a private API key file (chmod 600) of A-Za-z0-9._~+/=:@%?&,#;-\n`]);
   expect(existsSync(join(dir, "auth.json"))).toBe(false);
   chmodSync(path, 0o600);
   writeFileSync(path, 'sk-"x\\');
   expect([AGENTS.codex.auth["api-key"]!.health(io, false).status, run().exitCode]).toEqual(["broken", 1]);
   expect(existsSync(join(dir, "auth.json"))).toBe(false);
   const flow = { env: { OPENAI_API_KEY: 'sk-"x' }, tty: false, exec: async () => 0, paste: async () => "" };
-  await expect(AGENTS.codex.auth["api-key"]!.store(io, flow)).rejects.toThrow("one line of printable characters (A-Za-z0-9._~+/=-)");
+  await expect(AGENTS.codex.auth["api-key"]!.store(io, flow)).rejects.toThrow("one line of printable characters (A-Za-z0-9._~+/=:@%?&,#;-)");
   expect(readFileSync(path, "utf8")).toBe('sk-"x\\');
   writeFileSync(path, `${FAKE_API_KEY}\r\n\r\n`);
   const crlf = run();
@@ -240,7 +240,82 @@ test("an unsandboxed primary Antigravity session's script exports GEMINI_API_KEY
   chmodSync(path, 0o644);
   const bad = run();
   expect([source.health(io, false).status, bad.exitCode, bad.stdout.toString()]).toEqual(["broken", 1, ""]);
-  expect(bad.stderr.toString()).toBe(`${path} must be a private API key file (chmod 600) of A-Za-z0-9._~+/=-\n`);
+  expect(bad.stderr.toString()).toBe(`${path} must be a private API key file (chmod 600) of A-Za-z0-9._~+/=:@%?&,#;-\n`);
   rmSync(path);
   await expect(source.resolve(io, target)).rejects.toThrow("private, non-empty API key file");
+});
+
+test("API-key and secret validation accepts connection URLs and colon/at tokens under both nono and none, and still rejects shell/quote/control injection", async () => {
+  const io = fakeIo().io;
+  const source = apiKey("db", "db-secret", { upstream: "https://api.example.com", env_var: "DB_SECRET" });
+  const path = join(root, "db-secret");
+  const flow = (value: string) => ({ env: { DB_SECRET: value }, tty: false, exec: async () => 0, paste: async () => "" });
+  const accepted = [
+    "postgres://user:pass@host:5432/db?sslmode=require",
+    "postgres://user:p%40ss@host1:5432,host2:5432/db?sslmode=require&connect_timeout=10#main;opt=1",
+    "key_id:secret_value",
+    "user@example.com:tok+1/2=3~4.5-6",
+    "a".repeat(4096),
+  ];
+  for (const value of accepted) {
+    await source.store(io, flow(value));
+    expect(source.health(io, true)).toEqual({ status: "ok" });
+    expect(source.health(io, false)).toEqual({ status: "ok" });
+    const boxed = await source.resolve(io, { dir: root, nono: true, purpose: "primary" });
+    expect(boxed.routes?.db?.credential_key).toBe(`file://${path}`);
+    const bare = await source.resolve(io, { dir: root, nono: false, purpose: "primary" });
+    writeFileSync(path, `${value}\r\n`, { mode: 0o600 });
+    const run = Bun.spawnSync(["/bin/bash", "-c", `${bare.shellEnv}printf %s "$DB_SECRET"`], { env: { PATH: "/usr/bin:/bin", SHELLOPTS: "xtrace" } });
+    expect([run.exitCode, run.stdout.toString()]).toEqual([0, value]);
+    expect(run.stderr.toString()).not.toContain(value);
+  }
+  const codexDir = join(root, "codex-url");
+  mkdirSync(codexDir);
+  const codexPath = fakeApiKey("codex");
+  const urlVal = "postgres://user:pass@host:5432/db?sslmode=require&a=1#frag;k=v,w%20";
+  writeFileSync(codexPath, urlVal, { mode: 0o600 });
+  const codexAuth = await AGENTS.codex.auth["api-key"]!.resolve(io, { dir: codexDir, nono: false, purpose: "primary" });
+  const codexRun = Bun.spawnSync(["/bin/bash", "-c", `${codexAuth.shellEnv}exec ${authCommand([codexAuth], ["printenv", "OPENAI_API_KEY"], quote).join(" ")}`], { env: { PATH: "/usr/bin:/bin", CODEX_HOME: codexDir } });
+  expect([codexRun.exitCode, codexRun.stdout.toString()]).toEqual([0, `${urlVal}\n`]);
+  expect(JSON.parse(readFileSync(join(codexDir, "auth.json"), "utf8"))).toEqual({ auth_mode: "apikey", OPENAI_API_KEY: urlVal });
+
+  const claudeDir = join(root, "claude-url");
+  mkdirSync(claudeDir);
+  writeFileSync(join(claudeDir, ".claude.json"), '{"hasCompletedOnboarding":true}', { mode: 0o600 });
+  const claudePath = fakeApiKey("claude");
+  writeFileSync(claudePath, urlVal, { mode: 0o600 });
+  const claudeAuth = await AGENTS.claude.auth["api-key"]!.resolve(io, { dir: claudeDir, nono: false, purpose: "primary" });
+  const claudeRun = Bun.spawnSync(["/bin/bash", "-c", `${claudeAuth.shellEnv}exec ${authCommand([claudeAuth], ["printenv", "ANTHROPIC_API_KEY"], quote).join(" ")}`], { env: { PATH: "/usr/bin:/bin", CLAUDE_CONFIG_DIR: claudeDir } });
+  expect([claudeRun.exitCode, claudeRun.stdout.toString()]).toEqual([0, `${urlVal}\n`]);
+  expect(JSON.parse(readFileSync(join(claudeDir, ".claude.json"), "utf8")).customApiKeyResponses.approved).toEqual([urlVal.slice(-20)]);
+
+  writeFileSync(path, "ok", { mode: 0o600 });
+  const bare = await source.resolve(io, { dir: root, nono: false, purpose: "primary" });
+  const rejected = [
+    "$(x)",
+    "`id`",
+    'a"b',
+    "a'b",
+    "a\\b",
+    "a$b",
+    "a b",
+    "a\nb",
+    "a\rb",
+    "a\tb",
+    "a\x01b",
+    "a\0b",
+    "a".repeat(4097),
+  ];
+  for (const bad of rejected) {
+    await expect(source.store(io, flow(bad))).rejects.toThrow("one line of printable characters");
+    writeFileSync(path, bad, { mode: 0o600 });
+    expect(source.health(io, true).status).toBe("broken");
+    expect(source.health(io, false).status).toBe("broken");
+    await expect(source.resolve(io, { dir: root, nono: true, purpose: "primary" })).rejects.toThrow("private, non-empty API key file");
+    await expect(source.resolve(io, { dir: root, nono: false, purpose: "primary" })).rejects.toThrow("private, non-empty API key file");
+    if (!bad.includes("\0")) {
+      const run = Bun.spawnSync(["/bin/bash", "-c", `${bare.shellEnv}printf %s "$DB_SECRET"`], { env: { PATH: "/usr/bin:/bin" } });
+      expect(run.exitCode).toBe(1);
+    }
+  }
 });
