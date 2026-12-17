@@ -159,7 +159,8 @@ const prNum = (pr: string) => {
 
 export function rowReason(r: Pick<Row, "session" | "kept" | "pr">) {
   if (r.session === "running") return null;
-  if (r.kept) return `cleanup blocked: ${r.kept}`;
+  const kept = r.kept && clean(r.kept, 80);
+  if (kept) return `cleanup blocked: ${kept}`;
   if (r.session === "orphan") {
     const n = r.pr && prNum(r.pr);
     return n ? `session gone, PR ${n}` : "process gone";

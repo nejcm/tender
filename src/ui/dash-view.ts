@@ -1,6 +1,6 @@
 import type { State } from "../session/state";
 import type { PhaseStatus } from "../review/phases";
-import { dur, label, sessionLook, type Row } from "./status";
+import { dur, label, rowReason, sessionLook, type Row } from "./status";
 import { fit, KIND } from "./tail";
 import { agentBranch, clean } from "../util";
 
@@ -136,6 +136,12 @@ export const sortRows = (rs: Row[]) => [...rs].sort((a, b) => ORDER.indexOf(labe
 
 const frac = (r: Row) => (r.phases ? `${r.phases.done}/${r.phases.total}` : "-");
 
+const rowNote = (r: Row) => {
+  if (r.session === "running" || r.parked) return null;
+  const reason = r.reason ?? rowReason(r);
+  return reason ? clean(reason, 100) || null : null;
+};
+
 /** A list card (2 lines, or 1 when `two` is false) exactly `n` columns wide; the first column is the selection bar, IDs padded to `idW`. */
 export function card(r: Row, n: number, two: boolean, selected: boolean, P: Palette, idW = 0): Line[] {
   const look = label(r);
@@ -145,7 +151,8 @@ export function card(r: Row, n: number, two: boolean, selected: boolean, P: Pale
   const x = (tone: Tone, t: string, o: Omit<Span, "t"> = {}) => s(P, tone, t, { ...st, ...o });
   const inner = n - 2;
   const id = clean(r.id, 40);
-  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(look === "parked" && r.parked ? [x("warn", `${clean(r.parked.reason, 24)}  `)] : []), x("dim", clean(r.repo, 80))];
+  const note = look === "parked" && r.parked ? clean(r.parked.reason, 24) : rowNote(r);
+  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(note ? [x("warn", `${note}  `)] : []), x("dim", clean(r.repo, 80))];
   const count = x(gone ? "dim" : "fg", ` ${frac(r).padEnd(5)}`);
   const times = x("dim", `${dur(r.idleMs)} · ${dur(r.runtimeMs)}`.padStart(11));
   const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);
@@ -349,6 +356,8 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
   if (look === "working" && r.tool) title.push(s(P, "dim", r.tool.ageMs !== null ? ` tool running ${dur(r.tool.ageMs)}` : " tool running"));
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
+  const reason = rowNote(r);
+  if (reason) title.push(s(P, "warn", ` ${reason}`, { b: true }));
   const ses = sessionLook(r);
   if (look === "parked" && r.session !== "running") title.push({ t: " " }, badge(`${GLYPH[ses]} ${ses}`, TONE[ses]));
   const pr: Line = r.pr ? [s(P, "accent", `#${/\d+$/.exec(r.pr)?.[0] ?? "?"}`, { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [s(P, "dim", "-")];
