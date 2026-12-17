@@ -240,6 +240,46 @@ test("feedback: the round limit raises a park event; a park the outbox supersede
   expect(cursor(d)).toMatchObject({ capped: true });
 });
 
+test("feedback: a superseded round-limit park from an earlier attempt does not block a new attempt's rounds, Ready to merge or auto-merge", async () => {
+  const afterSupersededCap = async (o: Parameters<typeof gateRig>[0]) => {
+    const d = gateRig({ maxRounds: 1, ...o });
+    d.gh.pr = prView({ statusCheckRollup: [fail] });
+    await d.round();
+    reported(d);
+    d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
+    await d.round(false);
+    d.views[d.t.id] = { open: false };
+    await d.round();
+    expect(d.task().state).toBe("canceled");
+    expect(d.db.query("SELECT outcome FROM outbox WHERE op = 'park'").all()).toEqual([{ outcome: "superseded" }]);
+    expect(d.f.calls.filter((c) => c.startsWith("park "))).toEqual([]);
+    d.views[d.t.id] = { open: true };
+    expect(follow(d.db, d.clock.now, d.runner, 1, "ready")).toBe(true);
+    reported(d);
+    d.f.calls.length = 0;
+    return d;
+  };
+
+  const fb = await afterSupersededCap({});
+  fb.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "c" });
+  await fb.round();
+  expect(fb.task().state).toBe("open");
+  expect(cursor(fb)).toEqual({ seenAt: 0, ciShas: ["a", "c"], rounds: 1, head: "c", attempt: 3 });
+
+  const rtm = await afterSupersededCap({ readyToMerge: true });
+  rtm.gh.pr = prView({ headRefOid: "c" });
+  await rtm.round();
+  expect(rtm.f.calls).toEqual([`ready gh-1 ready to merge: ${rtm.url}`]);
+  expect(cursor(rtm)).toEqual({ seenAt: 0, ciShas: ["a"], rounds: 0, head: "c", attempt: 3 });
+
+  const merged = await afterSupersededCap({ autoMerge: "all" });
+  merged.gh.pr = prView({ headRefOid: "c" });
+  await merged.round();
+  expect(merged.task().state).toBe("done");
+  expect(merged.cmds.some((c) => c.startsWith("gh pr merge "))).toBe(true);
+  expect(cursor(merged)).toEqual({ seenAt: 0, ciShas: ["a"], rounds: 0, head: "c", attempt: 3 });
+});
+
 test("feedback: the repo's .tender feedback.maxRounds holds with autoMerge off", async () => {
   repoFiles["config.yaml"] = "feedback:\n  maxRounds: 1\n";
   const d = gateRig();
