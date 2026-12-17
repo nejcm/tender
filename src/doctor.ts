@@ -193,7 +193,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, then lists the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -228,7 +228,8 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   }
   for (const w of noneWarnings(cfg)) say(w);
   if (!boxed) {
-    if (nono.length) say("nono repos not probed on macOS: tender's nono profiles are Linux-only (Landlock)");
+    if (nono.length) say(`nono repos cannot run on macOS: tender's nono profiles are Linux-only (Landlock), use sandbox "none" (${nono.map((r) => r.key).join(", ")})`);
+    ok &&= !nono.length;
   } else {
     const nets = new Map<string, { agent: AgentName; repo: Repo }>();
     for (const r of nono) {
