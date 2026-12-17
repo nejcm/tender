@@ -29,7 +29,7 @@ function nestedGit(wt: string) {
 export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDir: string, secrets: string[]) {
   const wt = join(dir, id);
   if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new Kept(`${wt}/.git is not a directory; left in place`);
-  // The session controls its .git (config, filters, commondir), so git checks it sandboxed: read-only, no network, no credentials; tender then deletes without git.
+  // The session controls its .git (config, filters, commondir), so on nono lanes git checks it sandboxed: read-only, no network, no credentials; tender then deletes without git.
   // A planted filter can block git; the runner's deadline kills its whole process group.
   const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
   const git = (...c: string[]) => write(io, [...box, ...GIT, "-c", "status.showUntrackedFiles=all", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) });

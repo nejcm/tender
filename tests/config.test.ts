@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { feedbackWarnings, parseConfig } from "../src/config/config";
+import { feedbackWarnings, noneWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
@@ -61,6 +61,25 @@ test("sandbox none loads on any host shape and any runner.maxConcurrent; other s
   }
   expect(config({ repos: two, runner: { maxConcurrent: 3 } }).repos["acme/web"]!.sandbox).toBe("nono");
   for (const sandbox of ["vm", "None", ""]) expect(() => config({ defaults: { sandbox }, runner: { maxConcurrent: 2 } })).toThrow('defaults.sandbox: "nono" | "none" (here or in defaults)');
+});
+
+test("noneWarnings: empty without a none repo; names the none repos and what this host holds, adds the gh-login line on a local hub without an App and the nono repos on a mixed host", () => {
+  expect(noneWarnings(config())).toEqual([]);
+  const reach = (held: string) => `WARN sandbox "none" (acme/web): sessions, intake scripts and the judge run as you with no sandbox: they can read and write what your user can, ${held}every .env key (intake rule secrets included), other sessions' <ID>.ghtoken, your gh login included`;
+  const store = "the hub store with owner.token and node.token, ";
+  const trust = 'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust';
+  const ignored = 'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there';
+  const gh = 'WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs as your gh login';
+  const token = "this runner's hub token file (runner.token), ";
+  expect(noneWarnings(config({ defaults: { sandbox: "none" } }))).toEqual([reach(store), trust, gh, ignored]);
+  expect(noneWarnings(config({ defaults: { sandbox: "none" }, ...BARE }))).toEqual([reach(token), trust, ignored]);
+  expect(noneWarnings(config({ defaults: { sandbox: "none" }, runner: NODE }))).toEqual([reach(store + token), trust, ignored]);
+  const key = join(root, "app.pem");
+  writeFileSync(key, "k", { mode: 0o600 });
+  expect(noneWarnings(config({ defaults: { sandbox: "none" }, hub: { githubApp: { id: 1, key: `file:${key}` } } }))).toEqual([reach(`${store}the GitHub App key, `), trust, ignored]);
+  const mixed = noneWarnings(config({ repos: [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b", sandbox: "none" }, { name: "acme/cli", path: "/c" }] }));
+  expect(mixed[0]).toStartWith('WARN sandbox "none" (acme/api): ');
+  expect(mixed.at(-1)).toBe('WARN sandbox "none": its sessions can read the clones and secrets files of this host\'s nono repos (acme/web, acme/cli)');
 });
 
 test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
@@ -216,6 +235,7 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
   for (const k of ["ANTHROPIC_API_KEY", "GITHUB", "PATH", "lower", "NONO_X", "LC", "LC_FOO"]) bad({ repos: [{ name: "acme/web", secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   for (const k of ["UID", "EUID", "PPID", "SHELLOPTS", "BASHOPTS", "BASH_ENV", "RANDOM", "SECONDS", "IFS"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   expect(web(config({ repos: [{ name: "acme/web", sandbox: "none", secrets: { UIDS: fc, MY_UID: fc } }] })).secrets).toEqual({ UIDS: fc, MY_UID: fc });
+  for (const k of ["PWD", "OLDPWD", "PIPESTATUS", "COMP_WORDBREAKS"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   for (const k of ["GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "HTTPS_PROXY", "SSL_CERT_FILE", "BROWSER"]) bad({ repos: [{ name: "acme/web", secrets: { FC: fc, [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   bad({ repos: [{ name: "acme/web", secrets: { FC: fc, FC_BASE_URL: fc } }] }, "repos[0] (acme/web).secrets.FC_BASE_URL: nono sets it to the local proxy URL of the FC secret's route");
   bad({ defaults: { sandbox: "nono", secrets: { FC: fc, FC_BASE_URL: fc } }, repos: ["acme/web"] }, "repos[0] (acme/web).secrets.FC_BASE_URL: nono sets it");

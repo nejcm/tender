@@ -44,6 +44,29 @@ export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>) =>
     const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none" && uses.get(r.key)?.has(a)).map((r) => r.key);
     return bare.length ? [`WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`] : [];
   });
+/** What `runner doctor` says once when any repo runs with `sandbox: "none"`; empty otherwise. */
+export const noneWarnings = (cfg: Config) => {
+  const repos = Object.values(cfg.repos);
+  const bare = repos.filter((r) => r.sandbox === "none").map((r) => r.key);
+  if (!bare.length) return [];
+  const boxed = repos.filter((r) => r.sandbox === "nono").map((r) => r.key);
+  const remote = cfg.node && !cfg.node.local;
+  const held = [
+    ...(cfg.hub ? ["the hub store with owner.token and node.token"] : []),
+    ...(cfg.hub?.githubApp ? ["the GitHub App key"] : []),
+    ...(remote ? ["this runner's hub token file (runner.token)"] : []),
+    "every .env key (intake rule secrets included)",
+    "other sessions' <ID>.ghtoken",
+    "your gh login",
+  ];
+  return [
+    `WARN sandbox "none" (${bare.join(", ")}): sessions, intake scripts and the judge run as you with no sandbox: they can read and write what your user can, ${held.join(", ")} included`,
+    'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust',
+    ...(cfg.hub && !remote && !cfg.hub.githubApp ? ['WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs as your gh login'] : []),
+    'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there',
+    ...(boxed.length ? [`WARN sandbox "none": its sessions can read the clones and secrets files of this host's nono repos (${boxed.join(", ")})`] : []),
+  ];
+};
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
@@ -51,8 +74,8 @@ export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
-// Bash refuses or rewrites an assignment to these, so a none session's launch script could not export the key under that name.
-const BASH_SPECIAL = /^(BASH_.*|BASHOPTS|SHELLOPTS|UID|EUID|PPID|BASHPID|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|EPOCHSECONDS|EPOCHREALTIME|GROUPS|FUNCNAME|DIRSTACK|OPTIND|SHLVL|IFS)$/;
+// Bash would not set these from a none session's launch script, or exporting them changes how that script and its `bash -c` children run.
+const BASH_SPECIAL = /^(BASH_.*|BASHOPTS|SHELLOPTS|UID|EUID|PPID|BASHPID|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|EPOCHSECONDS|EPOCHREALTIME|GROUPS|FUNCNAME|DIRSTACK|OPTIND|SHLVL|IFS|PWD|OLDPWD|PIPESTATUS|COMP_WORDBREAKS)$/;
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;

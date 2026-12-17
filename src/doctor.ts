@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { feedbackWarnings, keyWarnings } from "./config/config";
+import { feedbackWarnings, keyWarnings, noneWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
@@ -192,7 +192,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, then lists the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, then lists the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -214,8 +214,10 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       for (const r of listed) say(`${r.key}: ${message}`);
     }
   }
-  if (!boxed) say("no sandbox: the VM is the boundary");
-  else {
+  for (const w of noneWarnings(cfg)) say(w);
+  if (!boxed) {
+    if (nono.length) say("no sandbox: the VM is the boundary");
+  } else {
     const nets = new Map<string, { agent: AgentName; repo: Repo }>();
     for (const r of nono) {
       const c = await configOf(io, r, say);

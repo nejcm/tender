@@ -52,7 +52,7 @@ export async function observe(cfg: Config, io: Io, db: Database, tenderDir = TEN
     const r = cfg.repos[a.repo];
     const wt = join(repoDir(cfg, a.repo), a.ticket);
     if (!r || !lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) continue;
-    // The session controls this .git, so git reads it sandboxed: read-only, no network, no credentials.
+    // The session controls this .git, so on nono lanes git reads it sandboxed: read-only, no network, no credentials.
     const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
     await look(a.repo, [...box, ...GIT, "--no-optional-locks", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt], false, { task: a.task, attempt: a.attempt_id }, JSON.stringify([a.task, a.attempt_id]), () => {
       const r = db.query<{ task: string; attempt_id: number }, [string, string]>("SELECT task, attempt_id FROM attempts WHERE repo = ? AND ticket = ? AND state = 'held'").get(a.repo, a.ticket);
