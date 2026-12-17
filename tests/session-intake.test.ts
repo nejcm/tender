@@ -296,10 +296,12 @@ test("an unboxed judge gets its credential on each Claude and Codex source, no n
       const cfg = config({ defaults: { sandbox: "none" }, runner: { auth: { [agent]: source } } });
       let given = "";
       let leak = "";
+      let encoded = "";
       const { io, cmds } = fakeIo((argv, opts) => {
         if (argv[0] === "mise") return { out: process.execPath };
         if (argv.includes("features")) return { out: CODEX_FEATURES };
         if (leak) return { code: 1, err: `rejected ${leak}` };
+        if (encoded) return { out: encoded };
         const env = opts!.env!;
         const home = agent === "claude" ? env.CLAUDE_CONFIG_DIR! : env.CODEX_HOME!;
         expect(readdirSync(dirname(home)).sort()).toEqual(["cwd", "home", "tmp"]);
@@ -319,6 +321,10 @@ test("an unboxed judge gets its credential on each Claude and Codex source, no n
       });
       expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { reply: { worth: 1 } } }]);
       expect(given).toBe(secret ? `${secret}\n` : "");
+      const escaped = [...(secret ?? access)].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+      encoded = agent === "claude" ? `{"is_error":false,"structured_output":{"worth":1,"reason":"${escaped}"}}` : `{"worth":1,"reason":"${escaped}"}`;
+      expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
+      encoded = "";
       leak = secret ?? access;
       expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
       expect(cmds.some((c) => c.startsWith("nono"))).toBe(false);

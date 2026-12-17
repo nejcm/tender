@@ -117,6 +117,15 @@ function judgeBox(cfg: Config, io: Io, tenderDir: string, dir: string, exe: stri
   return nonoRun("tender-judge", dir, grants);
 }
 
+// A reply's decode error quotes its text, so it is checked like the reply.
+function decoded(agent: AgentName, out: string): string {
+  try {
+    return JSON.stringify(agentReply(agent, out)) ?? "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
 /** Runs the judge agent in a fresh dir of its own under `root`, with no repo, under nono with only its provider's network unless `sandbox` is `none`, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec, sandbox: Repo["sandbox"] = "nono") {
   const nono = sandbox === "nono";
@@ -140,7 +149,8 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     } catch (e) {
       io.log(`intake: ${agent}'s login copy was not re-read after its run, so only the tokens written before it are checked: ${(e as Error).message}`);
     }
-    if (held.some((x) => res.out.includes(x) || res.err.includes(x))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
+    const reply = decoded(agent, res.out);
+    if (held.some((x) => res.out.includes(x) || res.err.includes(x) || reply.includes(x))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
     // `spawnRun` names a failed command by its first three words, which unboxed are the wrapper script with the key file's path.
     const said = nono ? res.err || res.out : (res.err || res.out).replaceAll(argv.slice(0, 3).join(" "), agent);
     const why = `${agent} exited ${res.code}: ${clean(said, 300)}`;
