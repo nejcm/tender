@@ -37,7 +37,7 @@ export const unlinkedSources = (db: Database, ws: Watch[]) =>
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
-/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its labels and priority), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Its own ticket seen closed with any of `stateLabels` on it, once its task was ever claimed (a give-back aside), queues the removal of all of them (`unlabel`). Returns how many changes it made, not counting labels, priority and that removal. */
+/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its title, labels and priority), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Its own ticket seen closed with any of `stateLabels` on it, once its task was ever claimed (a give-back aside), queues the removal of all of them (`unlabel`). Returns how many changes it made, not counting title, labels, priority and that removal, which append no event. */
 export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors" | "stateLabels">, seen: Intake, log: (m: string) => void, readAt = at) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
@@ -55,7 +55,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
         const own = ticketRef(db, task.id);
         if (own?.system === w.system && own.external_id === t.externalId) {
           // A park sent since the read began is newer than this snapshot's labels.
-          db.run("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2 WHERE id = ?3", [t.labels ? JSON.stringify(t.labels) : null, t.priority ?? null, task.id, readAt]);
+          db.run("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3", [t.labels ? JSON.stringify(t.labels) : null, t.priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? t.title : null]);
           if (to === "closed") unlabel(db, at, task.id, own, t.labels, w.stateLabels);
         }
       } else if (to === "ready" && !t.repo) {
@@ -203,14 +203,14 @@ export async function readBlockers(db: Database, now: () => number, route: Route
   const failed = new Map<string, string>();
   const reads = [];
   const late = () => Bun.sleep(ms).then(() => Promise.reject(new Error(`no answer in ${ms < 1000 ? `${ms} ms` : `${ms / 1000} s`}`)));
-  const save = (r: { id: number; system: string; b: string | null; l: string | null }) => {
-    // An event since the pass began (a reopen) keeps the mark, and labels only fill an empty slot, as a listing during the read is newer.
-    if (db.run("UPDATE tasks SET blocked = ?1, blocked_at = ?2, labels = ifnull(labels, ?3) WHERE id = ?4 AND NOT EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = ?4 AND id > ?5)", [r.b, now(), r.l, r.id, mark]).changes && r.b === null) saved();
+  const save = (r: { id: number; was: string; system: string; b: string | null; l: string | null; title?: string | null }) => {
+    // An event since the pass began (a reopen) keeps the mark, and labels and title only fill an empty slot, as a listing during the read is newer.
+    if (db.run("UPDATE tasks SET blocked = ?1, blocked_at = ?2, labels = ifnull(labels, ?3), title = iif(labels IS NULL AND title = ?7, ifnull(?6, title), title) WHERE id = ?4 AND NOT EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = ?4 AND id > ?5)", [r.b, now(), r.l, r.id, mark, r.title ?? null, r.was]).changes && r.b === null) saved();
     if (r.b?.startsWith("blockers unknown: ")) failed.set(r.system, r.b);
   };
   // A pass waits for every started read and its save attempt to settle, even if setup or another save fails, so no newer pass runs under an older write.
   try {
-    const rows = db.query<{ id: number; labels: string | null; read: number }, []>(`SELECT id, labels, blocked_at IS NOT NULL AS read FROM tasks WHERE ${CLAIMABLE} AND id IN (SELECT task_id FROM external_refs WHERE kind = 'ticket') ORDER BY ifnull(blocked_at, created_at), id`).all().map((t) => ({ ...t, r: safeRouted(db, route, t.id)! }));
+    const rows = db.query<{ id: number; title: string; labels: string | null; read: number }, []>(`SELECT id, title, labels, blocked_at IS NOT NULL AS read FROM tasks WHERE ${CLAIMABLE} AND id IN (SELECT task_id FROM external_refs WHERE kind = 'ticket') ORDER BY ifnull(blocked_at, created_at), id`).all().map((t) => ({ ...t, r: safeRouted(db, route, t.id)! }));
     const unrouted = ({ labels, r }: (typeof rows)[number]) => !("error" in r) && (!r.hit || (!r.hit.tracker.blockers && labels !== null));
     const queued = new Map<string, { fresh: number[]; old: number[] }>();
     for (const t of rows) {
@@ -226,7 +226,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
       for (const id of [...fresh.slice(0, n), ...old.slice(0, BLOCKER_READS - n)]) picked.add(id);
     }
     for (const t of rows) {
-      const { id, labels, r } = t;
+      const { id, title, labels, r } = t;
       if (unrouted(t)) {
         if (db.run("UPDATE tasks SET blocked = NULL, blocked_at = ? WHERE id = ? AND blocked IS NOT NULL", [start, id]).changes) saved();
         continue;
@@ -235,15 +235,15 @@ export async function readBlockers(db: Database, now: () => number, route: Route
       const hit = r.hit;
       const own = r.ref;
       const ticket = "error" in r ? Promise.reject(r.error) : Promise.resolve(hit!.ticket);
-      const seen = labels === null ? ticket.then((x) => hit!.tracker.view(x)).then((v) => (stringList(v?.labels) ? JSON.stringify(v.labels) : Promise.reject(new Error("not a list of labels")))) : null;
+      const seen = labels === null ? ticket.then((x) => hit!.tracker.view(x)).then((v) => (stringList(v?.labels) ? { l: JSON.stringify(v.labels), title: typeof v.title === "string" && v.title.trim() ? v.title : null } : Promise.reject(new Error("not a list of labels")))) : null;
       const why = ticket
         .then((x) => (hit!.tracker.blockers ? hit!.tracker.blockers(x) : []))
         .then((b) => {
           if (!stringList(b)) throw new Error("not a list of blocker ids");
           return b.length ? `blocked by ${Array.from(b).sort().join(", ")}` : null;
         });
-      const read = Promise.race([Promise.all([why, seen]), late()]).then(([b, l]) => ({ b, l }), (e) => ({ b: `blockers unknown: ${printable(e)}`, l: null }));
-      reads.push(read.then((r) => save({ id, system: own.system, ...r })));
+      const read = Promise.race([Promise.all([why, seen]), late()]).then(([b, v]) => ({ b, l: v?.l ?? null, title: v?.title }), (e) => ({ b: `blockers unknown: ${printable(e)}`, l: null }));
+      reads.push(read.then((r) => save({ id, was: title, system: own.system, ...r })));
     }
   } finally {
     await Promise.allSettled(reads);
