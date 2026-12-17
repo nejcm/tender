@@ -164,6 +164,22 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
     expect(round).toBeGreaterThan(p.indexOf("Do these steps in order"));
     for (const clause of ["skip only what clarifies the ticket, plans it or asks for approval", "do not stop for approval", "their other rules and their test, verify and review steps still apply"]) expect(p.indexOf(clause, round)).toBeGreaterThan(round);
   }
+  const header = read(join(TENDER_DIR, "prompts/header.md"));
+  expect(header).toContain("- To ask the operator a question, write it to the question file (below) and stop.");
+  for (const gone of ["Do not guess", "causes or exposes", "ordinary obstacles"]) expect(header).not.toContain(gone);
+  const protocol = read(join(TENDER_DIR, "prompts/protocol.md")).replace(/\s+/g, " ");
+  for (const gone of ["Conventional Commits", "who reviewed it", "Skipped review", "neither caused nor exposed", "which one you recommend", "real blocker", "different family"]) expect(protocol).not.toContain(gone);
+  const flat = (ps: string[]) => ps.map((p) => p.replace(/\s+/g, " "));
+  const shipped = ["you hit a real blocker", "Do not guess.", "which one you recommend and why, so a one-word reply can answer it", "Work through ordinary obstacles", "Record the review as its own phase", "`Skipped review: <short reason>`", "The PR title is a Conventional Commits subject; the PR body is a summary of the change and how it was tested and verified.", "list it in the findings file (below) instead."];
+  for (const p of flat([planned, bug, docs, def])) for (const text of shipped) expect(p).toContain(text);
+  for (const text of ["problems you notice but do not fix in this change", "an independent review of the final diff, as your instructions require, ran and you addressed its confirmed findings", "required when `reviewed` is `true`, omitted otherwise", "There is no `skipped` status: mark a skipped phase `done` and say why in its title."]) expect(protocol).toContain(text);
+  for (const p of flat([def, bug, planned])) expect(p).toContain("every problem your change causes or exposes (a broken caller, test, doc or config) in this change");
+  for (const p of flat([def, bug])) expect(p).toContain("at most 2 such extras in the PR, and none after review round 1 or in a feedback round");
+  for (const p of flat([planned, docs])) {
+    expect(p).not.toContain("in passing");
+    expect(p).toContain("leave TODO comments for, any other problem");
+  }
+  expect(docs).toContain("Change no code: if the code is wrong, list it in the\n   findings file.");
 });
 
 test("typeFor: the first type in file order with a label the ticket has, case-insensitively; default otherwise", () => {

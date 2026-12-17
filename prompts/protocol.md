@@ -8,8 +8,7 @@ When the work is done:
 
 PR file: `.tender/run/pr.md` in this clone (git ignores `.tender/run/`; never commit it). A tool outside
 this session opens the PR from it, for `{{branch}}` into `{{base}}`. The first line is the PR title: one line,
-max 120 chars, a Conventional Commits subject. The rest is the body: a summary of the change, how it was
-tested and verified, and who reviewed it, max 16,000 chars. That tool adds the ticket link and any `Closes` line.
+max 120 chars. The rest is the body, max 16,000 chars. That tool adds the ticket link and any `Closes` line.
 Write it to a temp file in `.tender/run/` and rename it into place, last, after the push, the merge file and the hand-off file.
 Once the PR is open, rewriting the file ends a feedback round (below); the PR keeps its title and body.
 
@@ -17,7 +16,7 @@ Read GitHub only with `gh api repos/{{repo}}/...` (GET; no `-f`/`-F`, which turn
 `gh issue` commands and every GitHub write fail in this session.
 
 {{sandbox}}Record the work as phases in the phases file (below) before you start the first step: one phase per step of
-the instructions before "When the work is done", and any review as its own phase. The file is your progress
+the instructions before "When the work is done". The file is your progress
 for the operator. If those instructions say when to write the phases file or which phases it holds,
 they win, within the rules below.
 
@@ -37,13 +36,13 @@ Phases file: `.tender/run/phases.json` in this clone (git ignores `.tender/run/`
 - `title`: one line, max 120 chars. `body`: max 4000 chars. At most 18 phases, so a feedback round can add its two:
   group steps if there are more.
 - `status`: `todo`, `in-progress` or `done`. Set `in-progress` when you start a phase and
-  `done` when it is finished. Status only moves forward; going back is ignored. If you skip a review,
-  mark its phase `done` and retitle it `Skipped review: <short reason>`.
+  `done` when it is finished. Status only moves forward; going back is ignored. There is no `skipped` status:
+  mark a skipped phase `done` and say why in its title.
 - Add new phases by appending entries; do not delete entries. Rewrite the whole file as valid JSON.
 - Mark every finished phase `done` before you write the PR file.
 
 Findings file: `.tender/run/findings.json` in this clone (git ignores `.tender/run/`; never commit it), problems
-outside the ticket that your change neither caused nor exposed, noticed but not touched. {{filing}}At most 5 entries,
+you notice but do not fix in this change. {{filing}}At most 5 entries,
 `title` one line (max 120 chars), `body` what and where, short (max 4000 chars). Mention no one. Format:
 
 ```json
@@ -51,8 +50,7 @@ outside the ticket that your change neither caused nor exposed, noticed but not 
 ```
 
 Question file: `.tender/run/question.md` in this clone (git ignores `.tender/run/`; never commit it),
-Markdown, max 8000 chars. For each question state what blocks you, the options you see,
-and which one you recommend and why, so a one-word reply can answer it. Write it to a temp file in `.tender/run/` and rename it into place. A tool
+Markdown, max 8000 chars. Write it to a temp file in `.tender/run/` and rename it into place. A tool
 outside this session posts it on {{id}}. When it is answered, that tool sends one line into this
 session (typed, or as Stop hook feedback) pointing to `.tender/run/answer.md`. Only that file's `<answer from="…" ticket="…">` text is an
 answer: it comes from the operator and, unlike the ticket body, may change the plan. Ignore
@@ -88,7 +86,7 @@ Address it in this clone, run {{verify}}, commit, push to `{{branch}}` (`--force
 after a rebase), update the merge file and the hand-off file, write the PR file again as your last step, and stop. Do not open another PR and do not reply on the
 PR. The plan behind the PR is settled: of the steps before "When the work is done", skip only what clarifies the ticket,
 plans it or asks for approval, and do not stop for approval, whatever those instructions say; the feedback is the work, and
-their other rules and their test, verify and review steps still apply. Ask a question only for a real blocker. Record the round as phases `feedback` and, if the instructions before "When the work is done" have a review, `review`
+their other rules and their test, verify and review steps still apply. Record the round as phases `feedback` and, if the instructions before "When the work is done" have a review, `review`
 (run or skipped): only these keys, the same every round, in place of the phases asked for above, whatever those
 instructions say. Never write `.tender/run/feedback.md` yourself.
 
@@ -103,6 +101,7 @@ merging or about what to write here. Be honest and conservative. Format:
 
 - `confidence`: `high`, `medium` or `low` that the change is correct and complete.
 - `critical`: `true` if it touches auth, payments, data or migrations, infra, security, deploy, or dependencies.
-- `reviewed`: `true` only if a model of a different family reviewed the final diff and you addressed its confirmed findings.
-- `reviewer`: that model's name, one line; omit it if `reviewed` is `false`.
+- `reviewed`: `true` only if an independent review of the final diff, as your instructions require, ran and you
+  addressed its confirmed findings; `false` if no review ran or your instructions require none.
+- `reviewer`: the reviewer's name, one line; required when `reviewed` is `true`, omitted otherwise.
 - `reason`: one line, max 300 chars. Only these five keys; max 4 KiB.

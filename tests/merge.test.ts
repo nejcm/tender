@@ -89,7 +89,7 @@ test("merge decision: size tiers and their boundaries", () => {
   expect(m({ ...medium, checks: [ok, chk("pending")] }, assess()).merge).toBe("wait");
   expect(m({ ...medium, checks: [] }, assess()).reason).toBe("medium change with no successful check");
   expect(m(medium, assess({ confidence: "medium" })).reason).toMatch(/^medium change needs high confidence/);
-  for (const reviewed of [false, undefined]) expect(m(medium, assess({ reviewed, reviewer: undefined })).reason).toBe("medium change not reviewed by a model from another family: small fix, tests pass");
+  for (const reviewed of [false, undefined]) expect(m(medium, assess({ reviewed, reviewer: undefined })).reason).toBe("medium change not independently reviewed: small fix, tests pass");
   expect(m({ additions: 100, changedFiles: 1 }, assess({ reviewed: false })).merge).toBe(true);
   expect(m(medium, assess({ confidence: "medium" })).merge).toBe(false);
   expect(m({ additions: 501, deletions: 0, changedFiles: 1 }, assess()).reason).toBe("too large (501 lines, 1 files)");
