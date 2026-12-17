@@ -78,7 +78,7 @@ test("notify: the ticket's title, URL and PR reach stdin as one clean line each,
 
 test("notify: a failing command's log names its first stderr line", async () => {
   const logs: string[] = [];
-  notifying(() => {}, { host: "box", notify: ["sh", "-c", "printf '\\x1b[0m\\n\\n  jq: error: syntax\\x1b[0m\\nmore\\n' >&2; exit 5"] }, (m) => logs.push(m))!("park", "acme/web", "gh-1");
+  notifying(() => {}, { host: "box", notify: ["sh", "-c", "printf '\\033[0m\\n\\n  jq: error: syntax\\033[0m\\nmore\\n' >&2; exit 5"] }, (m) => logs.push(m))!("park", "acme/web", "gh-1");
   await until(() => logs.length > 0);
   expect(logs).toEqual(["notify park acme/web/gh-1 failed: exit 5: jq: error: syntax"]);
   // The worker holds stderr open past the deadline, which must not hide the leader's exit.
