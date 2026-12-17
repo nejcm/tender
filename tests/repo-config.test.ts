@@ -36,8 +36,8 @@ test("repo config: no files means built-in defaults", () => {
 test("repo config: every key parsed, every problem listed", () => {
   const yaml = 'agent: codex\nautoMerge: shadow\ncriticalPaths: ["src/billing/**"]\ntestPaths: [qa/**]\n';
   expect(parseRepoConfig([file("config.yaml", yaml)])).toMatchObject({ agent: "codex", autoMerge: "shadow", criticalPaths: ["src/billing/**"], testPaths: ["qa/**"] });
-  const bad = errors([file("config.yaml", "agent: gpt\ntestCmd: make\nautoMerge: yes\ncriticalPaths: x\ntestPaths: [1]\nsandbox: none\nprompt: {}\nbyLabel: {}\n")]);
-  for (const k of ['agent: "claude" | "codex" | "antigravity"', "testCmd: unknown key", "autoMerge:", "criticalPaths: list", "testPaths: list", "sandbox: unknown key", "prompt: unknown key", "byLabel: unknown key"]) expect(bad).toContain(k);
+  const bad = errors([file("config.yaml", "agent: gpt\ntestCmd: make\nautoMerge: yes\ncriticalPaths: x\ntestPaths: [1]\nsandbox: none\nprompt: {}\nbyLabel: {}\nattribution: true\n")]);
+  for (const k of ['agent: "claude" | "codex" | "antigravity"', "testCmd: unknown key", "autoMerge:", "criticalPaths: list", "testPaths: list", "sandbox: unknown key", "attribution: unknown key", "prompt: unknown key", "byLabel: unknown key"]) expect(bad).toContain(k);
   expect(errors([file("config.yaml", "agent: [")])).toContain("config.yaml: YAML Parse error");
   expect(errors([file("config.yaml", "- a\n- b\n")])).toContain("config.yaml: must be a mapping");
   expect(errors([file("config.yaml", "agent: codex\n---\nagent: claude\n")])).toContain("config.yaml: must be a mapping");

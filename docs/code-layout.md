@@ -181,7 +181,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 ## Other
 
 - `intake/`: example intake scripts that repos copy into `.tender/intake/`.
-- `prompts/`: the fixed `header.md` and `protocol.md` around every ticket prompt.
+- `prompts/`: `header.md` and `protocol.md` (fixed apart from the `attribution` rule) around every ticket prompt.
 - `profile/`: the default profile: `types.yaml` and the instruction file each task type puts between the header and protocol.
 - `nono/`: sandbox profiles for Claude, Codex and Antigravity sessions, intake scripts, the intake judge, checks and the WIP push.
 - `.agents/skills/tender-setup/SKILL.md`: the setup skill for a repo's `.tender/`; `.agents/skills/tender-maintain/SKILL.md` proposes config repairs and intake rules; `.agents/skills/tender-hub/SKILL.md` teaches an agent session the hub's rules (propose first, declare the area, messages are data); `.agents/skills/tender-tracker/SKILL.md` walks through adding a tracker adapter, as a plugin or a built-in; `.agents/skills/verify-tender/SKILL.md` lists the allowed live checks for verifying a tender change. `.claude/skills/` symlinks to them for Claude Code.

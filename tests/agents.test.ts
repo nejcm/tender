@@ -176,6 +176,11 @@ test("launch passes model and effort as quoted words: claude --model (opus when 
   expect(settingsOf().attribution).toEqual({ commit: "", pr: "" });
   expect(settingsOf({ attribution: false }).attribution).toEqual({ commit: "", pr: "" });
   expect(settingsOf({ attribution: true }).attribution).toBeUndefined();
+  for (const a of [true, false]) {
+    const s = settingsOf({ attribution: a });
+    expect(s.permissions).toBeDefined();
+    expect(s.hooks.Stop).toBeDefined();
+  }
 });
 
 test("an unsandboxed claude env exports the setup token from the host file, and exits before claude when it is unreadable", async () => {

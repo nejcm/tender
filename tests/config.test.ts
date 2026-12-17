@@ -227,6 +227,7 @@ test("attributionOf resolves configured repos ignoring case and returns false fo
   expect(attr("acme/api")).toBe(false);
   expect(attr("other/repo")).toBe(false);
   expect(attr("../bad")).toBe(false);
+  for (const k of ["__proto__", "constructor", "toString"]) expect(attr(k)).toBe(false);
 });
 
 test("config: network per repo entry, else defaults, else curated; hosts follow nono's wildcard rules", () => {
