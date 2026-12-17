@@ -8,8 +8,9 @@ import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../type
 import { clean, defang, excerpt, has, hasLabel, landed } from "../util";
 import { plugins } from "../trackers/plugins";
 import { ownLabels } from "../intake";
+import { CLOSED } from "../protocol";
 import { HubError } from "./auth";
-import { accepted, alert, type Hold, notMerging, pause, pinBlocked, type Standing, standing } from "./tasks";
+import { accepted, alert, type Hold, notMerging, inSet, pause, pinBlocked, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -194,7 +195,8 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   } else if (r.op === "unlabel") {
     if (!tr.removeLabels) throw new Superseded(skipped(r, `${r.adapter_id} has no removeLabels here`), "unsupported");
     const fresh = await tr.view(t);
-    if (fresh.open) throw new Superseded(`outbox ${r.id} (T-${r.task_id} unlabel) dropped: ticket reopened`);
+    if (fresh.open || db.query(`SELECT 1 FROM outbox o JOIN tasks k ON k.id = o.task_id WHERE o.id = ? AND (o.done_at IS NOT NULL OR k.state NOT IN ${inSet(CLOSED)})`).get(r.id))
+      throw new Superseded(`outbox ${r.id} (T-${r.task_id} unlabel) dropped: the ticket or its task came back`);
     const stale = fresh.labels.filter((l) => hasLabel(p.labels, l));
     if (stale.length) await tr.removeLabels(t, stale);
   } else await tr.comment(t, text);
@@ -348,7 +350,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     const r = tx(db, () => {
       for (;;) {
         const due = db
-          .query<Row, [number]>(`SELECT * FROM outbox o WHERE done_at IS NULL AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND p.done_at IS NULL AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND p.done_at IS NULL AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) ORDER BY next_try_at, id LIMIT 1`)
+          .query<Row, [number]>(`SELECT * FROM outbox o WHERE done_at IS NULL AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND p.done_at IS NULL AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND p.done_at IS NULL AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
           .get(at);
         if (!due || !superseded(db, at, due)) {
           if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);

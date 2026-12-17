@@ -8,7 +8,7 @@ import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { ALERT_AFTER, BACKOFF, drain, enqueue, fromHub, hubMarker, notifyOwners, quoted, readyHead, type Route, trackerWrite } from "../src/hub/outbox";
 import { MAX_ARTIFACTS } from "../src/hub/messages";
 import { serve } from "../src/hub/serve";
-import { alert, claim, exited, LEASE, propose, release, report } from "../src/hub/tasks";
+import { alert, cancel, claim, exited, LEASE, propose, release, report } from "../src/hub/tasks";
 import type { FailureCause } from "../src/protocol";
 import type { Ticket, TicketComment } from "../src/types";
 import { refRouter } from "../src/trackers";
@@ -391,10 +391,46 @@ test("to_ready on a tracker with no Ready to merge status sends nothing and ends
 
 test("an unlabel on a tracker with no removeLabels sends nothing and ends the row unsupported", async () => {
   const s = setup();
+  cancel(s.db, T0, 1, s.taskId);
   tx(s.db, () => enqueue(s.db, T0, null, s.taskId, { op: "unlabel", labels: ["in-progress"] }, "unlabel:1"));
   await drain(s.db, () => T0, () => ({ tracker: requiredOnly(s.f.tr), ticket: TICKET }), () => {});
   expect(s.f.calls).toEqual([]);
   expect(s.rows()[0]).toMatchObject({ done_at: T0, outcome: "unsupported" });
+});
+
+test("an unlabel waits until its task is closed and drops as superseded if the task reopens or the row is superseded during view", async () => {
+  const s = setup();
+  report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
+  let viewed = 0;
+  s.f.tr.view = async () => (viewed++, { title: "t", body: "", labels: ["needs-human", "in-review"], open: false });
+  tx(s.db, () => enqueue(s.db, T0, null, s.taskId, { op: "unlabel", labels: ["needs-human", "in-review"] }, "unlabel:1"));
+  expect(await drain(s.db, () => T0, s.route, () => {})).toBe(0);
+  expect([viewed, s.f.calls, s.rows()[0]]).toEqual([0, [], expect.objectContaining({ attempts: 0, done_at: null })]);
+
+  cancel(s.db, T0, 1, s.taskId);
+  s.f.tr.view = async () => {
+    s.db.run("UPDATE tasks SET state = 'open' WHERE id = ?", [s.taskId]);
+    return { title: "t", body: "", labels: ["needs-human"], open: false };
+  };
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual([]);
+  expect(s.rows()[0]).toMatchObject({ done_at: T0, outcome: "superseded" });
+
+  cancel(s.db, T0, 1, s.taskId);
+  tx(s.db, () => enqueue(s.db, T0, null, s.taskId, { op: "unlabel", labels: ["needs-human"] }, "unlabel:2"));
+  s.f.tr.view = async () => {
+    s.db.run("UPDATE outbox SET done_at = ?, outcome = 'superseded' WHERE id = 2", [T0]);
+    return { title: "t", body: "", labels: ["needs-human"], open: false };
+  };
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual([]);
+  expect(s.rows()[1]).toMatchObject({ done_at: T0, outcome: "superseded" });
+
+  tx(s.db, () => enqueue(s.db, T0, null, s.taskId, { op: "unlabel", labels: ["needs-human", "in-review"] }, "unlabel:3"));
+  s.f.tr.view = async () => ({ title: "t", body: "", labels: ["needs-human", "in-review"], open: false });
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual(["unlabel gh-12 [needs-human,in-review]"]);
+  expect(s.rows()[2]).toMatchObject({ done_at: T0, outcome: null });
 });
 
 // A code host whose PR views answer with `pr` and the comments posted so far; `lose` posts the first comment but loses its answer.
