@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { action, inert, KEYS, reduce, refreshed, type View } from "../src/ui/dash";
+import { action, filtered, filterKey, inert, KEYS, reduce, refreshed, reselectFilter, type View } from "../src/ui/dash";
 import { helpOverlay, palette } from "../src/ui/dash-view";
 import type { Row } from "../src/ui/status";
+import { statusRow } from "./helpers";
 
 const v: View = { sel: 0, pane: "list", max: false, tree: true, help: false, back: 0 };
 
@@ -105,5 +106,95 @@ test("copy keys map without clashes, are inert in team and intake, and appear in
   const help = helpOverlay(blank, 80, palette({ NO_COLOR: "1" }))
     .map((l) => l.map((x) => x.t).join(""))
     .join("\n");
-  for (const line of ["y          copy ticket ID", "u          copy PR URL", "b          copy branch", "p          copy worktree path"]) expect(help).toContain(line);
+  for (const line of ["y          copy ticket ID", "u          copy PR URL", "b          copy branch", "p          copy worktree path", "/          filter tickets (enter/esc)"]) expect(help).toContain(line);
+});
+
+test("filtered matches ID, repo and agent case-insensitively and empty text returns all", () => {
+  const rs = [
+    statusRow({ id: "PER-1", repo: "acme/web", agent: "claude" }),
+    statusRow({ id: "API-2", repo: "acme/api", agent: "codex" }),
+    statusRow({ id: "PER-3", repo: "acme/web", agent: "antigravity" }),
+  ];
+  expect(filtered(rs, undefined)).toBe(rs);
+  expect(filtered(rs, "")).toBe(rs);
+  expect(filtered(rs, "per").map((r) => r.id)).toEqual(["PER-1", "PER-3"]);
+  expect(filtered(rs, "API").map((r) => r.id)).toEqual(["API-2"]);
+  expect(filtered(rs, "CODEX").map((r) => r.id)).toEqual(["API-2"]);
+  expect(filtered(rs, "anti").map((r) => r.id)).toEqual(["PER-3"]);
+  expect(filtered(rs, "zzz")).toEqual([]);
+});
+
+test("filter opens only in list view, swallows action keys while typing, and keeps selection via reselect", () => {
+  const rs = [
+    statusRow({ id: "PER-1", repo: "acme/web", agent: "claude" }),
+    statusRow({ id: "API-2", repo: "acme/api", agent: "codex" }),
+    statusRow({ id: "PER-3", repo: "acme/web", agent: "codex" }),
+  ];
+  expect(action({ name: "/" })).toBe("filter");
+  const inTeam = { ...v, team: { sel: 0 } };
+  const inIntake = { ...v, intake: { sel: 0 } };
+  const inHelp = { ...v, help: true };
+  const inMax = { ...v, max: true, pane: "tail" as const };
+  expect(inert(inTeam, "filter")).toBe(true);
+  expect(inert(inIntake, "filter")).toBe(true);
+  expect(inert(v, "filter")).toBe(false);
+  expect(reduce(inTeam, "filter", 3)).toEqual(inTeam);
+  expect(reduce(inIntake, "filter", 3)).toEqual(inIntake);
+  expect(reduce(inHelp, "filter", 3)).toEqual(inHelp);
+  expect(reduce(inMax, "filter", 3)).toEqual(inMax);
+
+  let cur = reduce({ ...v, sel: 2, back: 4, pane: "tail" }, "filter", 3);
+  expect(cur).toEqual({ ...v, sel: 2, back: 4, pane: "list", filter: { text: "", editing: true } });
+
+  for (const k of [{ name: "q" }, { name: "?" }, { name: "t" }, { name: "a" }, { name: "space" }, { name: "w", shift: true }]) {
+    cur = filterKey(cur, k, rs);
+  }
+  expect(cur.filter).toEqual({ text: "q?ta W", editing: true });
+  cur = filterKey(cur, { name: "up" }, rs);
+  cur = filterKey(cur, { name: "c", ctrl: true, sequence: "\x03" }, rs);
+  cur = filterKey(cur, { name: "q", meta: true }, rs);
+  expect(cur.filter).toEqual({ text: "q?ta W", editing: true });
+
+  for (let i = 0; i < 8; i++) cur = filterKey(cur, { name: "backspace" }, rs);
+  expect(cur.filter).toEqual({ text: "", editing: true });
+
+  cur = { ...v, sel: 2, back: 4, filter: { text: "", editing: true } };
+  for (const ch of ["w", "e", "b"]) cur = filterKey(cur, { name: ch, sequence: ch }, rs);
+  expect(cur.filter).toEqual({ text: "web", editing: true });
+  expect(cur.sel).toBe(1);
+  expect(cur.back).toBe(4);
+
+  const applied = filterKey(cur, { name: "return" }, rs);
+  expect(applied.filter).toEqual({ text: "web", editing: false });
+  expect(applied.sel).toBe(1);
+  expect(reduce(applied, "up", 2).sel).toBe(0);
+
+  const clearedFromNormal = reselectFilter(applied, reduce(applied, "back", 2), rs);
+  expect(clearedFromNormal.filter).toBeUndefined();
+  expect(clearedFromNormal.sel).toBe(2);
+  expect(clearedFromNormal.back).toBe(4);
+
+  const maxWithFilter = reduce(applied, "focus", 2);
+  expect(maxWithFilter.max).toBe(true);
+  expect(maxWithFilter.filter).toEqual({ text: "web", editing: false });
+  const restored = reduce(maxWithFilter, "back", 2);
+  expect(restored.max).toBe(false);
+  expect(restored.filter).toEqual({ text: "web", editing: false });
+
+  const clearedFromEdit = filterKey(cur, { name: "escape" }, rs);
+  expect(clearedFromEdit.filter).toBeUndefined();
+  expect(clearedFromEdit.sel).toBe(2);
+
+  const emptyEnter = filterKey({ ...v, filter: { text: "", editing: true } }, { name: "return" }, rs);
+  expect(emptyEnter.filter).toBeUndefined();
+
+  const noMatch = filterKey({ ...v, sel: 1, back: 3, filter: { text: "", editing: true } }, { name: "z" }, rs);
+  expect(noMatch.sel).toBe(0);
+  expect(noMatch.back).toBe(0);
+
+  const afterRefresh = refreshed(applied, rs, [...rs, statusRow({ id: "PER-0", repo: "acme/web", agent: "claude" })]);
+  expect(afterRefresh.view.filter).toEqual({ text: "web", editing: false });
+  expect(afterRefresh.view.sel).toBe(2);
+  expect(afterRefresh.view.back).toBe(4);
+  expect(afterRefresh.rs).toHaveLength(4);
 });

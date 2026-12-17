@@ -261,10 +261,15 @@ interface Hints {
   ticket: boolean;
   window: boolean;
   pr: boolean;
+  filter?: { text: string; editing: boolean };
 }
 
 export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
   const k = (key: string, what: string): Line => [s(P, "fg", ` ${key}`, { b: true }), s(P, "dim", ` ${what} `)];
+  if (h.filter?.editing) {
+    const q = clean(h.filter.text, 120);
+    return clip([s(P, "accent", " /", { b: true }), s(P, "fg", q), s(P, "accent", "▌"), s(P, "faint", " "), ...k("⏎", "apply"), ...k("esc", "clear")], n);
+  }
   const keys: Line[] = h.help
     ? [k("?", "close help"), k("q", "quit")]
     : [
@@ -280,9 +285,12 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
         k("i", "intake"),
         k("w", "team"),
         ...(h.ticket ? [k("y/u/b/p", "copy")] : []),
+        ...(!h.max ? [k("/", "filter")] : []),
       ];
   const flat = keys.flat();
-  return msg ? clip([s(P, "warn", ` ${msg} `, { b: true }), s(P, "faint", "│"), ...flat], n) : clip(flat, n);
+  if (msg) return clip([s(P, "warn", ` ${msg} `, { b: true }), s(P, "faint", "│"), ...flat], n);
+  if (h.filter && !h.help) return clip([s(P, "accent", ` /${clean(h.filter.text, 40)} `, { b: true }), ...k("esc", "clear"), s(P, "faint", "│"), ...flat], n);
+  return clip(flat, n);
 }
 
 const HELP: [string, string][] = [
@@ -291,6 +299,7 @@ const HELP: [string, string][] = [
   ["tab  ← →", "switch list ↔ transcript"],
   ["enter", "maximise / restore ticket"],
   ["t", "show / hide phase tree (maximised)"],
+  ["/", "filter tickets (enter/esc)"],
   ["a", "attach to the ticket's tmux window"],
   ["o", "open the PR in a browser"],
   ["y", "copy ticket ID"],
@@ -475,6 +484,9 @@ export function tailView(evs: string[], n: number, h: number, back: number, P: P
 
 export interface Model {
   rs: Row[];
+  /** Unfiltered ticket count while a filter is active. */
+  total?: number;
+  filter?: { text: string; editing: boolean };
   sel: number;
   pane: Pane;
   max: boolean;
@@ -531,9 +543,18 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const start = scroll(m.sel, m.rs.length, vis);
     const shownRows = m.rs.slice(start, start + vis);
     const idW = Math.min(12, Math.max(0, ...shownRows.map((r) => Bun.stringWidth(clean(r.id, 40)))));
-    const content = m.rs.length ? shownRows.flatMap((r, i) => card(r, inner, cardH === 2, start + i === m.sel, P, idW)) : [[bar("  no worktrees")]];
+    const emptyList = (): Line[] => {
+      if (!m.filter?.text) return [[bar("  no worktrees")]];
+      const q = clean(m.filter.text, 40);
+      const one = `  no tickets match "${q}"  esc clears`;
+      const rows = borderless ? bh : bh - 2;
+      return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar(`  no tickets match "${q}"`)], [bar("  esc clears")]];
+    };
+    const content = m.rs.length ? shownRows.flatMap((r, i) => card(r, inner, cardH === 2, start + i === m.sel, P, idW)) : emptyList();
     if (borderless) return Array.from({ length: bh }, (_, i) => clip(content[i] ?? [], bw));
-    const title: Line = [s(P, m.pane === "list" ? "fg" : "dim", " tickets ", { b: m.pane === "list" }), bar(`${m.rs.length} `)];
+    const countText = m.filter && m.total !== undefined ? `${m.rs.length}/${m.total}` : `${m.rs.length}`;
+    const tag = m.filter?.text ? [s(P, "accent", ` /${clean(m.filter.text, 24)} `)] : [];
+    const title: Line = [s(P, m.pane === "list" ? "fg" : "dim", " tickets ", { b: m.pane === "list" }), bar(`${countText} `), ...tag];
     const foot: Line | undefined = m.rs.length > vis ? [bar(` ${m.sel + 1}/${m.rs.length} `)] : undefined;
     return box({ title, foot, focused: m.pane === "list", pad: false }, content, bw, bh, P);
   };
@@ -556,7 +577,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const right = [...detailBox(n - L.listW, L.detailH), ...tailBox(n - L.listW, L.tailH)];
     body = left.map((l, i) => [...l, ...(right[i] ?? [])]);
   }
-  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, window: !!sel?.window, pr: !!sel?.pr };
+  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, window: !!sel?.window, pr: !!sel?.pr, filter: m.filter };
   let lines = [header(m.rs, m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
   if (h >= 2) lines.push(footer(hints, m.msg, n, P));

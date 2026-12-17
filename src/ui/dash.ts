@@ -14,7 +14,11 @@ import { hasPhases, treeLive } from "./tree";
 import type { Config, Io } from "../types";
 
 export type CopyAction = "copyId" | "copyPr" | "copyBranch" | "copyWorktree";
-export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "attach" | "open" | CopyAction | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
+export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "filter" | "attach" | "open" | CopyAction | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
+export interface Filter {
+  text: string;
+  editing: boolean;
+}
 export interface View {
   sel: number;
   pane: Pane;
@@ -23,6 +27,7 @@ export interface View {
   help: boolean;
   /** Transcript rows scrolled up from the end; 0 follows new events. */
   back: number;
+  filter?: Filter;
   /** The selected rule while the intake view is open; `detail` scrolls the full error of rule `of`. */
   intake?: { sel: number; detail?: number; of?: string };
   /** The selected row while the team view is open. */
@@ -43,6 +48,7 @@ export const KEYS: ReadonlyMap<string, Action> = new Map<string, Action>([
   ["linefeed", "focus"],
   ["tab", "tab"],
   ["escape", "back"],
+  ["/", "filter"],
   ["a", "attach"],
   ["o", "open"],
   ["y", "copyId"],
@@ -106,6 +112,7 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
     return v;
   }
   if (a === "tree") return v.max ? { ...v, tree: !v.tree } : v;
+  if (a === "filter") return v.max || v.help ? v : { ...v, pane: "list", filter: { text: v.filter?.text ?? "", editing: true } };
   const move = (i: number) => {
     const sel = Math.max(0, Math.min(last, i));
     return sel === v.sel ? v : { ...v, sel, back: 0 };
@@ -120,12 +127,12 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
   if (a === "tab" || a === "prev") return { ...v, max: false, pane: tail ? "list" : "tail" };
   if (a === "right") return v.max ? v : { ...v, pane: "tail" };
   if (a === "left") return { ...v, max: false, pane: "list" };
-  if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list" } : v;
+  if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list" } : v.filter ? { ...v, filter: undefined } : v;
   if (a === "help") return { ...v, help: !v.help };
   return v;
 }
 
-const TICKET_ACTIONS = new Set<Action>(["attach", "open", "copyId", "copyPr", "copyBranch", "copyWorktree"]);
+const TICKET_ACTIONS = new Set<Action>(["attach", "open", "copyId", "copyPr", "copyBranch", "copyWorktree", "filter"]);
 
 /** Keys that act on the selected ticket, which the team and intake views hide. */
 export const inert = (v: View, a: Action) => !!(v.team || v.intake) && TICKET_ACTIONS.has(a);
@@ -168,12 +175,60 @@ export function reselect(prev: string | undefined, next: Row[], sel: number) {
   return i >= 0 ? i : Math.max(0, Math.min(next.length - 1, sel));
 }
 
+/** Tickets whose ID, repo or agent contain `text` (case-insensitive substring); empty text returns `rs`. */
+export function filtered(rs: Row[], text?: string): Row[] {
+  const q = text?.toLowerCase() ?? "";
+  if (!q) return rs;
+  return rs.filter((r) => r.id.toLowerCase().includes(q) || r.repo.toLowerCase().includes(q) || r.agent.toLowerCase().includes(q));
+}
+
+export interface KeyLike {
+  name: string;
+  sequence?: string;
+  shift?: boolean;
+  ctrl?: boolean;
+  meta?: boolean;
+}
+
+const printable = (k: KeyLike): string | undefined => {
+  if (k.ctrl || k.meta) return undefined;
+  if (k.name === "space") return " ";
+  if (k.sequence && [...k.sequence].length === 1 && !/[\x00-\x1f\x7f-\x9f]/.test(k.sequence)) return k.sequence;
+  if ([...k.name].length === 1 && !/[\x00-\x1f\x7f-\x9f]/.test(k.name)) return k.shift && k.name >= "a" && k.name <= "z" ? k.name.toUpperCase() : k.name;
+  return undefined;
+};
+
+/** Keeps the previously selected ticket in `rs` after a filter change, resetting scroll if it changes. */
+export function reselectFilter(v: View, next: View, rs: Row[]): View {
+  const before = filtered(rs, v.filter?.text);
+  const after = filtered(rs, next.filter?.text);
+  const prev = key(before[v.sel]);
+  const sel = reselect(prev, after, v.sel);
+  const same = prev === key(after[sel]);
+  return { ...next, sel, back: same ? next.back : 0 };
+}
+
+/** Handles a keypress while the filter input is open; swallows all keys so none trigger actions. */
+export function filterKey(v: View, k: KeyLike, rs: Row[]): View {
+  if (!v.filter?.editing) return v;
+  if (k.name === "escape") return reselectFilter(v, { ...v, filter: undefined }, rs);
+  if (k.name === "return" || k.name === "linefeed") return { ...v, filter: v.filter.text ? { text: v.filter.text, editing: false } : undefined };
+  if (k.name === "backspace") {
+    const text = [...v.filter.text].slice(0, -1).join("");
+    return text === v.filter.text ? v : reselectFilter(v, { ...v, filter: { text, editing: true } }, rs);
+  }
+  const ch = printable(k);
+  if (!ch) return v;
+  return reselectFilter(v, { ...v, filter: { text: v.filter.text + ch, editing: true } }, rs);
+}
+
 /** `next` sorted and reselected; a changed ticket resets scroll like a manual selection change. */
 export function refreshed(v: View, rs: Row[], next: Row[]): { rs: Row[]; view: View } {
-  const prev = key(rs[v.sel]);
+  const prev = key(filtered(rs, v.filter?.text)[v.sel]);
   const sorted = sortRows(next);
-  const sel = reselect(prev, sorted, v.sel);
-  const same = prev === key(sorted[sel]);
+  const listed = filtered(sorted, v.filter?.text);
+  const sel = reselect(prev, listed, v.sel);
+  const same = prev === key(listed[sel]);
   return { rs: sorted, view: { ...v, sel, back: same ? v.back : 0 } };
 }
 
@@ -390,8 +445,10 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     paint();
   }
 
+  const listed = () => filtered(rs, view.filter?.text);
+
   function pump() {
-    const p = rs[view.sel]?.transcript ?? null;
+    const p = listed()[view.sel]?.transcript ?? null;
     const { switched, events: add } = read(p);
     if (switched) tail = { path: p, lines: [] };
     // events() already clean()s every field; cleaning again would collapse its column padding.
@@ -405,7 +462,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   }
 
   function animate() {
-    const on = !exiting && !held && animates(view, rs[view.sel], focused);
+    const on = !exiting && !held && animates(view, listed()[view.sel], focused);
     if (on && !anim)
       anim = setInterval(() => {
         frame++;
@@ -423,8 +480,9 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     if (exiting) return;
     if (memo.size > 4 * MAX_TAIL) memo.clear();
     const { width, height } = r;
-    const sel = rs[view.sel];
-    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], short: hubChip(hub, P, true), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: wtOf(sel) }, frame: motion ? frame : undefined };
+    const rows = listed();
+    const sel = rows[view.sel];
+    const model = { ...view, rs: rows, total: view.filter ? rs.length : undefined, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], short: hubChip(hub, P, true), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: wtOf(sel) }, frame: motion ? frame : undefined };
     const overlay = (lines: Line[]) => (view.help ? helpOverlay(lines, width, P) : lines);
     const out = view.team
       ? { lines: overlay(teamScreen(runners(), view.team.sel, msg, Date.now(), width, height, P)), maxBack: 0 }
@@ -463,7 +521,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   const startTimer = () => (timer = setInterval(refresh, interval * 1000));
 
   async function attach() {
-    const row = rs[view.sel];
+    const row = listed()[view.sel];
     if (!row) return say("no ticket selected");
     const cmd = attachCmd(cfg.tmuxSession, row.window, !!process.env.TMUX);
     if (!cmd) return say(`${clean(row.id)} has no tmux window`);
@@ -496,7 +554,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   }
 
   function open() {
-    const url = rs[view.sel]?.pr ?? null;
+    const url = listed()[view.sel]?.pr ?? null;
     if (!openable(url)) return say("no PR for this ticket");
     try {
       Bun.spawn(["xdg-open", url], { stdio: ["ignore", "ignore", "ignore"], detached: true }).unref();
@@ -507,17 +565,24 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   }
 
   r.keyInput.on("keypress", (k: KeyEvent) => {
+    if (view.filter?.editing) {
+      view = filterKey(view, k, rs);
+      paint();
+      return;
+    }
     const a = action(k);
     if (!a) return;
     if (a === "quit") return void exit(0);
     if (inert(view, a)) return say(`ticket keys do nothing here; leave the ${view.team ? "team" : "intake"} view first`);
     if (a === "attach") return void attach();
     if (a === "open") return open();
-    if (a === "copyId" || a === "copyPr" || a === "copyBranch" || a === "copyWorktree") return void copyTicket(r, a, rs[view.sel], wtOf(rs[view.sel]), say);
+    const visible = listed();
+    if (a === "copyId" || a === "copyPr" || a === "copyBranch" || a === "copyWorktree") return void copyTicket(r, a, visible[view.sel], wtOf(visible[view.sel]), say);
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
     const wasTeam = !!view.team;
     const rows = view.team ? (crew && !("error" in crew) ? teamLines(runners()!).length : 0) : info?.rules.length ?? 0;
-    view = reduce(view, a, rs.length, maxBack, rows, errorOf(info, view.intake?.sel ?? 0));
+    const next = reduce(view, a, visible.length, maxBack, rows, errorOf(info, view.intake?.sel ?? 0));
+    view = next.filter?.text !== view.filter?.text ? reselectFilter(view, next, rs) : next;
     if (view.team && !wasTeam) void crewPane.open();
     if (wasTeam && !view.team) {
       crewPane.close();

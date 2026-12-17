@@ -190,7 +190,7 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(wide[0]).toMatch(/^ tender  box  ◆ 1 waiting .* 12:00:00 · every 2s $/);
   expect(wide[1]).toMatch(/^╭─ tickets 3 ─+╮╭─ detail ─+╮$/);
   expect(wide[2]).toMatch(/^│▌◆ PER-2 /);
-  expect(wide.at(-1)).toMatch(/^ j\/k select  tab transcript  ⏎ maximise  a attach  o open PR  r refresh  \? help  q quit  i intake  w team  y\/u\/b\/p copy/);
+  expect(wide.at(-1)).toMatch(/^ j\/k select  tab transcript  ⏎ maximise  a attach  o open PR  r refresh  \? help  q quit  i intake  w team  y\/u\/b\/p copy  \/ filter/);
   expect(wide.at(-1)).not.toContain("t tree");
   expect(text(screen(model({ rs: [] }), 160, 45, C).lines.at(-1)!)).not.toContain("y/u/b/p copy");
   expect(wide.join("\n")).toContain("12:00:01 Bash   ls");
@@ -199,6 +199,7 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(screen(model({ rs, pane: "tail" }), 160, 45, C).lines.at(-1)!.map((x) => x.t).join("")).toStartWith(" j/k scroll  g/G top/end  tab list");
   const maxFooter = text(screen(model({ rs, max: true, pane: "tail" }), 80, 24, C).lines.at(-1)!);
   expect(maxFooter).toContain("t tree");
+  expect(text(screen(model({ rs, max: true, pane: "tail" }), 160, 45, C).lines.at(-1)!)).not.toContain("/ filter");
   const help = screen(model({ rs, help: true }), 100, 30, C).lines.map(text).join("\n");
   expect(help).toContain("╭─ keys ─");
   expect(help).toContain("switch list ↔ transcript");
@@ -289,4 +290,44 @@ test("card and detail show non-running unparked reasons, clean and cap them, and
   const why = whole(hostile).find((l) => l.startsWith("why "))!;
   expect(why).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
   expect(why.slice(9).length).toBeLessThanOrEqual(100);
+});
+
+test("filter renders editing and applied states, listed header counts, and empty match state at 80/120/200", () => {
+  const web = row({ id: "PER-1", repo: "acme/web", state: "working" });
+  for (const [w, h] of [[80, 24], [120, 40], [200, 50]] as const) {
+    const editing = screen(model({ rs: [web], total: 5, filter: { text: "web", editing: true } }), w, h, C).lines;
+    expect(editing).toHaveLength(h);
+    for (const l of editing) expect(W(l)).toBe(w);
+    const editText = editing.map(text);
+    expect(editText[0]).toContain("●");
+    expect(editText[0]).not.toContain("◆ 1");
+    expect(editText[1]).toContain("tickets 1/5");
+    expect(editText[1]).toContain("/web");
+    expect(editText.at(-1)).toStartWith(" /web▌  ⏎ apply  esc clear");
+
+    const applied = screen(model({ rs: [web], total: 5, filter: { text: "web", editing: false } }), w, h, C).lines;
+    for (const l of applied) expect(W(l)).toBe(w);
+    expect(text(applied.at(-1)!)).toStartWith(" /web  esc clear │ j/k select");
+
+    const empty = screen(model({ rs: [], total: 5, filter: { text: "zzz", editing: false } }), w, h, C).lines;
+    expect(empty).toHaveLength(h);
+    for (const l of empty) expect(W(l)).toBe(w);
+    const emptyBody = empty.map(text).join("\n");
+    expect(emptyBody).toContain('no tickets match "zzz"');
+    expect(emptyBody).toContain("esc clears");
+    expect(emptyBody).toContain("no ticket selected");
+    expect(text(empty[1]!)).toContain("tickets 0/5");
+
+    const longEmpty = screen(model({ rs: [], total: 5, filter: { text: "frontend-app", editing: false } }), w, h, C).lines;
+    for (const l of longEmpty) expect(W(l)).toBe(w);
+    const longBody = longEmpty.map(text).join("\n");
+    expect(longBody).toContain('no tickets match "frontend-app"');
+    expect(longBody).toContain("esc clears");
+  }
+
+  const hostile = screen(model({ rs: [], total: 2, filter: { text: "\x1b]52;c;ZXZpbA==\x07abc‮", editing: true } }), 80, 24, C).lines;
+  for (const l of hostile) {
+    expect(W(l)).toBe(80);
+    expect(text(l)).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
+  }
 });
