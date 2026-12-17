@@ -83,14 +83,17 @@ function asking(io: Io, db: Database, at: number, cfg: Config, retire: boolean) 
   };
   if (!retire) return openAsks(db, ASKS).length;
   return tx(db, () => {
-    const open = openAsks(db, ASKS);
-    for (const t of open) {
+    let kept = 0;
+    for (const t of openAsks(db, ASKS)) {
       const off = why(t);
-      if (!off) continue;
+      if (!off) {
+        kept++;
+        continue;
+      }
       cancel(db, at, adapterIdentity(db, at, "intake"), t.id, true);
       io.log(`intake: T-${t.id} canceled: ${off}`);
     }
-    return open.filter((t) => !why(t)).length;
+    return kept;
   });
 }
 
