@@ -39,6 +39,8 @@ Colours are truecolor; `NO_COLOR` (set and non-empty) switches to bold, dim and 
 | `?` | key help overlay |
 | `q` | quit (`Ctrl-C` does nothing, so a terminal copy shortcut that passes it through cannot close the dashboard); the terminal is restored on every exit (also `SIGTERM`, `SIGHUP`, crashes) |
 
+Copying text: drag with the mouse in the maximised ticket view (`Enter`, with help, intake and team closed) to copy the selection on release via OSC 52 (box borders and trailing padding are stripped) and flash `copied <n> chars` in the footer (`copy not supported by this terminal` if the terminal does not support OSC 52). The wide list layout draws panes side by side across each row so a multi-line drag mixes panes; selection copy is ignored outside the maximised view, so press `Enter` first to copy cleanly. Mouse capture stays on, so hold `Shift` while dragging to use your terminal's own selection instead. Inside tmux, OSC 52 needs `set -g set-clipboard on`.
+
 Everything shown is stripped of control, escape, bidi and invisible characters (zero-width joiner and non-joiner are kept for emoji and Persian/Indic text) and cut to the column width. Codex rows show `unknown` without tender's hooks in the template (see [Live state](#live-state)).
 
 ## Parked

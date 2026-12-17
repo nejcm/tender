@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { action, animates, attachCmd, exclusive, installed, openable, reduce, refreshed, reselect, settled, type View, watch } from "../src/ui/dash";
+import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection } from "@opentui/core";
+import { createTestRenderer } from "@opentui/core/testing";
+import { action, animates, attachCmd, cleanSelection, copy, copySelection, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch } from "../src/ui/dash";
+import { palette, screen, type Line, type Model } from "../src/ui/dash-view";
 import { statusRow as row } from "./helpers";
 
 const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, ...over });
@@ -267,4 +270,190 @@ test("the frame clock runs only for a live ticket with phases in a focused maxim
   expect(animates({ ...max, team: { sel: 0 } }, row(), true, {})).toBe(false);
   expect(animates({ ...max, intake: { sel: 0 } }, row(), true, {})).toBe(false);
   expect(animates(v(), row(), true, {})).toBe(false);
+});
+
+test("copy calls copyToClipboardOSC52 and flashes the count or unsupported message, skipping empty strings", () => {
+  const seen: string[] = [];
+  const said: string[] = [];
+  const fake = (ok: boolean) => ({
+    copyToClipboardOSC52: (t: string) => {
+      seen.push(t);
+      return ok;
+    },
+  });
+  expect(copy(fake(true), "hello", (m) => said.push(m))).toBe(true);
+  expect(copy(fake(true), "x", (m) => said.push(m))).toBe(true);
+  expect(copy(fake(false), "hello", (m) => said.push(m))).toBe(false);
+  expect(
+    copy(
+      {
+        copyToClipboardOSC52: () => {
+          throw new Error("InvalidPhase");
+        },
+      },
+      "hello",
+      (m) => said.push(m),
+    ),
+  ).toBe(false);
+  expect(copy(fake(true), "", (m) => said.push(m))).toBe(false);
+  expect(seen).toEqual(["hello", "x", "hello"]);
+  expect(said).toEqual(["copied 5 chars", "copied 1 char", "copy not supported by this terminal", "copy failed"]);
+});
+
+test("cleanSelection strips box side borders and padding while preserving wrapped indentation", () => {
+  expect(cleanSelection("First transcript line   ")).toBe("First transcript line");
+  expect(cleanSelection("│ 11:58:01 say    hello world   │")).toBe("11:58:01 say    hello world");
+  expect(cleanSelection("table │ a │ b │", { left0: false, rightLast: false })).toBe("table │ a │ b │");
+  expect(cleanSelection("│ table │ a │ b │", { left0: true, rightLast: false })).toBe("table │ a │ b │");
+  expect(cleanSelection("table │ a │ b │   │", { left0: false, rightLast: true })).toBe("table │ a │ b │");
+  expect(
+    cleanSelection(
+      [
+        "First line with URL https://example.com   │",
+        "│ 11:58:02 Bash   git status              │",
+        "│                 wrapped continuation    │",
+        "│                                         │",
+        "│ 11:58:03 say    after blank             │",
+        "│                                         │",
+      ].join("\n"),
+    ),
+  ).toBe(["First line with URL https://example.com", "11:58:02 Bash   git status", "                wrapped continuation", "", "11:58:03 say    after blank"].join("\n"));
+  expect(cleanSelection("│   │\n│   │")).toBe("");
+});
+
+test("copySelection copies finished non-empty selections only in the maximised view", () => {
+  const seen: string[] = [];
+  const said: string[] = [];
+  const fake = { copyToClipboardOSC52: (t: string) => (seen.push(t), true) };
+  const sel = (text: string, isDragging = false) => ({ isDragging, getSelectedText: () => text });
+  const max = v({ max: true, pane: "tail" });
+
+  expect(copySelection(fake, max, sel("│ hello │"), (m) => said.push(m))).toBe(true);
+  expect(copySelection(fake, max, sel("hello", true), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, max, sel("│   │"), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, max, null, (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, v(), sel("hello"), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, { ...max, help: true }, sel("hello"), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, { ...max, team: { sel: 0 } }, sel("hello"), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, { ...max, intake: { sel: 0 } }, sel("hello"), (m) => said.push(m))).toBe(false);
+  expect(seen).toEqual(["hello"]);
+  expect(said).toEqual(["copied 5 chars"]);
+});
+
+test("mouse drag over rendered transcript rows copies in maximised view, freezes mid-drag redraws, and ignores list layout", async () => {
+  const P = palette();
+  const baseEvents = [
+    "11:58:01 say    First transcript line https://example.com/a",
+    "11:58:02 Bash   git status --short",
+    "11:58:03 say    table │ a │ b │",
+  ];
+  const makeModel = (max: boolean, events = baseEvents): Model => ({
+    rs: [row({ id: "PER-1" }), row({ id: "PER-2", state: "idle" })],
+    sel: 0,
+    pane: max ? "tail" : "list",
+    max,
+    tree: true,
+    help: false,
+    back: 0,
+    host: "box",
+    at: "12:00:00",
+    every: 2,
+    msg: "",
+    events,
+    empty: "no transcript yet",
+    ctx: { now: Date.UTC(2026, 0, 1, 12, 0), home: "/home/u", wt: "/home/u/ws/acme/web/PER-1" },
+  });
+  const styled = (l: Line) =>
+    new StyledText(
+      l.map((x) => ({
+        __isChunk: true as const,
+        text: x.t,
+        fg: x.fg ? RGBA.fromHex(x.fg) : undefined,
+        bg: x.bg ? RGBA.fromHex(x.bg) : undefined,
+        attributes: (x.b ? A.BOLD : 0) | (x.d ? A.DIM : 0) | (x.u ? A.UNDERLINE : 0) | (x.r ? A.INVERSE : 0),
+      })),
+    );
+
+  const run = async (width: number, height: number, max: boolean) => {
+    const { renderer, mockMouse, renderOnce, captureCharFrame, dispose } = await createTestRenderer({ width, height });
+    try {
+      renderer.root.flexDirection = "column";
+      const pool: TextRenderable[] = [];
+      const shown = new WeakMap<object, string>();
+      const addLine = (i: number) => {
+        const t = new TextRenderable(renderer, { id: `line-${i}`, content: "", height: 1, flexShrink: 0, wrapMode: "none", fg: RGBA.defaultForeground() });
+        renderer.root.add(t);
+        return t;
+      };
+      const drawModel = (events = baseEvents) => syncLines(renderer, pool, shown, screen(makeModel(max, events), width, height, P).lines, addLine, styled);
+      expect(drawModel()).toBe(true);
+      await renderOnce();
+      const rows = captureCharFrame().split("\n");
+      const r1 = rows.findIndex((r) => r.includes("11:58:01"));
+      const r2 = rows.findIndex((r) => r.includes("11:58:02"));
+      const r3 = rows.findIndex((r) => r.includes("11:58:03"));
+      const copied: string[] = [];
+      const said: string[] = [];
+      let allow = true;
+      const clip = { copyToClipboardOSC52: (t: string) => (copied.push(t), allow), width: renderer.width };
+      const view = v({ max, pane: max ? "tail" : "list" });
+      renderer.on("selection", (sel: Selection) => void copySelection(clip, view, sel, (m) => said.push(m)));
+
+      const x0 = rows[r1]!.indexOf("First");
+      await mockMouse.drag(x0, r1, x0 + "First transcript line".length - 1, r1);
+      await renderOnce();
+
+      renderer.clearSelection();
+      const x1 = rows[r1]!.indexOf("11:58:01");
+      const x2 = rows[r2]!.indexOf("--short") + "--short".length - 1;
+      await mockMouse.drag(x1, r1, x2, r2);
+      await renderOnce();
+
+      renderer.clearSelection();
+      const xt = rows[r3]!.indexOf("table");
+      await mockMouse.drag(xt, r3, xt + "table │ a │ b │".length - 1, r3);
+      await renderOnce();
+
+      renderer.clearSelection();
+      await mockMouse.pressDown(x1, r1);
+      await mockMouse.moveTo(x2, r2);
+      const later = [...baseEvents, ...Array.from({ length: 12 }, (_, i) => `11:59:${String(i).padStart(2, "0")} say    NEW EVENT ${i}`)];
+      expect(drawModel(later)).toBe(false);
+      await mockMouse.release(x2, r2);
+      await renderOnce();
+      expect(drawModel(later)).toBe(true);
+      await renderOnce();
+      expect(captureCharFrame()).toContain("NEW EVENT 11");
+
+      renderer.clearSelection();
+      allow = false;
+      const updated = captureCharFrame().split("\n");
+      const rNew = updated.findIndex((r) => r.includes("NEW EVENT 11"));
+      const xn = updated[rNew]!.indexOf("NEW");
+      await mockMouse.drag(xn, rNew, xn + 2, rNew);
+      await renderOnce();
+
+      renderer.clearSelection();
+      await mockMouse.click(xn, rNew);
+      await renderOnce();
+
+      return { copied, said };
+    } finally {
+      await dispose();
+    }
+  };
+
+  const maxRes = await run(80, 24, true);
+  expect(maxRes.copied).toEqual([
+    "First transcript line",
+    "11:58:01 say    First transcript line https://example.com/a\n11:58:02 Bash   git status --short",
+    "table │ a │ b │",
+    "11:58:01 say    First transcript line https://example.com/a\n11:58:02 Bash   git status --short",
+    "NEW",
+  ]);
+  expect(maxRes.said).toEqual(["copied 21 chars", "copied 94 chars", "copied 15 chars", "copied 94 chars", "copy not supported by this terminal"]);
+
+  const wideRes = await run(120, 40, false);
+  expect(wideRes.copied).toEqual([]);
+  expect(wideRes.said).toEqual([]);
 });

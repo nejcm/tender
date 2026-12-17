@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { KeyEvent } from "@opentui/core";
+import type { KeyEvent, Selection } from "@opentui/core";
 import { repoDir } from "../config/config";
 import { helpOverlay, type Line, type Pane, palette, screen, sortRows } from "./dash-view";
 import { hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
@@ -179,6 +179,73 @@ export function attachCmd(session: string, win: string | null, inTmux: boolean) 
 
 export const openable = (url: string | null): url is string => !!url && forgeOf().isPrUrl(url);
 
+/** Copies `text` via OSC 52 and flashes the outcome; an empty string is a no-op. */
+export function copy(r: { copyToClipboardOSC52(text: string): boolean }, text: string, say: (m: string) => void): boolean {
+  if (!text) return false;
+  try {
+    const ok = r.copyToClipboardOSC52(text);
+    say(ok ? `copied ${text.length} ${text.length === 1 ? "char" : "chars"}` : "copy not supported by this terminal");
+    return ok;
+  } catch {
+    say("copy failed");
+    return false;
+  }
+}
+
+const edgesOf = (sel: { anchor?: { x: number; y: number }; focus?: { x: number; y: number }; behavior?: string }, width?: number) => {
+  if (width === undefined || !sel.anchor || !sel.focus || sel.behavior === "line") return { left0: true, rightLast: true };
+  const [a, b] = sel.anchor.y < sel.focus.y || (sel.anchor.y === sel.focus.y && sel.anchor.x <= sel.focus.x) ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
+  return { left0: a.x === 0, rightLast: b.x >= width - 1 };
+};
+
+/** Strips box side borders at box edges and trailing padding from a maximised-view mouse selection. */
+export function cleanSelection(text: string, edges = { left0: true, rightLast: true }) {
+  const lines = text.split("\n");
+  return lines
+    .map((l, i) => {
+      if (i > 0 || edges.left0) l = l.replace(/^│ ?/, "");
+      if (i < lines.length - 1 || edges.rightLast) l = l.replace(/ ?│$/, "");
+      return l.trimEnd();
+    })
+    .join("\n")
+    .replace(/^\n+|\n+$/g, "");
+}
+
+/** Copies a finished mouse selection in the maximised view; ignores drags elsewhere so mixed panes are never copied. */
+export function copySelection(
+  r: { copyToClipboardOSC52(text: string): boolean; width?: number },
+  v: View,
+  sel: { isDragging: boolean; anchor?: { x: number; y: number }; focus?: { x: number; y: number }; behavior?: string; getSelectedText(): string } | null | undefined,
+  say: (m: string) => void,
+): boolean {
+  if (!v.max || v.help || v.team || v.intake || !sel || sel.isDragging) return false;
+  return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width)), say);
+}
+
+/** Applies `lines` to `pool`, returning false without mutating rows while a mouse drag is active. */
+export function syncLines<T extends { visible: boolean; content: unknown }>(
+  r: { getSelection(): { isDragging: boolean } | null },
+  pool: T[],
+  shown: WeakMap<object, string>,
+  lines: Line[],
+  add: (i: number) => T,
+  style: (l: Line) => unknown,
+): boolean {
+  if (r.getSelection()?.isDragging) return false;
+  while (pool.length < lines.length) pool.push(add(pool.length));
+  // Lines are hidden, not removed: OpenTUI keeps removed renderables registered until destroyed.
+  pool.forEach((t, i) => {
+    const l = lines[i];
+    if (t.visible !== !!l) t.visible = !!l;
+    const k = l ? JSON.stringify(l) : "";
+    if (l && shown.get(t) !== k) {
+      shown.set(t, k);
+      t.content = style(l);
+    }
+  });
+  return true;
+}
+
 /** Wraps `fn` so a call while one is in flight is skipped (resolves false). */
 export function exclusive(fn: () => Promise<void>) {
   let busy = false;
@@ -271,10 +338,16 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let frame = 0;
   let focused = true;
   let held = false;
+  let deferred = false;
 
   r.root.flexDirection = "column";
   const pool: InstanceType<typeof TextRenderable>[] = [];
   const shown = new WeakMap<object, string>();
+  const addLine = (i: number) => {
+    const t = new TextRenderable(r, { id: `line-${i}`, content: "", height: 1, flexShrink: 0, wrapMode: "none", fg: RGBA.defaultForeground() });
+    r.root.add(t);
+    return t;
+  };
   const rgba = new Map<string, InstanceType<typeof RGBA>>();
   const color = (hex: string | undefined) => (hex === undefined ? undefined : rgba.get(hex) ?? rgba.set(hex, RGBA.fromHex(hex)).get(hex));
   const styled = (l: Line) =>
@@ -335,21 +408,11 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
         ? ((o) => ({ ...o, lines: overlay(o.lines) }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
         : screen(model, width, height, P, memo);
     maxBack = out.maxBack;
-    while (pool.length < out.lines.length) {
-      const t = new TextRenderable(r, { id: `line-${pool.length}`, content: "", height: 1, flexShrink: 0, wrapMode: "none", fg: RGBA.defaultForeground() });
-      pool.push(t);
-      r.root.add(t);
+    if (!syncLines(r, pool, shown, out.lines, addLine, styled)) {
+      deferred = true;
+      return;
     }
-    // Lines are hidden, not removed: OpenTUI keeps removed renderables registered until destroyed.
-    pool.forEach((t, i) => {
-      const l = out.lines[i];
-      if (t.visible !== !!l) t.visible = !!l;
-      const k = l ? JSON.stringify(l) : "";
-      if (l && shown.get(t) !== k) {
-        shown.set(t, k);
-        t.content = styled(l);
-      }
-    });
+    deferred = false;
     animate();
   }
 
@@ -441,6 +504,11 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   r.on("resize", paint);
   r.on("focus", () => ((focused = true), draw()));
   r.on("blur", () => ((focused = false), draw()));
+  r.on("selection", (sel: Selection) => {
+    if (exiting || held) return;
+    copySelection(r, view, sel, say);
+    if (deferred) paint();
+  });
 
   paint();
   startTimer();
