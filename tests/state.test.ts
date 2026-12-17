@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENTS } from "../src/agents";
-import { claudeHome } from "../src/agents/claude";
+import { type Agent, openTool, readTail } from "../src/agents/agent";
+import { claudeDir, claudeHome } from "../src/agents/claude";
 import { codexHome, codexState } from "../src/agents/codex";
 import { resolve, STALE_MS, UNKNOWN } from "../src/session/state";
 import { rows, snapshot, table } from "../src/ui/status";
@@ -25,7 +26,9 @@ test("resolve: ended/orphan first, then the feed, stale working is unknown unles
   const withTool = { ...working, tool: { name: "Bash", since: NOW - STALE_MS - 1 } };
   expect(resolve("ended", working, 0, NOW).state).toBe("ended");
   expect(resolve("ended", withTool, 0, NOW)).toEqual({ state: "ended", since: null, waitingFor: null });
+  expect(resolve("handoff", withTool, 0, NOW)).toEqual({ state: "ended", since: null, waitingFor: null });
   expect(resolve("orphan", working, 0, NOW).state).toBe("ended");
+  expect(resolve("orphan", withTool, 0, NOW)).toEqual({ state: "ended", since: null, waitingFor: null });
   expect(resolve("running", undefined, 0, NOW)).toEqual(UNKNOWN);
   expect(resolve("running", working, 1000, NOW)).toBe(working);
   expect(resolve("running", working, null, NOW)).toEqual(UNKNOWN);
@@ -254,4 +257,60 @@ test("open tool detection clears orphaned calls on turn end, user prompt or new 
     ["PER-4", "unknown", null],
     ["PER-5", "working", 240_000],
   ]);
+});
+
+test("openTool cleans control chars, caps tool name at 40 chars, and falls back to tool when empty", () => {
+  const toolTs = new Date((T - 60) * 1000).toISOString();
+  const use = (name: string) => JSON.stringify({ type: "assistant", timestamp: toolTs, message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name, input: {} }] } });
+  claudeFile(wt("PER-1"), "s.jsonl", use("\x1b[31mBash\x07\n"));
+  claudeFile(wt("PER-2"), "s.jsonl", use("a".repeat(60)));
+  claudeFile(wt("PER-3"), "s.jsonl", use("\x1b[2J\x07\n"));
+  expect(openTool(AGENTS.claude, wt("PER-1"), 0)?.name).toBe("Bash");
+  expect(openTool(AGENTS.claude, wt("PER-2"), 0)?.name).toBe("a".repeat(40));
+  expect(openTool(AGENTS.claude, wt("PER-3"), 0)?.name).toBe("tool");
+});
+
+test("claude openTool clears on API error and array user text, and a tool close without an id clears all open tools", () => {
+  const toolTs = new Date((T - 60) * 1000).toISOString();
+  const use = (id: string, msgId?: string) => JSON.stringify({ type: "assistant", timestamp: toolTs, message: { ...(msgId && { id: msgId }), role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: {} }] } });
+  claudeFile(wt("PER-1"), "s.jsonl", use("t1", "m1"), JSON.stringify({ type: "assistant", isApiErrorMessage: true, error: "rate_limit", message: { id: "m1", role: "assistant", content: [] } }));
+  claudeFile(wt("PER-2"), "s.jsonl", use("t1"), JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "stop that" }] } }));
+  claudeFile(wt("PER-3"), "s.jsonl", use("t1"), use("t2"), JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", content: "ok" }] } }));
+  expect(openTool(AGENTS.claude, wt("PER-1"), 0)).toBeUndefined();
+  expect(openTool(AGENTS.claude, wt("PER-2"), 0)).toBeUndefined();
+  expect(openTool(AGENTS.claude, wt("PER-3"), 0)).toBeUndefined();
+});
+
+test("codex openTool clears on task_complete, turn_aborted, user_message, user/assistant message, and id-less output", () => {
+  const toolTs = new Date((T - 60) * 1000).toISOString();
+  const fnCall = (id: string) => JSON.stringify({ type: "response_item", timestamp: toolTs, payload: { type: "function_call", name: "exec_command", call_id: id, arguments: "{}" } });
+  const writeCodex = (id: string, ...lines: string[]) => {
+    const sd = join(codexHome(wt(id)), "sessions/2026/12/18");
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, "rollout-1.jsonl"), [JSON.stringify({ type: "session_meta", timestamp: toolTs, payload: { id: "1", cwd: wt(id) } }), ...lines, ""].join("\n"));
+  };
+  writeCodex("PER-1", fnCall("c1"), JSON.stringify({ type: "event_msg", payload: { type: "task_complete" } }));
+  writeCodex("PER-2", fnCall("c1"), JSON.stringify({ type: "event_msg", payload: { type: "turn_aborted" } }));
+  writeCodex("PER-3", fnCall("c1"), JSON.stringify({ type: "event_msg", payload: { type: "user_message" } }));
+  writeCodex("PER-4", fnCall("c1"), JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] } }));
+  writeCodex("PER-5", fnCall("c1"), JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] } }));
+  writeCodex("PER-6", fnCall("c1"), fnCall("c2"), JSON.stringify({ type: "response_item", payload: { type: "function_call_output", output: "ok" } }));
+  writeCodex("PER-7", fnCall("c1"), JSON.stringify({ type: "response_item", payload: { type: "message", role: "developer", content: [{ type: "input_text", text: "sys" }] } }));
+  for (const id of ["PER-1", "PER-2", "PER-3", "PER-4", "PER-5", "PER-6"]) expect(openTool(AGENTS.codex, wt(id), 0)).toBeUndefined();
+  expect(openTool(AGENTS.codex, wt("PER-7"), 0)?.name).toBe("exec_command");
+});
+
+test("readTail re-checks cwd on the opened fd and refuses a file swapped after lookup", () => {
+  const f = claudeFile(wt("PER-1"), "s.jsonl", JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }));
+  expect(readTail(AGENTS.claude, wt("PER-1"), 0)).toBeDefined();
+  const swap = join(claudeDir(wt("PER-1")), "swap.tmp");
+  writeFileSync(swap, `${JSON.stringify({ type: "user", cwd: "/elsewhere" })}\n${JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "hijacked" }] } })}\n`);
+  const swapped: Agent = {
+    ...AGENTS.claude,
+    store: (w) => {
+      renameSync(swap, f);
+      return AGENTS.claude.store(w);
+    },
+  };
+  expect(readTail(swapped, wt("PER-1"), 0)).toBeUndefined();
 });

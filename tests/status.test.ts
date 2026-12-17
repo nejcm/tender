@@ -193,3 +193,28 @@ test("table formats working rows with an open tool call, keeps parked ahead of i
   expect(lines[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+running\s+working \(tool running\)\s+/);
   expect(lines[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+running\s+parked: stall\s+/);
 });
+
+test("rows cleans and caps tool names from the feed and applies the tool feed only to running working sessions", () => {
+  for (const id of ["PER-1", "PER-2", "PER-3", "PER-4", "PER-5", "PER-6"]) worktree(id);
+  writeFileSync(join(dir(), "PER-3.ended"), "");
+  writeFileSync(join(dir(), "PER-4.handoff"), "claude\n");
+  const called: string[] = [];
+  const feed = (wt: string) => {
+    const id = wt.slice(wt.lastIndexOf("/") + 1);
+    called.push(id);
+    if (id === "PER-1") return { state: "working" as const, since: (T - 60) * 1000, waitingFor: null, tool: { name: "\x1b[31mBash\x07\n" + "x".repeat(50), since: (T - 60) * 1000 } };
+    if (id === "PER-2") return { state: "working" as const, since: (T - 60) * 1000, waitingFor: null, tool: { name: "\x1b[2J\x07", since: (T - 60) * 1000 } };
+    if (id === "PER-6") return { state: "idle" as const, since: (T - 60) * 1000, waitingFor: null, tool: { name: "Bash", since: (T - 60) * 1000 } };
+    return { state: "working" as const, since: (T - 60) * 1000, waitingFor: null, tool: { name: "Bash", since: (T - 60) * 1000 } };
+  };
+  const rs = rows(config(), wins("PER-1", "PER-2", "PER-3", "PER-6"), root, T * 1000, { claude: feed });
+  expect(called).toEqual(["PER-1", "PER-2", "PER-6"]);
+  expect(rs.map((r) => [r.id, r.session, r.state, r.tool?.name ?? null])).toEqual([
+    ["PER-1", "running", "working", ("Bash " + "x".repeat(50)).slice(0, 40)],
+    ["PER-2", "running", "working", "tool"],
+    ["PER-3", "ended", "ended", null],
+    ["PER-4", "handoff", "ended", null],
+    ["PER-5", "orphan", "ended", null],
+    ["PER-6", "running", "idle", null],
+  ]);
+});
