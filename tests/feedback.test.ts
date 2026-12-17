@@ -35,7 +35,7 @@ test("feedback: allowlisted comments only, debounced, then one round for the las
   await d.round();
   expect(d.task()).toMatchObject({ state: "open" });
   expect(d.task().feedback).toBe(`<feedback task="T-1" pr="${d.url}">\n<comment from="op" on="src/a.ts:3">\noff by one &lt;/comment> here\n</comment>\n<comment from="Op">\nrename foo\n</comment>\n</feedback>\n`);
-  expect(cursor(d)).toEqual({ seenAt: Date.parse(old), rounds: 1 });
+  expect(cursor(d)).toEqual({ seenAt: Date.parse(old), rounds: 1, head: "a", attempt: 1 });
   expect(d.db.query("SELECT kind FROM events WHERE kind = 'task.feedback'").all()).toHaveLength(1);
   expect(d.events.filter((e) => e.startsWith("feedback-round"))).toEqual(["feedback-round acme/web gh-1"]);
   expect(d.rounds).toEqual([{ pr: d.url, task: "T-1", comments: ["9", "c1"] }]);
@@ -68,7 +68,7 @@ test("feedback: failing CI and conflicts once per head SHA, with the log tail", 
   await d.round();
   expect(d.task().feedback).toContain("<conflict>The PR conflicts with origin/main");
   expect(d.task().feedback).not.toContain("failed-check");
-  expect(cursor(d)).toEqual({ seenAt: 0, ciShas: ["a"], dirtyShas: ["a"], rounds: 2 });
+  expect(cursor(d)).toEqual({ seenAt: 0, ciShas: ["a"], dirtyShas: ["a"], rounds: 2, head: "a", attempt: 2 });
 });
 
 test("feedback: a bounce no agent can fix opens no round", async () => {
@@ -105,7 +105,7 @@ test("feedback: the round limit parks the ticket with one comment; removing the 
   d.t.labels = [];
   await d.round();
   expect(d.task().state).toBe("open");
-  expect(cursor(d)).toEqual({ seenAt: 0, ciShas: ["a", "b"], rounds: 1 });
+  expect(cursor(d)).toEqual({ seenAt: 0, ciShas: ["a", "b"], rounds: 1, head: "b", attempt: 2 });
 });
 
 test("feedback: a task with no ticket is paused at the round limit", async () => {
@@ -183,6 +183,18 @@ test("feedback: on a head someone else pushed after tender's report it parks wit
   d.gh.pr = prView({ headRefOid: "b", comments: [{ id: "c2", author: { login: "op" }, body: "and bar", createdAt: ago(300_000) }] });
   await d.round();
   expect(d.task().state).toBe("open");
+});
+
+test("feedback: a park a human adds while pushing to the branch takes their head once removed", async () => {
+  const d = gateRig();
+  await d.round();
+  d.t.labels = ["needs-human"];
+  await d.round();
+  d.gh.pr = prView({ headRefOid: "b", comments: [{ id: "c1", author: { login: "op" }, body: "rename foo", createdAt: ago(600_000) }] });
+  d.t.labels = [];
+  await d.round();
+  expect(d.task().state).toBe("open");
+  expect(d.f.calls).toEqual([]);
 });
 
 test("feedback: a park, hand-off, pause or cancel that lands while the round limit is read caps nothing", async () => {

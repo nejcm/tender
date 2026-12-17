@@ -14,8 +14,16 @@ const LOG_LINES = 80;
 const MAX_ITEM_CHARS = 8000;
 
 // seenAt: code-host time of the newest comment taken; the SHA lists keep the last 10 heads taken.
-// head: the PR head the gate first saw after `task.in_review` event `report`; foreign: a later head no tender session pushed, held for a human.
-type Cursor = { seenAt: number; ciShas?: string[]; dirtyShas?: string[]; rounds: number; capped?: boolean; head?: string; report?: number; foreign?: string };
+// head: the PR head the gate first saw after `attempt` reported; foreign: a later head no tender session pushed, parked for a human; held: a human held the task since.
+type Cursor = { seenAt: number; ciShas?: string[]; dirtyShas?: string[]; rounds: number; capped?: boolean; head?: string; attempt?: number; foreign?: string; held?: boolean };
+
+const cursorOf = (db: Database, id: number): Cursor => JSON.parse(db.query<{ c: string | null }, [number]>("SELECT feedback_cursor AS c FROM tasks WHERE id = ?").get(id)?.c ?? '{"seenAt":0,"rounds":0}');
+
+/** Records that a human holds task `id` (its park label or pause is set), so the next feedback read takes the PR head they leave as tender's own. */
+export function humanHeld(db: Database, id: number) {
+  const cur = cursorOf(db, id);
+  if (cur.head && !cur.held) db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, held: true } satisfies Cursor), id]);
+}
 
 type Item = TicketComment & { on?: string; cursorAt?: string };
 
@@ -48,16 +56,17 @@ export type FeedbackHold = { rounds: () => Promise<number>; held?: () => boolean
 export async function prFeedback(db: Database, at: () => number, io: Io, t: { id: number; slug: string; attempt: number }, r: Repo, pr: Pr, h: FeedbackHold): Promise<"clear" | "pending" | "round" | "capped" | "foreign"> {
   const forge = forgeOf(t.slug);
   const n = String(pr.number);
-  const saved: Cursor = JSON.parse(db.query<{ c: string | null }, [number]>("SELECT feedback_cursor AS c FROM tasks WHERE id = ?").get(t.id)?.c ?? '{"seenAt":0,"rounds":0}');
+  const saved = cursorOf(db, t.id);
+  const was = JSON.stringify(saved);
   // Called only for an unparked task, so a capped cursor here means a human removed the park, unless the park never went out.
   const park = (kind: string) => db.query<{ outcome: string | null }, [number, string]>("SELECT outcome FROM outbox WHERE task_id = ? AND op = 'park' AND idempotency_key LIKE ? ORDER BY id DESC LIMIT 1").get(t.id, `${kind}:%`);
-  if ((saved.capped && park("feedback-cap")?.outcome === "superseded") || (saved.foreign && park("feedback-foreign")?.outcome === "superseded")) return "pending";
-  // No session pushes while the task is in review, so the head seen after a report is tender's own; a lifted foreign hold takes the head the human left.
-  const report = db.query<{ id: number | null }, [number]>("SELECT max(id) AS id FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind = 'task.in_review'").get(t.id)?.id ?? undefined;
-  if (report !== undefined && (saved.report !== report || saved.foreign)) {
-    Object.assign(saved, { head: pr.headSha, report, foreign: undefined });
-    db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify(saved), t.id]);
-  }
+  if (saved.capped && park("feedback-cap")?.outcome === "superseded") return "pending";
+  // No session pushes while its attempt is in review, so the head seen after its report is tender's own; a lifted hold takes the head the human left.
+  // A foreign-head park that never went out holds nothing: the head is judged again.
+  const lost = !!saved.foreign && park("feedback-foreign")?.outcome === "superseded";
+  if (saved.attempt !== t.attempt || saved.held || (saved.foreign && !lost)) Object.assign(saved, { head: pr.headSha, attempt: t.attempt, foreign: undefined, held: undefined });
+  else if (lost) saved.foreign = undefined;
+  if (JSON.stringify(saved) !== was) db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify(saved), t.id]);
   const cur: Cursor = saved.capped ? { ...saved, rounds: 0, capped: undefined } : saved;
   const lines = r.feedbackAuthors.length ? await forge.lineComments(io, t.slug, n) : [];
   const ok = byOperator(r.feedbackAuthors);
@@ -79,12 +88,14 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
     if (await h.parked?.()) return "pending";
     return tx(db, () => {
       if (!still()) return "pending";
-      db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...saved, foreign: pr.headSha } satisfies Cursor), t.id]);
+      db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, foreign: pr.headSha } satisfies Cursor), t.id]);
       const why = `PR feedback waiting: ${pr.head ?? "its branch"} changed by someone else since tender's last push (now at ${pr.headSha.slice(0, 12)}) on ${pr.url}; no feedback round starts until a human removes the park`;
       if (!ticketRef(db, t.id)) return pause(db, at(), null, t.id, true, { by: "hub", cause: "feedback foreign head", reason: why }), "foreign";
       const by = { taskId: t.id, attemptId: t.attempt, fence: hold.fence };
-      enqueue(db, at(), null, t.id, { op: "park" }, `feedback-foreign:${t.id}:${t.attempt}:${pr.headSha}:park`, by);
-      enqueue(db, at(), null, t.id, { op: "comment", body: why }, `feedback-foreign:${t.id}:${t.attempt}:${pr.headSha}:comment`, by);
+      // Keyed by time too: the branch can come back to a head parked before.
+      const key = `feedback-foreign:${t.id}:${t.attempt}:${pr.headSha}:${at()}`;
+      enqueue(db, at(), null, t.id, { op: "park" }, `${key}:park`, by);
+      enqueue(db, at(), null, t.id, { op: "comment", body: why }, `${key}:comment`, by);
       return "foreign";
     });
   }
@@ -114,7 +125,7 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
     ...(dirty ? [`<conflict>The PR conflicts with origin/${attr(pr.base)}: rebase on it, resolve the conflicts, run the tests and push with --force-with-lease.</conflict>`] : []),
     "</feedback>\n",
   ].join("\n");
-  const next: Cursor = { seenAt: newest ?? cur.seenAt, ciShas: failed.length ? [...(cur.ciShas ?? []), pr.headSha].slice(-10) : cur.ciShas, dirtyShas: dirty ? [...(cur.dirtyShas ?? []), pr.headSha].slice(-10) : cur.dirtyShas, rounds: cur.rounds + 1 };
+  const next: Cursor = { seenAt: newest ?? cur.seenAt, ciShas: failed.length ? [...(cur.ciShas ?? []), pr.headSha].slice(-10) : cur.ciShas, dirtyShas: dirty ? [...(cur.dirtyShas ?? []), pr.headSha].slice(-10) : cur.dirtyShas, rounds: cur.rounds + 1, head: cur.head, attempt: cur.attempt };
   return tx(db, () => {
     const now = at();
     if (!still()) return "pending";

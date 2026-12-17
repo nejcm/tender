@@ -12,7 +12,7 @@ import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { put, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
-import { feedbackExtra, prFeedback } from "./feedback";
+import { feedbackExtra, humanHeld, prFeedback } from "./feedback";
 import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
@@ -393,7 +393,11 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         free: () => db.query("SELECT 1 FROM tasks WHERE id = ? AND merging IS NOT NULL AND merging <> ?").get(id, forgeOf(slug).prKey(url)) === null || (io.log(`merge T-${id}: a merge sent for another PR of it is unresolved, so ${url} waits`), false),
         set: () => void db.run("UPDATE tasks SET merging = ? WHERE id = ? AND attempt_id = ?", [forgeOf(slug).prKey(url), id, rep.attempt]),
       };
-      const parked = !v.open || held() || (await hit.tracker.parked(t));
+      const queued = parkQueued(db, id);
+      // Only a park a human can lift counts as held; a queued one may still be superseded.
+      const human = v.open && !queued && (paused(db, id) || (await hit.tracker.parked(t)));
+      if (human) humanHeld(db, id);
+      const parked = !v.open || queued || human;
       const ses = r.autoMerge === "off" ? undefined : await load(r).catch((e) => void io.log(`gate T-${id}: .tender/ unavailable, so only a merged PR closes it: ${e.message}`));
       // A parked ticket, a closed one or one without a valid merge mode is only closed once a human merges its PR; a closed one is canceled otherwise.
       const judged = !!ses && prMode(ses) !== "off";
