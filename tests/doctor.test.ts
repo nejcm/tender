@@ -76,17 +76,18 @@ test("doctor: the probe script's lines parse back through real bash; unsandboxed
   ]);
 });
 
-test("doctor: any repo on sandbox none prints the none warning once, on macOS a host with a nono repo says its nono repos are not probed; each prints the manual checks that still apply, probes nothing and passes", async () => {
+test("doctor: any repo on sandbox none prints the none warning once, on macOS a host with a nono repo names its nono repos and fails; each prints the manual checks that still apply and probes nothing", async () => {
   const mixed = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }] });
-  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" } }), "linux"], [config({ defaults: { sandbox: "none" }, ...BARE }), "linux"], [config({ defaults: { sandbox: "none" } }), "darwin"], [config(), "darwin"], [mixed, "darwin"]] as const) {
+  const failed = 'nono repos cannot run on macOS: tender\'s nono profiles are Linux-only (Landlock), use sandbox "none" (acme/web)';
+  for (const [cfg, platform, ok, macNono] of [[config({ defaults: { sandbox: "none" } }), "linux", true, undefined], [config({ defaults: { sandbox: "none" }, ...BARE }), "linux", true, undefined], [config({ defaults: { sandbox: "none" } }), "darwin", true, undefined], [config(), "darwin", false, failed], [mixed, "darwin", false, failed]] as const) {
     const { io, cmds } = fakeIo();
     const lines: string[] = [];
-    expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), platform)).toBe(true);
+    expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), platform)).toBe(ok);
     const warned = noneWarnings(cfg);
     const repos = Object.values(cfg.repos);
     expect(warned.length > 0).toBe(repos.some((r) => r.sandbox === "none"));
     for (const w of warned) expect(lines.filter((l) => l === w).length).toBe(1);
-    expect(lines.includes("nono repos not probed on macOS: tender's nono profiles are Linux-only (Landlock)")).toBe(repos.some((r) => r.sandbox === "nono"));
+    expect(lines.filter((l) => l.startsWith("nono repos"))).toEqual(macNono ? [macNono] : []);
     expect(lines.join("\n")).toContain("git push -u origin");
     expect(lines.join("\n")).not.toContain("skills load");
     expect(cmds).toEqual([]);
@@ -105,7 +106,7 @@ test("doctor: a mixed host prints the none warning once beside the nono probes, 
   expect(noneWarnings(cfg).at(-1)).toBe('WARN sandbox "none": its sessions can read the clones and secrets files of this host\'s nono repos (acme/web)');
   for (const w of noneWarnings(cfg)) expect(lines.filter((l) => l === w).length).toBe(1);
   expect(lines).toContain("tender-claude (network curated):");
-  expect(lines).not.toContain("nono repos not probed on macOS: tender's nono profiles are Linux-only (Landlock)");
+  expect(lines.filter((l) => l.startsWith("nono repos"))).toEqual([]);
 });
 
 test("doctor: each existing base clone ls-remotes its origin with tender's git auth; a failure names the repo and fails, a missing clone is skipped", async () => {
@@ -545,7 +546,7 @@ test("doctor: on the Antigravity login, names each nono repo whose agy helper ge
 });
 
 test("doctor: on the Antigravity login, runs agy login --status with the agy first on the runner's PATH on a scratch copy of the token, fails when it cannot read it, and warns when it is not the agy tender auth ran", async () => {
-  const cfg = config({ hub: undefined, runner: { ...BARE.runner, auth: { antigravity: "login" } } });
+  const cfg = config({ defaults: { sandbox: "none" }, hub: undefined, runner: { ...BARE.runner, auth: { antigravity: "login" } } });
   const store = join(root, ".antigravity-tender/login");
   const token = join(store, ".gemini/antigravity-cli/antigravity-oauth-token-unified");
   const text = JSON.stringify({ token: { access_token: "ya29.access", refresh_token: "1//refresh", expiry: "2020-01-01T00:00:00Z" } });
