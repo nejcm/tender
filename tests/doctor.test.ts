@@ -690,3 +690,37 @@ test("doctor: lists each agent CLI the config uses, every copy on the runner's P
   expect(lines.filter((l) => l.includes("codex"))).toEqual([`WARN codex: ${join(planted, "codex")} not run: sessions can write it`, `codex: sessions run ${join(b, "codex")} (0.178.0)`]);
   expect(cmds.filter((c) => c.includes("codex"))).toEqual([`${join(b, "codex")} --version`]);
 });
+
+test("doctor: a CLI copy sessions can write is listed without a version and never runs, not even through a dispatcher earlier on the PATH", async () => {
+  const base = realpathSync(root);
+  const [disp, planted, intake, real] = ["disp", "acme/web/bin", ".intake/bin", "real"].map((d) => join(base, d)) as [string, string, string, string];
+  for (const d of [disp, planted, intake, real]) mkdirSync(d, { recursive: true });
+  const ran = join(base, "planted-ran");
+  writeFileSync(join(disp, "claude"), `#!/bin/sh\nexport PATH="\${PATH#${disp}:}"\nexec claude "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(planted, "claude"), `#!/bin/sh\n: > ${ran}\necho 9.9.9\n`, { mode: 0o755 });
+  writeFileSync(join(intake, "claude"), `#!/bin/sh\n: > ${ran}\necho 9.9.8\n`, { mode: 0o755 });
+  writeFileSync(join(real, "claude"), "#!/bin/sh\necho '2.1.351 (Claude Code)'\n", { mode: 0o755 });
+  const { io } = fakeIo();
+  io.run = async (argv, _cwd, _secs, opts) => {
+    const p = Bun.spawnSync(argv, { env: opts?.env });
+    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+  };
+  const lines: string[] = [];
+  await cliVersions(config(), io, [disp, planted, intake, real].join(":"), (m) => lines.push(m));
+  expect(lines).toEqual([
+    `WARN claude: ${join(planted, "claude")} not run: sessions can write it`,
+    `WARN claude: ${join(intake, "claude")} not run: sessions can write it`,
+    `claude: sessions run ${join(disp, "claude")} (2.1.351)`,
+    `claude: also on the runner's PATH, later: ${join(real, "claude")} (2.1.351)`,
+  ]);
+  expect(existsSync(ran)).toBe(false);
+});
+
+test("doctor: lists the agent CLI copies on the runner's PATH", async () => {
+  const bin = onPath("claude");
+  const { io, cmds } = fakeIo((argv) => (argv[1] === "--version" ? { out: "2.1.400 (Claude Code)\n" } : undefined));
+  const lines: string[] = [];
+  await doctor(config({ hub: undefined, runner: BARE.runner }), io, TENDER_DIR, (m) => lines.push(m), "linux");
+  expect(lines).toContain(`claude: sessions run ${join(bin, "claude")} (2.1.400)`);
+  expect(cmds).toContain(`${join(bin, "claude")} --version`);
+});

@@ -108,6 +108,10 @@ test("CLI grants skip broken links, directories, non-executables and paths a dif
   symlinkSync(join(clone, "codex"), join(bin, "codex"));
   symlinkSync("/bin/sh", join(clone, "claude"));
   expect(agentExeGrant(config(), root, ["claude", "codex", "agy", "opencode"], `${bin}:${clone}:${alias}:${root}/missing`).grants).toEqual([]);
+  const intake = join(intakeRoot(config()), "bin");
+  mkdirSync(intake, { recursive: true });
+  writeFileSync(join(intake, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+  expect(agentExeGrant(config(), root, ["claude"], intake).grants).toEqual([]);
 });
 
 test("only nono repos make helper and MCP write directories ineligible for CLI grants", () => {

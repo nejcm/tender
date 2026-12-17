@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { which } from "@nejcm/oncue";
 import { feedbackWarnings, keyWarnings, noneWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
@@ -163,21 +163,26 @@ type Copy = { path: string; real: string; version?: number[]; shown: string };
 const newestOf = (cs: Copy[]) => cs.reduce<Copy | undefined>((n, c) => (!n || older(n.version!, c.version!) ? c : n), undefined);
 const named = (c: Copy) => `${c.path} (${c.shown})`;
 
-/** Each agent CLI the config uses (repo, type and judge agents, `runner.auth`, `agentClis`): every copy on `path` in PATH order, one per real file, with its `--version`, run with `path`, except one sessions can write; warns when their versions differ or the first, the one sessions run, is older than its `MIN_VERSIONS`. */
+/** Each agent CLI the config uses (repo, type and judge agents, `runner.auth`, `agentClis`): every copy on `path` in PATH order, one per real file, with its `--version`; a copy sessions can write is listed but not run, and `--version` runs with `path` minus its dir and every dir sessions can write, so no dispatcher reaches one either. Warns when their versions differ or the first, the one sessions run, is older than its `MIN_VERSIONS`. */
 export async function cliVersions(cfg: Config, io: Io, path: string, say: (m: string) => void) {
   const agents = await usedAgents(cfg, io);
   for (const a of Object.keys(cfg.agentAuth ?? {})) agents.add(a as AgentName);
   const repos = Object.values(cfg.repos);
   const bins = AGENT_NAMES.filter((a) => agents.has(a) || repos.some((r) => r.agentClis.includes(AGENTS[a].binary))).map((a) => AGENTS[a].binary);
-  const env = { ...process.env, PATH: path } as Record<string, string>;
   const planted = plantedExe(cfg, io.home);
+  const dirs = path.split(":").filter(isAbsolute);
+  const safe = dirs.filter((d) => existsSync(d) && !planted(d, d, realpathSync(d)));
   for (const bin of bins) {
+    const found = dirs.flatMap((dir) => {
+      const exe = which(bin, dir);
+      return exe ? [{ dir, exe, real: realpathSync(exe) }] : [];
+    });
+    const unsafe = new Set(found.filter((f) => planted(f.dir, f.exe, f.real)).map((f) => f.dir));
+    const env = { ...process.env, PATH: safe.filter((d) => !unsafe.has(d)).join(":") } as Record<string, string>;
     const copies: Copy[] = [];
-    for (const dir of path.split(":")) {
-      const exe = dir ? which(bin, dir) : undefined;
-      const real = exe && realpathSync(exe);
-      if (!exe || !real || copies.some((c) => c.real === real)) continue;
-      if (planted(dir, exe, real)) {
+    for (const { dir, exe, real } of found) {
+      if (copies.some((c) => c.real === real)) continue;
+      if (unsafe.has(dir)) {
         say(`WARN ${bin}: ${exe} not run: sessions can write it`);
         continue;
       }
