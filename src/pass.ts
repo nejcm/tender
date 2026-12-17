@@ -20,7 +20,7 @@ import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/te
 import { runTask } from "./session/intake";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
-import type { Config, HubTracker, Io, Repo, Source, Ticket } from "./types";
+import type { Config, HubTracker, Io, NotifyAbout, Repo, Source, Ticket } from "./types";
 import { exitLines, noteExcerpt } from "./redact";
 import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, localGit, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
@@ -214,7 +214,7 @@ export const RESUME = "If a command is hung (no output and no progress), stop it
 
 // Transcript writes, not tmux activity: the agent's spinner redraws the pane while it is busy, even when stuck.
 // One resume prompt half way (`<ID>.resumed`, kept until it stops working); `<ID>.stall` holds the stamp reported, so one stall gets one comment.
-async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io: Io, dir: string, win: string, state: ReturnType<typeof liveStates>) {
+async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io: Io, dir: string, win: string, state: ReturnType<typeof liveStates>, about?: NotifyAbout) {
   const now = Date.now();
   const wt = join(dir, t.id);
   const started = mtime(`${wt}.sh`) ?? mtime(wt) ?? now;
@@ -241,7 +241,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));
-  io.event?.("park", t.repo!, t.id, { why: "stall" });
+  io.event?.("park", t.repo!, t.id, { why: "stall" }, undefined, about);
   t.labels = [...(t.labels ?? []), s.needsHumanLabel];
   put(io, file, String(at));
 }
@@ -287,8 +287,9 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (failure) await stopSession(cfg, io, key, t.id, wins);
         const win = wins.get(winName(key, t.id));
         if (win) {
-          if (!parked) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state));
-          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId)));
+          const about = { title: t.title, url: t.url, ...(pr && { pr }) };
+          if (!parked) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state, about));
+          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about));
           const unit = scopeUnit(cfg, key, t.id);
           let sent = false;
           await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id))));

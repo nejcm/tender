@@ -146,6 +146,7 @@ test("ready to merge: the gate raises a ready-to-merge event once per head, for 
   await d.round();
   await d.round();
   expect(d.events.filter((e) => e.startsWith("ready-to-merge"))).toEqual(["ready-to-merge acme/web gh-1"]);
+  expect(d.abouts["ready-to-merge"]).toEqual({ title: "Ticket gh-1", url: "https://x/1", pr: d.url });
 });
 
 test("ready to merge: the move is fenced to the judged attempt, and a hold that lands just before it queues none", async () => {
