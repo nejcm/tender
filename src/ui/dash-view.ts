@@ -136,6 +136,8 @@ export const sortRows = (rs: Row[]) => [...rs].sort((a, b) => ORDER.indexOf(labe
 
 const frac = (r: Row) => (r.phases ? `${r.phases.done}/${r.phases.total}` : "-");
 
+const rowNote = (r: Row) => (r.session === "running" || r.parked ? null : r.reason);
+
 /** A list card (2 lines, or 1 when `two` is false) exactly `n` columns wide; the first column is the selection bar, IDs padded to `idW`. */
 export function card(r: Row, n: number, two: boolean, selected: boolean, P: Palette, idW = 0): Line[] {
   const look = label(r);
@@ -145,7 +147,8 @@ export function card(r: Row, n: number, two: boolean, selected: boolean, P: Pale
   const x = (tone: Tone, t: string, o: Omit<Span, "t"> = {}) => s(P, tone, t, { ...st, ...o });
   const inner = n - 2;
   const id = clean(r.id, 40);
-  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(look === "parked" && r.parked ? [x("warn", `${clean(r.parked.reason, 24)}  `)] : []), x("dim", clean(r.repo, 80))];
+  const note = look === "parked" && r.parked ? clean(r.parked.reason, 24) : clean(rowNote(r) ?? "", 24);
+  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(note ? [x("warn", `${note}  `)] : []), x("dim", clean(r.repo, 80))];
   const count = x(gone ? "dim" : "fg", ` ${frac(r).padEnd(5)}`);
   const times = x("dim", `${dur(r.idleMs)} · ${dur(r.runtimeMs)}`.padStart(11));
   const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);
@@ -371,6 +374,8 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
         ? [cols([kv(...pairs[0]!), kv(...pairs[1]!)], 2), cols([kv(...pairs[2]!), kv(...pairs[3]!)], 2), branch, tree]
         : [...pairs.map((p) => kv(...p)), branch, tree];
   if (type) meta.push(type);
+  const why = rowNote(r);
+  if (why) meta.push(kv("why", [s(P, "warn", clean(why, 100))]));
   const p = r.phases;
   const items = p?.items ?? [];
   const phHead: Line = p
