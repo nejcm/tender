@@ -9,6 +9,7 @@ import { BARE, baseSha, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, rep
 import { TENDER_DIR } from "../src/util";
 import * as oncue from "@nejcm/oncue";
 import { runnerPath } from "../src/service";
+import type { HubJudge } from "../src/protocol";
 import { spawnRun } from "../tender";
 import { noneWarnings } from "../src/config/config";
 
@@ -420,7 +421,9 @@ test("preflight warns for the remote hub's judge api-key on this runner's none r
     const { io } = fakeIo();
     io.fetch = (async () => Response.json({ nodes: [], areas: [], asks: [], outbox: 0, ...(judge && { judge }) })) as any;
     const out: string[] = [];
-    await preflight(cfg, io, async () => {}, (m) => out.push(m));
+    const heard: { judge?: HubJudge } = {};
+    await preflight(cfg, io, async () => {}, (m) => out.push(m), heard);
+    expect(heard.judge as object | undefined).toEqual(judge);
     return out.filter((l) => l.includes("judge's calls"));
   };
   expect(await judged({ agent: "antigravity", repos: ["acme/web"] })).toEqual(['WARN antigravity api-key: the judge\'s calls for sandbox "none" repos (acme/web) see the real key']);
@@ -585,12 +588,13 @@ test("doctor: on the Antigravity login, runs agy login --status with the agy fir
   writeFileSync(exe, "#!/bin/sh\n", { mode: 0o755 });
   process.env.PATH = bin;
   const seen: { argv: string[]; cwd?: string; env?: Record<string, string>; copy?: string; session?: boolean }[] = [];
-  const run = async (status: { code?: number; out?: string; err?: string }) => {
+  const run = async (status: { code?: number; out?: string; err?: string; throws?: string }) => {
     const lines: string[] = [];
     seen.length = 0;
     const { io } = fakeIo();
     io.run = async (argv, cwd, _secs, opts) => {
       if (cwd) seen.push({ argv, cwd, env: opts?.env, ...(cwd && { copy: readFileSync(join(cwd, ".gemini/antigravity-cli/antigravity-oauth-token-unified"), "utf8"), session: existsSync(join(cwd, ".gemini/antigravity-cli/antigravity-oauth-token-unified-session")) }) });
+      if (argv[1] === "login" && status.throws) throw new Error(status.throws);
       return argv[1] === "--version" ? { code: 0, out: "1.5.17\n", err: "" } : { code: status.code ?? 0, out: status.out ?? "", err: status.err ?? "" };
     };
     const ok = await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "darwin");
@@ -609,6 +613,8 @@ test("doctor: on the Antigravity login, runs agy login --status with the agy fir
   expect(readdirSync(store)).toEqual([".gemini"]);
   expect(await run({ code: 2, err: 'Error: unexpected argument "login"\n' })).toEqual({ ok: false, lines: [`antigravity login failed: ${named} does not read tender's login: Error: unexpected argument "login"`] });
   expect((await run({ out: "You are not logged into Antigravity\n", err: "Using file-based token storage\n" })).lines).toEqual([`antigravity login failed: ${named} does not read tender's login: You are not logged into Antigravity`]);
+  const thrown = await run({ throws: 'Executable not found in $PATH: "sh"' });
+  expect([thrown.ok, thrown.lines]).toEqual([false, [`antigravity login failed: the runner's agy ${exe}: Executable not found in $PATH: "sh"`]]);
   expect((await run({ code: 1, out: `${text}\n` })).lines).toEqual([`antigravity login failed: ${named} does not read tender's login: exit 1`]);
   expect((await run({ out: `${"x".repeat(250)} 1//refresh not logged in\n` })).lines).toEqual([`antigravity login failed: ${named} does not read tender's login: exit 0`]);
   writeFileSync(join(store, "tender-agy"), "/usr/bin/agy");
@@ -660,7 +666,7 @@ test("doctor: lists each agent CLI the config uses, every copy on the runner's P
   const [a, b, c, real] = dirs as [string, string, string, string];
   const VERSIONS: Record<string, { code?: number; out?: string; err?: string; throws?: string }> = {
     [exe(a, "codex")]: { out: "codex-cli 0.9.0\n" },
-    [exe(b, "codex")]: { out: "\x1b[32mmise node@22.11.0 active\x1b[0m\nproxy 127.0.0.1 in use\n\x1b[1mcodex-cli v0.178.0\x1b[0m\n" },
+    [exe(b, "codex")]: { out: "\x1b[32mmise node@22.11.0 active\x1b[0m\n\x1b[1mcodex-cli v0.178.0\x1b[0m\nproxy 127.0.0.1 in use\n\x1b]0;codex 9.9.9\x07\n" },
     [exe(c, "codex")]: { throws: 'Executable not found in $PATH: "sh"' },
     [exe(real, "claude")]: { out: "2.1.300 (Claude Code)\n" },
     [exe(a, "agy")]: { out: "1.5.32\n" },
@@ -720,6 +726,14 @@ test("doctor: lists each agent CLI the config uses, every copy on the runner's P
   expect(await codexListed(config({ hub: { sources: [src()], intake: { enabled: ["acme/web:scan"] }, judge: { agent: "codex", model: "m" } } }))).toBe(true);
   expect(await codexListed(config({ hub: undefined, runner: BARE.runner }), { agent: "codex", repos: ["ACME/web"] })).toBe(true);
   expect(await codexListed(config({ hub: undefined, runner: BARE.runner }), { agent: "codex", repos: ["acme/other"] })).toBe(false);
+  expect(await codexListed(config({ hub: undefined, runner: BARE.runner }), { agent: "codex" } as any)).toBe(false);
+  expect(await codexListed(config({ hub: undefined, runner: BARE.runner }), { agent: "codex", repos: [1, null] } as any)).toBe(false);
+  for (const auth of [{}, { codex: "hub" }]) {
+    lines.length = 0;
+    await cliVersions(config({ hub: undefined, runner: { ...BARE.runner, auth } }), io, b, (m) => lines.push(m), { agent: "antigravity", repos: ["acme/web"] });
+    expect(lines.some((l) => l.startsWith("agy: "))).toBe(!("codex" in auth));
+  }
+  expect(await codexListed(config({ hub: { sources: [src()], intake: { enabled: ["acme/web:scan"] }, judge: { agent: "claude", model: "m" } } }), { agent: "codex", repos: ["acme/web"] })).toBe(false);
   mkdirSync(join(root, "src-web"));
   repoFiles["config.yaml"] = "types:\n  - { name: web, match: { labels: [web] }, instructions: instructions/default.md, agent: codex }\n";
   expect(await codexListed(config({ repos: [{ name: "acme/web", path: join(root, "src-web") }] }))).toBe(true);
@@ -728,10 +742,11 @@ test("doctor: lists each agent CLI the config uses, every copy on the runner's P
   exe(planted, "codex");
   const empty = join(base, ".intake");
   mkdirSync(empty);
+  symlinkSync(join(base, "gone"), join(base, "dangling"));
   lines.length = 0;
   cmds.length = 0;
   opts.length = 0;
-  await cliVersions(config({ hub: undefined, runner: { ...BARE.runner, auth: { codex: "login" } } }), io, [planted, empty, b].join(":"), (m) => lines.push(m));
+  await cliVersions(config({ hub: undefined, runner: { ...BARE.runner, auth: { codex: "login" } } }), io, [planted, empty, join(base, "missing"), join(base, "dangling"), b].join(":"), (m) => lines.push(m));
   expect(lines.filter((l) => l.includes("codex"))).toEqual([`WARN codex: ${join(planted, "codex")} not run: sessions can write it`, `codex: nono sessions run ${join(b, "codex")} (0.178.0)`]);
   expect(cmds.filter((c) => c.includes("codex"))).toEqual([`${join(b, "codex")} --version`]);
   expect(opts.map((o) => o?.env?.PATH)).toEqual([b]);
@@ -761,10 +776,10 @@ test("doctor: a CLI copy sessions can write is listed without a version and neve
   const say = (m: string) => void (m.includes(base) && lines.push(m));
   await cliVersions(config(), io, [disp, linked, planted, intake, tools, real, ...sys].join(":"), say);
   expect(lines).toEqual([
+    `claude: sessions run ${join(disp, "claude")} (2.1.351)`,
     `WARN claude: ${join(linked, "claude")} not run: sessions can write it`,
     `WARN claude: ${join(planted, "claude")} not run: sessions can write it`,
     `WARN claude: ${join(intake, "claude")} not run: sessions can write it`,
-    `claude: nono sessions run ${join(disp, "claude")} (2.1.351)`,
     `claude: also on the runner's PATH, later: ${join(real, "claude")} (2.1.351)`,
   ]);
   expect(existsSync(ran)).toBe(false);
@@ -772,19 +787,34 @@ test("doctor: a CLI copy sessions can write is listed without a version and neve
   mkdirSync(omarchy, { recursive: true });
   dispatcher(omarchy);
   lines.length = 0;
-  await cliVersions(config(), io, [omarchy, planted, ...sys].join(":"), say);
-  expect(lines.filter((l) => !l.includes(planted))).toEqual([`WARN claude: ${join(omarchy, "claude")} not run: an Omarchy dispatcher with no other claude to run, which it would delete`]);
+  const alias = join(base, "alias");
+  symlinkSync(omarchy, alias);
+  symlinkSync(planted, join(base, "planted-alias"));
+  const sysPath = sys.join(":");
+  for (const d of [omarchy, alias]) {
+    lines.length = 0;
+    await cliVersions(config(), io, [d, planted, join(base, "planted-alias"), sysPath].join(":"), say);
+    expect(lines).toEqual([
+      `WARN claude: ${join(d, "claude")} not run: an Omarchy dispatcher with no other claude to run, which it would delete`,
+      `WARN claude: ${join(planted, "claude")} not run: sessions can write it`,
+      `WARN claude: no copy doctor can run on the runner's PATH (${[d, planted, join(base, "planted-alias"), sysPath].join(":")})`,
+    ]);
+  }
   lines.length = 0;
-  await cliVersions(config(), io, [omarchy, planted, real, ...sys].join(":"), say);
-  expect(lines.filter((l) => !l.includes(planted))).toEqual([`claude: nono sessions run ${join(omarchy, "claude")} (2.1.351)`, `claude: also on the runner's PATH, later: ${join(real, "claude")} (2.1.351)`]);
+  await cliVersions(config(), io, [omarchy, planted, real, sysPath].join(":"), say);
+  expect(lines).toEqual([`claude: sessions run ${join(omarchy, "claude")} (2.1.351)`, `WARN claude: ${join(planted, "claude")} not run: sessions can write it`, `claude: also on the runner's PATH, later: ${join(real, "claude")} (2.1.351)`]);
+  lines.length = 0;
+  await cliVersions(config(), io, [planted, real, sysPath].join(":"), say);
+  expect(lines).toEqual([`WARN claude: ${join(planted, "claude")} not run: sessions can write it`, `claude: nono sessions run ${join(real, "claude")} (2.1.351)`]);
   expect(existsSync(ran)).toBe(false);
 });
 
-test("doctor: lists the agent CLI copies on the runner's PATH", async () => {
-  const bin = onPath("claude");
+test("doctor: lists the agent CLI copies on the runner's PATH, with the remote hub's judge's", async () => {
+  const bin = onPath("claude", "codex");
   const { io, cmds } = fakeIo((argv) => (argv[1] === "--version" ? { out: "2.1.400 (Claude Code)\n" } : undefined));
   const lines: string[] = [];
-  await doctor(config({ hub: undefined, runner: BARE.runner }), io, TENDER_DIR, (m) => lines.push(m), "linux");
+  await doctor(config({ hub: undefined, runner: BARE.runner }), io, TENDER_DIR, (m) => lines.push(m), "linux", { agent: "codex", repos: ["acme/web"] });
   expect(lines).toContain(`claude: sessions run ${join(bin, "claude")} (2.1.400)`);
+  expect(lines).toContain(`codex: sessions run ${join(bin, "codex")} (2.1.400)`);
   expect(cmds).toContain(`${join(bin, "claude")} --version`);
 });

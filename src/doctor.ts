@@ -7,7 +7,7 @@ import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { agentExeGrant, cloned, plantedExe, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
@@ -188,8 +188,9 @@ export function cliCopies(cfg: Config, home: string, path: string, bin: string) 
     const real = realOf(d);
     return real && !unsafe.has(d) && !planted(d, d, real);
   });
-  const target = found.some((f) => !f.planted && !OMARCHY_DISPATCHER.test(f.exe));
-  const copies = found.map((f) => ({ ...f, skip: f.planted ? "sessions can write it" : !target && OMARCHY_DISPATCHER.test(f.exe) ? `an Omarchy dispatcher with no other ${bin} to run, which it would delete` : undefined }));
+  const dispatcher = (f: { exe: string; real: string }) => OMARCHY_DISPATCHER.test(f.exe) || OMARCHY_DISPATCHER.test(f.real);
+  const target = found.some((f) => !f.planted && !dispatcher(f));
+  const copies = found.map((f) => ({ ...f, skip: f.planted ? "sessions can write it" : !target && dispatcher(f) ? `an Omarchy dispatcher with no other ${bin} to run, which it would delete` : undefined }));
   return { copies, path: runPath.join(":") };
 }
 
@@ -205,34 +206,34 @@ const lastLine = (s: string) => clean(s.trim().split("\n").at(-1) ?? "");
 export async function cliVersions(cfg: Config, io: Io, path: string, say: (m: string) => void, hubJudge?: HubJudge) {
   const agents = await usedAgents(cfg, io);
   const keys = Object.keys(cfg.repos).map((k) => k.toLowerCase());
-  if (!cfg.judge && hubJudge?.repos.some((r) => keys.includes(r.toLowerCase()))) agents.add(hubJudge.agent as AgentName);
+  const judged = Array.isArray(hubJudge?.repos) && hubJudge.repos.some((r) => typeof r === "string" && keys.includes(r.toLowerCase()));
+  if (!cfg.judge && takesIntake(cfg) && judged) agents.add(hubJudge!.agent as AgentName);
   for (const a of Object.keys(cfg.agentAuth ?? {})) agents.add(a as AgentName);
   const repos = Object.values(cfg.repos);
   const bins = AGENT_NAMES.filter((a) => agents.has(a) || repos.some((r) => r.agentClis.includes(AGENTS[a].binary))).map((a) => AGENTS[a].binary);
   for (const bin of bins) {
     const found = cliCopies(cfg, io.home, path, bin);
     const env = { ...process.env, PATH: found.path } as Record<string, string>;
-    const copies: Copy[] = [];
-    let skipped = false;
+    const listed: (Copy | { path: string; real: string; skip: string })[] = [];
     for (const { exe, real, skip } of found.copies) {
-      if (copies.some((c) => c.real === real)) continue;
+      if (listed.some((c) => c.real === real)) continue;
       if (skip) {
-        skipped = true;
-        say(`WARN ${bin}: ${exe} not run: ${skip}`);
+        listed.push({ path: exe, real, skip });
         continue;
       }
       const r = await io.run([exe, "--version"], undefined, 30, { env, max: 64 * 1024 }).catch((e: Error) => ({ code: -1, out: "", err: e.message }));
       const version = r.code === 0 ? semver(r.out) : undefined;
       const shown = r.code !== 0 ? `--version failed: ${lastLine(r.err) || `exit ${r.code}`}` : version ? version.join(".") : `version unknown: ${clean(r.out.trim().split("\n")[0] ?? "") || "no output"}`;
-      copies.push({ path: exe, real, version, shown, failed: r.code !== 0 });
+      listed.push({ path: exe, real, version, shown, failed: r.code !== 0 });
     }
+    const copies = listed.filter((c): c is Copy => !("skip" in c));
     const [first, ...later] = copies;
+    const at = (c: Copy) => `${c.path}${c.real !== c.path ? ` -> ${c.real}` : ""} (${c.shown})`;
+    for (const c of listed) say("skip" in c ? `WARN ${bin}: ${c.path} not run: ${c.skip}` : c === first ? `${c.failed ? "WARN " : ""}${bin}: ${listed[0] !== c ? "nono " : ""}sessions run ${at(c)}` : `${bin}: also on the runner's PATH, later: ${at(c)}`);
     if (!first) {
-      say(`WARN ${bin}: ${skipped ? "no copy doctor can run" : "not"} on the runner's PATH (${path})`);
+      say(`WARN ${bin}: ${listed.length ? "no copy doctor can run" : "not"} on the runner's PATH (${path})`);
       continue;
     }
-    say(`${first.failed ? "WARN " : ""}${bin}: ${skipped ? "nono " : ""}sessions run ${first.path}${first.real !== first.path ? ` -> ${first.real}` : ""} (${first.shown})`);
-    for (const c of later) say(`${bin}: also on the runner's PATH, later: ${c.path}${c.real !== c.path ? ` -> ${c.real}` : ""} (${c.shown})`);
     if (!first.version) {
       const known = later.filter((c) => c.version);
       const newest = newestOf(known);
@@ -322,7 +323,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
     if (!login) continue;
     const found = cliCopies(cfg, io.home, path, AGENTS[a].binary);
     const exe = found.copies.find((c) => !c.skip)?.exe;
-    const r = exe ? await login(io, exe, found.path) : { fail: `no ${AGENTS[a].binary} on the runner's PATH (${path}) doctor can run` };
+    const r = exe ? await login(io, exe, found.path).catch((e: Error) => ({ fail: `the runner's ${AGENTS[a].binary} ${exe}: ${e.message}`, warn: undefined, ok: undefined })) : { fail: `no ${AGENTS[a].binary} on the runner's PATH (${path}) doctor can run` };
     if (r.warn) say(`WARN ${a} ${authName(cfg, a)}: ${r.warn}`);
     if (r.fail) say(`${a} ${authName(cfg, a)} failed: ${r.fail}`);
     else if (r.ok) say(`${a} ${authName(cfg, a)}: ${r.ok}`);
