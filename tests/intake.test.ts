@@ -327,6 +327,30 @@ test("judge: an ask in flight counts against maxPerRun until a runner answers it
   expect(s.logs).toContain(`intake: T-${id} canceled: the judge is off in tender.json`);
 });
 
+test("judge: a full intake run cancels the judge and guardrail asks queued under another hub.judge.agent and asks the current agent; a partial one cancels none", async () => {
+  const s = setup(() => ({ out: line("a") }), {}, { hub: { judge: { agent: "claude", model: "sonnet", maxPerRun: 1, guardrails: true } } });
+  await s.go();
+  const db = openHubDb(join(root, "tender.db"));
+  const guard = propose(db, T0, 1, { repo: "acme/web", title: "guardrail", body: JSON.stringify({ ask: "guardrail", agent: "claude", model: "sonnet" }), kind: "intake", dedupeKey: "intake:guardrail:acme/web#7@x" }).task.id;
+  db.close();
+  const asks = () => {
+    const db = openHubDb(join(root, "tender.db"));
+    try {
+      return db.query<{ id: number; state: string; body: string }, []>("SELECT id, state, body FROM tasks WHERE dedupe_key LIKE 'intake:judge:%' OR dedupe_key LIKE 'intake:guardrail:%' ORDER BY id").all().map((t) => ({ id: t.id, state: t.state, agent: JSON.parse(t.body).agent }));
+    } finally {
+      db.close();
+    }
+  };
+  const [first] = asks();
+  expect(asks()).toEqual([{ id: first!.id, state: "open", agent: "claude" }, { id: guard, state: "open", agent: "claude" }]);
+  const codex = { ...s.cfg, judge: { ...s.cfg.judge!, agent: "codex" as const, model: "gpt-5.6-luna" } };
+  await intake(codex, s.io, { only: "errs", now: T0 + 15 * 60_000, tracker: () => s.tr });
+  expect(asks().map((a) => a.state)).toEqual(["open", "open"]);
+  await intake(codex, s.io, { now: T0 + 30 * 60_000, tracker: () => s.tr });
+  expect(asks()).toEqual([{ id: first!.id, state: "canceled", agent: "claude" }, { id: guard, state: "canceled", agent: "claude" }, { id: expect.any(Number), state: "open", agent: "codex" }]);
+  for (const id of [first!.id, guard]) expect(s.logs).toContain(`intake: T-${id} canceled: it asks claude, not hub.judge.agent codex`);
+});
+
 test("judge: an ask whose rule is no longer enabled, or gone from .tender/config.yaml, or whose repo is not served, is canceled and spends none of the pass's budget", async () => {
   const s = setup(() => ({ out: line("a") }), {}, { hub: { judge: { agent: "claude", model: "sonnet", maxPerRun: 1, guardrails: true } } });
   await s.go();
