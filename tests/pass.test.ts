@@ -718,16 +718,22 @@ test("concurrent refresh scripts run app-server one at a time", async () => {
 test("app-server does not inherit the refresh lock", async () => {
   const bin = join(root, "bin");
   mkdirSync(bin);
+  const mark = `30.${process.pid}`;
   // A fake app-server that leaves a child running after it answers.
-  writeFileSync(join(bin, "codex"), `#!/usr/bin/env bash\nsetsid sleep 30 </dev/null >/dev/null 2>&1 & echo '{"id":1,"result":{}}'\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "codex"), `#!/usr/bin/env bash\nsetsid sleep ${mark} </dev/null >/dev/null 2>&1 & echo '{"id":1,"result":{}}'\n`, { mode: 0o755 });
   login(Date.now() + 3600_000);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  // Another test run's `sleep 30`, which this test's cleanup must leave alone.
+  const bystander = Bun.spawn(["sleep", "30"]);
   try {
     await Bun.spawn(["timeout", "10", ...codexRefresh(root, stamp())], { env }).exited;
     expect(Bun.spawnSync(["flock", "-n", join(root, ".codex-tender"), "true"]).exitCode).toBe(0);
   } finally {
-    Bun.spawnSync(["pkill", "-fx", "sleep 30"]);
+    Bun.spawnSync(["pkill", "-fx", `sleep ${mark.replace(".", "\\.")}`]);
+    bystander.kill("SIGKILL");
   }
+  await bystander.exited;
+  expect(bystander.signalCode).toBe("SIGKILL");
 });
 
 test("a codex start without a usable template login fails before the session clone", async () => {
