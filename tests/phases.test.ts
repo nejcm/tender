@@ -184,6 +184,22 @@ test("phases: a feedback round's fresh clone drops the sidecar, so no progress s
   expect([calls.filter((c) => c.startsWith("create ") || c.startsWith("set ")), keys()]).toEqual([[], 3]);
 });
 
+test("phases: the keys a hub drops past its cap reach the runner's log through the worker", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const { tr } = nodeTracker({ ready: [t1()] });
+  h.db.run(`UPDATE tasks SET labels = '["type:planned"]' WHERE id = 1`);
+  await a.run(tr);
+  const write = (ps: unknown[]) => writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1/.tender/run/phases.json"), JSON.stringify(ps));
+  const keys = (from: number, n: number) => Array.from({ length: n }, (_, i) => phase(`k${from + i}`, "todo"));
+  a.live.wins = ["acme/web/gh-1"];
+  write(keys(0, 20));
+  await a.run(tr);
+  write([...keys(0, 18), ...keys(20, 2)]);
+  await a.run(tr);
+  expect(a.logs).toContain("[tender] phases gh-1: the hub mirrors at most 20 phase keys a task, dropped: k20, k21");
+});
+
 test("phases: a restart in the kept clone keeps the sidecar", async () => {
   const h = nodeSetup();
   const a = h.node("a");

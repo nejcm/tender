@@ -6,6 +6,7 @@ import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, quoted, readyHead, type Route, trackerWrite } from "../src/hub/outbox";
+import { MAX_ARTIFACTS } from "../src/hub/messages";
 import { serve } from "../src/hub/serve";
 import { alert, claim, exited, LEASE, propose, release, report } from "../src/hub/tasks";
 import type { FailureCause } from "../src/protocol";
@@ -580,6 +581,19 @@ test("a retry whose fresh keys pass the 20-key cap has its known keys and new on
     { key: "k18", status: "in-progress" }, { key: "k19", status: "in-progress" }, { key: "k0", status: "in-progress" }, { key: "feedback", status: "in-progress" },
     { key: "k18", status: "done" }, { key: "k19", status: "done" }, { key: "k0", status: "done" }, { key: "feedback", status: "done" },
   ]);
+});
+
+test("a phases batch whose only new keys are dropped stores no artifact, so a final near the artifact quota still lands", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const keys = (from: number, n: number, status = "todo") => Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status }));
+  expect((await post("phases", { phases: keys(0, 20) }))[0]).toBe(200);
+  const stored = () => s.db.query<{ n: number }, []>("SELECT count(*) AS n FROM artifacts WHERE task_id = 1").get()!.n;
+  for (let i = stored(); i < MAX_ARTIFACTS - 1; i++) s.db.run("INSERT INTO artifacts (task_id, kind, body, author_id, created_at) VALUES (1, 'plan', '{}', 1, ?)", [T0]);
+  for (let n = 1; n <= 3; n++) expect(await post("phases", { phases: [...keys(0, 17), ...keys(20, n)] })).toEqual([200, expect.objectContaining({ dropped: keys(20, n).map((p) => p.key) })]);
+  expect(stored()).toBe(MAX_ARTIFACTS - 1);
+  expect((await post("phases", { phases: [...keys(0, 1, "done"), ...keys(20, 3)], final: true }))[0]).toBe(200);
+  expect(s.db.query("SELECT 1 FROM outbox WHERE json_extract(payload, '$.key') = 'k0' AND json_extract(payload, '$.status') = 'done'").get()).not.toBeNull();
 });
 
 test("a tracker without phases or createTicket skips the row once, with no error and no alert", async () => {
