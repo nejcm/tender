@@ -320,13 +320,9 @@ export async function refreshCodexCopies(io: Io, sessions: () => { win: string; 
   }
 }
 
-function loginTokens(file: string): string[] {
-  try {
-    const t = JSON.parse(readFileSync(file, "utf8"))?.tokens ?? {};
-    return ["access_token", "refresh_token", "id_token"].map((k) => t[k]).filter((v): v is string => typeof v === "string" && v.length > 0);
-  } catch {
-    return [];
-  }
+function loginTokens(dir: string): string[] {
+  const t = JSON.parse(readIn(dir, "auth.json", MAX_AUTH) ?? "{}")?.tokens ?? {};
+  return ["access_token", "refresh_token", "id_token"].map((k) => t[k]).filter((v): v is string => typeof v === "string" && v.length > 0);
 }
 
 export function codexSource(home: (wt: string) => string): AuthSource {
@@ -365,7 +361,7 @@ export function codexSource(home: (wt: string) => string): AuthSource {
       return {
         ...(purpose === "judge" && { domains: ["chatgpt.com"] }),
         files: () => ({ [join(dir, "auth.json")]: login, ...(id && { [codexAccount(dir)]: accountRecord(id, copy.tokens.access_token) }) }),
-        ...(purpose === "judge" && { tokens: () => loginTokens(join(dir, "auth.json")) }),
+        ...(purpose === "judge" && { tokens: () => loginTokens(dir) }),
       };
     },
     passRefresh: (io, live, windows) => refreshCodexCopies(io, () => live().map((s) => ({ ...s, dir: home(s.wt) })), windows),

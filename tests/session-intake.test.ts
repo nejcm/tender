@@ -324,11 +324,44 @@ test("an unboxed judge gets its credential on each Claude and Codex source, no n
       const escaped = [...(secret ?? access)].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
       encoded = agent === "claude" ? `{"is_error":false,"structured_output":{"worth":1,"reason":"${escaped}"}}` : `{"worth":1,"reason":"${escaped}"}`;
       expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
-      encoded = "";
-      leak = secret ?? access;
+      const key = secret ?? access;
+      const hidden = `${key.slice(0, 8)}\\u001b[0m${key.slice(8, 12)}\u200b${key.slice(12)}`;
+      encoded = agent === "claude" ? `{"is_error":false,"structured_output":{"worth":1,"reason":"${hidden}"}}` : `{"worth":1,"reason":"${hidden}"}`;
       expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
+      encoded = "";
+      for (const shown of [key, `${key.slice(0, 8)}\x1b[31m${key.slice(8, 12)}\u200b\u200d${key.slice(12)}`]) {
+        leak = shown;
+        expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
+      }
       expect(cmds.some((c) => c.startsWith("nono"))).toBe(false);
       expect(readdirSync(join(root, ".intake"))).toEqual([]);
+    }
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("a Codex login judge that swaps its auth.json for a FIFO or an oversized file does not hang the runner; only the tokens written before it are checked", async () => {
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  const access = `x.${Buffer.from(JSON.stringify({ exp: Math.trunc(Date.now() / 1000) + 7 * 86_400 })).toString("base64url")}.x`;
+  mkdirSync(dirname(join(root, CODEX_AUTH)), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, CODEX_AUTH), JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: access, refresh_token: "host-refresh", id_token: `x.${Buffer.from('{"sub":"u"}').toString("base64url")}.x`, account_id: "acct" } }), { mode: 0o600 });
+  const cfg = config({ defaults: { sandbox: "none" }, runner: { auth: { codex: "login" } } });
+  try {
+    for (const swap of [(f: string) => Bun.spawnSync(["mkfifo", f]), (f: string) => writeFileSync(f, "x".repeat(65 * 1024))]) {
+      let said = "fine";
+      const { io, logs } = fakeIo((argv, opts) => {
+        if (argv[0] === "mise") return { out: process.execPath };
+        if (argv.includes("features")) return { out: CODEX_FEATURES };
+        const file = join(opts!.env!.CODEX_HOME!, "auth.json");
+        fs.rmSync(file);
+        swap(file);
+        return { out: JSON.stringify({ worth: 1, reason: said }) };
+      });
+      expect(await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict("codex", "gpt-5") })).toEqual({ verdict: { reply: { worth: 1, reason: "fine" } } });
+      expect(logs).toEqual([expect.stringContaining("intake: codex's login copy was not re-read after its run, so only the tokens written before it are checked: ")]);
+      said = access;
+      expect(await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict("codex", "gpt-5") })).toEqual({ verdict: { error: "codex's output holds a token of its login copy, so it is not passed on" } });
     }
   } finally {
     which.mockRestore();

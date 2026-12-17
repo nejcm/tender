@@ -69,7 +69,7 @@ test("noneWarnings: empty without a none repo; names the none repos and what thi
   const store = "the hub store with owner.token and node.token, ";
   const trust = 'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust';
   const ignored = 'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there';
-  const gh = 'WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs as your gh login';
+  const gh = `WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs with this host's own git and gh credentials (git's credential helper or SSH keys, which may be another account than your gh login, or none), not a token tender scopes to the repo`;
   const hubStore = "the hub store, ";
   const token = "this runner's hub token file (runner.token), ";
   expect(noneWarnings(config({ defaults: { sandbox: "none" } }))).toEqual([reach(store), trust, gh, ignored]);
@@ -176,7 +176,9 @@ test.skipIf(process.getuid?.() === 0)("a repo path that cannot be resolved for a
 
 test("example config validates", () => {
   const raw = JSON.parse(readFileSync(join(TENDER_DIR, "tender.example.json"), "utf8"));
-  expect(parseConfig(raw, TENDER_DIR).sources.length).toBeGreaterThan(0);
+  const parsed = parseConfig(raw, TENDER_DIR);
+  expect(parsed.sources.length).toBeGreaterThan(0);
+  expect(Object.values(parsed.repos).map((r) => r.sandbox)).toEqual(Object.values(parsed.repos).map(() => "nono"));
   const none = { ...raw, defaults: { ...raw.defaults, sandbox: "none" }, repos: [{ name: "acme/web", feedbackAuthors: [] }], hub: { ...raw.hub, sources: [] } };
   expect(web(parseConfig(none, TENDER_DIR)).sandbox).toBe("none");
 });
@@ -234,7 +236,7 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
   bad({ mcpServers: { s: { command: "x", domains: ["*.*"] } } }, "mcpServers.s.domains: ");
   bad({ mcpServers: { "a b": { command: "x" } } }, "mcpServers.a b: name of 1-64");
   for (const k of ["ANTHROPIC_API_KEY", "GITHUB", "PATH", "lower", "NONO_X", "LC", "LC_FOO"]) bad({ repos: [{ name: "acme/web", secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
-  for (const k of ["UID", "EUID", "PPID", "SHELLOPTS", "BASHOPTS", "BASH_ENV", "RANDOM", "SECONDS", "IFS", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
+  for (const k of ["UID", "EUID", "PPID", "SHELLOPTS", "BASHOPTS", "BASH_ENV", "RANDOM", "SECONDS", "IFS", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "GIT_TRACE", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE", "GIT_SSH_COMMAND", "GIT_TOKEN", "GH_DEBUG"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   expect(web(config({ repos: [{ name: "acme/web", sandbox: "none", secrets: { UIDS: fc, MY_UID: fc } }] })).secrets).toEqual({ UIDS: fc, MY_UID: fc });
   for (const k of ["PWD", "OLDPWD", "PIPESTATUS", "COMP_WORDBREAKS"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   for (const k of ["GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "HTTPS_PROXY", "SSL_CERT_FILE", "BROWSER"]) bad({ repos: [{ name: "acme/web", secrets: { FC: fc, [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);

@@ -62,7 +62,7 @@ export const noneWarnings = (cfg: Config) => {
   return [
     `WARN sandbox "none" (${bare.join(", ")}): sessions, intake scripts and the judge run as you with no sandbox: they can read and write what your user can, ${held.join(", ")} included`,
     'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust',
-    ...(cfg.hub && !remote && !cfg.hub.githubApp ? ['WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs as your gh login'] : []),
+    ...(cfg.hub && !remote && !cfg.hub.githubApp ? [`WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs with this host's own git and gh credentials (git's credential helper or SSH keys, which may be another account than your gh login, or none), not a token tender scopes to the repo`] : []),
     'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there',
     ...(boxed.length ? [`WARN sandbox "none": its sessions can read the clones and secrets files of this host's nono repos (${boxed.join(", ")})`] : []),
   ];
@@ -74,8 +74,8 @@ export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
-// Bash would not set these from a none session's launch script, or exporting them changes how that script and its `bash -c` children run.
-const BASH_SPECIAL = /^(BASH_.*|BASHOPTS|SHELLOPTS|UID|EUID|PPID|BASHPID|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|EPOCHSECONDS|EPOCHREALTIME|GROUPS|FUNCNAME|DIRSTACK|OPTIND|SHLVL|IFS|PWD|OLDPWD|PIPESTATUS|COMP_WORDBREAKS|(LD|DYLD)_.*)$/;
+// Bash would not set these from a none session's launch script, or exporting them changes how that script, git, gh and the loader run (GIT_TRACE prints its value).
+const CONTROL_NAME = /^(BASH_.*|BASHOPTS|SHELLOPTS|UID|EUID|PPID|BASHPID|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|EPOCHSECONDS|EPOCHREALTIME|GROUPS|FUNCNAME|DIRSTACK|OPTIND|SHLVL|IFS|PWD|OLDPWD|PIPESTATUS|COMP_WORDBREAKS|(LD|DYLD|GIT)_.*|GH_DEBUG)$/;
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -248,7 +248,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(["curated", "open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "curated" | "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
     check(obj(r.secrets), `${at}.secrets: object of env var name to { file, url, header?, format? }`);
     for (const [k, x] of Object.entries(obj(r.secrets) ? r.secrets : {})) {
-      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`) && !BASH_SPECIAL.test(k), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_ or GIT_CONFIG_ names, those prefixes bare, a name a session gets: PATH, HOME, USER, TERM, XDG_CONFIG_HOME, GIT_AUTHOR_NAME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …, a bash special variable: UID, SHELLOPTS, RANDOM, BASH_*, …, or a loader variable: LD_*, DYLD_*)`);
+      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`) && !CONTROL_NAME.test(k), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_ or GIT_CONFIG_ names, those prefixes bare, a name a session gets: PATH, HOME, USER, TERM, XDG_CONFIG_HOME, GIT_AUTHOR_NAME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …, a bash special variable: UID, SHELLOPTS, RANDOM, BASH_*, …, a loader variable: LD_*, DYLD_*, or a git or gh one: GIT_*, GH_DEBUG)`);
       const route = k.replace(/_BASE_URL$/, "");
       check(!key || r.sandbox !== "nono" || route === k || !Object.hasOwn(r.secrets, route), `${at}.secrets.${k}: nono sets it to the local proxy URL of the ${route} secret's route: rename it`);
       check(obj(x) && Object.keys(x).every((y) => SECRET_KEYS.includes(y)) && str(x.file) && https(x.url) && (x.header === undefined || (typeof x.header === "string" && HEADER.test(x.header))) && (x.format === undefined || (typeof x.format === "string" && x.format.includes("{}"))), `${at}.secrets.${k}: { file, url: "https://…", header?: a header name, format?: a template with "{}" }`);

@@ -8,7 +8,7 @@ import { loadSession } from "../config/repo-config";
 import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, Repo, Session } from "../types";
-import { clean, findExe, GIT, read } from "../util";
+import { clean, findExe, GIT, read, strip } from "../util";
 import { isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./launcher";
 
 const JUDGE_SECS = 180;
@@ -118,13 +118,22 @@ function judgeBox(cfg: Config, io: Io, tenderDir: string, dir: string, exe: stri
 }
 
 // A reply's decode error quotes its text, so it is checked like the reply.
-function decoded(agent: AgentName, out: string): string {
+function decoded(agent: AgentName, out: string): string[] {
+  const texts: string[] = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") texts.push(v);
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) texts.push(k), walk(x);
+  };
   try {
-    return JSON.stringify(agentReply(agent, out)) ?? "";
+    walk(agentReply(agent, out));
   } catch (e) {
-    return (e as Error).message;
+    texts.push((e as Error).message);
   }
+  return texts;
 }
+
+// Escapes and invisible characters inside a token would evade a plain search, then `clean` would rebuild it downstream.
+const squashed = (s: string) => strip(s).replace(/[\s\u200c\u200d]/g, "");
 
 /** Runs the judge agent in a fresh dir of its own under `root`, with no repo, under nono with only its provider's network unless `sandbox` is `none`, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec, sandbox: Repo["sandbox"] = "nono") {
@@ -149,8 +158,8 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     } catch (e) {
       io.log(`intake: ${agent}'s login copy was not re-read after its run, so only the tokens written before it are checked: ${(e as Error).message}`);
     }
-    const reply = decoded(agent, res.out);
-    if (held.some((x) => res.out.includes(x) || res.err.includes(x) || reply.includes(x))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
+    const texts = [res.out, res.err, ...decoded(agent, res.out)].flatMap((t) => [t, squashed(t)]);
+    if (held.some((x) => texts.some((t) => t.includes(x)))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
     // `spawnRun` names a failed command by its first three words, which unboxed are the wrapper script with the key file's path.
     const said = nono ? res.err || res.out : (res.err || res.out).replaceAll(argv.slice(0, 3).join(" "), agent);
     const why = `${agent} exited ${res.code}: ${clean(said, 300)}`;
