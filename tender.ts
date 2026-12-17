@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { checkTarget, feedbackWarnings, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
+import { allowedRepo, checkTarget, feedbackWarnings, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
@@ -102,6 +102,10 @@ const hubPolicy = (cfg: Config, io: Io, mints = true) => {
       return ses && (ses.areas ?? {});
     },
     pace: (slug: string) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub?.staggerMs }),
+    attribution: (slug: string) => {
+      const key = allowedRepo(cfg, slug);
+      return key ? cfg.repos[key]!.attribution : false;
+    },
   };
 };
 
@@ -608,10 +612,10 @@ async function main(argv: string[]) {
       process.exit(1);
     }
     const route = refRouter(cfg, io);
-    const { areasOf, pace, app } = hubPolicy(cfg, io);
+    const { areasOf, pace, app, attribution } = hubPolicy(cfg, io);
     const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
     const logins = hubLogins(hubDb, brokers, io, lockFd);
-    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins, judgeOf(cfg));
+    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins, judgeOf(cfg), attribution);
     let asked = false;
     // A second signal does not wait for the loops' running work.
     const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));

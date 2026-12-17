@@ -142,11 +142,14 @@ function parseIntake(raw: unknown, check: Check): IntakeRule[] {
   return rules;
 }
 
+const NO_ATTRIBUTION = '- Add no AI or tool attribution: no `Co-Authored-By` trailer for the agent or model, no "Generated with ..." line, no emoji signature, in commits, the PR title or the PR body.';
+
 /** The prompt template for a ticket of type `t`: tender's header, the type's instruction file, then tender's protocol with `protocol`'s placeholders filled. */
-export function promptFor(t: TaskType, protocol: Record<string, string> = {}) {
+export function promptFor(t: TaskType, protocol: Record<string, string> = {}, { attribution = false }: { attribution?: boolean } = {}) {
   // Stored as a realpath inside the profile, so an unchanged realpath means no symlink was swapped in since.
   if (realpathSync(t.instructions) !== t.instructions || !statSync(t.instructions).isFile()) throw new Error(`${t.instructions}: changed since the profile was read; restore it or restart tender`);
-  const [header, own, proto] = [join(TENDER_DIR, "prompts/header.md"), t.instructions, join(TENDER_DIR, "prompts/protocol.md")].map((f) => readFileSync(f, "utf8").trim());
+  const [rawHeader, own, proto] = [join(TENDER_DIR, "prompts/header.md"), t.instructions, join(TENDER_DIR, "prompts/protocol.md")].map((f) => readFileSync(f, "utf8").trim());
+  const header = attribution ? rawHeader! : `${rawHeader}\n${NO_ATTRIBUTION}`;
   return [header, own, proto!.replace(/\{\{(\w+)\}\}/g, (m, k) => protocol[k] ?? m)].join("\n\n") + "\n";
 }
 

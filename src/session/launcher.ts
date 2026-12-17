@@ -226,7 +226,7 @@ const hubRule = (url: string) => {
 const exitWrite = (wt: string) => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > ${quote(`${wt}.exit`)}) 2>/dev/null`;
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "mcp">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }, exeGrant: [string, string][] = []) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }, exeGrant: [string, string][] = []) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
@@ -413,7 +413,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   // Past every comment read here, so none is re-sent as a message.
   const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
-  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, sandbox }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
+  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, sandbox }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   // A feedback round's ticket stays In Review.

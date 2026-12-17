@@ -84,7 +84,7 @@ export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repo
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
-export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network", "secrets", "mcp", "agentClis"];
+export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
 // Bash would not set these from a none session's launch script, or exporting them changes how that script runs.
@@ -244,6 +244,7 @@ export function parseConfig(raw: any, base: string): Config {
       stallMinutes: or(v.stallMinutes, 30),
       feedbackRounds: v.feedback === undefined ? 3 : v.feedback?.maxRounds,
       commitAuthor: or(v.commitAuthor, "host"),
+      attribution: or(v.attribution, false),
       network: or(v.network, "curated"),
       secrets: obj(v.secrets) ? Object.fromEntries(Object.entries(v.secrets).map(([k, x]) => [k, obj(x) && str(x.file) ? { ...x, file: expand(x.file, base) } : x])) : or(v.secrets, {}),
       mcp: or(v.mcp, []),
@@ -258,6 +259,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(Array.isArray(r.feedbackAuthors) && r.feedbackAuthors.every(str), `${at}.feedbackAuthors: array of non-empty strings (comment author names, e.g. GitHub logins or emails)`);
     check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
     check(["host", "agent"].includes(r.commitAuthor), `${at}.commitAuthor: "host" | "agent"`);
+    check(typeof r.attribution === "boolean", `${at}.attribution: true or false`);
     check(["curated", "open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "curated" | "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
     check(obj(r.secrets), `${at}.secrets: object of env var name to { file, url, header?, format? }`);
     for (const [k, x] of Object.entries(obj(r.secrets) ? r.secrets : {})) {

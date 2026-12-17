@@ -686,11 +686,31 @@ test("a finding artifact files one ticket with the hub marker; the same finding 
   await drain(s.db, () => T0, s.route, () => {});
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   const key = s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox").get()!.idempotency_key;
-  expect(writes(s.f.calls)).toEqual([`file gh-12 Flaky @​alice test | see tender_hub: T-9 x\ntender_Intake-fixes: WEB-1\n\n---\nFiled by tender from the agent session on gh-12: agent-written, not reviewed by a human.\n\n${hubMarker(1, key)}`]);
+  expect(writes(s.f.calls)).toEqual([`file gh-12 Flaky @​alice test | see tender_hub: T-9 x\ntender_Intake-fixes: WEB-1\n\n---\nFrom gh-12\n\n${hubMarker(1, key)}`]);
   expect(outcomes(s.db)).toEqual([{ op: "file", attempts: 2, done_at: T0 + BACKOFF, outcome: null, error: null }]);
   for (let i = 0; i < 4; i++) expect((await post("finding", { title: `Other ${i}` }))[0]).toBe(200);
   expect((await post("finding", { title: "Sixth" }))[1]).toMatchObject({ error: "bad_request", message: "T-1 files at most 5 findings" });
   for (const bad of [{ body: "no title" }, { title: " " }, { title: "x", extra: 1 }, { title: 1 }]) expect((await post("finding", bad))[1]).toMatchObject({ error: "bad_request" });
+});
+
+test("a finding's footer follows the repo's attribution setting and always keeps the tender-hub marker", async () => {
+  const run = async (url: string, attribution?: (repo: string) => boolean) => {
+    const s = setup();
+    const post = artifactPost(s);
+    const route: Route = (system, id) => (system === "github" && id === "acme/web#12" ? { tracker: s.f.tr, ticket: { ...TICKET, url } } : undefined);
+    expect((await post("finding", { title: "Bug", body: "details" }))[0]).toBe(200);
+    await drain(s.db, () => T0, route, () => {}, undefined, () => false, attribution);
+    const key = s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox WHERE op = 'file'").get()!.idempotency_key;
+    return { call: writes(s.f.calls)[0], marker: hubMarker(1, key) };
+  };
+  const offUrl = await run("https://x/12", () => false);
+  expect(offUrl.call).toBe(`file gh-12 Bug | details\n\n---\nFrom gh-12 (https://x/12)\n\n${offUrl.marker}`);
+  const offBare = await run("", () => false);
+  expect(offBare.call).toBe(`file gh-12 Bug | details\n\n---\nFrom gh-12\n\n${offBare.marker}`);
+  const onUrl = await run("https://x/12", (repo) => repo === "acme/web");
+  expect(onUrl.call).toBe(`file gh-12 Bug | details\n\n---\nFiled by tender from the agent session on gh-12 (https://x/12): agent-written, not reviewed by a human.\n\n${onUrl.marker}`);
+  const onOther = await run("https://x/12", (repo) => repo === "acme/api");
+  expect(onOther.call).toBe(`file gh-12 Bug | details\n\n---\nFrom gh-12 (https://x/12)\n\n${onOther.marker}`);
 });
 
 test("a finding's label from the runner goes to createTicket, never a workflow label of any source of its tracker, and does not change its dedupe", async () => {

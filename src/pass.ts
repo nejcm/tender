@@ -71,9 +71,10 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     if (!(await read(io, [...GIT, ...forge.gitAuth, "-C", r.path, "ls-remote", "origin", `refs/heads/${branch}`])).trim()) throw bad(`${branch} is not pushed`);
     const a = recordedAgentConfig(dir, t.id);
     const closes = t.hub?.closes;
-    const footer = ["---", ...(t.url ? [`Ticket: ${t.url}`] : []), ...(closes ? [closes] : []), `Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`].join("\n");
+    const lines = [...(t.url ? [`Ticket: ${t.url}`] : []), ...(closes ? [closes] : []), ...(r.attribution ? [`Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`] : [])];
+    const footer = lines.length ? ["---", ...lines].join("\n") : "";
     await fresh();
-    const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base: await baseBranch(io, r), title, body: `${body ? `${body}\n\n` : ""}${footer}` });
+    const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base: await baseBranch(io, r), title, body: body && footer ? `${body}\n\n${footer}` : body || footer });
     if (!url) return;
     put(io, mark, hash);
     await forge.label(io, t.repo, url).catch((e) => io.log(`${t.id}: tender label not added: ${(e as Error).message}`));

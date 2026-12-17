@@ -145,9 +145,11 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
   const types = parseRepoConfig([]).types;
   expect(types.map((t) => [t.name, t.match?.labels])).toEqual([["planned", ["type:planned"]], ["bug", ["type:bug"]], ["docs", ["type:docs"]], ["default", undefined]]);
   expect(types.map((t) => t.mirrorPhases)).toEqual([true, undefined, undefined, undefined]);
+  const noAttribution = '- Add no AI or tool attribution: no `Co-Authored-By` trailer for the agent or model, no "Generated with ..." line, no emoji signature, in commits, the PR title or the PR body.';
   for (const t of types) {
     expect(t.instructions).toBe(join(TENDER_DIR, "profile/instructions", `${t.name}.md`));
-    expect(promptFor(t)).toBe([read(join(TENDER_DIR, "prompts/header.md")), read(t.instructions), read(join(TENDER_DIR, "prompts/protocol.md"))].join("\n\n") + "\n");
+    expect(promptFor(t)).toBe([`${read(join(TENDER_DIR, "prompts/header.md"))}\n${noAttribution}`, read(t.instructions), read(join(TENDER_DIR, "prompts/protocol.md"))].join("\n\n") + "\n");
+    expect(promptFor(t, {}, { attribution: true })).toBe([read(join(TENDER_DIR, "prompts/header.md")), read(t.instructions), read(join(TENDER_DIR, "prompts/protocol.md"))].join("\n\n") + "\n");
     expect(promptFor(t)).toContain("{{verify}}");
     expect(promptFor(t)).not.toContain("{{tests}}");
   }
@@ -166,7 +168,7 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
   }
   const header = read(join(TENDER_DIR, "prompts/header.md"));
   expect(header).toContain("- To ask the operator a question, write it to the question file (below) and stop.");
-  for (const gone of ["Do not guess", "causes or exposes", "ordinary obstacles"]) expect(header).not.toContain(gone);
+  for (const gone of ["Do not guess", "causes or exposes", "ordinary obstacles", "Add no attribution"]) expect(header).not.toContain(gone);
   const protocol = read(join(TENDER_DIR, "prompts/protocol.md")).replace(/\s+/g, " ");
   for (const gone of ["Conventional Commits", "who reviewed it", "Skipped review", "neither caused nor exposed", "which one you recommend", "real blocker", "different family"]) expect(protocol).not.toContain(gone);
   const flat = (ps: string[]) => ps.map((p) => p.replace(/\s+/g, " "));
@@ -372,6 +374,22 @@ test("the type is recorded before the tmux window opens, so a failed window stil
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[1] === "new-window" ? { code: 1, err: "no server" } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config(), io, () => tr, tenderFixture());
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.type"), "utf8")).name).toBe("default");
+});
+
+test("promptFor: attribution appends the no-attribution rule when false, omits it when true, and never expands placeholders in instruction text", () => {
+  const dir = join(root, "attr-prof");
+  mkdirSync(join(dir, "instructions"), { recursive: true });
+  writeFileSync(join(dir, "instructions/default.md"), "Keep literal {{attribution}} and {{mirror}} in instructions.");
+  writeFileSync(join(dir, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
+  const [t] = loadProfile(dir).types;
+  const bullet = '- Add no AI or tool attribution: no `Co-Authored-By` trailer for the agent or model, no "Generated with ..." line, no emoji signature, in commits, the PR title or the PR body.';
+  const off = promptFor(t!, { mirror: "M" }, { attribution: false });
+  const def = promptFor(t!, { mirror: "M" });
+  const on = promptFor(t!, { mirror: "M" }, { attribution: true });
+  expect(def).toBe(off);
+  expect(off).toContain(`- Never merge, approve or enable auto-merge on the PR yourself.\n${bullet}\n\nKeep literal {{attribution}} and {{mirror}} in instructions.`);
+  expect(on).not.toContain("Add no AI or tool attribution");
+  expect(on).toContain("- Never merge, approve or enable auto-merge on the PR yourself.\n\nKeep literal {{attribution}} and {{mirror}} in instructions.");
 });
 
 test("promptFor refuses an instruction file swapped for a symlink, or moved under one, after the profile was read", () => {

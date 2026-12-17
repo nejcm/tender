@@ -20,7 +20,7 @@ test("config: defaults applied and errors listed", () => {
   expect(c.reposRoot).toMatch(/\/\.tender\/repos$/);
   expect(c.sources[0]).toEqual({ name: "web", tracker: "github", readyLabel: "agent", needsHumanLabel: "needs-human", inProgressLabel: "in-progress", inReviewLabel: "in-review", readyToMergeLabel: "ready-to-merge" });
   expect(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }).sources[0]).toEqual({ name: "web", tracker: "linear", readyLabel: "agent", needsHumanLabel: "needs-human", team: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", done: ["Done"] });
-  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", network: "curated", secrets: {}, mcp: [], agentClis: [], profile: defaultProfile() });
+  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", attribution: false, network: "curated", secrets: {}, mcp: [], agentClis: [], profile: defaultProfile() });
   const c2 = config({ reposRoot: "/r", repos: ["acme/web", { name: "acme/api", maxConcurrent: 1, baseBranch: "dev" }] });
   expect(web(c2).path).toBe("/r/acme/web");
   expect(c2.repos["acme/api"]).toMatchObject({ path: "/r/acme/api", sandbox: "nono", maxConcurrent: 1, baseBranch: "dev" });
@@ -206,6 +206,17 @@ test("config: commitAuthor per repo entry, else defaults, else host; any other v
   expect(web(config({ defaults: { sandbox: "nono", commitAuthor: "agent" }, repos: [{ name: "acme/web", commitAuthor: "host" }] }))).toMatchObject({ commitAuthor: "host" });
   expect(() => config({ defaults: { sandbox: "nono", commitAuthor: "bot" } })).toThrow('defaults.commitAuthor: "host" | "agent"');
   for (const v of ["bot", null]) expect(() => config({ repos: [{ name: "acme/web", commitAuthor: v }] })).toThrow('repos[0] (acme/web).commitAuthor: "host" | "agent"');
+});
+
+test("config: attribution per repo entry, else defaults, else false; any non-boolean names the key", () => {
+  expect(web(config())).toMatchObject({ attribution: false });
+  expect(web(config({ defaults: { sandbox: "nono", attribution: true } }))).toMatchObject({ attribution: true });
+  expect(web(config({ defaults: { sandbox: "nono", attribution: true }, repos: [{ name: "acme/web", attribution: false }] }))).toMatchObject({ attribution: false });
+  expect(web(config({ repos: [{ name: "acme/web", attribution: true }] }))).toMatchObject({ attribution: true });
+  for (const v of ["true", 1, null, {}]) {
+    expect(() => config({ defaults: { sandbox: "nono", attribution: v } })).toThrow("defaults.attribution: true or false");
+    expect(() => config({ repos: [{ name: "acme/web", attribution: v }] })).toThrow("repos[0] (acme/web).attribution: true or false");
+  }
 });
 
 test("config: network per repo entry, else defaults, else curated; hosts follow nono's wildcard rules", () => {

@@ -26,6 +26,7 @@ export interface Repo {
   feedbackRounds: number;
   /** Who session commits name as author: the host's git identity, or tender's agent identity with the agent and model. */
   commitAuthor: "host" | "agent";
+  attribution: boolean;
   /** Session egress: `closed` the forge's and agent CLIs' `sessionHosts` plus provider, hub and credential routes; `curated` those plus `CURATED` and the forge's `contentHosts`, read-only; a list, curated plus these hosts, read-only; `open` any host but `DENY`. */
   network: "curated" | "open" | "closed" | string[];
   /** API keys by env var: under nono a phantom that the proxy swaps for the file's value on requests to `url`; under none the launch script exports the file's value. */
