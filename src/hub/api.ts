@@ -291,8 +291,9 @@ const artifact = (b: Body) => {
     if (extra !== undefined) throw bad(`a ${kind} body has no ${extra}`);
   };
   if (kind === "finding") {
-    only("title", "body");
+    only("title", "body", "label");
     optStr(body, "body");
+    if (body.label !== undefined && !/^\S(.{0,98}\S)?$/.test(str(body, "label"))) throw bad("label must be one trimmed line of 1-100 characters");
     if (!str(body, "title").trim()) throw bad("title must not be empty");
   }
   if (kind === "notes") {
@@ -991,6 +992,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const a = artifact(c.body);
         // Only the runner knows the PR exists, so only it may let a tracker close the parent.
         if (c.caller.bound && a.kind === "phases" && a.body.final) throw new HubError("scope_denied", 403, "only the runner sends final phases");
+        // The runner maps a finding's type to a label from its own config; a session's agent never picks one.
+        if (c.caller.bound && a.kind === "finding" && a.body.label !== undefined) throw new HubError("scope_denied", 403, "only the runner labels a finding");
         return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a });
       },
     },

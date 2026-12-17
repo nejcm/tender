@@ -2503,7 +2503,7 @@ test("a full tracker's prompt promises phase mirroring only for a type with mirr
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ runner: { maxConcurrent: 2 } }), io, () => tr, tenderFixture());
   const [planned, def] = ["gh-1", "gh-2"].map((id) => readFileSync(join(root, `acme/web/${id}.prompt.md`), "utf8"));
-  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`A tool outside this session files each one once as a new,\nunlabelled ticket and links them from ${id}; nobody works on them automatically. At most 5 entries,`);
+  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`A tool outside this session files each one once as a new ticket\nand links them from ${id}; nobody works on them automatically. Set an entry's optional \`type\` to the kind of problem it is, one of \`planned\`, \`bug\`, \`docs\`,\nand its ticket gets that type's label; leave \`type\` out when none fits. At most 5 entries,`);
   expect(planned).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
   expect(def).toContain("It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. Format:");
   expect(def).not.toContain("mirrors each phase");
@@ -2515,6 +2515,7 @@ test("a full tracker's prompt promises phase mirroring only for a type with mirr
   const round = 'Record the round as phases `feedback` and, if the instructions before "When the work is done" have a review, `review`\n(run or skipped): only these keys, the same every round, in place of the phases asked for above, whatever those\ninstructions say.';
   for (const p of [planned, def]) for (const text of [kept, skipped, round]) expect(p).toContain(text);
   expect(["gh-1", "gh-2"].map((id) => JSON.parse(readFileSync(join(root, `acme/web/${id}.type`), "utf8")).mirrorPhases)).toEqual([true, undefined]);
+  expect(JSON.parse(readFileSync(join(root, "acme/web/gh-2.type"), "utf8")).labels).toEqual({ planned: "type:planned", bug: "type:bug", docs: "type:docs" });
 });
 
 test("a type with mirrorPhases on a tracker without phases is not promised mirroring", async () => {

@@ -76,14 +76,15 @@ export function phaseProgress(dir: string, id: string) {
   }
 }
 
-/** The task type recorded at start in `<dir>/<id>.type`; null if none or invalid. */
+/** The task type recorded at start in `<dir>/<id>.type`, with the label of each type a finding may be filed as; null if none or invalid. */
 export function savedType(dir: string, id: string) {
   const t = withFile(join(dir, `${id}.type`), (fd, st) => {
     try {
-      return st.size <= 4096 ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
+      return st.size <= 16384 ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
     } catch {}
   });
-  return typeof t?.name === "string" && typeof t.instructions === "string" ? { name: t.name, instructions: t.instructions, mirrorPhases: t.mirrorPhases === true } : null;
+  const labels: Record<string, string> = t?.labels && typeof t.labels === "object" && !Array.isArray(t.labels) && Object.values(t.labels).every((l) => typeof l === "string") ? t.labels : {};
+  return typeof t?.name === "string" && typeof t.instructions === "string" ? { name: t.name, instructions: t.instructions, mirrorPhases: t.mirrorPhases === true, labels } : null;
 }
 
 // `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.

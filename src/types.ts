@@ -241,8 +241,8 @@ export interface Tracker {
   ownComments?(t: Ticket, since: number): Promise<TicketComment[]>;
   /** Creates a sub-ticket of `parent` with no labels; returns its ref ("" in dry-run). `go`, when given, runs after the adapter's own reads, right before the create is sent. */
   createPhase?(parent: Ticket, title: string, body: string, go?: () => void): Promise<string>;
-  /** Creates a standalone ticket with no labels in `from`'s repo or team; returns its URL ("" in dry-run); `go` as for createPhase. */
-  createTicket?(from: Ticket, title: string, body: string, go?: () => void): Promise<string>;
+  /** Creates a standalone ticket in `from`'s repo or team, with `label` when given and the tracker can set it (one it cannot is logged and left off); returns its URL ("" in dry-run); `go` as for createPhase. */
+  createTicket?(from: Ticket, title: string, body: string, go?: () => void, label?: string): Promise<string>;
   /** Creates a ticket for a repo, where its target `config` says when set; returns its URL ("" in dry-run). */
   fileTicket?(target: Target, title: string, body: string, labels: string[]): Promise<string>;
   /** The URL of a ticket in any state whose body contains `marker`, if any. */

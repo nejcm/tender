@@ -768,6 +768,8 @@ test("a session token reaches only its own task's allowlisted routes", async () 
   expect(await code("GET", "/v1/tasks/T-1")).toBe("200 ok");
   expect(await code("POST", "/v1/tasks/T-1/messages", { kind: "status", body: "on it" })).toBe("200 ok");
   expect(await code("POST", "/v1/tasks/T-1/artifacts", { kind: "plan", body: {} })).toBe("200 ok");
+  expect(await code("POST", "/v1/tasks/T-1/artifacts", { kind: "finding", body: { title: "x", label: "agent" } })).toBe("403 scope_denied");
+  expect(await code("POST", "/v1/tasks/T-1/artifacts", { kind: "finding", body: { title: "x" } })).toBe("200 ok");
   ask(h.db, T0, authenticate(h.db, T0, h.agent).identityId, { taskId: 1, ...h.bound, question: "Which one?" });
   expect((await h.call(h.s, "GET", "/v1/asks")).body.asks.map((a: { task: string }) => a.task)).toEqual(["T-1"]);
   const child = await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Follow-up" });

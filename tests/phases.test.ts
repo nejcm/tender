@@ -290,7 +290,7 @@ test("syncPhases: only a type recorded with mirrorPhases mirrors; no key, no fil
   const type = (v: string) => writeFileSync(join(dir, "gh-1.type"), v);
   writePhases("gh-1", [phase("a", "todo")]);
   await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
-  for (const v of [JSON.stringify({ name: "default", instructions: "default.md" }), JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: "yes" }), JSON.stringify({ mirrorPhases: true }), JSON.stringify({ instructions: "x.md", mirrorPhases: true }), JSON.stringify({ name: "x", mirrorPhases: true }), "{not json", JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: true, pad: "x".repeat(4096) })]) {
+  for (const v of [JSON.stringify({ name: "default", instructions: "default.md" }), JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: "yes" }), JSON.stringify({ mirrorPhases: true }), JSON.stringify({ instructions: "x.md", mirrorPhases: true }), JSON.stringify({ name: "x", mirrorPhases: true }), "{not json", JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: true, pad: "x".repeat(16384) })]) {
     type(v);
     await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
   }

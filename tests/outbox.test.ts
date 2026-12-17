@@ -649,6 +649,18 @@ test("a finding artifact files one ticket with the hub marker; the same finding 
   for (const bad of [{ body: "no title" }, { title: " " }, { title: "x", extra: 1 }, { title: 1 }]) expect((await post("finding", bad))[1]).toMatchObject({ error: "bad_request" });
 });
 
+test("a finding's label from the runner goes to createTicket, never the source's ready or needs-human label, and does not change its dedupe", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const route: Route = (system, id) => s.route(system, id) && { ...s.route(system, id)!, readyLabel: "agent", label: "needs-human" };
+  const labels: (string | undefined)[] = [];
+  s.f.tr.createTicket = async (_t, _title, _body, go, label) => (go?.(), labels.push(label), `https://x/acme/web/issues/${labels.length}`);
+  for (const body of [{ title: "Typed", label: "type:bug" }, { title: "Typed", label: "type:docs" }, { title: "Ready", label: "Agent" }, { title: "Parked", label: "needs-human" }, { title: "Plain" }]) expect((await post("finding", body))[0]).toBe(200);
+  await drain(s.db, () => T0, route, () => {});
+  expect(labels).toEqual(["type:bug", undefined, undefined, undefined]);
+  for (const label of ["", " x", "a\nb", "x".repeat(101), 5]) expect((await post("finding", { title: "Bad", label }))[1]).toMatchObject({ error: "bad_request" });
+});
+
 const syncFailed = (s: ReturnType<typeof setup>) => s.kinds().filter((e) => e.kind.endsWith("sync_failed")).map((e) => e.kind);
 
 const nextTry = (s: ReturnType<typeof setup>) => {

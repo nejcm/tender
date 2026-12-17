@@ -171,7 +171,11 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       return (await comments(t)).filter((c) => c.authorId === me);
     },
     createPhase: (parent, title, description, go) => create({ summary: title, description, parent: { key: parent.ref } }, true, go),
-    createTicket: async (_from, title, description, go) => url(await create({ summary: title, description }, false, go)),
+    async createTicket(_from, title, description, go, label) {
+      // Jira refuses a label with a space, which would fail the create after `go`.
+      if (label && /\s/.test(label)) io.log(`jira label ${JSON.stringify(label)} has a space; filed without it`);
+      return url(await create({ summary: title, description, ...(label && !/\s/.test(label) && { labels: [label] }) }, false, go));
+    },
     fileTicket: async (_target, title, description, ls) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) })),
     // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.
     async findMarker(_target, marker) {

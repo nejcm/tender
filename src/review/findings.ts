@@ -2,13 +2,15 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Worker } from "../node/worker";
 import { adapter } from "../trackers";
-import { refused } from "./phases";
+import { refused, savedType } from "./phases";
 import type { Io, Ticket } from "../types";
 import { clean, put, readRun, readIn, strip } from "../util";
 
 export interface Finding {
   title: string;
   body: string;
+  /** The agent's classification, unchecked: only a key lookup in the configured types may use it. */
+  type?: unknown;
 }
 export const MAX_FINDINGS = 5;
 const MAX_FINDINGS_BYTES = 64 * 1024;
@@ -29,10 +31,10 @@ export function parseFindings(raw: string, to?: string): Finding[] {
   const a = JSON.parse(raw);
   if (!Array.isArray(a) || a.length > MAX_FINDINGS) throw new Error(`findings: must be an array of at most ${MAX_FINDINGS}`);
   return a.flatMap((f, i) => {
-    const ok = f && typeof f === "object" && Object.keys(f).every((k) => k === "title" || k === "body") && typeof f.title === "string" && typeof (f.body ?? "") === "string";
+    const ok = f && typeof f === "object" && Object.keys(f).every((k) => ["title", "body", "type"].includes(k)) && typeof f.title === "string" && typeof (f.body ?? "") === "string";
     if (!ok) throw new Error(`findings[${i}]: invalid`);
     const s = sanitized(f.title, f.body ?? "", to);
-    return s.title ? [s] : [];
+    return s.title ? [{ ...s, ...(f.type !== undefined && { type: f.type }) }] : [];
   });
 }
 
@@ -54,11 +56,14 @@ export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: st
   if (raw === undefined) return;
   const file = join(dir, `${t.id}.findings`);
   const sent = readSent(dir, t.id);
-  for (const f of parseFindings(raw)) {
+  const labels = savedType(dir, t.id)?.labels ?? {};
+  for (const { type, ...f } of parseFindings(raw)) {
     const h = hashOf(f);
     if (sent.includes(h)) continue;
     if (sent.length >= MAX_FINDINGS) return io.log(`findings ${t.id}: ${MAX_FINDINGS} already sent, rest ignored`);
-    await worker.attach(t.repo, t.id, "finding", f).catch((e) => refused(io, `finding ${t.id}`, e));
+    const label = typeof type === "string" && Object.hasOwn(labels, type) ? labels[type] : undefined;
+    if (type !== undefined && !label) io.log(`finding ${t.id}: type ${String(JSON.stringify(type)).slice(0, 40)} is not a configured type, filed without a label`);
+    await worker.attach(t.repo, t.id, "finding", { ...f, ...(label && { label }) }).catch((e) => refused(io, `finding ${t.id}`, e));
     sent.push(h);
     put(io, file, JSON.stringify(sent));
   }

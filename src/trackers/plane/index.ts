@@ -242,7 +242,10 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
       const bot = await me();
       return (await comments(t, since)).filter((c) => c.authorId === bot);
     },
-    createTicket: (_from, title, description, go) => create({ name: title, description_html: toHtml(description) }, go),
+    async createTicket(_from, title, description, go, label) {
+      const ls = label ? await labelIds().then((known) => [labelId(label, known)]).catch((e) => (io.log(`${e.message}; filed without it`), [])) : [];
+      return create({ name: title, description_html: toHtml(description), ...(ls.length && { labels: ls }) }, go);
+    },
     async fileTicket(_target, title, description, labels) {
       const known = await labelIds();
       const ls = labels.map((n) => labelId(n, known));
