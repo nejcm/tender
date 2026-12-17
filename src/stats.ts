@@ -7,10 +7,13 @@ import type { SincePr } from "./forges/forge";
 import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
+import { PHASE_KEY } from "./review/phases";
 import type { AutoMerge, Config, Io, Session } from "./types";
 import { clean, dur } from "./util";
 
 const DAY = 86_400_000;
+const MAX_PHASE_MS = 30 * DAY;
+const MAX_PHASE_CELL = 5;
 export const DEFAULT_DAYS = 90;
 export const LIMIT = 500;
 const REST = "(rest)";
@@ -202,12 +205,12 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     if (e.kind !== "phase") continue;
     const d = data(e);
     if (!d || typeof d !== "object" || Array.isArray(d)) continue;
-    const key = typeof d.key === "string" ? clean(d.key, 40) : "";
+    if (typeof d.key !== "string" || !PHASE_KEY.test(d.key)) continue;
     const ms = phaseDurationMs(d);
-    if (!key || ms === null) continue;
+    if (ms === null) continue;
     const type = typeOf.get(e.ticket) ?? (typeof d.type === "string" ? clean(d.type, 32) || UNKNOWN : UNKNOWN);
     const ps = group(type).phases;
-    const xs = ps.get(key) ?? ps.set(key, []).get(key)!;
+    const xs = ps.get(d.key) ?? ps.set(d.key, []).get(d.key)!;
     xs.push(ms);
   }
   const summarizePhases = (ps: Map<string, number[]>): Record<string, PhaseStats> =>
@@ -223,9 +226,19 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
 }
 
 function phaseDurationMs(d: Record<string, unknown>): number | null {
-  if (typeof d.durationMs === "number" && Number.isFinite(d.durationMs) && d.durationMs >= 0) return d.durationMs;
-  if (typeof d.startedAt === "number" && typeof d.endedAt === "number" && Number.isFinite(d.startedAt) && Number.isFinite(d.endedAt) && d.endedAt >= d.startedAt) return d.endedAt - d.startedAt;
-  return null;
+  const hasSpan = d.startedAt !== undefined && d.endedAt !== undefined;
+  let span: number | null = null;
+  if (hasSpan) {
+    if (typeof d.startedAt !== "number" || typeof d.endedAt !== "number" || !Number.isFinite(d.startedAt) || !Number.isFinite(d.endedAt)) return null;
+    span = d.endedAt - d.startedAt;
+  }
+  let ms: number | null = span;
+  if (d.durationMs !== undefined) {
+    if (typeof d.durationMs !== "number" || !Number.isFinite(d.durationMs)) return null;
+    if (span !== null && d.durationMs !== span) return null;
+    ms = d.durationMs;
+  }
+  return ms !== null && Number.isFinite(ms) && ms >= 0 && ms <= MAX_PHASE_MS ? ms : null;
 }
 
 const UNSEEN = {
@@ -288,7 +301,9 @@ export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
   if (r.repos.some((x) => x.byType)) {
     const phaseCell = (ps: Record<string, PhaseStats>) => {
       const entries = Object.entries(ps);
-      return entries.length ? entries.map(([k, v]) => `${k} ${dur(v.medianMs)}`).join(", ") : "-";
+      if (!entries.length) return "-";
+      const shown = entries.slice(0, MAX_PHASE_CELL).map(([k, v]) => `${k} ${dur(v.medianMs)}`).join(", ");
+      return entries.length > MAX_PHASE_CELL ? `${shown}, +${entries.length - MAX_PHASE_CELL} more` : shown;
     };
     const rows = r.repos.flatMap((x) => (x.byType ?? []).map((t) => [x.repo, t.type, String(t.merged), String(t.reverted), cell(t.rounds), t.started ? `${t.parked}/${t.started}` : "-", cell(t.medianHoursToMerge), phaseCell(t.phases)]));
     lines.push("", "by type", ...grid([["repo", "type", "merged", "reverted", "rounds", "parks", "hours", "phases"], ...rows]), "  Note: parks tender did not record (a label a human added) are not counted.");

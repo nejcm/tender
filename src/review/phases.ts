@@ -17,7 +17,7 @@ export const RANK: Record<PhaseStatus, number> = { todo: 0, "in-progress": 1, do
 export const MAX_PHASES = 20;
 /** The keys every feedback round records (prompts/protocol.md); the hub does not count them toward `MAX_PHASES`. */
 export const ROUND_KEYS = ["feedback", "review"];
-const KEY = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const PHASE_KEY = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const PHASE_MARK = "tender-phase: ";
 export const footer = (body: string) => body.trimEnd().split("\n").at(-1)!.trim();
 
@@ -29,7 +29,7 @@ export function parsePhases(raw: string): Phase[] {
   return a.map((p, i) => {
     const ok =
       p && typeof p === "object" && Object.keys(p).every((k) => ["key", "title", "body", "status"].includes(k)) &&
-      typeof p.key === "string" && KEY.test(p.key) && !keys.has(p.key) &&
+      typeof p.key === "string" && PHASE_KEY.test(p.key) && !keys.has(p.key) &&
       typeof p.title === "string" && p.title.trim().length > 0 && p.title.length <= 120 && !/[\x00-\x1f\x7f]/.test(p.title) &&
       typeof (p.body ?? "") === "string" && (p.body ?? "").length <= 4000 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(p.body ?? "") &&
       typeof p.status === "string" && Object.hasOwn(RANK, p.status);
@@ -55,7 +55,7 @@ export function refused(io: Io, what: string, e: unknown) {
 // What the hub was last sent per phase key, `done` held as in-progress until final.
 type Sidecar = Record<string, PhaseStatus>;
 export interface PhaseTime {
-  startedAt: number;
+  startedAt: number | null;
   endedAt?: number;
 }
 type PhaseTimes = Record<string, PhaseTime>;
@@ -65,12 +65,11 @@ const timesFile = (dir: string, id: string) => join(dir, `${id}.phase-times.json
 function readSidecar(file: string): Sidecar | undefined {
   if (!existsSync(file)) return undefined;
   const o = JSON.parse(readFileSync(file, "utf8"));
-  const ok = o && typeof o === "object" && !Array.isArray(o) && Object.entries(o).every(([k, v]) => KEY.test(k) && typeof v === "string" && Object.hasOwn(RANK, v));
+  const ok = o && typeof o === "object" && !Array.isArray(o) && Object.entries(o).every(([k, v]) => PHASE_KEY.test(k) && typeof v === "string" && Object.hasOwn(RANK, v));
   if (!ok) throw new Error(`${file}: invalid`);
   return o;
 }
 
-/** Observed start and end timestamps (ms epoch) per phase key from `<dir>/<id>.phase-times.json`; missing, unsafe or invalid reads as empty. */
 export function readPhaseTimes(dir: string, id: string): PhaseTimes {
   return (
     withFile(timesFile(dir, id), (fd, st) => {
@@ -80,11 +79,15 @@ export function readPhaseTimes(dir: string, id: string): PhaseTimes {
         if (!o || typeof o !== "object" || Array.isArray(o)) return undefined;
         const out: PhaseTimes = Object.create(null);
         for (const [k, v] of Object.entries(o)) {
-          if (!KEY.test(k) || !v || typeof v !== "object" || Array.isArray(v)) return undefined;
+          if (!PHASE_KEY.test(k) || !v || typeof v !== "object" || Array.isArray(v)) return undefined;
           const { startedAt, endedAt, ...extra } = v as Record<string, unknown>;
-          if (Object.keys(extra).length || typeof startedAt !== "number" || !Number.isFinite(startedAt)) return undefined;
-          if (endedAt !== undefined && (typeof endedAt !== "number" || !Number.isFinite(endedAt) || endedAt < startedAt)) return undefined;
-          out[k] = endedAt === undefined ? { startedAt } : { startedAt, endedAt };
+          if (Object.keys(extra).length) return undefined;
+          const start = startedAt === undefined ? null : startedAt;
+          if (start !== null && (typeof start !== "number" || !Number.isFinite(start))) return undefined;
+          if (endedAt !== undefined && (typeof endedAt !== "number" || !Number.isFinite(endedAt))) return undefined;
+          if (start === null && endedAt === undefined) return undefined;
+          if (start !== null && endedAt !== undefined && endedAt < start) return undefined;
+          out[k] = endedAt === undefined ? { startedAt: start } : { startedAt: start, endedAt };
         }
         return out;
       } catch {}
@@ -92,24 +95,21 @@ export function readPhaseTimes(dir: string, id: string): PhaseTimes {
   );
 }
 
-/** Records start and end times (ms epoch) in `<dir>/<id>.phase-times.json` when a phase moves to `in-progress` or `done`, and emits a `phase` event once each phase finishes. */
 export function recordPhaseTimes(t: { id: string; repo: string }, io: Io, dir: string, phases: Phase[], now = Date.now()) {
   const times = readPhaseTimes(dir, t.id);
+  let nonRound = Object.keys(times).filter((k) => !ROUND_KEYS.includes(k)).length;
   let changed = false;
   const finished: { key: string; startedAt: number; endedAt: number }[] = [];
   for (const p of phases) {
     if (p.status === "todo") continue;
     const cur = Object.hasOwn(times, p.key) ? times[p.key] : undefined;
-    if (p.status === "in-progress") {
-      if (!cur) {
-        times[p.key] = { startedAt: now };
-        changed = true;
-      }
-    } else if (!cur) {
-      times[p.key] = { startedAt: now, endedAt: now };
+    if (!cur) {
+      const isRound = ROUND_KEYS.includes(p.key);
+      if (!isRound && nonRound >= MAX_PHASES) continue;
+      times[p.key] = p.status === "in-progress" ? { startedAt: now } : { startedAt: null, endedAt: now };
+      if (!isRound) nonRound++;
       changed = true;
-      finished.push({ key: p.key, startedAt: now, endedAt: now });
-    } else if (cur.endedAt === undefined) {
+    } else if (p.status === "done" && cur.endedAt === undefined && cur.startedAt !== null) {
       const endedAt = Math.max(cur.startedAt, now);
       times[p.key] = { startedAt: cur.startedAt, endedAt };
       changed = true;

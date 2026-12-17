@@ -296,10 +296,11 @@ test("parked ended rows stay visible by default instead of being hidden as finis
 });
 
 test("status --json carries each phase's startedAt and endedAt from <ID>.phase-times.json", () => {
-  writePhases("PER-1", [phase("clarify", "done"), phase("review", "in-progress"), phase("commit", "todo")]);
+  writePhases("PER-1", [phase("plan", "done"), phase("clarify", "done"), phase("review", "in-progress"), phase("commit", "todo")]);
   writeFileSync(
     join(dir(), "PER-1.phase-times.json"),
     JSON.stringify({
+      plan: { startedAt: null, endedAt: (T - 700) * 1000 },
       clarify: { startedAt: (T - 600) * 1000, endedAt: (T - 540) * 1000 },
       review: { startedAt: (T - 420) * 1000 },
     }),
@@ -316,9 +317,10 @@ test("status --json carries each phase's startedAt and endedAt from <ID>.phase-t
 
   const [r1, r2] = rows(config(), wins("PER-1", "PER-2"), root, T * 1000);
   expect(r1!.phases).toEqual({
-    done: 1,
-    total: 3,
+    done: 2,
+    total: 4,
     items: [
+      { key: "plan", title: "Do plan", status: "done", startedAt: null, endedAt: (T - 700) * 1000 },
       { key: "clarify", title: "Do clarify", status: "done", startedAt: (T - 600) * 1000, endedAt: (T - 540) * 1000 },
       { key: "review", title: "Do review", status: "in-progress", startedAt: (T - 420) * 1000, endedAt: null },
       { key: "commit", title: "Do commit", status: "todo", startedAt: null, endedAt: null },

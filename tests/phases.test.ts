@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import type { Pr } from "../src/forges/forge";
 import { prFeedback } from "../src/hub/feedback";
-import { parsePhases, phaseProgress, readPhaseTimes, recordPhaseTimes, savedType, saveType, syncPhases } from "../src/review/phases";
+import { MAX_PHASES, parsePhases, type Phase, phaseProgress, type PhaseStatus, readPhaseTimes, recordPhaseTimes, ROUND_KEYS, savedType, saveType, syncPhases } from "../src/review/phases";
 import type { TaskType } from "../src/types";
 import { config, fakeIo, hubTracker as fakeTracker, fakeTracker as nodeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, web, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
 import { nodeSetup, PR, t1 } from "./lifecycle";
@@ -343,7 +343,7 @@ test("syncPhases: a hub 400 is final: logged and recorded, so it is not sent eve
   expect([calls, logs.filter((l) => l.includes("phases gh-1: the hub refused it")).length]).toEqual([1, 1]);
 });
 
-test("phase timestamps: recorded on status change, emitted once when done, kept on backwards moves and without mirrorPhases", async () => {
+test("phase timestamps: untimed done phases emit nothing, timed phases emit once, kept on backwards moves and without mirrorPhases", async () => {
   const dir = join(root, "acme/web");
   const recorded: unknown[][] = [];
   const { io } = fakeIo();
@@ -361,45 +361,90 @@ test("phase timestamps: recorded on status change, emitted once when done, kept 
   expect(sent).toEqual([]);
   expect(existsSync(join(dir, "gh-1.phases.json"))).toBe(false);
   expect(JSON.parse(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8"))).toEqual({
-    clarify: { startedAt: 2_000, endedAt: 2_000 },
+    clarify: { startedAt: null, endedAt: 2_000 },
     fix: { startedAt: 2_000 },
   });
-  expect(recorded).toEqual([["phase", "acme/web", "gh-1", { key: "clarify", startedAt: 2_000, endedAt: 2_000, durationMs: 0, type: "bug" }, "clarify:2000"]]);
+  expect(phaseProgress(dir, "gh-1")?.items).toEqual([
+    { key: "clarify", title: "Do clarify", status: "done", startedAt: null, endedAt: 2_000 },
+    { key: "fix", title: "Do fix", status: "in-progress", startedAt: 2_000, endedAt: null },
+    { key: "review", title: "Do review", status: "todo", startedAt: null, endedAt: null },
+  ]);
+  expect(recorded).toEqual([]);
 
-  // Moving backwards or polling again without progress does not overwrite timestamps or re-emit.
   writePhases("gh-1", [phase("clarify", "in-progress"), phase("fix", "todo"), phase("review", "todo")]);
   await syncPhases({ ...ticket(1), repo: "acme/web" }, io, dir, false, worker, 5_000);
   expect(JSON.parse(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8"))).toEqual({
-    clarify: { startedAt: 2_000, endedAt: 2_000 },
+    clarify: { startedAt: null, endedAt: 2_000 },
     fix: { startedAt: 2_000 },
   });
-  expect(recorded).toHaveLength(1);
+  expect(recorded).toEqual([]);
 
-  // Finishing fix records its real end time (even while final=false), and starting review records review's start.
   writePhases("gh-1", [phase("clarify", "done"), phase("fix", "done"), phase("review", "in-progress")]);
   await syncPhases({ ...ticket(1), repo: "acme/web" }, io, dir, false, worker, 122_000);
   expect(JSON.parse(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8"))).toEqual({
-    clarify: { startedAt: 2_000, endedAt: 2_000 },
+    clarify: { startedAt: null, endedAt: 2_000 },
     fix: { startedAt: 2_000, endedAt: 122_000 },
     review: { startedAt: 122_000 },
   });
   expect(recorded).toEqual([
-    ["phase", "acme/web", "gh-1", { key: "clarify", startedAt: 2_000, endedAt: 2_000, durationMs: 0, type: "bug" }, "clarify:2000"],
     ["phase", "acme/web", "gh-1", { key: "fix", startedAt: 2_000, endedAt: 122_000, durationMs: 120_000, type: "bug" }, "fix:2000"],
   ]);
 
-  // Clock step-back clamps endedAt to startedAt.
   writePhases("gh-1", [phase("clarify", "done"), phase("fix", "done"), phase("review", "done")]);
   recordPhaseTimes({ id: "gh-1", repo: "acme/web" }, io, dir, parsePhases(readFileSync(join(dir, "gh-1/.tender/run/phases.json"), "utf8")), 100_000);
   expect(JSON.parse(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8")).review).toEqual({ startedAt: 122_000, endedAt: 122_000 });
-  expect(recorded[2]).toEqual(["phase", "acme/web", "gh-1", { key: "review", startedAt: 122_000, endedAt: 122_000, durationMs: 0, type: "bug" }, "review:122000"]);
+  expect(recorded[1]).toEqual(["phase", "acme/web", "gh-1", { key: "review", startedAt: 122_000, endedAt: 122_000, durationMs: 0, type: "bug" }, "review:122000"]);
+});
+
+test("recordPhaseTimes: caps recorded keys per ticket across 60 polls of 20 renamed phases without exceeding size or re-emitting", () => {
+  const dir = join(root, "acme/web");
+  const recorded: unknown[][] = [];
+  const { io } = fakeIo();
+  io.event = (...args) => void recorded.push(args);
+  worktree("gh-1");
+  const mk = (key: string, status: PhaseStatus): Phase => ({ key, title: `Do ${key}`, body: "", status });
+
+  let now = 1_000;
+  for (let poll = 0; poll < 60; poll++) {
+    const batch = Array.from({ length: MAX_PHASES }, (_, i) => mk(`p${poll}-${i}`, "in-progress"));
+    recordPhaseTimes({ id: "gh-1", repo: "acme/web" }, io, dir, batch, now);
+    now += 1_000;
+    recordPhaseTimes({ id: "gh-1", repo: "acme/web" }, io, dir, batch.map((p) => ({ ...p, status: "done" as const })), now);
+    now += 1_000;
+  }
+
+  recordPhaseTimes({ id: "gh-1", repo: "acme/web" }, io, dir, ROUND_KEYS.map((k) => mk(k, "in-progress")), now);
+  now += 5_000;
+  recordPhaseTimes({ id: "gh-1", repo: "acme/web" }, io, dir, [mk("p0-0", "done"), ...ROUND_KEYS.map((k) => mk(k, "done"))], now);
+
+  const file = join(dir, "gh-1.phase-times.json");
+  expect(statSync(file).size).toBeLessThan(64 * 1024);
+  const stored = readPhaseTimes(dir, "gh-1");
+  expect(Object.keys(stored)).toHaveLength(MAX_PHASES + ROUND_KEYS.length);
+  expect(recorded).toHaveLength(MAX_PHASES + ROUND_KEYS.length);
+  const emittedKeys = recorded.map((e) => (e[3] as { key: string }).key);
+  expect(new Set(emittedKeys).size).toBe(emittedKeys.length);
+  expect(emittedKeys).toEqual([...Array.from({ length: MAX_PHASES }, (_, i) => `p0-${i}`), ...ROUND_KEYS]);
 });
 
 test("readPhaseTimes: invalid, oversize or symlinked phase-times sidecar reads as empty without breaking phaseProgress", () => {
   const dir = join(root, "acme/web");
   writePhases("gh-1", [phase("a", "done"), phase("b", "in-progress")]);
   const f = join(dir, "gh-1.phase-times.json");
-  for (const bad of ["{not json", "[]", JSON.stringify({ a: { startedAt: 100, endedAt: 50 } }), JSON.stringify({ a: { startedAt: "x" } }), JSON.stringify({ "Bad_Key": { startedAt: 100 } }), JSON.stringify({ a: { startedAt: 100, extra: 1 } }), " ".repeat(70 * 1024)]) {
+  const oversizeValid = `{"a":{"startedAt":1000}${" ".repeat(64 * 1024)}}`;
+  for (const bad of [
+    "{not json",
+    "[]",
+    JSON.stringify({ a: { startedAt: 100, endedAt: 50 } }),
+    JSON.stringify({ a: { startedAt: "x" } }),
+    JSON.stringify({ a: { startedAt: null } }),
+    JSON.stringify({ a: {} }),
+    JSON.stringify({ a: { startedAt: 100, endedAt: "x" } }),
+    JSON.stringify({ a: { startedAt: 100, endedAt: null } }),
+    JSON.stringify({ Bad_Key: { startedAt: 100 } }),
+    JSON.stringify({ a: { startedAt: 100, extra: 1 } }),
+    oversizeValid,
+  ]) {
     writeFileSync(f, bad);
     expect({ ...readPhaseTimes(dir, "gh-1") }).toEqual({});
     expect(phaseProgress(dir, "gh-1")?.items).toEqual([
@@ -407,6 +452,12 @@ test("readPhaseTimes: invalid, oversize or symlinked phase-times sidecar reads a
       { key: "b", title: "Do b", status: "in-progress", startedAt: null, endedAt: null },
     ]);
   }
+  writeFileSync(f, JSON.stringify({ a: { startedAt: null, endedAt: 200 }, b: { startedAt: 100 } }));
+  expect({ ...readPhaseTimes(dir, "gh-1") }).toEqual({ a: { startedAt: null, endedAt: 200 }, b: { startedAt: 100 } });
+  expect(phaseProgress(dir, "gh-1")?.items).toEqual([
+    { key: "a", title: "Do a", status: "done", startedAt: null, endedAt: 200 },
+    { key: "b", title: "Do b", status: "in-progress", startedAt: 100, endedAt: null },
+  ]);
   const outside = join(root, "outside-times.json");
   writeFileSync(outside, JSON.stringify({ a: { startedAt: 100, endedAt: 200 } }));
   rmSync(f);
