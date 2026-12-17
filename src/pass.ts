@@ -13,7 +13,7 @@ import { claim, dropLogins, handedOff, nonoRun, running, scopeUnit, secretNames,
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
-import { dispose } from "./session/dispose";
+import { dispose, KeptClone } from "./session/dispose";
 import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
@@ -375,6 +375,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
           if (t) await claim(x.io, x.tr, pending, { ...t, repo: r.key }).catch((e) => Promise.reject(new Kept(e.message, `${r.key}/${id}: claim: ${e.message}`)));
         }
         if (!end) {
+          remove(x.io, join(dir, `${id}.kept`));
           parks.unlisted(x.io, x.tr, r.key, dir, id);
           return;
         }
@@ -386,6 +387,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
         }
         const w = wins.get(winName(r.key, id));
         if (end === "canceled" && !w && existsSync(join(dir, `${id}.ended`))) return;
+        if (end !== "canceled" && !w && (mtime(join(dir, `${id}.kept`)) ?? 0) > Date.now() - 3_600_000) return;
         await stopSession(cfg, x.io, r.key, id, wins);
         // A hub cancel is acked only by the holder's proof of exit.
         if (end === "canceled") await worker.exited(r.key, id);
@@ -394,9 +396,13 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
         if (end === "canceled") {
           if (existsSync(join(dir, `${id}.ended`))) return;
           put(x.io, join(dir, `${id}.ended`), new Date().toISOString());
+          remove(x.io, join(dir, `${id}.kept`));
           return x.io.log(`stopped ${r.key}/${id}: ticket canceled; clone and files kept`);
         }
-        await dispose(x.io, r, dir, id, tenderDir, secretNames(cfg));
+        await dispose(x.io, r, dir, id, tenderDir, secretNames(cfg)).catch((e) => {
+          if (e instanceof KeptClone) put(x.io, join(dir, `${id}.kept`), e.reason);
+          throw e;
+        });
         // After the clone, so a delete that fails keeps the transcripts too.
         for (const p of [...Object.values(AGENTS).map((a) => a.home(join(dir, id))), tmpHome(join(dir, id))]) remove(x.io, p);
         for (const f of readdirSync(dir)) {

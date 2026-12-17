@@ -77,6 +77,22 @@ test("a handed-off ticket shows as handoff, not orphan; a window or an end marke
   expect(table(rs).split("\n")[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+handoff\s+handoff\s/);
 });
 
+test("a non-running session whose clone the runner kept shows the <ID>.kept reason and how to resolve it; a window wins", () => {
+  for (const id of ["PER-1", "PER-2", "PER-3"]) {
+    worktree(id);
+    writeFileSync(join(dir(), `${id}.kept`), "2 local commits not on any remote branch");
+  }
+  writeFileSync(join(dir(), "PER-3.ended"), "");
+  const rs = rows(config(), wins("PER-2"), root, T * 1000);
+  expect(rs.map((r) => [r.id, r.session, r.kept])).toEqual([["PER-1", "orphan", "2 local commits not on any remote branch"], ["PER-2", "running", "2 local commits not on any remote branch"], ["PER-3", "ended", "2 local commits not on any remote branch"]]);
+  const lines = table(rs).split("\n");
+  expect(lines[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+orphan: 2 local commits not on any remote branch\s+orphan\s/);
+  expect(lines[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+running\s/);
+  expect(lines[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+ended: 2 local commits not on any remote branch\s+ended\s/);
+  expect(lines.slice(4)).toEqual(["", "kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files"]);
+  expect(table(rs.slice(1, 2))).not.toContain("kept clones");
+});
+
 test("the PR comes from <ID>.pr for any agent; a forged or oversize one is ignored", () => {
   writePhases("PER-5", "[not json");
   for (const id of ["PER-4", "PER-6", "PER-8"]) worktree(id);

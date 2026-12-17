@@ -37,6 +37,8 @@ export interface Row {
   merge: "would" | "held" | null;
   /** The ticket carries needs-human (the parked marker the poll writes, see `readParked`): why, and since when (ms). */
   parked: { reason: string; since: number } | null;
+  /** Why the runner kept a closed ticket's clone (`<ID>.kept`). */
+  kept: string | null;
   transcript: string | null;
   /** tmux window id (`@3`) while `running`. */
   window: string | null;
@@ -66,6 +68,10 @@ function typeOf(dir: string, id: string) {
   const t = savedType(dir, id);
   return t && { name: clean(t.name, 40), instructions: clean(t.instructions, 300) };
 }
+
+const MAX_KEPT_BYTES = 4096;
+
+const keptOf = (dir: string, id: string) => withFile(join(dir, `${id}.kept`), (fd, st) => (st.size <= MAX_KEPT_BYTES ? clean(readFileSync(fd, "utf8"), 80) : undefined)) || null;
 
 function parkedOf(dir: string, id: string) {
   const p = readParked(dir, id);
@@ -104,6 +110,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         pr,
         merge: mergeMark(join(dir, `${id}.merge`)),
         parked: parkedOf(dir, id),
+        kept: keptOf(dir, id),
         transcript: t,
         window: session === "running" ? wins.get(winName(r.key, id)) ?? null : null,
       };
@@ -184,7 +191,7 @@ export function table(rs: Row[]) {
     r.id,
     r.repo,
     r.agent,
-    r.session,
+    r.session !== "running" && r.kept ? `${r.session}: ${r.kept}` : r.session,
     r.waitingFor ? `${r.state}: ${r.waitingFor}` : label(r) === "parked" ? `parked: ${r.parked!.reason}` : label(r),
     dur(r.runtimeMs),
     dur(r.idleMs),
@@ -193,7 +200,9 @@ export function table(rs: Row[]) {
   ]);
   const all = [["ID", "REPO", "AGENT", "SESSION", "STATE", "RUNTIME", "IDLE", "PHASES", "PR"], ...cells].map((c) => c.map((x, i) => clean(x, i === 4 ? 30 : 80)));
   const w = all[0]!.map((_, i) => Math.max(...all.map((c) => c[i]!.length)));
-  return all.map((c) => c.map((x, i) => x.padEnd(w[i]!)).join("  ").trimEnd()).join("\n");
+  const lines = all.map((c) => c.map((x, i) => x.padEnd(w[i]!)).join("  ").trimEnd());
+  if (rs.some((r) => r.session !== "running" && r.kept)) lines.push("", "kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files");
+  return lines.join("\n");
 }
 
 export type ForgeLogin = { name: string; ok: boolean; error?: string; app?: number };

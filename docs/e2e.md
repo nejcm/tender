@@ -78,7 +78,7 @@ Single host, [local hub](config.md#local-hub), GitHub tracker repo, repo and hos
 | Review round | Open PR | Leave a review comment as the test reviewer | Comment delivered, session pushes a fix, round counted | | |
 | Ready to merge | Clean, green PR, its issue labeled `no-automerge` | Wait | `ready-to-merge` label ([Ready to merge](lifecycle.md#ready-to-merge)) | | |
 | Auto-merge | PR from the row above | Remove `no-automerge` from the issue | PR merged, issue closed ([Auto-merge](auto-merge.md)) | | |
-| Cleanup | Merged PR, its clone clean: nothing uncommitted, untracked or unpushed, no tag, stash or nested repo | Wait one pass | Window gone, clone deleted; a kept one logs `left in place` with its reason ([Clones, sandbox and cleanup](sandbox.md)) | | |
+| Cleanup | Merged PR, its clone clean: nothing uncommitted, untracked or unpushed, no tag, stash or nested repo | Wait one pass | Window gone, clone deleted; a kept one logs `keeping clone, <reason>` and writes it to `<ID>.kept` ([Clones, sandbox and cleanup](sandbox.md)) | | |
 | Status | A live session | `tender status` | Sources, repos, one row per worktree ([Watching sessions](watching.md)) | | |
 | Watch | A live session | `tender watch --plain` | The `status` output, redrawn every 2 s ([Watching sessions](watching.md)) | | |
 | Dashboard | A live session, `bun install` done | `tender watch` in a terminal | TUI dashboard: ticket list, phases, live transcript; plain view without `@opentui/core` | | |
@@ -198,6 +198,6 @@ Spend cap for agent runs: ____
 | Steady load | Phase 3 shape, a stream of small tickets | Run 2–3 days | All tickets reach Ready to merge or a documented park | | |
 | Memory | As above | Sample RSS of hub, node and runner | Flat after warm-up | | |
 | Feed | As above | `tender feed` on a served hub; a local hub refuses it, so read its store instead: `sqlite3 -readonly <workspaceRoot>/tender.db 'SELECT count(*), max(id) - min(id) + 1 FROM events'` | No gaps or duplicates | | |
-| Leftover clones and worktrees | As above | List `.tender/ws` at the end | Only live tickets' clones, clones kept with a logged `left in place` reason, and canceled tickets' clones (`ticket canceled; clone and files kept`) | | |
+| Leftover clones and worktrees | As above | List `.tender/ws` at the end | Only live tickets' clones, clones kept with a logged `keeping clone` reason, and canceled tickets' clones (`ticket canceled; clone and files kept`) | | |
 | Orphan PRs | As above | `tender prs --dry-run` | None | | |
 | Token leaks in logs | As above | Grep logs for token prefixes (`ghs_`, `ghp_`, `gho_`, `github_pat_`, `sk-ant`, `lin_api_`, `Bearer `) | No match | | |

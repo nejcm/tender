@@ -7,6 +7,12 @@ import { nonoRun, withoutSessionSecrets } from "./launcher";
 
 const SCAN_CAP = 100_000;
 
+export class KeptClone extends Kept {
+  constructor(wt: string, readonly reason: string) {
+    super(`${wt}: keeping clone, ${reason}`);
+  }
+}
+
 // Old-form submodules, --separate-git-dir pointers, bare repos and other nested repos hold commits no check here sees.
 function nestedGit(wt: string) {
   const dirs = [wt];
@@ -28,7 +34,7 @@ function nestedGit(wt: string) {
 
 export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDir: string, secrets: string[]) {
   const wt = join(dir, id);
-  if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new Kept(`${wt}/.git is not a directory; left in place`);
+  if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new KeptClone(wt, ".git is not a directory");
   // The session controls its .git (config, filters, commondir), so on nono lanes git checks it sandboxed: read-only, no network, no credentials; tender then deletes without git.
   // A planted filter can block git; the runner's deadline kills its whole process group.
   const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
@@ -50,10 +56,19 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   const own = tracking.find(([, ref]) => ref === `refs/remotes/origin/${agentBranch(id)}`)?.[0];
   const unverified = tracking.filter(([sha, ref]) => remote.get(ref.replace(/^refs\/remotes\/origin\//, "refs/heads/")) !== sha).map(([, ref]) => `--exclude=${ref}`);
   // Grafts survive --no-replace-objects, commondir could move them out of reach, and linked worktrees and submodules are not checked.
-  if (["info/grafts", "commondir", "worktrees", "modules"].some((f) => existsSync(join(wt, ".git", f)))) throw new Kept(`${wt} has a graft file, commondir, linked worktree or submodule; left in place`);
+  if (["info/grafts", "commondir", "worktrees", "modules"].some((f) => existsSync(join(wt, ".git", f)))) throw new KeptClone(wt, "a graft file, commondir, linked worktree or submodule");
   // A fresh clone has no tags (--revision, tagOpt=--no-tags), so any tag, stash, note or replace ref is the session's own.
-  const checks = [["status", "--porcelain", "--ignore-submodules=none"], ["rev-list", "--ignore-missing", "HEAD", "--branches", ...(own ? [own] : []), "--not", ...pushed, ...unverified, "--glob=refs/remotes/*", "--"], ["for-each-ref", "--format=%(refname)", "refs/tags", "refs/stash", "refs/notes", "refs/replace"], ["refs", "verify"]];
-  for (const c of checks) if ((await git(...c)).trim()) throw new Kept(`${wt} has uncommitted, untracked or unpushed work; left in place`);
+  const commits = (out: string) => out.trim().split("\n").length;
+  const checks: [string[], (out: string) => string][] = [
+    [["status", "--porcelain", "--ignore-submodules=none"], () => "uncommitted or untracked changes"],
+    [["rev-list", "--ignore-missing", "HEAD", "--branches", ...(own ? [own] : []), "--not", ...pushed, ...unverified, "--glob=refs/remotes/*", "--"], (o) => `${commits(o)} local commit${commits(o) === 1 ? "" : "s"} not on any remote branch`],
+    [["for-each-ref", "--format=%(refname)", "refs/tags", "refs/stash", "refs/notes", "refs/replace"], () => "local tags, stash, notes or replace refs"],
+    [["refs", "verify"], () => "refs that fail git refs verify"],
+  ];
+  for (const [c, why] of checks) {
+    const out = await git(...c);
+    if (out.trim()) throw new KeptClone(wt, why(out));
+  }
   // Last before rm, so a repo created during the git checks is still seen.
   let nested: string | undefined;
   try {
@@ -61,7 +76,7 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   } catch (e) {
     nested = `an unreadable path (${(e as Error).message})`;
   }
-  if (nested) throw new Kept(`${wt} may hold a nested repository: ${nested}; left in place`);
+  if (nested) throw new KeptClone(wt, `may hold a nested repository: ${nested}`);
   // rm never follows symlinks.
   await write(io, ["rm", "-rf", "--one-file-system", "--", wt], undefined, SLOW_SECS);
 }
