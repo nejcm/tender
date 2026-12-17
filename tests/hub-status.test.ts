@@ -3,7 +3,7 @@ import { memoryDb } from "../src/db";
 import { observe } from "../src/hub/areas";
 import { ask } from "../src/hub/asks";
 import { hub } from "../src/hub/api";
-import { authenticate, join, newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, issue, join, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
 import { notifyOwners, trackerWrite } from "../src/hub/outbox";
 import { report } from "../src/hub/presence";
 import { status } from "../src/hub/status";
@@ -132,6 +132,19 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   expect(hubLines(node.hub, down)).toEqual(["hub http://hub.test  connection refused"]);
   expect(hubChip(down, palette({ NO_COLOR: "1" })).map((x) => x.t)).toEqual([" hub ✕ "]);
   expect(hubChip(undefined, palette({}))).toEqual([]);
+});
+
+test("status shows the hub's judge to a token that can claim work, its repos cut to the token's", async () => {
+  const h = hubWithWork();
+  const judge = { agent: "antigravity", repos: ["acme/web", "acme/api"] };
+  const get = async (api: ReturnType<typeof hub>, token: string) => (await api.fetch(new Request("http://hub.test/v1/status", { headers: { authorization: `Bearer ${token}` } }))).json();
+  const api = hub(h.db, () => T0 + MIN, [], () => {}, undefined, undefined, undefined, undefined, undefined, undefined, false, undefined, judge);
+  const web = join(h.db, T0, newAgent(h.db, T0, "webonly", "nejc", { repos: ["acme/web"] })).token;
+  const reader = issue(h.db, T0, h.ownerId, SESSION_LIFE, null, { repos: ["*"], actions: ["status:read"] }).token;
+  expect((await get(api, h.owner)).judge).toEqual(judge);
+  expect((await get(api, web)).judge).toEqual({ agent: "antigravity", repos: ["acme/web"] });
+  expect(await get(api, reader)).not.toHaveProperty("judge");
+  expect(await get(hub(h.db, () => T0 + MIN), h.owner)).not.toHaveProperty("judge");
 });
 
 test("team lists another owner's in-scope session and a worker's claim on its task as separate rows, telling same-named agents apart by owner", async () => {

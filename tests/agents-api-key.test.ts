@@ -85,6 +85,19 @@ test("keyWarnings warns when the judge's api-key reaches a none repo's unboxed j
   expect(keyWarnings({ ...judged, agentAuth: { codex: "hub" } }, new Map())).toEqual([]);
 });
 
+test("keyWarnings goes by a remote hub's judge when this config has no hub.judge, and by its own when it has one", () => {
+  const repos = ["web", "api", "docs"].map((n) => ({ name: `acme/${n}`, path: join(root, `src-${n}`), sandbox: "none" }));
+  const remote = config({ repos, runner: { hub: "https://hub.example", token: `file:${join(root, "runner.token")}`, auth: { claude: "api-key" } } });
+  const judge = { agent: "claude", repos: ["ACME/web", "acme/docs", "acme/other"] };
+  const line = 'WARN claude api-key: the judge\'s calls for sandbox "none" repos (acme/web, acme/docs) see the real key';
+  expect(keyWarnings(remote, new Map())).toEqual([]);
+  expect(keyWarnings(remote, new Map(), judge)).toEqual([line]);
+  expect(keyWarnings(remote, new Map(), { ...judge, agent: "codex" })).toEqual([]);
+  expect(keyWarnings({ ...remote, agentAuth: { ...remote.agentAuth, codex: "hub" } }, new Map(), judge)).toEqual([]);
+  const own = config({ repos, hub: { intake: { enabled: ["acme/api:scan"] }, judge: { agent: "claude" as AgentName, model: "sonnet" } }, runner: { auth: { claude: "api-key" } } });
+  expect(keyWarnings(own, new Map(), judge)).toEqual(['WARN claude api-key: the judge\'s calls for sandbox "none" repos (acme/api) see the real key']);
+});
+
 test("a shared API-key source stores its env var or a pasted key as a private file, replacing a link", async () => {
   const source = apiKey("example", "dir/provider-key", { upstream: "https://api.example.com/v1", env_var: "EXAMPLE_API_KEY", credential_format: "{}" });
   const io = fakeIo().io;
