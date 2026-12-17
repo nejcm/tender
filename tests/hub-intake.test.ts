@@ -6,7 +6,7 @@ import { hub as hubApi } from "../src/hub/api";
 import { createIdentity, HubError, join as redeem, linkHuman, newAgent, ownerToken } from "../src/hub/auth";
 import { apply, POLL_MS, poll, readBlockers, serial, unlinked, type Watch } from "../src/hub/intake";
 import type { Route } from "../src/hub/outbox";
-import { drain, hubMarker } from "../src/hub/outbox";
+import { drain, hubMarker, ticketRef } from "../src/hub/outbox";
 import { loops, serve } from "../src/hub/serve";
 import { webhook } from "../src/hub/webhook";
 import { cancel, claim, exited, findTask, follow, linkRef, propose, release, renew, reopen, report, UNREAD, unread } from "../src/hub/tasks";
@@ -128,6 +128,21 @@ test("only a task's own ticket sets its labels and priority; a priority without 
   tx(db, () => apply(db, T0, w, { tickets: [seen(1, { priority: 1, url: "https://github.com/acme/web/issues/1" })], comments: [] }, () => {}));
   expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent"]', priority: 1 });
   expect(db.query("SELECT url FROM external_refs WHERE external_id = 'acme/web#1'").get()).toEqual({ url: "https://github.com/acme/web/issues/1" });
+});
+
+test("a task proposed with a ticket takes its own ticket's title and URL once intake lists it; another linked ticket's never does", () => {
+  const { db, agent } = hub();
+  const w = { adapter: "github", system: "github" };
+  const seen = (n: number, o: object) => ({ id: `gh-${n}`, ref: `${n}`, repo: "acme/web", externalId: `acme/web#${n}`, title: `Ticket ${n}`, body: "", url: `https://github.com/acme/web/issues/${n}`, state: "ready" as const, ...o });
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "my own words", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  linkRef(db, T0, agent, id, { system: "github", externalId: "acme/web#2", kind: "ticket" });
+  tx(db, () => apply(db, T0, w, { tickets: [seen(2, {})], comments: [] }, () => {}));
+  expect(findTask(db, `T-${id}`)!.title).toBe("my own words");
+  tx(db, () => apply(db, T0, w, { tickets: [seen(1, {})], comments: [] }, () => {}));
+  expect(findTask(db, `T-${id}`)!.title).toBe("Ticket 1");
+  expect(ticketRef(db, id)).toMatchObject({ external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1" });
+  tx(db, () => apply(db, T0, w, { tickets: [seen(1, { title: "  " })], comments: [] }, () => {}));
+  expect(findTask(db, `T-${id}`)!.title).toBe("Ticket 1");
 });
 
 test("a snapshot read before a park went out keeps the park's label; one read after it sets the ticket's labels", () => {
@@ -318,17 +333,52 @@ test("a routed ticket whose labels the hub has not read holds runners even where
   expect(await as(id)).toBe("paused");
 });
 
-test("a label read older than a listing that reached the task meanwhile never overwrites that listing's labels", async () => {
+test("a task proposed with an unchanged ticket takes that ticket's title from the pass's first label read, and keeps it on a blank one", async () => {
+  const { db, agent } = hub();
+  const views: Record<string, { title?: string }> = { "gh-1": { title: "Ticket one" } };
+  const route = () => ({ tracker: fakeTracker({ views }).tr, ticket: ticket(1) });
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "my own words", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  unread(db, id, true);
+  await readBlockers(db, () => T0, route, () => {});
+  expect(findTask(db, `T-${id}`)).toMatchObject({ title: "Ticket one", labels: "[]", blocked: null });
+  views["gh-1"] = { title: " " };
+  unread(db, id, true);
+  await readBlockers(db, () => T0 + 1, route, () => {});
+  expect(findTask(db, `T-${id}`)!.title).toBe("Ticket one");
+});
+
+test("a label read older than a listing that reached the task meanwhile never overwrites that listing's labels or title", async () => {
   const { db, agent } = hub();
   const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
   unread(db, id, true);
   const listed = { id: "gh-1", ref: "1", repo: "acme/web", externalId: "acme/web#1", title: "Fix 1", body: "", url: "", state: "ready" as const, labels: ["agent", "needs-human"] };
   const tracker = { ...fakeTracker({}).tr, view: async () => {
     tx(db, () => apply(db, T0, { adapter: "github", system: "github" }, { tickets: [listed], comments: [] }, () => {}));
-    return { title: "Fix 1", body: "", labels: ["agent"], open: true };
+    return { title: "Older title", body: "", labels: ["agent"], open: true };
   } };
   await readBlockers(db, () => T0, () => ({ tracker, ticket: ticket(1) }), () => {});
-  expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent","needs-human"]', blocked: null });
+  expect(findTask(db, `T-${id}`)).toMatchObject({ title: "Fix 1", labels: '["agent","needs-human"]', blocked: null });
+});
+
+test("a title read older than a labelless listing that reached the task meanwhile never overwrites that listing's title", async () => {
+  const { db, agent } = hub();
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  unread(db, id, true);
+  const listed = { id: "gh-1", ref: "1", repo: "acme/web", externalId: "acme/web#1", title: "Newer title", body: "", url: "", state: "ready" as const };
+  const tracker = { ...fakeTracker({}).tr, view: async () => {
+    tx(db, () => apply(db, T0, { adapter: "plugin", system: "github" }, { tickets: [listed], comments: [] }, () => {}));
+    return { title: "Older title", body: "", labels: ["agent"], open: true };
+  } };
+  await readBlockers(db, () => T0, () => ({ tracker, ticket: ticket(1) }), () => {});
+  expect(findTask(db, `T-${id}`)).toMatchObject({ title: "Newer title", labels: '["agent"]', blocked: null });
+});
+
+test("a listing whose title is not a string keeps the task's title and still sets its labels", () => {
+  const { db, agent } = hub();
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  const listed = { id: "gh-1", ref: "1", repo: "acme/web", externalId: "acme/web#1", title: 7 as unknown as string, body: "", url: "", state: "ready" as const, labels: ["agent"] };
+  tx(db, () => apply(db, T0, { adapter: "plugin", system: "github" }, { tickets: [listed], comments: [] }, () => {}));
+  expect(findTask(db, `T-${id}`)).toMatchObject({ title: "Fix 1", labels: '["agent"]' });
 });
 
 test("serial runs the reads of one tracker system one at a time, whichever source starts them, and another system's alongside", async () => {
