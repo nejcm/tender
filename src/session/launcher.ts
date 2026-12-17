@@ -15,6 +15,7 @@ import { saveType } from "../review/phases";
 import { agentBranch, findBun, GIT, inDir, inRun, readIn, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, writableBy, write, writeRun } from "../util";
 import { secretEnv, withoutTrackerSecrets } from "../trackers/registry";
 import { clearParked } from "./parked";
+import { checkFeedbackClone } from "./dispose";
 import { historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
 
@@ -345,15 +346,20 @@ async function ensureClone(cfg: Config, io: Io, r: Repo) {
   if (!io.dry) renameSync(tmp, r.path);
 }
 
+async function fetchBranch(io: Io, r: Pick<Session, "key" | "path">, branch: string) {
+  const tip = `refs/remotes/origin/${branch}`;
+  await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "-q", "origin", `+refs/heads/${branch}:${tip}`], undefined, SLOW_SECS);
+  return io.dry ? undefined : (await read(io, [...GIT, "-C", r.path, "rev-parse", "--verify", tip])).trim();
+}
+
 // Shares the base clone's objects (--shared): the session never writes the base, and tender never prunes it (maintenance.auto=false, gc.pruneExpire=never).
-export async function cloneSession(io: Io, r: Session, wt: string, branch: string, pushed = false) {
+export async function cloneSession(io: Io, r: Session, wt: string, branch: string, pushed = false, fetched?: string) {
   const url = (await read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"])).trim();
   const base = `refs/remotes/origin/${r.baseBranch}`;
   await write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]);
   // A feedback round on a runner without the clone goes on from the branch its PR was pushed with.
   const tip = `refs/remotes/origin/${branch}`;
-  if (pushed) await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "-q", "origin", `+refs/heads/${branch}:${tip}`], undefined, SLOW_SECS);
-  const from = pushed ? (await read(io, [...GIT, "-C", r.path, "rev-parse", "--verify", tip])).trim() : undefined;
+  const from = pushed ? (fetched ?? (await fetchBranch(io, r, branch))) : undefined;
   // Built beside wt and renamed, so a failed step never leaves a half-made clone to reuse; nothing else writes <ID>.tmp.
   const tmp = `${wt}.tmp`;
   if (!io.dry) rmSync(tmp, { recursive: true, force: true });
@@ -569,8 +575,11 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
       io.log(`${id}: no session \`tender\` command, so it uses the run files: ${(e as Error).message}`);
     }
   const text = (hub ? render(HUB, { id }) : "") + told;
-  // A round starts from the pushed branch the reviewer saw; git never runs in a kept, agent-written clone on the host.
+  // A round starts from the pushed branch the reviewer saw; before replacing a kept clone, check it read-only for commits never pushed.
+  let from: string | undefined;
   if (feedback !== undefined && existsSync(wt)) {
+    from = await fetchBranch(io, r, branch);
+    await checkFeedbackClone(io, r, wt, branch, tenderDir, secretNames(cfg), [r.baseSha, from]);
     io.log(`${io.dry ? "dry: " : ""}rm -rf ${wt}`);
     if (!io.dry) rmSync(wt, { recursive: true, force: true });
   }
@@ -579,7 +588,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   else {
     remove(io, join(dir, `${id}.pushed`));
     remove(io, join(dir, `${id}.phases.json`));
-    await cloneSession(io, r, wt, branch, feedback !== undefined);
+    await cloneSession(io, r, wt, branch, feedback !== undefined, from);
   }
   // After the clone: a lone `<ID>.source` would route a non-repo-native ticket to this repo with nothing to clean it up.
   if (source !== undefined) {

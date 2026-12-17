@@ -6,7 +6,7 @@ import { fileFindings, unmention } from "./review/findings";
 import { AGENTS, type AgentName, agentLabel, authState, BrokenAuth, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
-import { clearParked, parkPoll, type ParkPoll } from "./session/parked";
+import { clearParked, parkPoll, setParked, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
 import { claim, dropLogins, handedOff, nonoRun, running, scopeUnit, secretNames, start, stopSession, sweepScopes, takesIntake, windows, winName, withoutSessionSecrets } from "./session/launcher";
@@ -144,6 +144,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
   await step(io, `start ${t.id}`, async () => {
     let started = false;
     let held: { broken: AgentName } | { paused: AgentName } | undefined;
+    let parked: string | undefined;
     try {
       const coAuthor = await worker.github(key, t.id);
       const notes = t.attempted ? await worker.notes(key, t.id) : undefined;
@@ -152,11 +153,19 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
       if (e instanceof BrokenAuth) {
         await worker.waitFor(g.task.id, e.agent);
         held = e.until === undefined ? { broken: e.agent } : { paused: e.agent };
+      } else if (e instanceof KeptClone) {
+        parked = e.reason;
       }
       throw e;
     } finally {
       worker.started(key, t.id);
-      if (!started) await worker.release(key, t.id, "session not started", held).catch((e) => io.log(`release ${t.id} failed: ${e.message}`));
+      if (!started) {
+        const ok = await worker.release(key, t.id, parked ?? "session not started", parked ? { park: true } : held).catch((e) => (io.log(`release ${t.id} failed: ${e.message}`), false));
+        if (parked && ok) {
+          setParked(io, repoDir(cfg, key), t.id, parked);
+          io.event?.("park", key, t.id, { why: parked }, undefined, { title: t.title, url: t.url });
+        }
+      }
     }
     if (!started) return;
     wins.set(winName(key, t.id), "new");
@@ -252,7 +261,10 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
       await step(io, `check ${t.id}`, async () => {
         const key = SAFE_ID.test(t.id) && workRepo(cfg, s, t);
         if (!key) return;
-        if ((await worker.check({ ...t, repo: key })) !== "mine") return clearParked(io, repoDir(cfg, key), t.id);
+        if ((await worker.check({ ...t, repo: key })) !== "mine") {
+          if (worker.mine(key, t.id) && hasLabel(t.labels, s.needsHumanLabel)) return parks.listed(io, repoDir(cfg, key), t.id, true);
+          return clearParked(io, repoDir(cfg, key), t.id);
+        }
         const w = { ...t, repo: key };
         const dir = repoDir(cfg, key);
         parks.listed(io, dir, t.id, hasLabel(t.labels, s.needsHumanLabel));

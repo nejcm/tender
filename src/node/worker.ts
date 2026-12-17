@@ -634,8 +634,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     fresh,
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
-    /** Gives back a claim whose session did not start, naming the agent whose credential is broken or that is paused, if that is why. */
-    release: (repo: string, ticket: string, reason: string, held?: { broken: AgentName } | { paused: AgentName }) => end(repo, ticket, "release", { reason, ...held }).finally(() => unloginLater({ repo, ticket })),
+    /** Gives back a claim whose session did not start, naming the agent whose credential is broken or that is paused, or parking the task, if that is why. */
+    release: (repo: string, ticket: string, reason: string, held?: { broken: AgentName } | { paused: AgentName } | { park: true }) => end(repo, ticket, "release", { reason, ...held }).finally(() => unloginLater({ repo, ticket })),
     /** "mine" while the hub counts this node's attempt on `t` current; a claim recorded but never started is given back, and a session of this node that is neither is stopped. */
     check,
     /** Whether a session is this node's and not lost; false for one started without a claim. */

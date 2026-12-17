@@ -2,14 +2,46 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { baseBranch, forgeOf } from "../forges";
 import type { Io, Repo } from "../types";
-import { agentBranch, GIT, Kept, localGit, SLOW_SECS, write } from "../util";
+import { agentBranch, clean, GIT, Kept, localGit, SLOW_SECS, write } from "../util";
 import { nonoRun, withoutSessionSecrets } from "./launcher";
 
 const SCAN_CAP = 100_000;
+const REFLOG_CAP = 500;
+const SHA = /^[0-9a-f]{40,64}$/;
 
 export class KeptClone extends Kept {
   constructor(wt: string, readonly reason: string) {
     super(`${wt}: keeping clone, ${reason}`);
+  }
+}
+
+const cloneGit = (io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, tenderDir: string, secrets: string[], extra: string[] = []) => {
+  // The session controls its .git (config, filters, commondir), so on nono lanes git checks it sandboxed: read-only, no network, no credentials; tender then deletes without git.
+  // A planted filter can block git; the runner's deadline kills its whole process group.
+  const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
+  return (...c: string[]) => write(io, [...box, ...GIT, ...extra, "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) });
+};
+
+/** Throws `KeptClone` when a kept clone holds commits that were never pushed, so a feedback round parks instead of deleting it. */
+export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, branch: string, tenderDir: string, secrets: string[], known: (string | undefined)[]) {
+  if (!lstatSync(wt, { throwIfNoEntry: false })?.isDirectory() || !lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new KeptClone(wt, ".git is not a directory");
+  if (["info/grafts", "commondir", "worktrees"].some((f) => existsSync(join(wt, ".git", f)))) throw new KeptClone(wt, "a graft file, commondir or linked worktree");
+  const git = cloneGit(io, r, wt, tenderDir, secrets, ["--no-replace-objects"]);
+  const tip = `refs/remotes/origin/${branch}`;
+  try {
+    const tracked = (await git("for-each-ref", "--format=%(objectname)", tip)).trim();
+    const reflog = tracked ? (await git("log", "-g", "--no-show-signature", "-n", String(REFLOG_CAP), "--ignore-missing", "--format=%H", tip)).split("\n") : [];
+    const pushed = [...new Set([...known, tracked, ...reflog])].filter((h): h is string => !!h && SHA.test(h));
+    const out = (await git("rev-list", "--ignore-missing", "HEAD", "--branches", "--not", ...pushed, "--glob=refs/remotes/*", "--")).trim();
+    if (out) {
+      const n = out.split("\n").length;
+      throw new KeptClone(wt, `${n} local commit${n === 1 ? "" : "s"} never pushed`);
+    }
+    await git("refs", "verify");
+  } catch (e) {
+    if (e instanceof KeptClone) throw e;
+    io.log(`${wt}: clone check failed: ${clean(((e as Error).message ?? "").split("\n")[0] ?? "")}`);
+    throw new KeptClone(wt, "a git check on the clone failed");
   }
 }
 
@@ -35,10 +67,7 @@ function nestedGit(wt: string) {
 export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDir: string, secrets: string[]) {
   const wt = join(dir, id);
   if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new KeptClone(wt, ".git is not a directory");
-  // The session controls its .git (config, filters, commondir), so on nono lanes git checks it sandboxed: read-only, no network, no credentials; tender then deletes without git.
-  // A planted filter can block git; the runner's deadline kills its whole process group.
-  const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
-  const git = (...c: string[]) => write(io, [...box, ...GIT, "-c", "status.showUntrackedFiles=all", "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) });
+  const git = cloneGit(io, r, wt, tenderDir, secrets, ["-c", "status.showUntrackedFiles=all"]);
   // Pushed means reachable from the real remote (its HEAD, the branch, the PR head) or the base's refs, never the clone's own refs/remotes.
   const pr = forgeOf(r.key).numberOf(existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "");
   const prHead = pr && forgeOf(r.key).headRef(pr);
