@@ -270,3 +270,11 @@ test("jira changes: an empty first poll starts the cursor at the poll, so the ne
   expect(w.jql().at(-1)).toMatch(/^project = ENG AND updated >= -\d+m ORDER BY updated ASC$/);
   expect(second.comments.map((c) => c.id)).toEqual(["900"]);
 });
+
+test("jira removeLabels removes only the named labels in one update", async () => {
+  const issues: Issue[] = [{ key: "ENG-1", labels: ["agent", "needs-human", "bug"] }];
+  const w = world(issues);
+  await jira(source(), w.io).removeLabels({ id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" }, ["needs-human"]);
+  expect(w.reqs).toEqual([{ method: "PUT", path: "issue/ENG-1", body: { update: { labels: [{ remove: "needs-human" }] } } }]);
+  expect(issues[0]!.labels).toEqual(["agent", "bug"]);
+});

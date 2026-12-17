@@ -219,6 +219,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       return bs.filter((x: any) => !isDone(x.inwardIssue)).map((x: any) => String(x.inwardIssue.key));
     },
     addLabels: (t, ls) => labels(t.ref, "add", ls),
+    removeLabels: (t, ls) => labels(t.ref, "remove", ls),
     listPhases: async (parent) => (await search(`parent = ${jql(parent.ref)} ORDER BY key`, ["summary", "description"])).all.map((i) => ({ ref: String(i.key), title: String(i.fields?.summary ?? ""), body: String(i.fields?.description ?? "") })),
     setPhase: (_parent, ref, status) => move(ref, status === "done" ? l.done[0]! : l.inProgress),
     // A remote link with the same global id is updated, not added again.

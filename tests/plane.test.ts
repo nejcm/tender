@@ -480,3 +480,11 @@ test.skipIf(process.env.TENDER_LIVE !== "plane")("plane live smoke: reads ready 
   const ready = (await tr.changes!()).tickets.filter((t) => t.state === "ready");
   if (ready[0]) expect((await tr.view(ready[0])).open).toBe(true);
 });
+
+test("plane removeLabels drops only the named labels' ids", async () => {
+  const items: PlaneItem[] = [{ seq: 1, labels: ["agent", "needs-human"] }];
+  const w = planeWorld(items);
+  await plane(source(), w.io).removeLabels({ id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" }, ["needs-human"]);
+  expect(w.reqs.filter((r) => r.method !== "GET").map((r) => r.body)).toEqual([{ labels: ["lb-agent"] }]);
+  expect(items[0]!.labels).toEqual(["agent"]);
+});

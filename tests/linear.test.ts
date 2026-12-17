@@ -570,3 +570,16 @@ test("linear changes: an empty first poll starts the cursor at the poll, so the 
   expect(second.comments.map((c) => c.id)).toEqual(["c1"]);
   expect(second.cursor).toBe(said.createdAt);
 });
+
+test("linear removeLabels removes each named label by id and nothing else", async () => {
+  const bodies: any[] = [];
+  const { io } = fakeIo();
+  io.fetch = (async (_url: string, init: any) => {
+    const b = JSON.parse(init.body);
+    bodies.push(b);
+    if (b.query.includes("issueLabels")) return Response.json({ data: { issueLabels: { nodes: [{ id: `l-${b.variables.n}`, parent: null }] } } });
+    return Response.json({ data: { issueRemoveLabel: { success: true } } });
+  }) as any;
+  await withLinearKey(() => linear(lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })), io).removeLabels({ id: "ENG-1", ref: "ENG-1", title: "t", body: "", url: "u" }, ["in-progress", "needs-human"]));
+  expect(bodies.filter((b) => b.query.startsWith("mutation")).map((b) => [/\{ (\w+)\(/.exec(b.query)![1], b.variables.l])).toEqual([["issueRemoveLabel", "l-in-progress"], ["issueRemoveLabel", "l-needs-human"]]);
+});

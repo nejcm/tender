@@ -257,6 +257,8 @@ export interface Tracker {
   /** Open tickets blocking `t`, as ids or URLs; throws when they cannot all be read. */
   blockers?(t: Ticket): Promise<string[]>;
   addLabels?(t: Ticket, labels: string[]): Promise<void>;
+  /** Removes `labels` and nothing else; the hub calls it to clear tender's state labels off a ticket closed outside its merge. */
+  removeLabels?(t: Ticket, labels: string[]): Promise<void>;
   listPhases?(parent: Ticket): Promise<{ ref: string; title: string; body: string }[]>;
   setPhase?(parent: Ticket, ref: string, status: "in-progress" | "done"): Promise<void>;
   /** Whether a webhook request carries this tracker's signature; it reads a clone, so the body stays unread. */
@@ -282,8 +284,8 @@ export type HubTracker = RunnerTracker & {
 export const PHASES = ["createPhase", "listPhases", "setPhase"] as const;
 export const INTAKE = ["fileTicket", "findMarker", "reopen", "addLabels"] as const;
 export type With<K extends keyof Tracker> = Tracker & Required<Pick<Tracker, K>>;
-/** A tracker with the phases and intake groups, `ownComments`, `createTicket` and `blockers`, as the built-ins are. */
-export type FullTracker = With<(typeof PHASES)[number] | (typeof INTAKE)[number] | "ownComments" | "createTicket" | "blockers">;
+/** A tracker with the phases and intake groups, `ownComments`, `createTicket`, `blockers` and `removeLabels`, as the built-ins are. */
+export type FullTracker = With<(typeof PHASES)[number] | (typeof INTAKE)[number] | "ownComments" | "createTicket" | "blockers" | "removeLabels">;
 
 /** Where intake files: the repo, and its `tracker.<system>` block for the filing source, if any. */
 export type Target = { repo: string; config?: unknown };

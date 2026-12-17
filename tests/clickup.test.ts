@@ -415,3 +415,11 @@ test.skipIf(process.env.TENDER_LIVE !== "clickup")("clickup live smoke: reads re
   const ready = (await tr.changes!()).tickets.filter((t) => t.state === "ready");
   if (ready[0]) expect((await tr.view(ready[0])).open).toBe(true);
 });
+
+test("clickup removeLabels deletes only the named tags", async () => {
+  const tasks: ClickUpTask[] = [{ n: 1, tags: ["agent", "needs-human", "bug"] }];
+  const w = clickupWorld(tasks);
+  await clickup(source(), w.io).removeLabels({ id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" }, ["needs-human"]);
+  expect(w.reqs.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`)).toEqual([`DELETE task/ENG-1/tag/needs-human?custom_task_ids=true&team_id=${CU_TEAM}`]);
+  expect(tasks[0]!.tags).toEqual(["agent", "bug"]);
+});

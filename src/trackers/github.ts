@@ -173,6 +173,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       return b;
     },
     addLabels: (t, labels) => withLabels(t.repo!, labels, () => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, ...labels.flatMap((x) => ["--add-label", x])])).then(() => {}),
+    removeLabels: (t, labels) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, ...labels.flatMap((x) => ["--remove-label", x])]).then(() => {}),
     listPhases: async (parent) =>
       (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     setPhase: (parent, ref, status) =>

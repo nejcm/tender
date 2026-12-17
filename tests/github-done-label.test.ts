@@ -30,3 +30,9 @@ test("done: an issue merged straight from In Review loses every tender state lab
   await github(gh(), g.io, ["acme/web"]).done({ ...ticket(3), labels: ["in-review", "In-Progress", "bug"] });
   expect(g.cmds).toEqual(["gh issue close 3 --repo acme/web", "gh issue edit 3 --repo acme/web --remove-label in-progress --remove-label in-review"]);
 });
+
+test("removeLabels removes the named labels in one edit and leaves the issue open or closed as it is", async () => {
+  const g = fakeIo();
+  await github(gh(), g.io, ["acme/web"]).removeLabels(ticket(3), ["in-progress", "needs-human"]);
+  expect(g.cmds).toEqual(["gh issue edit 3 --repo acme/web --remove-label in-progress --remove-label needs-human"]);
+});

@@ -206,13 +206,14 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
       return b;
     },
     addLabels: async (t, labels) => void calls.push(`label ${t.id} [${labels}]`),
+    removeLabels: async (t, labels) => void calls.push(`unlabel ${t.id} [${labels}]`),
     listPhases: async () => subs.map((x) => ({ body: "", ...x })),
     setPhase: async (_t, ref, st) => void calls.push(`set ${ref} ${st}`),
   };
   return { tr, calls, subs, asked, ready: () => s.ready ?? [] };
 }
 
-const OPTIONAL: string[] = [...PHASES, ...INTAKE, "ownComments", "createTicket", "blockers", "toReadyToMerge", "linkPr"];
+const OPTIONAL: string[] = [...PHASES, ...INTAKE, "ownComments", "createTicket", "blockers", "toReadyToMerge", "linkPr", "removeLabels"];
 /** `tr` with every optional capability removed: a tracker that implements only the required core. */
 export const requiredOnly = (tr: Tracker): Tracker => Object.fromEntries(Object.entries(tr).filter(([k]) => !OPTIONAL.includes(k))) as unknown as Tracker;
 

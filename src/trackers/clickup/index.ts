@@ -82,7 +82,7 @@ const cached = <T>(f: () => Promise<T>) => {
     }));
 };
 
-type ClickUpTracker = With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "createPhase" | "listPhases" | "setPhase">;
+type ClickUpTracker = With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "removeLabels" | "createPhase" | "listPhases" | "setPhase">;
 
 export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUpTracker {
   const api = (method: string, path: string, body?: object) => rest(io, method, path, body);
@@ -274,6 +274,10 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
       return bs.filter((b) => !closedOf(b)).map((b) => keyOf(l, b) ?? String(b.url || b.id));
     },
     addLabels: (t, ls) => addLabels(t, ls),
+    async removeLabels(t, ls) {
+      await scope(t.ref);
+      for (const n of ls) await api("DELETE", task(t.ref, `/tag/${encodeURIComponent(n)}`));
+    },
     async createPhase(parent, title, description, go) {
       const p = await item(parent.ref);
       if (!within(p)) throw outside(parent.ref);

@@ -112,7 +112,9 @@ Keys every source has:
 | `readyLabel` | string | `agent` | the label that hands a ticket to tender |
 | `needsHumanLabel` | string | `needs-human` | the park label, see [Parked](lifecycle.md) |
 
-A GitHub source polls every repo in `repos` and tracks status with labels. A ticket is done when the issue is closed, unless it was closed as not planned or duplicate, which counts as canceled.
+A ticket closed outside tender's own merge (by hand, or by a `Closes #n` merge the gate did not make) whose task was ever claimed loses the needs-human label and the tracker's other state labels once the hub sees it closed ([`unlabel`](hub-api.md#tracker-writes)); the ready label and every other label stay, and so does its state.
+
+A GitHub source polls every repo in `repos` and tracks status with labels. A ticket is done when the issue is closed, unless it was closed as not planned or duplicate, which counts as canceled. When tender merges the PR it closes the issue and removes these labels; an issue closed any other way loses them too (see above).
 
 | key | default |
 |---|---|
