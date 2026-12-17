@@ -141,7 +141,7 @@ function decoded(agent: AgentName, out: string): string[] {
 }
 
 // Escapes and invisible characters inside a token would evade a plain search, then `clean` would rebuild it downstream.
-const squashed = (s: string) => strip(s).replace(/[\s\p{Cf}]/gu, "");
+const squashed = (s: string) => strip(s).replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, "");
 
 /** Runs the judge agent in a fresh dir of its own under `root`, with no repo, under nono with only its provider's network unless `sandbox` is `none`, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec, sandbox: Repo["sandbox"] = "nono") {

@@ -321,7 +321,13 @@ export async function refreshCodexCopies(io: Io, sessions: () => { win: string; 
 }
 
 function loginTokens(dir: string): string[] {
-  const t = JSON.parse(readIn(dir, "auth.json", MAX_AUTH) ?? "{}")?.tokens ?? {};
+  const text = readIn(dir, "auth.json", MAX_AUTH) ?? "{}";
+  let t: any;
+  try {
+    t = JSON.parse(text)?.tokens ?? {};
+  } catch {
+    throw new Error("auth.json is not valid JSON");
+  }
   return ["access_token", "refresh_token", "id_token"].map((k) => t[k]).filter((v): v is string => typeof v === "string" && v.length > 0);
 }
 

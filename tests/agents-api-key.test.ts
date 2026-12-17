@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENTS } from "../src/agents";
@@ -107,6 +108,35 @@ test("unsandboxed, an API-key source gives the primary and the judge the key's e
     expect(judged.tokens!()).toEqual([readFileSync(join(root, source.file!), "utf8").replace(/[\r\n]+$/, "")]);
     expect(primary.shellEnv).toStartWith("{ set +x; } 2>/dev/null\n");
     for (const purpose of ["helper", "probe"] as const) expect(await source.resolve(io, { ...target, purpose })).toEqual({});
+  }
+});
+
+test("an unsandboxed judge's key is read once, so a file gone after that read still leaves its output check; a file grown past 4 KiB after its stat is refused", async () => {
+  const io = fakeIo().io;
+  const path = fakeApiKey("claude");
+  const source = AGENTS.claude.auth["api-key"]!;
+  const real = fs.openSync;
+  let opens = 0;
+  const open = spyOn(fs, "openSync").mockImplementation(((p: fs.PathLike, ...rest: never[]) => {
+    if (p === path && opens++) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+    return (real as (...a: unknown[]) => number)(p, ...rest);
+  }) as typeof fs.openSync);
+  try {
+    const judged = await source.resolve(io, { dir: join(root, "j"), nono: false, purpose: "judge" });
+    expect([opens, judged.tokens!()]).toEqual([1, [FAKE_API_KEY]]);
+  } finally {
+    open.mockRestore();
+  }
+  writeFileSync(path, "a".repeat(64 * 1024), { mode: 0o600 });
+  const realStat = fs.fstatSync;
+  const stat = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => Object.assign(realStat(fd), { size: 10 })) as typeof fs.fstatSync);
+  const read = spyOn(fs, "readSync");
+  try {
+    expect(source.health(io, false).status).toBe("broken");
+    expect(read.mock.calls.map((c) => (c as unknown[])[3])).toEqual([4097]);
+  } finally {
+    stat.mockRestore();
+    read.mockRestore();
   }
 });
 
