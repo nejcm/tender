@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { type Check, checks, doctor, preflight, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
@@ -499,10 +499,26 @@ test("doctor probes the Antigravity login store and its token file for read deni
 test("doctor: the agy start check runs with the session's sidecar HOME and XDG dirs, whatever the runner's", () => {
   const bin = join(root, "bin");
   mkdirSync(bin);
+  for (const name of ["env", "tail"]) symlinkSync(Bun.which(name)!, join(bin, name));
   writeFileSync(join(bin, "agy"), `#!/bin/sh\n[ "$HOME" = '${join(root, "wt.antigravity")}' ] && [ "$XDG_CONFIG_HOME" = '${join(root, "wt.antigravity/.config")}' ] && [ "$XDG_DATA_HOME" = '${join(root, "wt.antigravity/.local/share")}' ] && [ "$CODEX_HOME" = '${join(root, "wt.codex")}' ] && echo 1.5.31 || { echo "HOME $HOME" >&2; exit 1; }\n`, { mode: 0o755 });
-  const run = Bun.spawnSync(["bash", "-c", script([]) + startsCheck("antigravity", join(root, "wt"))], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, XDG_CONFIG_HOME: join(root, ".config"), XDG_DATA_HOME: join(root, ".local/share") } });
+  const run = Bun.spawnSync(["/bin/bash", "-c", script([]) + startsCheck("antigravity", join(root, "wt"))], { env: { PATH: bin, HOME: root, XDG_CONFIG_HOME: join(root, ".config"), XDG_DATA_HOME: join(root, ".local/share") } });
   expect([run.exitCode, run.stderr.toString()]).toEqual([0, ""]);
   writeFileSync(join(bin, "agy"), "#!/bin/sh\necho 'agy: Permission denied' >&2; exit 126\n", { mode: 0o755 });
-  const res = Bun.spawnSync(["bash", "-c", script([]) + startsCheck("antigravity", join(root, "wt"))], { env: { PATH: `${bin}:/usr/bin:/bin` } });
+  const res = Bun.spawnSync(["/bin/bash", "-c", script([]) + startsCheck("antigravity", join(root, "wt"))], { env: { PATH: bin } });
   expect([res.exitCode, res.stderr.toString().trim()]).toEqual([1, "agy --version failed in the sandbox: agy: Permission denied"]);
+});
+
+test("doctor: on the Antigravity login, names each nono repo whose agy helper gets a copy of it, or why it gets none", async () => {
+  const cfg = config({ repos: [{ name: "acme/web", agentClis: ["agy"] }, { name: "acme/api", agentClis: [] }, { name: "acme/raw", agentClis: ["agy"], sandbox: "none" }], hub: undefined, runner: { ...BARE.runner, auth: { antigravity: "login" } } });
+  const notes = async () => {
+    const lines: string[] = [];
+    await doctor(cfg, fakeIo().io, TENDER_DIR, (m) => lines.push(m), "darwin");
+    return lines.filter((l) => l.includes("helper agy"));
+  };
+  expect(await notes()).toEqual([expect.stringMatching(/^acme\/web: its agentClis helper agy gets no Antigravity login: .*run `tender auth antigravity`$/)]);
+  const token = join(root, ".antigravity-tender/login/.gemini/antigravity-cli/antigravity-oauth-token-unified");
+  mkdirSync(dirname(token), { recursive: true, mode: 0o700 });
+  chmodSync(join(root, ".antigravity-tender"), 0o700);
+  writeFileSync(token, JSON.stringify({ token: { access_token: "a", refresh_token: "r", expiry: "2020-01-01T00:00:00Z" } }), { mode: 0o600 });
+  expect(await notes()).toEqual(["acme/web: its agentClis helper agy runs on a copy of tender's Antigravity login in each session's <ID>.antigravity, which the session can read"]);
 });
