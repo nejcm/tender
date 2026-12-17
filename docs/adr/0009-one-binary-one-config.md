@@ -1,20 +1,15 @@
 # ADR 0009: one binary, one config, enforced layering
 
-## Decision
-
-- One repo and one compiled `tender` binary with role subcommands (`hub …`, `runner …`); developer commands stay top-level ([CLI](../config.md#cli)).
-- One `tender.json` with strict `hub`, `runner` and `dev` sections; the few keys both hub and runner read stay top-level. A runner with no hub URL uses the in-process hub built from the `hub` section.
-- `tests/boundary.test.ts` enforces which modules each role may import. Only `src/local.ts` and `tender.ts` compose hub and runner code in one process.
-- Stores have no migrations: a schema change bumps the store's version, and a store at another version must be deleted.
+tender is one repo and one binary with role subcommands, configured by one `tender.json` whose role sections are strict. `tests/boundary.test.ts` enforces which modules each role may import. Stores have no migrations: a schema change bumps the store's version, and an old store must be deleted.
 
 ## Why
 
-- Shared types, store and protocol would need versioning across repos for no gain while tender is in alpha.
-- A key that means nothing for a role is an error that names it, not silently ignored, and one file keeps solo use to one config.
-- The split erodes without a check.
+- Separate repos would have to version the shared types, store and protocol, which buys nothing while tender is in alpha.
+- One file keeps solo use, where hub and runner run together, to one config, and a key a role does not read is an error that names it instead of being silently ignored.
+- The role split erodes without a check.
 - While nobody runs a hub, rebuilding a store is cheaper than migration code.
 
 ## Options considered
 
-- **Separate repos or binaries per role.** Only if size or dependencies (OpenTUI, nono) ever hurt the developer install.
-- **Three config files.** A solo host needs hub and runner together.
+- **Separate repos or binaries per role.** Worth it only if size or dependencies (OpenTUI, nono) ever hurt the developer install.
+- **One config file per role.** A solo host needs hub and runner together.

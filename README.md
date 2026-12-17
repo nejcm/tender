@@ -2,7 +2,7 @@
 
 # tender — agent workflow
 
-Move a GitHub issue or Linear ticket to **ready**, and `tender` starts a Claude Code, Codex or Antigravity session for it: in its own git clone, inside the [nono](https://github.com/nolabs-ai/nono) sandbox, in a tmux window you can attach to. The agent implements the ticket, runs the tests, pushes `agent/<ID>` and writes a PR file; `tender` opens the PR, labeled `tender`, and moves the ticket to **In Review**. A single host runs a [local hub](docs/config.md#local-hub) inside `tender runner run`; several hosts each run a `node` of one served hub.
+Move a GitHub, Linear, Jira, Plane or ClickUp ticket to **ready**, and `tender` starts a Claude Code, Codex or Antigravity session for it: in its own git clone, inside the [nono](https://github.com/nolabs-ai/nono) sandbox, in a tmux window you can attach to. The agent implements the ticket, runs the tests, pushes `agent/<ID>` and writes a PR file; `tender` opens the PR, labeled `tender`, and moves the ticket to **In Review**. A single host runs a [local hub](docs/config.md#local-hub) inside `tender runner run`; several hosts each run a `node` of one served hub.
 
 - **Watch and steer locally.** `tmux attach -t tender`, or open its clone in your editor. Codex sessions are interactive, so they also land in the ChatGPT/Codex app history. `tender status` shows an Antigravity session's live state as `unknown`. Claude sessions run without Remote Control: they hold an inference-only token (nono's phantom, or the setup-token without a sandbox), which cannot open Remote Control sessions.
 - **Runs where you are.** Directly on your machine (sandboxed by nono), or unsandboxed (`sandbox: "none"`, on a VM or your own machine; sessions then read what your user can, a local hub's store included). Same code, same config.
@@ -63,6 +63,7 @@ The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender r
 - [Hand-off](docs/hand-off.md): `open` / `resume` to take a session over
 - [Watching sessions](docs/watching.md): `status`, `watch`, `tail`, live state
 - [Config reference](docs/config.md): `tender.json` and `.tender/config.yaml`
+- Trackers: [GitHub](docs/trackers/github.md), [Linear](docs/trackers/linear.md), [Jira](docs/trackers/jira.md), [Plane](docs/trackers/plane.md), [ClickUp](docs/trackers/clickup.md): setup, webhooks, rate limits; [tracker plugins](docs/tracker-plugins.md) for any other
 - [Clones, sandbox and cleanup](docs/sandbox.md): isolation details
 - [Factory](docs/factory.md): what only tender does, the session environment rungs, what is left to skills, and the research behind it
 - [Intake](docs/intake.md): scripts that file tickets from signals

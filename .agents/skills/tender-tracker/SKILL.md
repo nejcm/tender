@@ -9,7 +9,7 @@ Ask the user for the path to their tender clone, the directory that holds `tende
 
 ## 1. Ask: plugin or built-in
 
-- **Plugin** (the default): the user's own adapter, at `trackers/<name>.ts`, or `trackers/<name>/index.ts` for several files, in the directory of the `tender.json` passed with `--config`, or of `~/.config/tender/tender.json`. A `tender.json` found only in the working directory loads no plugin. `<name>` matches `[a-z][a-z0-9-]{0,31}`, is not `pr` and no built-in's name (`github`, `linear`, `jira`, `tender`, and any other the registry in `<tender>/src/trackers/registry.ts` lists).
+- **Plugin** (the default): the user's own adapter, at `trackers/<name>.ts`, or `trackers/<name>/index.ts` for several files, in the directory of the `tender.json` passed with `--config`, or of `~/.config/tender/tender.json`. A `tender.json` found only in the working directory loads no plugin. `<name>` matches `[a-z][a-z0-9-]{0,31}`, is not `pr` and no built-in's name (`github`, `linear`, `jira`, `plane`, `clickup`, `tender`, and any other the registry in `<tender>/src/trackers/registry.ts` lists).
 - **Built-in**: a contribution to tender, in `<tender>/src/trackers/<name>/` (or `<name>.ts`), registered like `jira`: add the adapter to the registry list in `src/trackers/registry.ts` and export its source type in `src/trackers/index.ts`. Core code outside `src/trackers/` must not name the tracker: add its name and site to the `NAMED` pattern in `tests/boundary.test.ts`, which catches only the names it lists. A change the core needs is a contract gap: fix it in the contract, for every tracker.
 
 ## 2. Map the API
@@ -19,7 +19,7 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | Contract | <tracker> API |
 |---|---|
 | ids | `id`, `externalId`, `ref`; `id` must match `[A-Za-z0-9][A-Za-z0-9-]{0,63}` |
-| `claim` / `toReview` / `done` | the status write; `toReview` and `park` call `go` right before it |
+| `claim` / `toReview` / `done` | the status write; `toReview`, `toReadyToMerge` and `park` call `go` right before it |
 | `park` / `parked` | the needs-human label |
 | `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
 | `comment` / `comments` | the comment endpoints and their author; set `stableAuthor: true` on the adapter only when `author` is a handle no other user can take (a login, an email), so a repo's `feedbackAuthors` may name it; otherwise ticket comments are trusted only through `tender hub link`, and the hub logs at start a source with no linked user |
@@ -58,7 +58,7 @@ For a plugin, `chmod go-w` the `trackers/` directory and the plugin's files, own
 
 ## 6. Document the setup
 
-For a plugin, write a `README.md` in its folder (or tell the user, for a single file); for a built-in, update `docs/config.md` (the source keys and the env table), `docs/setup.md` and `docs/hub-api.md`. Cover:
+For a plugin, write a `README.md` in its folder (or tell the user, for a single file); for a built-in, write `docs/trackers/<name>.md` (as `docs/trackers/jira.md`), link it from `README.md`, and update `docs/config.md` (the source keys and the env table), `docs/setup.md` and `docs/hub-api.md`. Cover:
 
 - **Secrets:** each `secretEnv` name, what it holds, the scopes or the dedicated user it needs, and that it goes in `.env` on the hub host (the `hub serve` host, or a solo host whose `tender runner run` runs a local hub); runners read no tracker and need none.
 - **Feed:** `changes`, polled every 20 s, or the webhook at `POST /v1/hooks/<name>` on the hub, with its signing secret; say which.

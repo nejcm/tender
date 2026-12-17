@@ -5,7 +5,8 @@ import type { Io } from "../types";
 import { quote } from "../util";
 
 // Characters provider keys and tokens use; none needs escaping in the JSON the CLIs' setup writes.
-const KEY_CHARS = "A-Za-z0-9._~+/=-";
+const KEY_CHARS = "A-Za-z0-9._~+/=:@%?&,#;-";
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const KEY = new RegExp(`^[${KEY_CHARS}]{1,4096}$`);
 // What health and the launch script both drop: trailing CR and LF, nothing else.
 const unEol = (s: string) => s.replace(/[\r\n]+$/, "");
@@ -59,7 +60,7 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
         const path = join(io.home, file);
         const v = route.env_var;
         // Tracing off first: an inherited SHELLOPTS=xtrace would print the key. The mode and EOL tests are health's.
-        const shellEnv = `{ set +x; } 2>/dev/null\n[[ -f ${quote(path)} && $(ls -ln ${quote(path)}) == -r[w-][x-]------* ]] && ${v}="$(cat ${quote(path)})" && ${v}=\${${v}%"\${${v}##*[!$'\\r\\n']}"} && [[ $${v} =~ ^[${KEY_CHARS}]+$ ]] || { echo ${quote(`${path} must be a private API key file (chmod 600) of ${KEY_CHARS}`)} >&2; exit 1; }\nexport ${v}\n`;
+        const shellEnv = `{ set +x; } 2>/dev/null\n[[ -f ${quote(path)} && $(ls -ln ${quote(path)}) == -r[w-][x-]------* ]] && ${v}="$(cat ${quote(path)})" && ${v}=\${${v}%"\${${v}##*[!$'\\r\\n']}"} && _re=${quote(`^[${KEY_CHARS.replace("A-Za-z", LETTERS)}]+$`)} && [[ $${v} =~ $_re ]] && (( \${#${v}} <= 4096 )) && unset _re || { echo ${quote(`${path} must be a private API key file (chmod 600) of ${KEY_CHARS}`)} >&2; exit 1; }\nexport ${v}\n`;
         return { shellEnv, ...(script && { sandboxSetup: script }), ...(purpose === "judge" && { tokens: () => [key] }) };
       }
       return {

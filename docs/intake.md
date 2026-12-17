@@ -282,13 +282,13 @@ The script runs from `baseBranch`, so an auto-merged agent PR could change it. `
 
 ## Judge
 
-An opt-in LLM pass that scores shadow tickets. It is off until the host's `tender.json` has a `judge` block:
+An opt-in LLM pass that scores shadow tickets. It is off until the host's `tender.json` has a `judge` block, which needs `hub.intake`:
 
 ```json
 "hub": { "judge": { "agent": "claude", "model": "sonnet", "maxPerRun": 10 } }
 ```
 
-`agent` is `claude`, `codex` or `antigravity`, `model` is required (there is no default: pick one your login can use, e.g. `sonnet` or `haiku` for Claude, `gpt-5.6-luna` for Codex, `gemini-4-neon-high` for Antigravity), and `maxPerRun` (default 10) caps agent calls per `tender intake` run across all rules, asks still waiting for a runner included.
+`agent` is `claude`, `codex` or `antigravity`, `model` is required (there is no default: pick one your login can use, e.g. `sonnet` or `haiku` for Claude, `gpt-5.6-luna` for Codex, `gemini-4-neon-high` for Antigravity), and `maxPerRun` (1-100, default 10) caps agent calls per `tender intake` run across all rules, asks still waiting for a runner included.
 
 - **When:** on every `tender intake` run, after each rule files its run (not only when the rule is due). The hub never starts an agent: it reads the tracker and `tender.db`, then proposes a [judge task](hub-api.md#routes) holding the prompt, and a runner (`tender runner run`, unless an agent's `runner.auth` source is [`hub`](auth.md#codex-on-the-hub)) claims it beside its sessions, runs the agent and reports the reply. The next `tender intake` checks the reply and acts on it, so a verdict lands one run (about 15 minutes) after it is asked. A run in flight takes one of the runner's `maxConcurrent` slots. Nothing runs in the poll loop. Turning `hub.judge` off cancels the asks still waiting, as does disabling a rule (its asks) or removing it from `.tender/config.yaml`; a full run also cancels the asks, guardrail ones too, queued under another `hub.judge.agent`, and asks the current agent instead, so no runner calls an agent `tender runner doctor` no longer warns about. Until that run, a runner can still claim an old ask, and one it already started still calls the old agent.
 - **What it reads:** every open ticket an enabled rule filed (`intake_seen`) that is in shadow (no ready or needs-human label, read fresh from the tracker) and has no verdict: no `judge` event in `tender.db` and no comment starting `tender: judge` that tender's own tracker user (the `gh` user, the Linear API key's user, the Jira account) posted on the ticket, other than one the hub relayed for an agent (it ends with a `tender-hub:` marker line). The tracker is the truth: with `tender.db` deleted, the comment stops a second call; the same text from anyone else does not.
