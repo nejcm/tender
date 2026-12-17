@@ -168,6 +168,18 @@ test("a long run of near-matches is redacted in linear time", () => {
   expect(performance.now() - start).toBeLessThan(2000);
 });
 
+test("a key header with no END followed by a long run of spaces, armour headers or a short last line is redacted in linear time", () => {
+  const start = performance.now();
+  for (const s of [`-----BEGIN PRIVATE KEY-----${" ".repeat(500_000)}!`, `-----BEGIN PRIVATE KEY-----\nab${" ".repeat(500_000)}!`, `-----BEGIN PGP PRIVATE KEY BLOCK-----${"\nA: \\".repeat(100_000)}`, `-----BEGIN PGP PRIVATE KEY BLOCK-----${"\\\\n".repeat(200_000)}`, `-----BEGIN PRIVATE KEY----- ${"\n ".repeat(200_000)}!`]) redactEnv(s);
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
+test("a cut PGP block's line breaks, backslash runs and escaped breaks in armour header values, or repeated BEGIN markers, are redacted in linear time", () => {
+  const start = performance.now();
+  for (const s of [`-----BEGIN PGP PRIVATE KEY BLOCK-----${"\n".repeat(200_000)}!`, `-----BEGIN PGP PRIVATE KEY BLOCK-----\nC:${"\\n".repeat(100_000)}`, `-----BEGIN PGP PRIVATE KEY BLOCK-----\nC: \\n${"\\".repeat(200_000)}x`, `-----BEGIN PGP PRIVATE KEY BLOCK-----\nC: ${"\\nAA".repeat(50_000)}`, `-----BEGIN PGP PRIVATE KEY BLOCK-----\nV: x${"\r\n\\n".repeat(50_000)}!`, "-----BEGIN PGP PRIVATE KEY BLOCK-----\nA: \\n".repeat(5_000)]) redactEnv(s);
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
 test("a 1 MiB run of any prefixed shape's prefix, alone or joined by a separator, is redacted in linear time", () => {
   const prefixes = ["ghp_", "github_pat_", "sk-", "AKIA", "xoxb-", "lin_api_", "eyJ", "tdr_", "Authorization: Bearer "];
   const runs = prefixes.flatMap((p) => ["", "-", "_", ".", "a-", "Aa1_-"].map((sep) => (p + sep).repeat(Math.ceil(2 ** 20 / (p + sep).length))));
@@ -379,4 +391,53 @@ test("an escaped quote after a header, a CR or space before a key block's newlin
     expect(redactEnv(raw!)).toBe(want!);
     expect(redactEnv(want!)).toBe(want!);
   }
+});
+
+const PGP_BODY = Array(4).fill("FAKEPGP0".repeat(8));
+const PGP = ["-----BEGIN PGP PRIVATE KEY BLOCK-----", "Version: GnuPG v2", "Comment: probe key", "", ...PGP_BODY, "=AbCd", "-----END PGP PRIVATE KEY BLOCK-----"].join("\n");
+
+test("a PGP private key block is redacted whole, with or without armour headers, and to the end of the text when cut", () => {
+  const bare = PGP.replace("Version: GnuPG v2\nComment: probe key\n\n", "");
+  for (const block of [PGP, bare]) {
+    expect(redact(`key:\n${block}\nafter`)).toBe("key:\n[redacted]\nafter");
+    expect(redactEnv(`key:\n${block}\nafter`)).toBe("key:\n[redacted]\nafter");
+    expect(redactEnv(`TOKEN=${block}\nnext`)).toBe("TOKEN=[redacted]\nnext");
+  }
+  for (const cut of [PGP.slice(0, PGP.indexOf("=AbCd") - 10), PGP.slice(0, PGP.indexOf("Comment") + 4), PGP.slice(0, PGP.indexOf("=AbCd") + 3)]) {
+    expect(redact(`key:\n${cut}`)).toBe("key:\n[redacted]");
+    expect(redactEnv(`key:\n${cut}`)).toBe("key:\n[redacted]");
+  }
+  const cut = PGP.slice(0, PGP.indexOf("=AbCd") - 10);
+  expect(redact(JSON.stringify({ k: cut }))).toBe('{"k":"[redacted]"}');
+  expect(redactEnv(JSON.stringify({ cmd: `API_KEY=${JSON.stringify({ k: cut })}` }))).not.toContain("FAKEPGP0");
+  expect(redact(JSON.stringify({ k: cut.replace("Comment: probe key", 'Comment: "prod" C:\\keys') }))).toBe('{"k":"[redacted]"}');
+  const begin = "-----BEGIN PGP PRIVATE KEY BLOCK-----";
+  for (const f of [redact, redactEnv]) for (const raw of [`${begin}\nVersion: GnuPG v2\n\nFAKEPGP0FAK`, `${begin}\r\n\r\nFAKEPGP0FAK`, `${begin}\\nVersion: x\\r\\n\\nFAKEPGP0FAK`]) expect(f(raw)).toBe("[redacted]");
+  for (const raw of [
+    `${begin}\nVersion: GnuPG v2\nComment: C:\\new\\key\n\n${PGP_BODY[0]}`,
+    `${begin}\nComment: path\\\nVersion: x\n\n${PGP_BODY[0]}`,
+    `${begin}\nComment: ${"\\".repeat(6)}n\nVersion: x\n\n${PGP_BODY[0]}`,
+  ])
+    for (const text of [raw, JSON.stringify({ k: raw }), JSON.stringify(JSON.stringify({ k: raw }))]) {
+      expect(redact(text)).not.toContain("FAKEPGP0");
+      expect(redactEnv(text)).not.toContain("FAKEPGP0");
+    }
+  expect(redact("look for -----BEGIN PRIVATE KEY-----\nError: no such file")).toBe("look for [redacted]\nError: no such file");
+  expect(redact("expected -----BEGIN PRIVATE KEY----- header")).toBe("expected [redacted] header");
+});
+
+test("exitLines pairs PGP key markers: a whole block is redacted and a cut one is dropped from its BEGIN to the end of the pane", () => {
+  expect(exitLines(`\nbefore\n${PGP}\nerr\nexit status 1\n`)).toBe("before\n[redacted]\nerr\nexit status 1");
+  expect(exitLines(`\nbefore\n${PGP.slice(0, -40)}\nerr\nexit status 1\n`)).toBe("before\nexit status 1");
+  expect(exitLines(`\n${PGP.split("\n").slice(3).join("\n")}\nerr\nexit status 1\n`)).toBe("err\nexit status 1");
+});
+
+test("a header whose credential starts with a key header, or whose quotes are escaped, keeps no part of its credential", () => {
+  for (const f of [redact, redactEnv]) {
+    expect(f("Authorization: Bearer -----BEGIN PRIVATE KEY-----FAKE")).toBe("[redacted]");
+    expect(f("Authorization: Bearer -----BEGIN PRIVATE KEY-----FAKE next")).toBe("[redacted] next");
+    expect(f("Authorization: Bearer -----BEGIN PRIVATE KEY----- next")).toBe("[redacted] next");
+    for (const raw of ['{\\"Authorization\\": \\"Bearer abc123\\"}', "{\\'Authorization\\': \\'Bearer abc123\\'}", JSON.stringify(JSON.stringify({ headers: { Authorization: "Bearer abc123" } }))]) expect(f(raw)).not.toContain("abc123");
+  }
+  expect(redactEnv("TOKEN=a keep Authorization: Bearer -----BEGIN PRIVATE KEY-----FAKE")).toBe("TOKEN=[redacted] keep [redacted]");
 });

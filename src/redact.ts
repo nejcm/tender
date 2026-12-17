@@ -8,6 +8,14 @@ const atWord = (re: RegExp, glued?: string) => new RegExp(String.raw`(?:\b|(?<=\
 // A token body of at least `n` characters with a digit in it, which an identifier like `keyghp_handler` lacks.
 const fullBody = (chars: string, n: number) => `(?=${chars}{0,${n - 1}}\\d)${chars}{${n}}`;
 
+// The credential stops at an escaped \n, \r or \t, where printed JSON may start the next header.
+const AUTH_HEADER = atWord(/Authorization(?:\\?["'])?[ \t]*:[ \t]*(?:\\?["'])?(?:Bearer|Basic)[ \t]+(?:(?!\\[nrt])[^\s"'`])+/gi);
+
+// A real or escaped (once or more, as in JSON printed inside JSON) line break.
+const LINE_BREAK = String.raw`(?:\r?\n|(?:\\+r)?\\+n)`;
+// An escaped n or r in an armour header value breaks the line only before a blank line or the next header, so `Comment: C:\new` stays one value.
+const ARMOUR_VALUE = String.raw`(?:[^\r\n\\]|\\+(?:[^\\rn\r\n]|(?=[\r\n]|$)|[rn](?!\\+[rn]|[\r\n]|[A-Za-z][\w-]*:)))*`;
+
 // Each shape's shortest match is at least REDACTED's length, so redacting never lengthens text past a cap.
 export const TOKEN_SHAPES = [
   atWord(/gh[pousr]_[A-Za-z0-9]{20,}/g, `gh[pousr]_${fullBody("[A-Za-z0-9]", 36)}`),
@@ -20,9 +28,9 @@ export const TOKEN_SHAPES = [
   atWord(/eyJ[A-Za-z0-9_]{7,}\.[A-Za-z0-9_-]{2,}\.(?![A-Za-z0-9_-]{0,6}-----BEGIN )(?:[A-Za-z0-9_-]{7,}?(?=-----BEGIN )|[A-Za-z0-9_-]{7,})/g),
   atWord(/td[rjp]_(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g, `td(?:r_${fullBody("[A-Za-z0-9_-]", 43)}|j_${fullBody("[A-Za-z0-9_-]", 20)}|p_${fullBody("[A-Za-z0-9_-]", 32)})`),
   // After the prefixed shapes, whose tokens a cut block's base64-like runs would split, and before the header rule, which would take the BEGIN line; the END scan is bounded and stops at the next header, so a long text stays fast.
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,65536}?-----END [A-Z ]*PRIVATE KEY-----|(?:(?:\s|\\[nrt]?)*[A-Za-z0-9+/=]{20,})*)/g,
-  // The credential stops at an escaped \n, \r or \t, where printed JSON may start the next header.
-  atWord(/Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|Basic)[ \t]+(?:(?!\\[nrt])[^\s"'`])+/gi),
+  // A cut PGP block also takes its armour header lines (`Version: …`); a cut block of any kind, its short last line when the text ends there.
+  new RegExp(String.raw`-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S]){0,65536}?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?<=BLOCK-----)(?:${LINE_BREAK}+[A-Za-z][\w-]*:${ARMOUR_VALUE})+)?(?:(?:\s|\\[nrt]?)*[A-Za-z0-9+/=]{20,})*(?:${LINE_BREAK}+[A-Za-z0-9+/=]+\s*$)?)`, "g"),
+  AUTH_HEADER,
 ];
 
 // Only where no name character precedes, so each name is searched for a keyword once.
@@ -65,11 +73,13 @@ export function redactEnv(s: string): string {
   // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
   const spans: [number, number][] = [];
   const cover = new Int32Array(s.length);
+  const headerEnds: number[] = [];
   for (const re of TOKEN_SHAPES) {
     re.lastIndex = 0;
     for (let m; (m = re.exec(s)); ) {
       const end = m.index + m[0].length;
       spans.push([m.index, end]);
+      if (re === AUTH_HEADER) headerEnds.push(end);
       for (let i = m.index; i < end; i++) cover[i] = Math.max(cover[i]!, end);
     }
   }
@@ -81,6 +91,10 @@ export function redactEnv(s: string): string {
     while (i < s.length && (cover[i] || !isSpace(s, i))) i = cover[i] || i + 1;
     return (wsEnd = i);
   };
+  // A credential that a key header's space cut, as in `Bearer -----BEGIN PRIVATE KEY-----FAKE`, runs on as a value does.
+  for (const end of headerEnds) if (cover[end]) spans.push([end, wordEnd(end)]);
+  // wordEnd's memo assumes rising starts, and the assignments below start over from 0.
+  wsEnd = 0;
   for (let m; (m = ENV_NAME.exec(s)); ) {
     const start = m.index + m[0].length;
     if (start >= s.length || isSpace(s, start) || start < lineCovered) continue;
@@ -119,7 +133,7 @@ export function redactEnv(s: string): string {
 /** A session note as `excerpt` cuts it: stripped, then `redactEnv`, then cut, so neither an escape code nor the cut can split a secret from its name. */
 export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
 
-const KEY_MARK = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g;
+const KEY_MARK = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
 
 /** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: less the first line, which may have begun in history tmux dropped, a key body cut from its BEGIN or END, redacted while blocks are whole, then the last 20 non-blank lines and the status. */
 export function exitLines(raw: string) {

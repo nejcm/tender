@@ -1870,6 +1870,7 @@ test("a launch death keeps glued-shape, nested-quote, key-block and header secre
     [`BUILD_tdj_20261215_release_TOKEN=prefixghp_1${"a".repeat(35)}suffix`, "a".repeat(20)],
     [`SECRET="unmatched --password="two ${v}"`, v],
     [`BUILD_tdj_20261215_release_TOKEN='${pem}'`, v],
+    [`TOKEN=-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n${v}\n-----END PGP PRIVATE KEY BLOCK-----`, v],
   ];
   for (const [i, [line, secret]] of cases.entries()) {
     worktree("gh-1");
