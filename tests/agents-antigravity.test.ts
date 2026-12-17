@@ -480,29 +480,66 @@ test("an antigravity judge on the login source runs agy without Gemini API mode 
   }
 });
 
-test("an antigravity judge on the login source whose output holds a token of its copy, refreshed or not, is refused without the token", async () => {
+test("an unboxed antigravity judge gets GEMINI_API_KEY from its wrapper on api-key and the token copy on login, with no nono, profile or secret in its argv or env", async () => {
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  const exe = realpathSync(process.execPath);
+  fakeApiKey("antigravity");
+  const token = fakeAgyLogin();
+  try {
+    for (const source of ["api-key", "login"] as const) {
+      const cfg = config({ runner: { auth: { antigravity: source } } });
+      let given = "";
+      const { io, cmds } = fakeIo((argv, opts) => {
+        if (argv[0] === "mise") return { out: process.execPath };
+        const env = opts!.env!;
+        const dir = dirname(env.TMPDIR!);
+        expect([Object.keys(env).sort(), readdirSync(dir).sort()]).toEqual([["HOME", "LANG", "PATH", "TMPDIR"], ["cwd", "home", "tmp"]]);
+        for (const s of [FAKE_API_KEY, "ya29.fixture", "1//fixture-refresh"]) expect(JSON.stringify([argv, env])).not.toContain(s);
+        if (source === "api-key") {
+          expect(argv.slice(0, 2)).toEqual(["/bin/bash", "-c"]);
+          expect(argv.slice(4, 8)).toEqual(["env", `HOME=${join(dir, "home")}`, exe, "--settings"]);
+          const run = Bun.spawnSync([...argv.slice(0, 4), "printenv", "GEMINI_API_KEY"], { env: { ...env, SHELLOPTS: "xtrace" } });
+          expect(run.stderr.toString()).not.toContain(FAKE_API_KEY);
+          given = run.stdout.toString();
+        } else {
+          expect(argv.slice(0, 5)).toEqual(["env", `HOME=${join(dir, "home")}`, ...FILE_TOKENS, exe]);
+          expect(readFileSync(join(dir, "home", TOKEN_FILE), "utf8")).toBe(readFileSync(token, "utf8"));
+        }
+        return { out: JSON.stringify({ status: "SUCCESS", response: '{"worth":1}' }) };
+      });
+      expect(await runJudge(cfg, io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" }, undefined, undefined, "none")).toEqual({ reply: { worth: 1 } });
+      expect([given, cmds.some((c) => c.startsWith("nono"))]).toEqual([source === "api-key" ? `${FAKE_API_KEY}\n` : "", false]);
+    }
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("an antigravity judge on the login source whose output holds a token of its copy, refreshed or not, is refused without the token, boxed or not", async () => {
   const cfg = config({ runner: { auth: { antigravity: "login" } } });
   const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
   try {
-    fakeAgyLogin();
-    const reply = (reason: string) => ({ out: JSON.stringify({ status: "SUCCESS", response: JSON.stringify({ worth: 1, reason }) }) });
-    let logs: string[] = [];
-    const judge = async (run: (copy: string) => { code?: number; out: string; err?: string }) => {
-      const fake = fakeIo((argv) => (argv[0] === "mise" ? { out: process.execPath } : argv[0] === "nono" ? run(join(dirname(argv[4]!), "..", "home", TOKEN_FILE)) : undefined));
-      logs = fake.logs;
-      return runJudge(cfg, fake.io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" });
-    };
-    const refused = { error: "antigravity's output holds a token of its login copy, so it is not passed on" };
-    expect(await judge(() => reply("see 1//fixture-refresh"))).toEqual(refused);
-    expect(await judge(() => ({ code: 1, out: "", err: "agy: ya29.fixture rejected" }))).toEqual(refused);
-    const refreshed = (copy: string) => (writeFileSync(copy, JSON.stringify(agyToken({ access_token: "ya29.refreshed", refresh_token: "1//fixture-refresh", expiry: "2030-01-01T00:00:00Z" }))), reply("ya29.refreshed"));
-    expect(await judge(refreshed)).toEqual(refused);
-    expect(await judge((copy) => (rmSync(copy), reply("1//fixture-refresh")))).toEqual(refused);
-    const replaced = (said: string) => (copy: string) => (rmSync(copy), writeFileSync(copy, JSON.stringify(agyToken({ access_token: "ya29.new", refresh_token: "1//fixture-refresh", expiry: "2030-01-01T00:00:00Z" }))), chmodSync(copy, 0o644), reply(said));
-    expect(await judge(replaced("1//fixture-refresh"))).toEqual(refused);
-    expect(await judge(replaced("fine"))).toEqual({ reply: { worth: 1, reason: "fine" } });
-    expect(logs).toEqual([expect.stringContaining("intake: antigravity's login copy was not re-read after its run, so only the tokens written before it are checked: ")]);
-    expect(await judge(() => reply("fine"))).toEqual({ reply: { worth: 1, reason: "fine" } });
+    for (const sandbox of ["nono", "none"] as const) {
+      fakeAgyLogin();
+      const reply = (reason: string) => ({ out: JSON.stringify({ status: "SUCCESS", response: JSON.stringify({ worth: 1, reason }) }) });
+      let logs: string[] = [];
+      const judge = async (run: (copy: string) => { code?: number; out: string; err?: string }) => {
+        const fake = fakeIo((argv, opts) => (argv[0] === "mise" ? { out: process.execPath } : argv[0] === (sandbox === "nono" ? "nono" : "env") ? run(join(dirname(opts!.env!.TMPDIR!), "home", TOKEN_FILE)) : undefined));
+        logs = fake.logs;
+        return runJudge(cfg, fake.io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" }, undefined, undefined, sandbox);
+      };
+      const refused = { error: "antigravity's output holds a token of its login copy, so it is not passed on" };
+      expect(await judge(() => reply("see 1//fixture-refresh"))).toEqual(refused);
+      expect(await judge(() => ({ code: 1, out: "", err: "agy: ya29.fixture rejected" }))).toEqual(refused);
+      const refreshed = (copy: string) => (writeFileSync(copy, JSON.stringify(agyToken({ access_token: "ya29.refreshed", refresh_token: "1//fixture-refresh", expiry: "2030-01-01T00:00:00Z" }))), reply("ya29.refreshed"));
+      expect(await judge(refreshed)).toEqual(refused);
+      expect(await judge((copy) => (rmSync(copy), reply("1//fixture-refresh")))).toEqual(refused);
+      const replaced = (said: string) => (copy: string) => (rmSync(copy), writeFileSync(copy, JSON.stringify(agyToken({ access_token: "ya29.new", refresh_token: "1//fixture-refresh", expiry: "2030-01-01T00:00:00Z" }))), chmodSync(copy, 0o644), reply(said));
+      expect(await judge(replaced("1//fixture-refresh"))).toEqual(refused);
+      expect(await judge(replaced("fine"))).toEqual({ reply: { worth: 1, reason: "fine" } });
+      expect(logs).toEqual([expect.stringContaining("intake: antigravity's login copy was not re-read after its run, so only the tokens written before it are checked: ")]);
+      expect(await judge(() => reply("fine"))).toEqual({ reply: { worth: 1, reason: "fine" } });
+    }
   } finally {
     which.mockRestore();
   }

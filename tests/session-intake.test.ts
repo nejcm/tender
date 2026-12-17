@@ -1,12 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { existsSync, readdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AGENTS } from "../src/agents";
-import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseJudgeResult, parseResult } from "../src/intake-protocol";
+import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
+import { CODEX_AUTH } from "../src/agents/codex/login";
+import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseJudgeResult, parseResult } from "../src/intake-protocol";
 import { runIntake, runJudge, runTask } from "../src/session/intake";
 import { TENDER_DIR } from "../src/util";
-import { baseSha, CODEX_FEATURES, config, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, root, setBaseSha, useTempRoot } from "./helpers";
+import { spawnRun } from "../tender";
+import { baseSha, CODEX_FEATURES, config, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, root, setBaseSha, useTempRoot, withEnv } from "./helpers";
 
 useTempRoot();
 
@@ -112,7 +115,7 @@ test("a state file over MAX_STATE fails the run before it is read", async () => 
 test("runTask: a judge body asks the agent and answers a bounded verdict, never a throw; any other body is an intake run", async () => {
   const cfg = config();
   const { io } = fakeIo();
-  const judge = (o: object = {}) => ({ id: "T-1", body: JSON.stringify({ ask: "verdict", agent: "claude", model: "sonnet", prompt: "p", ...o }) });
+  const judge = (o: object = {}) => ({ id: "T-1", repo: "acme/web", body: JSON.stringify({ ask: "verdict", agent: "claude", model: "sonnet", prompt: "p", ...o }) });
   const dirs: string[] = [];
   const reply = (r: unknown) => async (_c: unknown, _io: unknown, dir: string) => (dirs.push(dir), JSON.stringify({ is_error: false, structured_output: r }));
   expect(await runTask(cfg, io, TENDER_DIR, judge(), "", reply({ worth: 1 }))).toEqual({ verdict: { reply: { worth: 1 } } });
@@ -127,8 +130,8 @@ test("runTask: a judge body asks the agent and answers a bounded verdict, never 
   expect(await runTask(cfg, io, TENDER_DIR, judge({ agent: "x" }), "", reply(1))).toEqual({ verdict: { error: "not a judge task this runner can run" } });
   expect(await runTask(cfg, io, TENDER_DIR, judge({ model: "a b" }), "", reply(1))).toEqual({ verdict: { error: "not a judge task this runner can run" } });
   expect(await runTask(cfg, io, TENDER_DIR, judge(), "", async () => { throw new Error("claude exited 1: boom"); })).toEqual({ verdict: { error: "claude exited 1: boom" } });
-  for (const body of ["{", "null", "1", "[]"]) expect(await runTask(cfg, io, TENDER_DIR, { id: "T-2", body })).toEqual({ result: { error: "T-2: its body is not a JSON object", rechecks: [] } });
-  expect(await runTask(cfg, io, TENDER_DIR, { id: "T-3", body: JSON.stringify({ rule: "acme/api:errs", rechecks: [] }) })).toEqual({ result: { error: "acme/api:errs: not a repo of this runner", rechecks: [] } });
+  for (const body of ["{", "null", "1", "[]"]) expect(await runTask(cfg, io, TENDER_DIR, { id: "T-2", repo: "acme/web", body })).toEqual({ result: { error: "T-2: its body is not a JSON object", rechecks: [] } });
+  expect(await runTask(cfg, io, TENDER_DIR, { id: "T-3", repo: "acme/web", body: JSON.stringify({ rule: "acme/api:errs", rechecks: [] }) })).toEqual({ result: { error: "acme/api:errs: not a repo of this runner", rechecks: [] } });
 });
 
 test("judge launches with the selected API-key route and a clean environment", async () => {
@@ -209,4 +212,136 @@ test("a rule id is matched to the runner's repo ignoring case, as session work i
   const { io } = fakeIo((a, o) => (collecting(a) ? (rules.push(o?.env?.TENDER_RULE), { out: "" }) : undefined));
   expect(await runIntake(config(), io, TENDER_DIR, { rule: "Acme/Web:errs", rechecks: [] })).toEqual({ findings: [], state: "", rechecks: [] });
   expect(rules).toEqual(["Acme/Web:errs"]);
+});
+
+const unboxed = () => config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }, { name: "acme/api", path: join(root, "src-api") }] });
+const verdict = (agent = "claude", model = "sonnet") => JSON.stringify({ ask: "verdict", agent, model, prompt: "p" });
+
+test("a rule of a repo with no sandbox runs without nono or a profile, on its scratch clone and state file, its declared secrets and the same limits, no other host env", async () => {
+  repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [SENTRY_TOKEN]\n    network: [sentry.io]\n    loopback: true\n";
+  const runs: { argv: string[]; secs?: number; max?: number; env?: Record<string, string> }[] = [];
+  const { io, cmds } = fakeIo();
+  const fake = io.run;
+  io.run = async (argv, cwd, secs, opts) => {
+    if (!collecting(argv)) return fake(argv, cwd, secs, opts);
+    const dir = dirname(opts!.env!.TENDER_STATE!);
+    runs.push({ argv, secs, max: opts?.max, env: opts?.env });
+    expect([readdirSync(dir).sort(), cwd]).toEqual([["clone", "state", "tmp"], join(dir, "clone")]);
+    expect(readFileSync(opts!.env!.TENDER_STATE!, "utf8")).toBe("prev");
+    writeFileSync(opts!.env!.TENDER_STATE!, "next");
+    return { code: 0, out: '{"key":"a","title":"A","body":""}', err: "" };
+  };
+  const out = await withEnv({ SENTRY_TOKEN: "s3cret", LINEAR_API_KEY: "lin" }, () => runIntake(unboxed(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] }, Buffer.from("prev").toString("base64")));
+  expect(out).toEqual({ findings: [{ key: "a", title: "A", body: "", facts: {} }], state: Buffer.from("next").toString("base64"), rechecks: [] });
+  const dir = dirname(runs[0]!.env!.TENDER_STATE!);
+  expect(runs).toEqual([{ argv: [join(dir, "clone", ".tender/intake/errs.sh")], secs: LIMITS.secs, max: LIMITS.bytes, env: { PATH: process.env.PATH!, HOME: root, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp"), TENDER_STATE: join(dir, "state"), TENDER_RULE: "acme/web:errs", SENTRY_TOKEN: "s3cret" } }]);
+  expect(cmds.some((c) => c.startsWith("nono "))).toBe(false);
+  expect(readdirSync(join(root, ".intake"))).toEqual([]);
+});
+
+test("a mixed runner boxes each intake and judge task as its repo runs: nono for a nono repo, none for a none repo", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  try {
+    const { io, cmds } = fakeIo((argv) => (argv[0] === "mise" ? { out: process.execPath } : argv.includes("--json-schema") ? { out: JSON.stringify({ is_error: false, structured_output: { worth: 1 } }) } : undefined));
+    const cfg = unboxed();
+    for (const [repo, boxed] of [["acme/web", false], ["acme/api", true], ["acme/web", false]] as const) {
+      const from = cmds.length;
+      expect(await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo, body: JSON.stringify({ rule: `${repo}:errs`, rechecks: [] }) })).toEqual({ result: { findings: [], state: "", rechecks: [] } });
+      expect(await runTask(cfg, io, TENDER_DIR, { id: "T-2", repo, body: verdict() })).toEqual({ verdict: { reply: { worth: 1 } } });
+      const ran = cmds.slice(from).filter((c) => c.includes("/errs.sh") || c.includes("--json-schema"));
+      expect(ran.map((c) => c.startsWith("nono run "))).toEqual([boxed, boxed]);
+    }
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("a judge task of a repo this runner does not have answers an error verdict and calls no agent", async () => {
+  const { io, cmds } = fakeIo();
+  const calls: unknown[] = [];
+  const call = async (...a: unknown[]) => (calls.push(a), "{}");
+  expect(await runTask(unboxed(), io, TENDER_DIR, { id: "T-1", repo: "acme/gone", body: verdict() }, "", call)).toEqual({ verdict: { error: "acme/gone: not a repo of this runner" } });
+  expect(await runTask(unboxed(), io, TENDER_DIR, { id: "T-1", repo: "not a repo", body: verdict() }, "", call)).toEqual({ verdict: { error: "not a repo: not a repo of this runner" } });
+  expect([calls, cmds]).toEqual([[], []]);
+});
+
+test("an unboxed judge gets its credential on each Claude and Codex source, no nono or profile, and nothing secret in its argv or env; only Codex's api-key runs a setup", async () => {
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  const access = `x.${Buffer.from(JSON.stringify({ exp: Math.trunc(Date.now() / 1000) + 7 * 86_400 })).toString("base64url")}.x`;
+  mkdirSync(dirname(join(root, CODEX_AUTH)), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, CODEX_AUTH), JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: access, refresh_token: "host-refresh", id_token: `x.${Buffer.from('{"sub":"u"}').toString("base64url")}.x`, account_id: "acct" } }), { mode: 0o600 });
+  fakeApiKey("claude");
+  fakeApiKey("codex");
+  const token = readFileSync(join(root, CLAUDE_TOKEN), "utf8");
+  const CLAUDE_ENV = ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_TMPDIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER"];
+  const cases = [
+    ["claude", "token", "CLAUDE_CODE_OAUTH_TOKEN", token],
+    ["claude", "api-key", "ANTHROPIC_API_KEY", FAKE_API_KEY],
+    ["codex", "api-key", "OPENAI_API_KEY", FAKE_API_KEY],
+    ["codex", "login", undefined, undefined],
+  ] as const;
+  try {
+    for (const [agent, source, name, secret] of cases) {
+      const cfg = config({ defaults: { sandbox: "none" }, runner: { auth: { [agent]: source } } });
+      let given = "";
+      const { io, cmds } = fakeIo((argv, opts) => {
+        if (argv[0] === "mise") return { out: process.execPath };
+        if (argv.includes("features")) return { out: CODEX_FEATURES };
+        const env = opts!.env!;
+        const home = agent === "claude" ? env.CLAUDE_CONFIG_DIR! : env.CODEX_HOME!;
+        expect(readdirSync(dirname(home)).sort()).toEqual(["cwd", "home", "tmp"]);
+        expect([Object.keys(env).sort(), env.HOME, env.TMPDIR]).toEqual([["HOME", "LANG", "PATH", "TMPDIR", ...(agent === "claude" ? CLAUDE_ENV : ["CODEX_HOME"])].sort(), root, join(dirname(home), "tmp")]);
+        for (const s of [FAKE_API_KEY, token, access]) expect(JSON.stringify([argv, env])).not.toContain(s);
+        if (name) {
+          expect(argv.slice(0, 2)).toEqual(["/bin/bash", "-c"]);
+          const run = Bun.spawnSync([...argv.slice(0, 4), "printenv", name], { env: { ...env, SHELLOPTS: "xtrace" } });
+          expect(run.exitCode).toBe(0);
+          expect(run.stderr.toString()).not.toContain(secret);
+          given = run.stdout.toString();
+        } else expect(argv[0]).toBe(realpathSync(process.execPath));
+        const written = existsSync(join(home, "auth.json")) ? JSON.parse(readFileSync(join(home, "auth.json"), "utf8")) : undefined;
+        expect(written).toEqual(source === "login" ? { auth_mode: "chatgpt", tokens: { access_token: access, id_token: expect.any(String), account_id: "acct", refresh_token: "" } } : agent === "codex" ? { auth_mode: "apikey", OPENAI_API_KEY: FAKE_API_KEY } : undefined);
+        expect(existsSync(join(home, ".claude.json"))).toBe(false);
+        return { out: agent === "claude" ? JSON.stringify({ is_error: false, structured_output: { worth: 1 } }) : '{"worth":1}' };
+      });
+      expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { reply: { worth: 1 } } }]);
+      expect(given).toBe(secret ? `${secret}\n` : "");
+      expect(cmds.some((c) => c.startsWith("nono"))).toBe(false);
+      expect(readdirSync(join(root, ".intake"))).toEqual([]);
+    }
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("unboxed, a rule or judge the runner's deadline kills is a typed timeout, and one exiting 124 at once a plain failure", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const cfg = config({ workspaceRoot: join(root, "ws"), defaults: { sandbox: "none" } });
+  let body = "";
+  const stub = (path: string) => (mkdirSync(dirname(path), { recursive: true }), writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 }));
+  stub(join(root, "bin", "claude"));
+  const claude = realpathSync(join(root, "bin", "claude"));
+  const which = spyOn(Bun, "which").mockImplementation((cmd) => (cmd === "claude" ? claude : null));
+  try {
+    const { io } = fakeIo();
+    const fake = io.run;
+    io.run = async (argv, cwd, secs, opts) => {
+      if (collecting(argv)) stub(argv[0]!);
+      else if (!argv.includes(claude)) return fake(argv, cwd, secs, opts);
+      return spawnRun(argv, cwd, Math.min(secs ?? 60, 1), opts);
+    };
+    const tasks = [{ id: "T-1", repo: "acme/web", body: JSON.stringify({ rule: "acme/web:errs", rechecks: [] }) }, { id: "T-2", repo: "acme/web", body: verdict() }];
+    for (const [run, timeout] of [["exec sleep 5", true], ["exit 124", false]] as const) {
+      body = run;
+      stub(claude);
+      const [rule, judge] = await Promise.all(tasks.map((t) => runTask(cfg, io, TENDER_DIR, t)));
+      const answer = (o: object) => ("result" in o ? o.result : "verdict" in o ? o.verdict : o) as { error?: string; timeout?: true };
+      expect([rule, judge].map((o) => [answer(o!).timeout ?? false, answer(o!).error?.includes(" exited 124")])).toEqual([[timeout, true], [timeout, true]]);
+      if (timeout) expect(answer(judge!).error).toBe("claude exited 124: claude timed out after 1s");
+      expect(answer(judge!).error).not.toContain(CLAUDE_TOKEN);
+    }
+  } finally {
+    which.mockRestore();
+  }
 });

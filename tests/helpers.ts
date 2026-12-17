@@ -716,7 +716,8 @@ export async function runIntakeTasks(cfg: Config, io: Io, at: number) {
 export async function runAsks(cfg: Config, io: Io, db: Database, at: number, call?: Parameters<typeof runTask>[5]) {
   const node = db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'node' AND name = 'intake-runner'").get()?.id ?? createIdentity(db, at, "node", "intake-runner");
   for (let c; (c = claimNext(db, at, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) {
-    const out = await runTask(cfg, io, TENDER_DIR, { id: `T-${c.task.id}`, body: c.task.body }, intakeState(db, c.task.id), call);
+    const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(c.task.repo_id)!.slug;
+    const out = await runTask(cfg, io, TENDER_DIR, { id: `T-${c.task.id}`, body: c.task.body, repo }, intakeState(db, c.task.id), call);
     const h = { taskId: c.task.id, attemptId: c.attemptId, fence: c.fence };
     reportResult(db, at, node, "verdict" in out ? { ...h, verdict: parseJudgeResult(out.verdict) } : { ...h, result: parseResult(out.result) });
   }

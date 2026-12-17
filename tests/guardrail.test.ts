@@ -1,9 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DB_FILE, openDb, recorder } from "../src/db";
 import { candidates, guardrailMarker, guardrailPrompt, guardrails, parseProposal, rejected } from "../src/guardrail";
 import { intake } from "../src/hub/intake-rules";
+import { SPECS } from "../src/intake-protocol";
+import { callJudge } from "../src/session/intake";
 import { register } from "../src/trackers";
 import { TENDER_DIR } from "../src/util";
 import { config, fakeIo, fakeTracker, guardrailCycle, repoFiles, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
@@ -243,6 +245,22 @@ test("runs inside tender intake after the rules, only when on and no single rule
     await intake(s.cfg, s.io, { now: now + 1, only, tracker: () => fakeTracker({}).tr });
     expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: failed, retried next run"))).toBe(runs);
   }
+});
+
+test("a guardrail ask on a repo with no sandbox is a proposal the runner's judge answers without nono", async () => {
+  const s = setup();
+  s.cfg.repos["acme/web"]!.sandbox = "none";
+  const judge = fakeIo((argv) => (argv[0] === "mise" ? { out: process.execPath } : { out: JSON.stringify({ is_error: false, structured_output: proposal() }) }));
+  const specs: unknown[] = [];
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  try {
+    await guardrailCycle(s.cfg, s.io, s.db, { left: 10 }, () => s.tr, (cfg, _io, dir, tenderDir, prompt, agent, spec, sandbox) => (specs.push(spec), callJudge(cfg, judge.io, dir, tenderDir, prompt, agent, spec, sandbox)));
+  } finally {
+    which.mockRestore();
+  }
+  expect([specs, s.filed()]).toEqual([[SPECS.proposal], [expect.stringContaining("Ban floating promises")]]);
+  expect(judge.cmds.filter((c) => !c.startsWith("mise "))).toEqual([expect.stringContaining(" --json-schema ")]);
+  expect(judge.cmds.some((c) => c.startsWith("nono"))).toBe(false);
 });
 
 test("a source whose workflow label is guardrail files nothing and makes no call", async () => {

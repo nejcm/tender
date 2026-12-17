@@ -85,6 +85,37 @@ test("a shared API-key source stores its env var or a pasted key as a private fi
   await expect(source.store(io, flow({}, ""))).rejects.toThrow("one line of printable characters");
 });
 
+test("unsandboxed, an API-key source gives the primary and the judge the key's export, the judge only its own setup, never the session's, and a helper or probe nothing", async () => {
+  const io = fakeIo().io;
+  const target = { dir: join(root, "j"), nono: false, purpose: "judge" } as const;
+  const generic = (setup?: { session: string; judge?: string }) => apiKey("example", "provider-key", { upstream: "https://api.example.com", env_var: "EXAMPLE_API_KEY" }, setup);
+  writeFileSync(join(root, "provider-key"), "example-key", { mode: 0o600 });
+  for (const agent of ["claude", "codex", "antigravity"] as const) fakeApiKey(agent);
+  const sources = [
+    [generic({ session: "S", judge: "J" }), "S", "J"],
+    [generic({ session: "S" }), "S", undefined],
+    [generic(), undefined, undefined],
+    [AGENTS.claude.auth["api-key"]!, expect.stringContaining(".claude.json"), undefined],
+    [AGENTS.claude.auth.token!, undefined, undefined],
+    [AGENTS.codex.auth["api-key"]!, expect.stringContaining("auth.json"), expect.stringContaining("auth.json")],
+    [AGENTS.antigravity.auth["api-key"]!, ":", ":"],
+  ] as const;
+  for (const [source, session, judge] of sources) {
+    const primary = await source.resolve(io, { ...target, purpose: "primary" });
+    expect([primary.sandboxSetup, await source.resolve(io, target)]).toEqual([session, { shellEnv: primary.shellEnv, ...(judge && { sandboxSetup: judge }) }]);
+    expect(primary.shellEnv).toStartWith("{ set +x; } 2>/dev/null\n");
+    for (const purpose of ["helper", "probe"] as const) expect(await source.resolve(io, { ...target, purpose })).toEqual({});
+  }
+});
+
+test("authCommand runs a source's shellEnv only when asked, before its setup; a resolution without one gets the same command either way", () => {
+  const argv = ["claude", "-p", "x"];
+  expect(authCommand([{ shellEnv: "export A=1\n" }], argv)).toEqual(argv);
+  expect(authCommand([{ shellEnv: "export A=1\n", sandboxSetup: "setup" }], argv, undefined, true)).toEqual(["/bin/bash", "-c", 'set +x\nexport A=1\nsetup\nexec "$@"', "tender-auth", ...argv]);
+  expect(authCommand([{ shellEnv: "export A=1\n" }], argv, undefined, true)).toEqual(["/bin/bash", "-c", 'set +x\nexport A=1\n\nexec "$@"', "tender-auth", ...argv]);
+  for (const auth of [[{ sandboxSetup: "setup" }], [{ domains: ["x"] }]]) expect(authCommand(auth, argv, quote, true)).toEqual(authCommand(auth, argv, quote));
+});
+
 test("an unsandboxed primary session's script exports the key from its private file; Codex also gets its auth.json", async () => {
   const io = fakeIo().io;
   const dir = join(root, "c");

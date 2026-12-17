@@ -107,8 +107,12 @@ export function writeAuthFiles(auth: AuthResolution, root?: string) {
   for (const [path, data] of Object.entries(auth.files?.(root) ?? {})) save(path, data);
 }
 
-export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: string) => s) {
-  const setup = auth.flatMap((a) => a.sandboxSetup ? [a.sandboxSetup] : []);
+/** `argv` behind each source's setup; with `exportEnv`, each source's `shellEnv` runs first, for a command no launch script exports it for. */
+export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: string) => s, exportEnv = false) {
+  const setup = auth.flatMap((a) => {
+    const lines = `${(exportEnv && a.shellEnv) || ""}${a.sandboxSetup ?? ""}`;
+    return lines ? [lines] : [];
+  });
   return setup.length ? ["/bin/bash", "-c", quote(`set +x\n${setup.join("\n")}\nexec "$@"`), "tender-auth", ...argv] : argv;
 }
 

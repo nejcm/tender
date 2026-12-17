@@ -2665,7 +2665,7 @@ test("an answer that keeps failing holds its slot and lease while the runner tic
 test.skipIf(process.getuid?.() === 0)("an intake root it cannot read starts nothing and is logged once a pass while held leases renew; a runner taking no intake never reads it", async () => {
   const h = setup();
   const a = h.node("a");
-  const b = h.node("b", false, { hub: undefined, defaults: { sandbox: "none" }, runner: { maxConcurrent: 1 } });
+  const b = h.node("b", false, { hub: undefined, runner: { maxConcurrent: 1, auth: { codex: "hub" } } });
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   a.live.wins = ["acme/web/gh-1"];
   const roots = [join(root, "a", ".intake"), join(root, "b", ".intake")];

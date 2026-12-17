@@ -21,7 +21,7 @@ export function storeSecret(io: Io, file: string, value: string) {
   return path;
 }
 
-// nono derives the CLI's base URL env var from the route name; unsandboxed, the launch script exports the real key and `setup` runs on it.
+// nono derives the CLI's base URL env var from the route name; unsandboxed, the session's launch script or the judge's wrapper exports the real key and `setup` runs on it.
 export function apiKey(name: string, file: string, route: Omit<CredentialRoute, "credential_key">, setup?: { session: string; judge?: string }): AuthSource {
   const health: AuthSource["health"] = (io) => {
     const path = join(io.home, file);
@@ -48,15 +48,15 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
         // Doctor's reach probe still needs the host: preflight already reports the key.
         return purpose === "probe" ? { domains: [new URL(route.upstream).hostname] } : {};
       }
+      const script = purpose === "probe" ? undefined : purpose === "judge" ? setup?.judge : setup?.session;
       if (!nono) {
-        if (purpose !== "primary") return {};
+        if (purpose !== "primary" && purpose !== "judge") return {};
         const path = join(io.home, file);
         const v = route.env_var;
         // Tracing off first: an inherited SHELLOPTS=xtrace would print the key. The mode and EOL tests are health's.
         const shellEnv = `{ set +x; } 2>/dev/null\n[[ -f ${quote(path)} && $(ls -ln ${quote(path)}) == -r[w-][x-]------* ]] && ${v}="$(cat ${quote(path)})" && ${v}=\${${v}%"\${${v}##*[!$'\\r\\n']}"} && [[ $${v} =~ ^[${KEY_CHARS}]+$ ]] || { echo ${quote(`${path} must be a private API key file (chmod 600) of ${KEY_CHARS}`)} >&2; exit 1; }\nexport ${v}\n`;
-        return { shellEnv, ...(setup?.session && { sandboxSetup: setup.session }) };
+        return { shellEnv, ...(script && { sandboxSetup: script }) };
       }
-      const script = purpose === "probe" ? undefined : purpose === "judge" ? setup?.judge : setup?.session;
       return {
         domains: [new URL(route.upstream).hostname],
         routes: { [name]: { ...route, credential_key: `file://${join(io.home, file)}` } },
