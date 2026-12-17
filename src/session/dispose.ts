@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { baseBranch, forgeOf } from "../forges";
 import type { Io, Repo } from "../types";
 import { agentBranch, GIT, Kept, localGit, SLOW_SECS, write } from "../util";
@@ -23,12 +23,12 @@ function nestedGit(wt: string) {
     // Sorted so the same tree always reports the same repo, whatever the filesystem's order.
     for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       if (++seen > SCAN_CAP) return `more than ${SCAN_CAP} entries`;
-      if (e.name === ".git" && d !== wt) return join(d, e.name);
+      if (e.name === ".git" && d !== wt) return relative(wt, join(d, e.name));
       kinds.set(e.name, e.isDirectory());
       if (e.isDirectory() && e.name !== ".git") dirs.push(join(d, e.name));
     }
     // A bare repo has no .git.
-    if (d !== wt && kinds.get("HEAD") === false && kinds.get("objects") && kinds.get("refs")) return d;
+    if (d !== wt && kinds.get("HEAD") === false && kinds.get("objects") && kinds.get("refs")) return relative(wt, d);
   }
 }
 

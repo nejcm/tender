@@ -129,7 +129,7 @@ test("keeps a clone holding a nested repository, node_modules included, or a .gi
   git(wt7, "-c", "protocol.file.allow=always", "push", "-q", join(wt7, "cache/remote.git"), "HEAD:refs/heads/x");
   git(wt7, "reset", "-q", "--hard", "origin/main");
   const nested = (wt: string, p: string) => kept(wt, `may hold a nested repository: ${p}`);
-  const held = [nested(wt1, join(wt1, "sub/.git")), "removed", nested(wt3, join(wt3, "node_modules/vendor/.git")), "removed", nested(wt5, join(wt5, "project/.git")), nested(wt6, join(wt6, "late/.git")), nested(wt7, join(wt7, "cache/remote.git"))];
+  const held = [nested(wt1, "sub/.git"), "removed", nested(wt3, "node_modules/vendor/.git"), "removed", nested(wt5, "project/.git"), nested(wt6, "late/.git"), nested(wt7, "cache/remote.git")];
   expect(await outcomes()).toEqual(held);
   expect((await outcomes()).filter((_, i) => held[i] !== "removed")).toEqual(held.filter((o) => o !== "removed"));
   expect(wts.map(existsSync)).toEqual([true, false, true, false, true, true, true]);
