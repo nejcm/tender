@@ -117,13 +117,21 @@ function judgeBox(cfg: Config, io: Io, tenderDir: string, dir: string, exe: stri
   return nonoRun("tender-judge", dir, grants);
 }
 
-// A reply's decode error quotes its text, so it is checked like the reply.
+// A reply's decode error quotes its text, so it is checked like the reply; stdout parsed, and any string in it that is JSON, too, before a decode error cuts a token short.
 function decoded(agent: AgentName, out: string): string[] {
   const texts: string[] = [];
-  const walk = (v: unknown): void => {
-    if (typeof v === "string") texts.push(v);
-    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) texts.push(k), walk(x);
+  const parsed = (s: string, depth: number) => {
+    try {
+      walk(JSON.parse(s), depth + 1);
+    } catch {}
   };
+  const walk = (v: unknown, depth = 0): void => {
+    if (typeof v === "string") {
+      texts.push(v);
+      if (depth < 4) parsed(v, depth);
+    } else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) texts.push(k), walk(x, depth);
+  };
+  parsed(out, 0);
   try {
     walk(agentReply(agent, out));
   } catch (e) {
@@ -133,7 +141,7 @@ function decoded(agent: AgentName, out: string): string[] {
 }
 
 // Escapes and invisible characters inside a token would evade a plain search, then `clean` would rebuild it downstream.
-const squashed = (s: string) => strip(s).replace(/[\s\u200c\u200d]/g, "");
+const squashed = (s: string) => strip(s).replace(/[\s\p{Cf}]/gu, "");
 
 /** Runs the judge agent in a fresh dir of its own under `root`, with no repo, under nono with only its provider's network unless `sandbox` is `none`, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec, sandbox: Repo["sandbox"] = "nono") {

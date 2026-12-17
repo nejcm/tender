@@ -325,11 +325,15 @@ test("an unboxed judge gets its credential on each Claude and Codex source, no n
       encoded = agent === "claude" ? `{"is_error":false,"structured_output":{"worth":1,"reason":"${escaped}"}}` : `{"worth":1,"reason":"${escaped}"}`;
       expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
       const key = secret ?? access;
-      const hidden = `${key.slice(0, 8)}\\u001b[0m${key.slice(8, 12)}\u200b${key.slice(12)}`;
+      const hidden = `${key.slice(0, 8)}\\u001b[0m${key.slice(8, 12)}\u200b${key.slice(12, 16)}\u2062${key.slice(16)}`;
       encoded = agent === "claude" ? `{"is_error":false,"structured_output":{"worth":1,"reason":"${hidden}"}}` : `{"worth":1,"reason":"${hidden}"}`;
       expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
+      if (agent === "claude") {
+        encoded = JSON.stringify({ is_error: true, result: `${"x".repeat(160)}${"!"}` }).replace("!", escaped);
+        expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, "sonnet") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
+      }
       encoded = "";
-      for (const shown of [key, `${key.slice(0, 8)}\x1b[31m${key.slice(8, 12)}\u200b\u200d${key.slice(12)}`]) {
+      for (const shown of [key, `${key.slice(0, 8)}\x1b[31m${key.slice(8, 12)}\u200b\u200d${key.slice(12, 16)}\u2063\u180e${key.slice(16)}`]) {
         leak = shown;
         expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
       }
@@ -362,6 +366,32 @@ test("a Codex login judge that swaps its auth.json for a FIFO or an oversized fi
       expect(logs).toEqual([expect.stringContaining("intake: codex's login copy was not re-read after its run, so only the tokens written before it are checked: ")]);
       said = access;
       expect(await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict("codex", "gpt-5") })).toEqual({ verdict: { error: "codex's output holds a token of its login copy, so it is not passed on" } });
+    }
+  } finally {
+    which.mockRestore();
+  }
+});
+
+test("an unboxed api-key judge that swaps the key file for a FIFO or an oversized file does not hang the runner, and its key is still checked", async () => {
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  const path = fakeApiKey("claude");
+  const cfg = config({ defaults: { sandbox: "none" }, runner: { auth: { claude: "api-key" } } });
+  try {
+    for (const swap of [(f: string) => Bun.spawnSync(["mkfifo", f]), (f: string) => writeFileSync(f, "x".repeat(65 * 1024), { mode: 0o600 })]) {
+      let said = "fine";
+      const { io } = fakeIo((argv) => {
+        if (argv[0] === "mise") return { out: process.execPath };
+        fs.rmSync(path);
+        swap(path);
+        return { out: JSON.stringify({ is_error: false, structured_output: { worth: 1, reason: said } }) };
+      });
+      expect(await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict("claude", "sonnet") })).toEqual({ verdict: { reply: { worth: 1, reason: "fine" } } });
+      fs.rmSync(path);
+      fakeApiKey("claude");
+      said = FAKE_API_KEY;
+      expect(await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict("claude", "sonnet") })).toEqual({ verdict: { error: "claude's output holds a token of its login copy, so it is not passed on" } });
+      fs.rmSync(path);
+      fakeApiKey("claude");
     }
   } finally {
     which.mockRestore();

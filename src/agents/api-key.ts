@@ -23,19 +23,19 @@ export function storeSecret(io: Io, file: string, value: string) {
 
 // nono derives the CLI's base URL env var from the route name; unsandboxed, the session's launch script (for a repo secret too) or the judge's wrapper exports the real key and `setup` runs on it.
 export function apiKey(name: string, file: string, route: Omit<CredentialRoute, "credential_key">, setup?: { session: string; judge?: string }): AuthSource {
-  const health: AuthSource["health"] = (io) => {
-    const path = join(io.home, file);
+  const read = (io: Pick<Io, "home">) => {
     try {
-      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const fd = openSync(join(io.home, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const st = fstatSync(fd);
-        if (st.isFile() && st.nlink === 1 && (st.mode & 0o7077) === 0 && st.size <= 4096 && KEY.test(unEol(readFileSync(fd, "utf8")))) return { status: "ok" };
+        const key = st.isFile() && st.nlink === 1 && (st.mode & 0o7077) === 0 && st.size <= 4096 ? unEol(readFileSync(fd, "utf8")) : "";
+        if (KEY.test(key)) return key;
       } finally {
         closeSync(fd);
       }
     } catch {}
-    return { status: "broken", reason: `${path} must be a private, non-empty API key file (chmod 600)` };
   };
+  const health: AuthSource["health"] = (io) => (read(io) ? { status: "ok" } : { status: "broken", reason: `${join(io.home, file)} must be a private, non-empty API key file (chmod 600)` });
   return {
     file,
     secretEnv: [route.env_var],
@@ -55,14 +55,9 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
         const v = route.env_var;
         // Tracing off first: an inherited SHELLOPTS=xtrace would print the key. The mode and EOL tests are health's.
         const shellEnv = `{ set +x; } 2>/dev/null\n[[ -f ${quote(path)} && $(ls -ln ${quote(path)}) == -r[w-][x-]------* ]] && ${v}="$(cat ${quote(path)})" && ${v}=\${${v}%"\${${v}##*[!$'\\r\\n']}"} && [[ $${v} =~ ^[${KEY_CHARS}]+$ ]] || { echo ${quote(`${path} must be a private API key file (chmod 600) of ${KEY_CHARS}`)} >&2; exit 1; }\nexport ${v}\n`;
-        const key = () => {
-          try {
-            return [unEol(readFileSync(path, "utf8"))].filter(Boolean);
-          } catch {
-            return [];
-          }
-        };
-        return { shellEnv, ...(script && { sandboxSetup: script }), ...(purpose === "judge" && { tokens: key }) };
+        // Read once: the judge runs unboxed and could swap the file for a FIFO before a re-read.
+        const key = purpose === "judge" ? read(io) : undefined;
+        return { shellEnv, ...(script && { sandboxSetup: script }), ...(key && { tokens: () => [key] }) };
       }
       return {
         domains: [new URL(route.upstream).hostname],
