@@ -1,12 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { type Check, checks, cliVersions, doctor, preflight, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
-import { BARE, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot, withEnv } from "./helpers";
+import { BARE, baseSha, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot, withEnv } from "./helpers";
 import { TENDER_DIR } from "../src/util";
+import * as oncue from "@nejcm/oncue";
+import { runnerPath } from "../src/service";
+import { spawnRun } from "../tender";
 import { noneWarnings } from "../src/config/config";
 
 useTempRoot();
@@ -117,7 +120,14 @@ test("doctor: each existing base clone ls-remotes its origin with tender's git a
   const { io, cmds } = fakeIo((a, o) => (a[3] === "ls-remote" ? (opts.push(o ?? {}), { code, err: "remote: Repository not found.\nfatal: repository 'https://github.com/acme/web.git/' not found\n" }) : undefined));
   const lines: string[] = [];
   expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
-  expect(cmds.filter((c) => c.includes(" ls-remote "))).toEqual([`git -C ${join(root, "src-web")} ls-remote -q origin HEAD`]);
+  const web = `git -C ${join(root, "src-web")}`;
+  expect(cmds.filter((c) => !c.endsWith(" --version"))).toEqual([
+    `${web} ls-remote -q origin HEAD`,
+    "gh repo view acme/web --json nameWithOwner,defaultBranchRef",
+    `${web} rev-parse --verify refs/remotes/origin/main^{commit}`,
+    `${web} ls-tree -z ${baseSha} -- .tender`,
+    `${web} ls-tree -r -z --long ${baseSha} -- .tender/config.yaml`,
+  ]);
   expect(opts[0]).toMatchObject({ detached: true, env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" } });
   code = 128;
   expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
@@ -612,15 +622,25 @@ test("doctor: on the Antigravity login, runs agy login --status with the agy fir
   for (const n of ["claude", "agy"]) writeFileSync(join(stale, n), "#!/bin/sh\n", { mode: 0o755 });
   process.env.PATH = `${bin}:${stale}`;
   expect(await run({})).toEqual(passed);
-  const which = spyOn(Bun, "which").mockReturnValue(null);
+  expect(seen.map((s) => s.env?.PATH)).toEqual(Array(2).fill(runnerPath()));
+  const which = spyOn(oncue, "which").mockReturnValue(undefined as any);
   try {
     const missing = await run({});
-    expect([missing.ok, missing.lines[0]]).toEqual([false, expect.stringMatching(/^antigravity login failed: no agy on the runner's PATH \(/)]);
+    expect([missing.ok, missing.lines[0]]).toEqual([false, expect.stringMatching(/^antigravity login failed: no agy on the runner's PATH \(.*\) doctor can run$/)]);
   } finally {
     which.mockRestore();
   }
   expect(seen).toEqual([]);
+  const planted = join(root, "acme/web/gh-1/bin");
+  mkdirSync(planted, { recursive: true });
+  writeFileSync(join(planted, "agy"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = `${planted}:${bin}`;
+  expect(await run({})).toEqual(passed);
+  expect(seen.map((s) => s.argv[0])).toEqual([exe, exe]);
+  expect(seen.every((s) => !s.env!.PATH!.split(":").includes(planted))).toBe(true);
   rmSync(token);
+  process.env.PATH = bin;
   const broken = await run({});
   expect([broken.lines, seen]).toEqual([[], []]);
 });
@@ -638,38 +658,46 @@ test("doctor: lists each agent CLI the config uses, every copy on the runner's P
   for (const d of dirs) mkdirSync(d);
   const exe = (d: string, n: string) => (writeFileSync(join(d, n), "#!/bin/sh\n", { mode: 0o755 }), join(d, n));
   const [a, b, c, real] = dirs as [string, string, string, string];
-  const VERSIONS: Record<string, { code?: number; out?: string; err?: string }> = {
-    [exe(a, "codex")]: { out: "codex-cli 0.160.0\n" },
-    [exe(b, "codex")]: { out: "codex-cli 0.178.0\n" },
+  const VERSIONS: Record<string, { code?: number; out?: string; err?: string; throws?: string }> = {
+    [exe(a, "codex")]: { out: "codex-cli 0.9.0\n" },
+    [exe(b, "codex")]: { out: "\x1b[32mmise node@22.11.0 active\x1b[0m\nproxy 127.0.0.1 in use\n\x1b[1mcodex-cli v0.178.0\x1b[0m\n" },
+    [exe(c, "codex")]: { throws: 'Executable not found in $PATH: "sh"' },
     [exe(real, "claude")]: { out: "2.1.300 (Claude Code)\n" },
     [exe(a, "agy")]: { out: "1.5.32\n" },
     [exe(b, "agy")]: { out: "1.5.17\n" },
-    [exe(c, "agy")]: { out: "agy dev build\n" },
+    [exe(c, "agy")]: { out: `agy dev build \x1b]8;;x\x07${"y".repeat(300)}\n` },
     [exe(real, "agy")]: { code: 1, err: "boom\nerror: no such flag\n" },
   };
   symlinkSync(join(real, "claude"), join(a, "claude"));
   symlinkSync(real, join(base, "same"));
-  const path = [a, b, join(base, "same"), c, real].join(":");
-  const { io, cmds } = fakeIo((argv) => VERSIONS[realpathSync(argv[0]!)] ?? (argv[1] === "--version" ? { code: 127 } : undefined));
-  const opts: (Record<string, string> | undefined)[] = [];
+  const listed = [a, b, join(base, "same"), c, real].join(":");
+  const path = `${relative(process.cwd(), b)}:${listed}`;
+  const { io, cmds } = fakeIo((argv) => {
+    if (argv[1] !== "--version") return undefined;
+    const v = VERSIONS[realpathSync(argv[0]!)];
+    if (v?.throws) throw new Error(v.throws);
+    return v ?? { code: 127 };
+  });
+  const opts: Parameters<typeof io.run>[3][] = [];
   const run = io.run;
-  io.run = (argv, cwd, secs, o) => (opts.push(o?.env), run(argv, cwd, secs, o));
+  io.run = (argv, cwd, secs, o) => (argv[1] === "--version" && opts.push(o), run(argv, cwd, secs, o));
   const lines: string[] = [];
   await cliVersions(config({ repos: [{ name: "acme/web", path: join(root, "src-web"), agentClis: ["agy"] }], runner: { auth: { codex: "login" } } }), io, path, (m) => lines.push(m));
   expect(lines).toEqual([
     `claude: sessions run ${join(a, "claude")} -> ${join(real, "claude")} (2.1.300)`,
     `WARN claude: sessions run ${join(a, "claude")} (2.1.300), older than 2.1.319, which tender needs for permissions.denyInsteadOfPrompting`,
-    `codex: sessions run ${join(a, "codex")} (0.160.0)`,
+    `codex: sessions run ${join(a, "codex")} (0.9.0)`,
     `codex: also on the runner's PATH, later: ${join(b, "codex")} (0.178.0)`,
-    `WARN codex: sessions run ${join(a, "codex")} (0.160.0), older than ${join(b, "codex")} (0.178.0) later on the runner's PATH`,
+    `codex: also on the runner's PATH, later: ${join(c, "codex")} (--version failed: Executable not found in $PATH: "sh")`,
+    `WARN codex: sessions run ${join(a, "codex")} (0.9.0), older than ${join(b, "codex")} (0.178.0) later on the runner's PATH`,
     `agy: sessions run ${join(a, "agy")} (1.5.32)`,
     `agy: also on the runner's PATH, later: ${join(b, "agy")} (1.5.17)`,
     `agy: also on the runner's PATH, later: ${join(root, "same", "agy")} -> ${join(real, "agy")} (--version failed: error: no such flag)`,
-    `agy: also on the runner's PATH, later: ${join(c, "agy")} (version unknown: agy dev build)`,
+    `agy: also on the runner's PATH, later: ${join(c, "agy")} (version unknown: ${`agy dev build ${"y".repeat(300)}`.slice(0, 200)})`,
     `WARN agy: copies on the runner's PATH differ: sessions run ${join(a, "agy")} (1.5.32), the newest; older: ${join(b, "agy")} (1.5.17)`,
   ]);
-  expect(cmds).toEqual([join(a, "claude"), join(a, "codex"), join(b, "codex"), join(a, "agy"), join(b, "agy"), join(root, "same", "agy"), join(c, "agy")].map((e) => `${e} --version`));
-  expect(opts.every((e) => e?.PATH === path)).toBe(true);
+  expect(cmds).toEqual([join(a, "claude"), join(a, "codex"), join(b, "codex"), join(c, "codex"), join(a, "agy"), join(b, "agy"), join(root, "same", "agy"), join(c, "agy")].map((e) => `${e} --version`));
+  expect(opts.every((o) => o?.env?.PATH === listed && o.max === 64 * 1024)).toBe(true);
   lines.length = 0;
   rmSync(join(a, "claude"));
   await cliVersions(config({ hub: undefined, runner: { ...BARE.runner, auth: undefined } }), io, [b, real].join(":"), (m) => lines.push(m));
@@ -679,40 +707,76 @@ test("doctor: lists each agent CLI the config uses, every copy on the runner's P
   expect(lines).toEqual([`WARN claude: not on the runner's PATH (${a})`]);
   lines.length = 0;
   await cliVersions(config({ defaults: { sandbox: "nono", agentClis: ["agy"] } }), io, [c, a, b, real].join(":"), (m) => lines.push(m));
-  expect(lines.at(-1)).toBe(`WARN agy: copies on the runner's PATH differ: sessions run ${join(c, "agy")} (version unknown: agy dev build), whose version is unknown; the newest is ${join(a, "agy")} (1.5.32); older: ${join(b, "agy")} (1.5.17)`);
+  expect(lines.at(-1)).toBe(`WARN agy: copies on the runner's PATH differ: sessions run ${join(c, "agy")} (version unknown: ${`agy dev build ${"y".repeat(300)}`.slice(0, 200)}), whose version is unknown; the newest is ${join(a, "agy")} (1.5.32); older: ${join(b, "agy")} (1.5.17)`);
+  lines.length = 0;
+  await cliVersions(config({ defaults: { sandbox: "nono", agentClis: ["agy"] } }), io, real, (m) => lines.push(m));
+  expect(lines.at(-1)).toBe(`WARN agy: sessions run ${join(real, "agy")} (--version failed: error: no such flag)`);
+  const codexListed = async (cfg: Parameters<typeof cliVersions>[0], judge?: { agent: string; repos: string[] }) => {
+    lines.length = 0;
+    await cliVersions(cfg, io, b, (m) => lines.push(m), judge);
+    return lines.some((l) => l.startsWith("codex: "));
+  };
+  expect(await codexListed(config())).toBe(false);
+  expect(await codexListed(config({ hub: { sources: [src()], intake: { enabled: ["acme/web:scan"] }, judge: { agent: "codex", model: "m" } } }))).toBe(true);
+  expect(await codexListed(config({ hub: undefined, runner: BARE.runner }), { agent: "codex", repos: ["ACME/web"] })).toBe(true);
+  expect(await codexListed(config({ hub: undefined, runner: BARE.runner }), { agent: "codex", repos: ["acme/other"] })).toBe(false);
+  mkdirSync(join(root, "src-web"));
+  repoFiles["config.yaml"] = "types:\n  - { name: web, match: { labels: [web] }, instructions: instructions/default.md, agent: codex }\n";
+  expect(await codexListed(config({ repos: [{ name: "acme/web", path: join(root, "src-web") }] }))).toBe(true);
   const planted = join(base, "acme/web/bin");
   mkdirSync(planted, { recursive: true });
   exe(planted, "codex");
-  VERSIONS[join(b, "codex")] = { out: "using pinned Codex\ncodex-cli 0.178.0\n" };
+  const empty = join(base, ".intake");
+  mkdirSync(empty);
   lines.length = 0;
   cmds.length = 0;
-  await cliVersions(config({ hub: undefined, runner: { ...BARE.runner, auth: { codex: "login" } } }), io, [planted, b].join(":"), (m) => lines.push(m));
-  expect(lines.filter((l) => l.includes("codex"))).toEqual([`WARN codex: ${join(planted, "codex")} not run: sessions can write it`, `codex: sessions run ${join(b, "codex")} (0.178.0)`]);
+  opts.length = 0;
+  await cliVersions(config({ hub: undefined, runner: { ...BARE.runner, auth: { codex: "login" } } }), io, [planted, empty, b].join(":"), (m) => lines.push(m));
+  expect(lines.filter((l) => l.includes("codex"))).toEqual([`WARN codex: ${join(planted, "codex")} not run: sessions can write it`, `codex: nono sessions run ${join(b, "codex")} (0.178.0)`]);
   expect(cmds.filter((c) => c.includes("codex"))).toEqual([`${join(b, "codex")} --version`]);
+  expect(opts.map((o) => o?.env?.PATH)).toEqual([b]);
 });
 
 test("doctor: a CLI copy sessions can write is listed without a version and never runs, not even through a dispatcher earlier on the PATH", async () => {
   const base = realpathSync(root);
-  const [disp, planted, intake, real] = ["disp", "acme/web/bin", ".intake/bin", "real"].map((d) => join(base, d)) as [string, string, string, string];
-  for (const d of [disp, planted, intake, real]) mkdirSync(d, { recursive: true });
+  const sys = [join(base, "sys")];
+  mkdirSync(sys[0]!);
+  for (const t of ["sh", "timeout"]) symlinkSync(Bun.which(t)!, join(base, "sys", t));
+  const [disp, linked, planted, intake, tools, real] = ["disp", "linked", "acme/web/bin", ".intake/bin", "acme/web/tools", "real"].map((d) => join(base, d)) as [string, string, string, string, string, string];
+  for (const d of [disp, linked, planted, intake, tools, real]) mkdirSync(d, { recursive: true });
   const ran = join(base, "planted-ran");
-  writeFileSync(join(disp, "claude"), `#!/bin/sh\nexport PATH="\${PATH#${disp}:}"\nexec claude "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(planted, "claude"), `#!/bin/sh\n: > ${ran}\necho 9.9.9\n`, { mode: 0o755 });
-  writeFileSync(join(intake, "claude"), `#!/bin/sh\n: > ${ran}\necho 9.9.8\n`, { mode: 0o755 });
-  writeFileSync(join(real, "claude"), "#!/bin/sh\necho '2.1.351 (Claude Code)'\n", { mode: 0o755 });
+  const plant = (f: string, v: string) => writeFileSync(f, `#!/bin/sh\n: > ${ran}\necho ${v}\n`, { mode: 0o755 });
+  const dispatcher = (dir: string) => writeFileSync(join(dir, "claude"), `#!/bin/sh\nexport PATH="\${PATH#${dir}:}"\nexec claude "$@"\n`, { mode: 0o755 });
+  dispatcher(disp);
+  plant(join(planted, "claude"), "9.9.9");
+  plant(join(intake, "claude"), "9.9.8");
+  plant(join(tools, "claude-helper"), "");
+  mkdirSync(join(base, "acme/web/gh-1"), { recursive: true });
+  plant(join(base, "acme/web/gh-1/claude"), "9.9.7");
+  symlinkSync(join(base, "acme/web/gh-1/claude"), join(linked, "claude"));
+  writeFileSync(join(real, "claude"), "#!/bin/sh\nclaude-helper 2>/dev/null\necho '2.1.351 (Claude Code)'\n", { mode: 0o755 });
   const { io } = fakeIo();
-  io.run = async (argv, _cwd, _secs, opts) => {
-    const p = Bun.spawnSync(argv, { env: opts?.env });
-    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
-  };
+  io.run = spawnRun;
   const lines: string[] = [];
-  await cliVersions(config(), io, [disp, planted, intake, real].join(":"), (m) => lines.push(m));
+  const say = (m: string) => void (m.includes(base) && lines.push(m));
+  await cliVersions(config(), io, [disp, linked, planted, intake, tools, real, ...sys].join(":"), say);
   expect(lines).toEqual([
+    `WARN claude: ${join(linked, "claude")} not run: sessions can write it`,
     `WARN claude: ${join(planted, "claude")} not run: sessions can write it`,
     `WARN claude: ${join(intake, "claude")} not run: sessions can write it`,
-    `claude: sessions run ${join(disp, "claude")} (2.1.351)`,
+    `claude: nono sessions run ${join(disp, "claude")} (2.1.351)`,
     `claude: also on the runner's PATH, later: ${join(real, "claude")} (2.1.351)`,
   ]);
+  expect(existsSync(ran)).toBe(false);
+  const omarchy = join(base, "home/.local/state/omarchy/agent-accounts/bin");
+  mkdirSync(omarchy, { recursive: true });
+  dispatcher(omarchy);
+  lines.length = 0;
+  await cliVersions(config(), io, [omarchy, planted, ...sys].join(":"), say);
+  expect(lines.filter((l) => !l.includes(planted))).toEqual([`WARN claude: ${join(omarchy, "claude")} not run: an Omarchy dispatcher with no other claude to run, which it would delete`]);
+  lines.length = 0;
+  await cliVersions(config(), io, [omarchy, planted, real, ...sys].join(":"), say);
+  expect(lines.filter((l) => !l.includes(planted))).toEqual([`claude: nono sessions run ${join(omarchy, "claude")} (2.1.351)`, `claude: also on the runner's PATH, later: ${join(real, "claude")} (2.1.351)`]);
   expect(existsSync(ran)).toBe(false);
 });
 

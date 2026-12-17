@@ -47,6 +47,7 @@ import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
 import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
+import type { HubJudge } from "./src/protocol";
 import { COMPILED, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
@@ -800,11 +801,12 @@ async function main(argv: string[]) {
   const routed = hub ? hub.route(fetch) : fetch;
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
-  if (cmd === "doctor")
-    return preflight(cfg, io, probeSources)
+  if (cmd === "doctor") {
+    const heard: { judge?: HubJudge } = {};
+    return preflight(cfg, io, probeSources, console.log, heard)
       .then(async (ready) => {
         for (const l of pluginLines()) console.log(l);
-        return (await doctor(cfg, io, TENDER_DIR)) && ready;
+        return (await doctor(cfg, io, TENDER_DIR, console.log, process.platform, heard.judge)) && ready;
       })
       .then(
         (ok) => process.exit(ok ? 0 : 1),
@@ -813,6 +815,7 @@ async function main(argv: string[]) {
           process.exit(1);
         },
       );
+  }
   if (cmd === "stats") {
     const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type" });
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
