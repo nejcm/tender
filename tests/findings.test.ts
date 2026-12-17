@@ -36,6 +36,49 @@ test("findings: each is sent to the hub once across polls, and its hash recorded
   expect(sidecar()).toEqual([1, 2, 3].map(hashOf));
 });
 
+test("findings: a configured type sends its label; an unknown, non-string or label-named type files without one, logged; the hash ignores the type", async () => {
+  const { sent, worker } = sink();
+  const { io, logs } = fakeIo();
+  writeFindings("gh-1", [f(1, { type: "bug" }), f(2, { type: "agent" }), f(3, { type: "type:bug" }), f(4, { type: ["bug"] }), f(5, { type: "__proto__" })]);
+  writeFileSync(join(dir(), "gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md", labels: { bug: "type:bug" } }));
+  await fileFindings(filing(), io, dir(), worker);
+  expect(sent.map((a) => a[3])).toEqual([{ ...f(1), label: "type:bug" }, f(2), f(3), f(4), f(5)]);
+  expect(logs.filter((l) => l.includes("is not a configured type, filed without a label"))).toHaveLength(4);
+  expect(sidecar()).toEqual([1, 2, 3, 4, 5].map(hashOf));
+  writeFindings("gh-1", [f(1, { type: "docs" })]);
+  await fileFindings(filing(), io, dir(), worker);
+  expect(sent).toHaveLength(5);
+});
+
+test("findings: a configured label the hub would refuse files the finding without it, logged, rather than losing it", async () => {
+  const { sent, worker } = sink();
+  const { io, logs } = fakeIo();
+  writeFindings("gh-1", [f(1, { type: "bug" })]);
+  writeFileSync(join(dir(), "gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md", labels: { bug: " bug" } }));
+  await fileFindings(filing(), io, dir(), worker);
+  expect(sent.map((a) => a[3])).toEqual([f(1)]);
+  expect(logs.some((l) => l.includes('label " bug" of type bug is not 1-100 trimmed characters'))).toBe(true);
+  writeFindings("gh-1", [f(2, { type: "esc" }), { title: "Big", body: "\ud800".repeat(2400) + "a".repeat(1560), type: "bug" }]);
+  writeFileSync(join(dir(), "gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md", labels: { esc: "a\x1b[2J", bug: "type:bug" } }));
+  await fileFindings(filing(), io, dir(), worker);
+  const big = sent.at(-1)![3] as object;
+  expect([sent.at(-2)![3], "label" in big, JSON.stringify(big).length > 15_900 && JSON.stringify({ ...big, label: "type:bug" }).length > 16_000]).toEqual([f(2), false, true]);
+  expect(logs.some((l) => l.includes("of type esc is not 1-100 trimmed characters of well-formed text without control characters"))).toBe(true);
+  expect(logs.some((l) => l.includes("of type bug would take the finding over 16000 characters of JSON"))).toBe(true);
+});
+
+test("findings: a malformed UTF-16 label is not sent, and no diagnostic logs a C1 control or line separator", async () => {
+  const { sent, worker } = sink();
+  const { io, logs } = fakeIo();
+  writeFindings("gh-1", [f(1, { type: "lone" }), f(2, { type: "c1" }), f(3, { type: "x\u0085y\u2028z\u009b" })]);
+  writeFileSync(join(dir(), "gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md", labels: { lone: "\ud800", c1: "a\u0085b\u2028c" } }));
+  await fileFindings(filing(), io, dir(), worker);
+  expect(sent.map((a) => a[3])).toEqual([f(1), f(2), f(3)]);
+  const said = logs.filter((l) => l.startsWith("finding gh-1:"));
+  expect(said).toHaveLength(3);
+  for (const l of said) expect(/[\p{Cc}\u2028\u2029]/u.test(l)).toBe(false);
+});
+
 test("findings: nothing is sent when the hub does not file for the ticket's tracker", async () => {
   const { sent, worker } = sink();
   writeFindings("gh-1", [f(1)]);
@@ -125,6 +168,40 @@ test("findings: GitHub files a plain issue with no labels and no parent; Linear 
   }) as any;
   expect(await withLinearKey(() => linear(lin(c), io).createTicket({ ...ticket(1), ref: "u-1" }, "T", "B"))).toBe("https://linear.app/x/ENG-9");
   expect(inputs).toEqual([{ teamId: "team-1", stateId: "s-todo", title: "T", description: "B" }]);
+});
+
+test("findings: GitHub files a typed one with its label, creating a missing label first; a label it cannot create is logged and left off", async () => {
+  const file = async (label: { code: number }, create: { code?: number; err?: string }) => {
+    const { io, cmds, logs } = fakeIo((a) => (a[2]?.startsWith("repos/acme/web/labels/") ? label : a[1] === "label" ? create : a[3] === "POST" ? { out: "https://github.com/acme/web/issues/9\n" } : undefined));
+    expect(await github(gh(), io, ["acme/web"]).createTicket(ticket(1), "T", "B", undefined, "type:needs fix")).toBe("https://github.com/acme/web/issues/9");
+    return { cmds: cmds.slice(1), logs };
+  };
+  const post = (...labels: string[]) => ["gh api -X POST repos/acme/web/issues -f title=T -f body=B", ...labels.map((x) => `-f labels[]=${x}`), "--jq .html_url"].join(" ");
+  expect((await file({ code: 0 }, {})).cmds).toEqual(["gh api repos/acme/web/labels/type%3Aneeds%20fix", post("type:needs fix")]);
+  expect((await file({ code: 1 }, {})).cmds).toEqual(["gh api repos/acme/web/labels/type%3Aneeds%20fix", "gh label create --repo acme/web -- type:needs fix", post("type:needs fix")]);
+  const denied = await file({ code: 1 }, { code: 1, err: "HTTP 403: Resource not accessible" });
+  expect(denied.cmds.at(-1)).toBe(post());
+  expect(denied.logs.some((l) => l.startsWith("label type:needs fix not created on acme/web, filed without it"))).toBe(true);
+});
+
+test("findings: Linear files a typed one with its label id; a label it cannot find is logged and left off", async () => {
+  const c = config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } });
+  const { io, logs } = fakeIo();
+  const inputs: any[] = [];
+  let labels: object[] = [{ id: "l-bug", parent: null }];
+  io.fetch = (async (_u: string, init: any) => {
+    const { query, variables } = JSON.parse(init.body);
+    if (query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: [{ id: "s-todo", name: "Todo", team: { id: "team-1" } }] } } });
+    if (query.includes("issueLabels")) return Response.json({ data: { issueLabels: { nodes: labels } } });
+    inputs.push(variables.i);
+    return Response.json({ data: { issueCreate: { issue: { id: "u-9", url: "https://linear.app/x/ENG-9" } } } });
+  }) as any;
+  const tr = linear(lin(c), io);
+  await withLinearKey(() => tr.createTicket({ ...ticket(1), ref: "u-1" }, "T", "B", undefined, "type:bug"));
+  labels = [];
+  await withLinearKey(() => tr.createTicket({ ...ticket(1), ref: "u-1" }, "T", "B", undefined, "type:bug"));
+  expect(inputs).toEqual([{ teamId: "team-1", stateId: "s-todo", title: "T", description: "B", labelIds: ["l-bug"] }, { teamId: "team-1", stateId: "s-todo", title: "T", description: "B" }]);
+  expect(logs.some((l) => l.includes('linear label "type:bug" not found') && l.endsWith("filed without it"))).toBe(true);
 });
 
 test("findings: the hub files them at the review move and links each from its ticket; skipped while parked, and once in review, with no claim to send them under", async () => {

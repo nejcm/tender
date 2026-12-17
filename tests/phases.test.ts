@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import type { Pr } from "../src/forges/forge";
 import { prFeedback } from "../src/hub/feedback";
-import { parsePhases, phaseProgress, syncPhases } from "../src/review/phases";
+import { parsePhases, phaseProgress, savedType, saveType, syncPhases } from "../src/review/phases";
+import type { TaskType } from "../src/types";
 import { config, fakeIo, hubTracker as fakeTracker, fakeTracker as nodeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, web, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
 import { nodeSetup, PR, t1 } from "./lifecycle";
 
@@ -290,7 +291,7 @@ test("syncPhases: only a type recorded with mirrorPhases mirrors; no key, no fil
   const type = (v: string) => writeFileSync(join(dir, "gh-1.type"), v);
   writePhases("gh-1", [phase("a", "todo")]);
   await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
-  for (const v of [JSON.stringify({ name: "default", instructions: "default.md" }), JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: "yes" }), JSON.stringify({ mirrorPhases: true }), JSON.stringify({ instructions: "x.md", mirrorPhases: true }), JSON.stringify({ name: "x", mirrorPhases: true }), "{not json", JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: true, pad: "x".repeat(4096) })]) {
+  for (const v of [JSON.stringify({ name: "default", instructions: "default.md" }), JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: "yes" }), JSON.stringify({ mirrorPhases: true }), JSON.stringify({ instructions: "x.md", mirrorPhases: true }), JSON.stringify({ name: "x", mirrorPhases: true }), "{not json", JSON.stringify({ name: "x", instructions: "x.md", mirrorPhases: true, pad: "x".repeat(128 * 1024) })]) {
     type(v);
     await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
   }
@@ -298,6 +299,21 @@ test("syncPhases: only a type recorded with mirrorPhases mirrors; no key, no fil
   mirrors("gh-1");
   await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
   expect(sent).toHaveLength(1);
+});
+
+test("saveType: the largest valid merged types round-trip with their finding labels; labels too big for the file are logged and left out, the type kept", () => {
+  const dir = join(root, "acme/web");
+  mkdirSync(dir, { recursive: true });
+  const typed = (n: number, label: string): TaskType[] => [...Array.from({ length: n }, (_, i) => ({ name: `t${i}`.padEnd(32, "x"), match: { labels: [label] }, instructions: "/p/x.md", output: "pr" as const })), { name: "default", instructions: "/p/default.md", output: "pr" }];
+  const worst = typed(99, "\x01".repeat(100));
+  const { io, logs } = fakeIo();
+  saveType(io, join(dir, "gh-1.type"), { ...worst[0]!, mirrorPhases: true }, worst);
+  expect(readFileSync(join(dir, "gh-1.type")).length).toBeGreaterThan(16 * 1024);
+  const saved = savedType(dir, "gh-1")!;
+  expect([saved.mirrorPhases, Object.keys(saved.labels).length, saved.labels[worst[98]!.name]]).toEqual([true, 99, "\x01".repeat(100)]);
+  saveType(io, join(dir, "gh-2.type"), { ...worst[0]!, mirrorPhases: true }, typed(300, "\x01".repeat(100)));
+  expect(savedType(dir, "gh-2")).toEqual({ name: worst[0]!.name, instructions: "/p/x.md", mirrorPhases: true, labels: {} });
+  expect(logs.filter((l) => l.endsWith("findings are filed without a label"))).toHaveLength(1);
 });
 
 test("syncPhases: logs the phase keys the hub dropped past its cap", async () => {

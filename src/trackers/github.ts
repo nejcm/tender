@@ -68,6 +68,12 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       return send();
     }
   };
+  const ensureLabel = async (repo: string, x: string) =>
+    (await io.run(["gh", "api", `repos/${repo}/labels/${encodeURIComponent(x)}`])).code === 0 ||
+    write(io, ["gh", "label", "create", "--repo", repo, "--", x]).then(
+      () => true,
+      (err) => /already exists/.test(err.message) || (io.log(`label ${x} not created on ${repo}, filed without it: ${err.message}`), false),
+    );
   const edit = (t: Ticket, add: string, ...more: string[]) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--add-label", add, ...more]);
   const comment = async (t: Ticket, body: string) => { await write(io, ["gh", "issue", "comment", t.ref, "--repo", t.repo!, "--body", `tender: ${body}`]); };
   return {
@@ -136,10 +142,11 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       if (!/^\d+$/.test(n)) throw new Error(`gh api graphql createIssue: unexpected output ${n.slice(0, 200)}`);
       return n;
     },
-    async createTicket(from, title, body, go) {
+    async createTicket(from, title, body, go, label) {
       if (!io.dry) await read(io, ["gh", "api", `repos/${from.repo}`, "--jq", ".full_name"]);
+      const labels = label && (io.dry || (await ensureLabel(from.repo!, label))) ? [label] : [];
       go?.();
-      return (await write(io, ["gh", "api", "-X", "POST", `repos/${from.repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`, "--jq", ".html_url"])).trim();
+      return (await write(io, ["gh", "api", "-X", "POST", `repos/${from.repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`, ...labels.flatMap((x) => ["-f", `labels[]=${x}`]), "--jq", ".html_url"])).trim();
     },
     async fileTicket(target, title, body, labels) {
       return withLabels(target.repo, labels, async () => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim());

@@ -91,6 +91,9 @@ export function mergeTypes(base: TaskType[], over: TaskType[]) {
   return [...kept.slice(0, -1), ...over.filter((o) => !base.some((t) => t.name === o.name)), kept.at(-1)!];
 }
 
+/** Each type a finding may be filed as, by name, with the first label it matches on. */
+export const findingLabels = (types: TaskType[]) => Object.fromEntries(types.flatMap((t) => (t.match ? [[t.name, t.match.labels[0]!]] : [])));
+
 /** The first type, in order, with a label the ticket has; `default` matches every ticket. */
 export const typeFor = (types: TaskType[], labels: string[] = []) => types.find((t) => !t.match || t.match.labels.some((l) => hasLabel(labels, l)))!;
 

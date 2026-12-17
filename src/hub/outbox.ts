@@ -5,8 +5,9 @@ import { createHash } from "node:crypto";
 import { MAX_FINDINGS, sanitized, unmention } from "../review/findings";
 import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK, ROUND_KEYS } from "../review/phases";
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
-import { clean, defang, excerpt, has, landed } from "../util";
+import { clean, defang, excerpt, has, hasLabel, landed } from "../util";
 import { plugins } from "../trackers/plugins";
+import { ownLabels } from "../intake";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, pause, pinBlocked, type Standing, standing } from "./tasks";
 
@@ -16,7 +17,7 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string };
+export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` and `readyLabel` are the needs-human and ready labels of the source the ref routes to. */
@@ -183,7 +184,9 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
       throw new Unconfirmed(`an earlier try may have filed it and ${r.adapter_id} cannot search for its marker`);
     }
     if (!tr.createTicket) throw new Superseded(skipped(r, `${r.adapter_id} has no createTicket here`), "unsupported");
-    await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\nFiled by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.\n\n${marker}`.trimStart(), go));
+    const workflow = [hit.readyLabel ?? "", hit.label ?? "", ...(route.sources ?? []).filter((s) => s.tracker === r.adapter_id).flatMap(ownLabels)];
+    const label = p.label && !hasLabel(workflow, p.label) ? p.label : undefined;
+    await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\nFiled by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.\n\n${marker}`.trimStart(), go, label));
   } else await tr.comment(t, text);
 }
 // `result` is "" once a create may have been sent (the adapter's `go`, after its own reads), then the ref it returned.
@@ -217,7 +220,7 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
     const key = `finding:T-${h.taskId}:${createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex")}`;
     if (!f.title || queued(key)) return out;
     if (count("SELECT count(*) AS n FROM outbox WHERE task_id = ? AND op = 'file'") >= MAX_FINDINGS) throw new HubError("bad_request", 400, `T-${h.taskId} files at most ${MAX_FINDINGS} findings`);
-    enqueue(db, at, actor, h.taskId, { op: "file", ...f }, key, h, ref);
+    enqueue(db, at, actor, h.taskId, { op: "file", ...f, ...(typeof h.body.label === "string" && { label: h.body.label }) }, key, h, ref);
     return { ...out, sent: 1 };
   }
   if (h.kind !== "phases") return out;

@@ -36,7 +36,7 @@ export async function restJson(io: Io, name: string, base: string, path: string,
     r = await send();
   }
   const text = await r.text();
-  if (!r.ok) throw new Error(`${name} ${r.status}: ${text.slice(0, 300)}`);
+  if (!r.ok) throw Object.assign(new Error(`${name} ${r.status}: ${text.slice(0, 300)}`), { response: { status: r.status, text } });
   return text ? JSON.parse(text) : {};
 }
 

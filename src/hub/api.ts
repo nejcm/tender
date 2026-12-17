@@ -4,6 +4,7 @@ import { GLOB_RULES, validGlob, validRepo } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES, parseAssessment } from "../review/merge";
 import { type Phase, parsePhases } from "../review/phases";
+import { fileableLabel } from "../review/findings";
 import { parseVerdict } from "../judge";
 import { parseProposal } from "../guardrail";
 import { adapter, ticketRefs } from "../trackers";
@@ -17,7 +18,7 @@ import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
-import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_ARTIFACT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
 import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
@@ -28,7 +29,7 @@ import { inbox, status } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -291,8 +292,9 @@ const artifact = (b: Body) => {
     if (extra !== undefined) throw bad(`a ${kind} body has no ${extra}`);
   };
   if (kind === "finding") {
-    only("title", "body");
+    only("title", "body", "label");
     optStr(body, "body");
+    if (body.label !== undefined && !fileableLabel(str(body, "label"))) throw bad("label must be 1-100 trimmed characters without control characters");
     if (!str(body, "title").trim()) throw bad("title must not be empty");
   }
   if (kind === "notes") {
@@ -991,6 +993,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const a = artifact(c.body);
         // Only the runner knows the PR exists, so only it may let a tracker close the parent.
         if (c.caller.bound && a.kind === "phases" && a.body.final) throw new HubError("scope_denied", 403, "only the runner sends final phases");
+        // The runner maps a finding's type to a label from its own config; a session's agent never picks one.
+        if (c.caller.bound && a.kind === "finding" && a.body.label !== undefined) throw new HubError("scope_denied", 403, "only the runner labels a finding");
         return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a });
       },
     },

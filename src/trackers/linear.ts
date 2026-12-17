@@ -233,8 +233,9 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
       return (await issueComments(t, since, "id")).filter((c) => c.author === me);
     },
     createPhase: async (parent, title, description, go) => (await create({ parentId: parent.ref, title, description }, go)).id,
-    async createTicket(_from, title, description, go) {
-      const { url } = await create({ title, description }, go);
+    async createTicket(_from, title, description, go, label) {
+      const labelIds = label ? await labelId(label).then((id) => [id], (e) => (io.log(`${e.message}; filed without it`), [])) : [];
+      const { url } = await create({ title, description, ...(labelIds.length && { labelIds }) }, go);
       if (io.dry) return url;
       if (typeof url !== "string" || !/^https:\/\/\S+$/.test(url)) throw new Error("linear issueCreate: no url returned");
       return url;

@@ -54,6 +54,15 @@ function rest(io: Io, site: string, method: string, path: string, body?: object,
   return restJson(io, "jira", `${site}/rest/api/2/`, path, { method, headers, body }, mutate);
 }
 
+const refusesLabels = (e: { response?: { status: number; text: string } }) => {
+  try {
+    const errors = e.response?.status === 400 && JSON.parse(e.response.text)?.errors;
+    return !!errors && typeof errors === "object" && Object.hasOwn(errors, "labels");
+  } catch {
+    return false;
+  }
+};
+
 export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
   const api = (method: string, path: string, body?: object, mutate?: boolean) => rest(io, l.site, method, path, body, mutate);
   const issue = (key: string) => `issue/${encodeURIComponent(key)}`;
@@ -171,7 +180,17 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       return (await comments(t)).filter((c) => c.authorId === me);
     },
     createPhase: (parent, title, description, go) => create({ summary: title, description, parent: { key: parent.ref } }, true, go),
-    createTicket: async (_from, title, description, go) => url(await create({ summary: title, description }, false, go)),
+    async createTicket(_from, title, description, go, label) {
+      const fields = { summary: title, description };
+      if (label && /\s/.test(label)) io.log(`jira label ${JSON.stringify(label)} has a space; filed without it`);
+      if (!label || /\s/.test(label)) return url(await create(fields, false, go));
+      const key = await create({ ...fields, labels: [label] }, false, go).catch((e) => {
+        if (!refusesLabels(e)) throw e;
+        io.log(`jira ${l.project}: the create refused its labels (${e.message}); retrying without the label`);
+        return create(fields, false, go);
+      });
+      return url(key);
+    },
     fileTicket: async (_target, title, description, ls) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) })),
     // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.
     async findMarker(_target, marker) {
