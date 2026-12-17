@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Config, Io, McpServer, Profile, Repo, Share, Source } from "../types";
 import { reserved, SECRET } from "./repo-config";
 import { defaultProfile, loadProfile } from "./profile";
-import { AGENT_CLIS, AGENT_NAMES, AGENTS, authName, MODEL, type AgentName } from "../agents";
+import { AGENT_CLIS, AGENT_NAMES, AGENTS, authName, authSource, MODEL, type AgentName } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
 import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
 import { NATIVE } from "../node/tender";
@@ -38,11 +38,19 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
-/** `uses`: the agents each repo's config runs sessions with, by repo key. */
+// Mirrors `takesIntake` and the hub's `intake`: judge tasks go to a repo with an enabled rule, guardrails to any; a remote runner has no `hub.judge` to go by.
+const judgedHere = (cfg: Config, a: AgentName, key: string) =>
+  !!cfg.runner && cfg.judge?.agent === a && !AGENT_NAMES.some((n) => authSource(cfg, n).broker) && (!!cfg.judge.guardrails || !!cfg.intake?.enabled.some((e) => e.slice(0, e.lastIndexOf(":")) === key));
+/** `uses`: the agents each repo's config runs sessions with, by repo key; a runner's judge calls for a `none` repo run unboxed too. */
 export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>) =>
   AGENT_NAMES.filter((a) => authName(cfg, a) === "api-key").flatMap((a) => {
-    const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none" && uses.get(r.key)?.has(a)).map((r) => r.key);
-    return bare.length ? [`WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`] : [];
+    const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none").map((r) => r.key);
+    const sessions = bare.filter((k) => uses.get(k)?.has(a));
+    const judged = bare.filter((k) => !sessions.includes(k) && judgedHere(cfg, a, k));
+    return [
+      ...(sessions.length ? [`WARN ${a} api-key: sandbox "none" sessions (${sessions.join(", ")}) see the real key`] : []),
+      ...(judged.length ? [`WARN ${a} api-key: the judge's calls for sandbox "none" repos (${judged.join(", ")}) see the real key`] : []),
+    ];
   });
 /** What `runner doctor` says once when any repo runs with `sandbox: "none"`; empty otherwise. */
 export const noneWarnings = (cfg: Config) => {
