@@ -40,6 +40,7 @@ export interface Row {
   parked: { reason: string; since: number } | null;
   /** Why the runner kept a closed ticket's clone (`<ID>.kept`). */
   kept: string | null;
+  reason: string | null;
   transcript: string | null;
   /** tmux window id (`@3`) while `running`. */
   window: string | null;
@@ -96,6 +97,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       // Answers are only delivered before a PR exists, so an open question after it is not news.
       const live = resolved.state === "idle" && !pr && openQuestion(dir, id) ? { ...resolved, state: "question" as const } : resolved;
       const tool = live.state === "working" && live.tool ? { name: clean(live.tool.name, 40) || "tool", since: live.tool.since, ageMs: live.tool.since === null ? null : Math.max(0, now - live.tool.since) } : null;
+      const kept = keptOf(dir, id);
       return {
         id,
         repo: r.key,
@@ -113,7 +115,8 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         pr,
         merge: mergeMark(join(dir, `${id}.merge`)),
         parked: parkedOf(dir, id),
-        kept: keptOf(dir, id),
+        kept,
+        reason: rowReason({ session, kept, pr }),
         transcript: t,
         window: session === "running" ? wins.get(winName(r.key, id)) ?? null : null,
       };
@@ -149,7 +152,24 @@ export const sessionLook = (r: Pick<Row, "session" | "state">) => (r.session ===
 /** `sessionLook`, except a parked ticket shows as `parked` unless waiting or asking. */
 export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked && r.state !== "waiting" && r.state !== "question" ? "parked" : sessionLook(r));
 
-export const prLabel = (r: Row) => [r.pr && `#${/\d+$/.exec(r.pr)![0]}`, r.merge].filter(Boolean).join(" ") || "-";
+const prNum = (pr: string) => {
+  const n = /\d+$/.exec(pr)?.[0];
+  return n ? `#${n}` : null;
+};
+
+export function rowReason(r: Pick<Row, "session" | "kept" | "pr">) {
+  if (r.session === "running") return null;
+  if (r.kept) return `cleanup blocked: ${r.kept}`;
+  if (r.session === "orphan") {
+    const n = r.pr && prNum(r.pr);
+    return n ? `session gone, PR ${n}` : "process gone";
+  }
+  return null;
+}
+
+export const finished = (r: Pick<Row, "session" | "kept" | "parked">) => r.session === "ended" && !r.kept && !r.parked;
+
+export const prLabel = (r: Row) => [r.pr && prNum(r.pr), r.merge].filter(Boolean).join(" ") || "-";
 
 const inReviewCounts = (cfg: Config): Record<string, unknown> => {
   try {
@@ -193,26 +213,37 @@ const stateCell = (r: Row) => {
   const l = label(r);
   if (l === "parked") return `parked: ${r.parked!.reason}`;
   if (l === "working" && r.tool) return r.tool.ageMs !== null ? `working (tool running ${dur(r.tool.ageMs)})` : "working (tool running)";
+  if (r.reason) return r.reason;
   return l;
 };
 
-export function table(rs: Row[]) {
+const phasesCell = (r: Row) => (r.phases === null ? "-" : r.phases.total === 0 ? "0/0" : `${r.phases.done}/${r.phases.total}`);
+
+export function table(rs: Row[], { all = false } = {}) {
   if (!rs.length) return "no worktrees";
-  const cells = rs.map((r) => [
+  const shown = all ? rs : rs.filter((r) => !finished(r));
+  const hidden = rs.length - shown.length;
+  const hiddenLine = hidden ? `${hidden} ended row${hidden === 1 ? "" : "s"} hidden; pass --all to show` : "";
+  if (!shown.length) return `no active worktrees (${hiddenLine})`;
+  const cells = shown.map((r) => [
     r.id,
     r.repo,
     r.agent,
-    r.session !== "running" && r.kept ? `${r.session}: ${r.kept}` : r.session,
+    r.session,
     stateCell(r),
     dur(r.runtimeMs),
     dur(r.idleMs),
-    r.phases ? `${r.phases.done}/${r.phases.total}` : "-",
+    phasesCell(r),
     prLabel(r),
   ]);
-  const all = [["ID", "REPO", "AGENT", "SESSION", "STATE", "RUNTIME", "IDLE", "PHASES", "PR"], ...cells].map((c) => c.map((x, i) => clean(x, i === 4 ? 30 : 80)));
-  const w = all[0]!.map((_, i) => Math.max(...all.map((c) => c[i]!.length)));
-  const lines = all.map((c) => c.map((x, i) => x.padEnd(w[i]!)).join("  ").trimEnd());
-  if (rs.some((r) => r.session !== "running" && r.kept)) lines.push("", "kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files");
+  const grid = [["ID", "REPO", "AGENT", "SESSION", "STATE", "RUNTIME", "IDLE", "PHASES", "PR"], ...cells].map((c) => c.map((x, i) => clean(x, i === 4 ? 100 : 80)));
+  const w = grid[0]!.map((_, i) => Math.max(...grid.map((c) => c[i]!.length)));
+  const lines = grid.map((c) => c.map((x, i) => x.padEnd(w[i]!)).join("  ").trimEnd());
+  const notes = [
+    ...(shown.some((r) => r.session !== "running" && r.kept) ? ["kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files"] : []),
+    ...(hiddenLine ? [hiddenLine] : []),
+  ];
+  if (notes.length) lines.push("", ...notes);
   return lines.join("\n");
 }
 

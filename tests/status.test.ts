@@ -38,8 +38,11 @@ test("running, ended and orphan rows with runtime, idle, phases and PR", () => {
   const t = table(rs).split("\n");
   expect(t[0]).toMatch(/^ID\s+REPO\s+AGENT\s+SESSION\s+STATE\s+RUNTIME\s+IDLE\s+PHASES\s+PR$/);
   expect(t[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+running\s+unknown\s+1h00m\s+30s\s+1\/3\s+#4$/);
-  expect(t[2]).toMatch(/ended\s+ended\s+9m\s+-\s+-\s+held$/);
-  expect(t[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+orphan\s/);
+  expect(t[2]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
+  expect(t.slice(3)).toEqual(["", "1 ended row hidden; pass --all to show"]);
+  const all = table(rs, { all: true }).split("\n");
+  expect(all[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+ended\s+ended\s+9m\s+-\s+-\s+held$/);
+  expect(all[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
   expect(table([])).toBe("no worktrees");
 });
 
@@ -77,20 +80,32 @@ test("a handed-off ticket shows as handoff, not orphan; a window or an end marke
   expect(table(rs).split("\n")[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+handoff\s+handoff\s/);
 });
 
-test("a non-running session whose clone the runner kept shows the <ID>.kept reason and how to resolve it; a window wins", () => {
+test("a non-running session whose clone the runner kept shows cleanup blocked in STATE and how to resolve it; a window wins", () => {
   for (const id of ["PER-1", "PER-2", "PER-3"]) {
     worktree(id);
     writeFileSync(join(dir(), `${id}.kept`), "2 local commits not on any remote branch");
   }
   writeFileSync(join(dir(), "PER-3.ended"), "");
   const rs = rows(config(), wins("PER-2"), root, T * 1000);
-  expect(rs.map((r) => [r.id, r.session, r.kept])).toEqual([["PER-1", "orphan", "2 local commits not on any remote branch"], ["PER-2", "running", "2 local commits not on any remote branch"], ["PER-3", "ended", "2 local commits not on any remote branch"]]);
+  expect(rs.map((r) => [r.id, r.session, r.kept, r.reason])).toEqual([
+    ["PER-1", "orphan", "2 local commits not on any remote branch", "cleanup blocked: 2 local commits not on any remote branch"],
+    ["PER-2", "running", "2 local commits not on any remote branch", null],
+    ["PER-3", "ended", "2 local commits not on any remote branch", "cleanup blocked: 2 local commits not on any remote branch"],
+  ]);
   const lines = table(rs).split("\n");
-  expect(lines[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+orphan: 2 local commits not on any remote branch\s+orphan\s/);
-  expect(lines[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+running\s/);
-  expect(lines[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+ended: 2 local commits not on any remote branch\s+ended\s/);
+  expect(lines[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+orphan\s+cleanup blocked: 2 local commits not on any remote branch\s/);
+  expect(lines[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+running\s+unknown\s/);
+  expect(lines[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+ended\s+cleanup blocked: 2 local commits not on any remote branch\s/);
   expect(lines.slice(4)).toEqual(["", "kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files"]);
   expect(table(rs.slice(1, 2))).not.toContain("kept clones");
+});
+
+test("a kept reason with control characters is cleaned and capped in the row", () => {
+  worktree("PER-1");
+  writeFileSync(join(dir(), "PER-1.kept"), `\x1b[2J\x07${"x".repeat(200)}`);
+  const [r] = rows(config(), wins(), root, T * 1000);
+  expect(r.reason).not.toMatch(/[\x00-\x1f\x7f]/);
+  expect(r.reason!.length).toBeLessThanOrEqual(100);
 });
 
 test("the PR comes from <ID>.pr for any agent; a forged or oversize one is ignored", () => {
@@ -148,7 +163,7 @@ test("an open question shows over idle only, and not once the ticket has a PR", 
   const feed = (wt: string) => ({ state: states[wt.slice(wt.lastIndexOf("/") + 1)]!, since: null, waitingFor: null });
   const rs = rows(config(), wins(...Object.keys(states).filter((id) => id !== "PER-9")), root, T * 1000, { claude: feed });
   expect(rs.map((r) => `${r.id}:${r.state}`)).toEqual(["PER-1:question", "PER-2:unknown", "PER-3:working", "PER-4:waiting", "PER-5:idle", "PER-6:idle", "PER-7:ended", "PER-8:idle", "PER-9:ended"]);
-  expect(table(rs).split("\n").at(-1)).toMatch(/^PER-9\s+acme\/web\s+claude\s+orphan\s+orphan\s/);
+  expect(table(rs, { all: true }).split("\n").at(-1)).toMatch(/^PER-9\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
 });
 
 test("status reads each selected or installed agent's auth and the forge login locally, printing no secret", async () => {
@@ -217,4 +232,67 @@ test("rows cleans and caps tool names from the feed and applies the tool feed on
     ["PER-5", "orphan", "ended", null],
     ["PER-6", "running", "idle", null],
   ]);
+});
+
+test("status reasons, phases empty vs unreported, and --all filtering", () => {
+  for (const id of ["PER-1", "PER-2", "PER-3", "PER-4", "PER-5", "PER-6"]) worktree(id);
+  at(join(dir(), "PER-1.sh"), T - 180);
+  writePhases("PER-1", []);
+  writeFileSync(join(dir(), "PER-1.pr"), "https://github.com/acme/web/pull/335");
+  at(join(dir(), "PER-2.sh"), T - 600);
+  at(join(dir(), "PER-2.ended"), T - 60);
+  writeFileSync(join(dir(), "PER-2.pr"), "https://github.com/acme/web/pull/312");
+  writePhases("PER-2", [phase("a", "done"), phase("b", "done")]);
+  at(join(dir(), "PER-3.sh"), T - 720);
+  writeFileSync(join(dir(), "PER-3.pr"), "https://github.com/acme/web/pull/337");
+  writeFileSync(join(dir(), "PER-3.kept"), "2 local commits not on any remote branch");
+  writePhases("PER-3", [phase("a", "done"), phase("b", "done")]);
+  at(join(dir(), "PER-4.sh"), T - 900);
+  at(join(dir(), "PER-4.ended"), T - 120);
+  at(join(dir(), "PER-5.sh"), T - 300);
+  writeFileSync(join(dir(), "PER-5.pr"), "https://github.com/acme/web/pull/340");
+  at(join(dir(), "PER-6.sh"), T - 240);
+
+  const working = () => ({ state: "working" as const, since: (T - 60) * 1000, waitingFor: null });
+  const rs = rows(config(), wins("PER-1"), root, T * 1000, { claude: working });
+  expect(rs.map((r) => [r.id, r.session, r.state, r.reason, r.phases?.total ?? null])).toEqual([
+    ["PER-1", "running", "working", null, 0],
+    ["PER-2", "ended", "ended", null, 2],
+    ["PER-3", "orphan", "ended", "cleanup blocked: 2 local commits not on any remote branch", 2],
+    ["PER-4", "ended", "ended", null, null],
+    ["PER-5", "orphan", "ended", "session gone, PR #340", null],
+    ["PER-6", "orphan", "ended", "process gone", null],
+  ]);
+  expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
+
+  const def = table(rs).split("\n");
+  expect(def[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+running\s+working\s+3m\s+-\s+0\/0\s+#335$/);
+  expect(def[2]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+cleanup blocked: 2 local commits not on any remote branch\s+12m\s+-\s+2\/2\s+#337$/);
+  expect(def[3]).toMatch(/^PER-5\s+acme\/web\s+claude\s+orphan\s+session gone, PR #340\s+5m\s+-\s+-\s+#340$/);
+  expect(def[4]).toMatch(/^PER-6\s+acme\/web\s+claude\s+orphan\s+process gone\s+4m\s+-\s+-\s+-$/);
+  expect(def.slice(5)).toEqual([
+    "",
+    "kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files",
+    "2 ended rows hidden; pass --all to show",
+  ]);
+  expect(table(rs)).not.toContain("PER-2");
+  expect(table(rs)).not.toContain("PER-4");
+
+  const all = table(rs, { all: true }).split("\n");
+  expect(all[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+ended\s+ended\s+9m\s+-\s+2\/2\s+#312$/);
+  expect(all[4]).toMatch(/^PER-4\s+acme\/web\s+claude\s+ended\s+ended\s+13m\s+-\s+-\s+-$/);
+  expect(table(rs, { all: true })).not.toContain("ended row");
+
+  const onlyFinished = rs.filter((r) => r.id === "PER-2" || r.id === "PER-4");
+  expect(table(onlyFinished)).toBe("no active worktrees (2 ended rows hidden; pass --all to show)");
+  expect(table(onlyFinished.slice(0, 1))).toBe("no active worktrees (1 ended row hidden; pass --all to show)");
+});
+
+test("parked ended rows stay visible by default instead of being hidden as finished", () => {
+  worktree("PER-1");
+  at(join(dir(), "PER-1.ended"), T - 60);
+  writeFileSync(join(dir(), "PER-1.parked"), JSON.stringify({ reason: "stall", since: (T - 120) * 1000 }));
+  const rs = rows(config(), new Map(), root, T * 1000);
+  expect(table(rs).split("\n")[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+ended\s+parked: stall\s/);
+  expect(table(rs)).not.toContain("ended row");
 });

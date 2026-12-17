@@ -170,7 +170,7 @@ test("claude running with an open tool call in its transcript shows working (too
   expect(lines[4]).toMatch(/^PER-4\s+acme\/web\s+claude\s+running\s+waiting: permission\s+/);
   expect(lines[5]).toMatch(/^PER-5\s+acme\/web\s+claude\s+running\s+idle\s+/);
   expect(lines[6]).toMatch(/^PER-6\s+acme\/web\s+claude\s+running\s+working \(tool running 6m\)\s+/);
-  expect(lines[7]).toMatch(/^PER-7\s+acme\/web\s+claude\s+orphan\s+orphan\s+/);
+  expect(lines[7]).toMatch(/^PER-7\s+acme\/web\s+claude\s+orphan\s+process gone\s+/);
 
   const missingFeed = rows(config(), new Map([["acme/web/PER-1", "@0"]]), root, NOW);
   expect(missingFeed.find((r) => r.id === "PER-1")!.state).toBe("unknown");

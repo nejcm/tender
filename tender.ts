@@ -105,7 +105,7 @@ const hubPolicy = (cfg: Config, io: Io, mints = true) => {
   };
 };
 
-async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbuilt = false, forge?: Promise<ForgeLogin>) {
+async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbuilt = false, forge?: Promise<ForgeLogin>, all = false) {
   const full = reviewLimit(cfg);
   const asked = node ? hubStatus(io, node, inProc) : Promise.resolve(undefined);
   const [hub, crew, rows, auth] = await Promise.all([asked, node && team(io, node), snapshot(cfg, io), localAuth(cfg, io, asked, forge)]);
@@ -118,7 +118,7 @@ async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbu
     ...(runsLocal(cfg) ? [localLine(cfg)] : []),
     ...(auth ? authLines(auth) : []),
     "",
-    table(rows),
+    table(rows, { all }),
   ].join("\n");
 }
 
@@ -234,7 +234,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   runner notify-test
   ${AUTH_USAGE}
   auth ${EXPIRES.join(" | ")} --expires <YYYY-MM-DD>
-  status [--json]
+  status [--all] [--json]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
@@ -271,7 +271,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   "runner tail": ["-n", "--no-follow"],
   "runner open": ["--tool", "--exec"],
   auth: ["--env", "--device-auth", "--expires"],
-  status: ["--json"],
+  status: ["--all", "--json"],
   watch: ["--interval", "--plain"],
   intake: ["--dry-run"],
   prs: ["--dry-run"],
@@ -821,7 +821,7 @@ async function main(argv: string[]) {
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
   if (cmd === "status") {
-    if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc, unbuilt));
+    if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc, unbuilt, undefined, argv.includes("--all")));
     const asked = viewer ? hubStatus(io, viewer, inProc) : Promise.resolve(undefined);
     const [worktrees, hub, crew, auth] = await Promise.all([snapshot(cfg, io), asked, viewer && team(io, viewer), localAuth(cfg, io, asked)]);
     return console.log(JSON.stringify(hub || auth ? { worktrees, ...(hub && { hub, team: crew }), ...(auth && { auth }) } : worktrees, null, 2));
@@ -835,7 +835,7 @@ async function main(argv: string[]) {
         // The forge login is checked once per watch, not every redraw: each check is a network call.
         const forge = cfg.runner ? forgeLogin(cfg, io) : undefined;
         for (;;) {
-          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge)}\n`);
+          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge, true)}\n`);
           await Bun.sleep(interval * 1000);
         }
       },
