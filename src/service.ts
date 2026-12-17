@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { capturePath, install, render, type Job, type Schedule } from "@nejcm/oncue";
+import { capturePath, install, render, which, type Job, type Schedule } from "@nejcm/oncue";
 import { AGENT_NAMES, AGENTS } from "./agents";
 import { forgeOf } from "./forges";
 
@@ -43,8 +43,14 @@ export const JOBS: Record<string, { description: string; schedule: Schedule; hin
 
 const mac = process.platform === "darwin";
 
-/** The PATH a service job runs with: each tool's directory on this process's PATH, in tool order, then the system defaults. */
-export const runnerPath = () => capturePath(["bun", ...AGENT_NAMES.map((n) => AGENTS[n].binary), ...forgeOf().tools, "nono", "tmux", "git", ...(mac ? ["gtimeout", "flock"] : [])]);
+/** The PATH a service job runs with: each tool's directory on this process's PATH, in that PATH's order, then the system defaults. */
+export function runnerPath() {
+  const dirs = (process.env.PATH ?? "").split(":");
+  // capturePath lists dirs in tool order; in PATH order no earlier dir can shadow a later tool's own copy.
+  const rank = (tool: string) => dirs.findIndex((d) => d && which(tool, d));
+  const tools = ["bun", ...AGENT_NAMES.map((n) => AGENTS[n].binary), ...forgeOf().tools, "nono", "tmux", "git", ...(mac ? ["gtimeout", "flock"] : [])];
+  return capturePath(tools.toSorted((a, b) => rank(a) - rank(b)));
+}
 
 /** The service job `name` running `tender` (its argv, before the subcommand) with `config` from `cwd`; without `plugins` the job loads none. */
 export function serviceJob(name: string, tender: [string, ...string[]], config: string, cwd: string, plugins: boolean): Job {
