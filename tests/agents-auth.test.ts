@@ -383,3 +383,40 @@ test("a pause holds only the auth source it was taken under, and tender auth's c
   clearPauses(fresh, io, "claude");
   expect(existsSync(join(fresh.workspaceRoot, NODE_DB))).toBe(false);
 });
+
+test("a stop retried after tender auth's clear pauses nothing again, kept in node.db; a later session's error pauses again", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  const since = Date.now() + 1000;
+  for (const cause of ["auth", "quota", "rate_limit", "network"] as const) {
+    expect(pauseAgent(cfg, io, "claude", cause, undefined, since)).toBeGreaterThan(Date.now());
+    expect(authState(cfg, io, "claude").status).not.toBe("ok");
+    clearPauses(cfg, io, "claude");
+    expect(pauseAgent(cfg, io, "claude", cause, undefined, since)).toBeUndefined();
+    expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+    const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+    try {
+      expect(db.query("SELECT cause, until, since FROM pauses").all()).toEqual([{ cause, until: 0, since }]);
+    } finally {
+      db.close();
+    }
+    expect(pauseAgent(cfg, io, "claude", cause, undefined, since)).toBeUndefined();
+    expect(pauseAgent(cfg, io, "claude", cause, undefined, since + 1)).toBeGreaterThan(Date.now());
+    expect(authState(cfg, io, "claude").status).not.toBe("ok");
+    clearPauses(cfg, io, "claude");
+  }
+});
+
+test("a retried stop of a second session that reused a running pause pauses nothing after tender auth's clear", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  const [s1, s2] = [Date.now() - 2000, Date.now() - 1000];
+  const end = pauseAgent(cfg, io, "claude", "quota", undefined, s1);
+  expect(pauseAgent(cfg, io, "claude", "quota", undefined, s2)).toBe(end);
+  clearPauses(cfg, io, "claude");
+  expect(pauseAgent(cfg, io, "claude", "quota", undefined, s2)).toBeUndefined();
+  expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+  expect(pauseAgent(cfg, io, "claude", "quota", undefined, Date.now() + 1000)).toBeGreaterThan(Date.now());
+});

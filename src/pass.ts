@@ -21,7 +21,7 @@ import { runTask } from "./session/intake";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Repo, Source, Ticket } from "./types";
-import { exitLines, noteExcerpt } from "./redact";
+import { exitLines, noteExcerpt, paneText } from "./redact";
 import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, localGit, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
@@ -101,12 +101,14 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
   // Only the base clone's tip counts: the clone's other refs/remotes may be stale, and a missing base means push.
   const base = (await read(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${await baseBranch(io, r)}`])).trim();
   const check = nono ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", objects]]) : [];
-  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) })).trim();
+  // C locale, so git's errors and the pre-push hook read the same whatever locale the runner inherited.
+  const hostEnv = { ...Object.fromEntries(Object.entries(withoutSessionSecrets(secrets)).filter(([k]) => !k.startsWith("LC_"))), LC_ALL: "C" };
+  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(hostEnv) })).trim();
   if (ahead) {
     await worker.fresh(t.repo, t.id);
     // The push runs where the session's own would: its sandbox and credential, its pre-push hook.
     const box = nono ? nonoRun("tender-push", tenderDir, [["--allow", wt], ["--read", objects]]) : [];
-    const env = { ...withoutSessionSecrets(secrets), ...forgeOf(t.repo).sessionEnv(wt, nono) };
+    const env = { ...hostEnv, ...forgeOf(t.repo).sessionEnv(wt, nono) };
     await write(io, [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, ...pinned, "push", "origin", `${ref}:${ref}`], undefined, undefined, { env });
   }
   for (const p of due) pushed.add(p.key);
@@ -246,7 +248,8 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   if (existsSync(file) && readFileSync(file, "utf8").trim() === String(at)) return;
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
-  const note = noteExcerpt(pane ? await read(io, ["tmux", "capture-pane", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "");
+  const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
+  const note = noteExcerpt(paneText(rows));
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));

@@ -59,6 +59,15 @@ test("each task subcommand round-trips against an in-process hub", async () => {
   expect(await run("ls", [], { "--state": "canceled" })).toBe("T-2\tcanceled\tacme/api\tOther");
 });
 
+test("task ls strips terminal control bytes from a hub's title and repo", async () => {
+  const { node } = setup();
+  const tasks = [{ id: "T-1", state: "open", repo: "acme/\x1b[2Jweb", title: "ok\x1b]0;pwned\x07\x1b[2J\x9b" }];
+  const io = { fetch: (async () => Response.json({ tasks })) as unknown as typeof fetch };
+  const out = await task(io, node, "ls", [], {});
+  expect(out).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
+  expect(out).toStartWith("T-1\topen\tacme/");
+});
+
 test("task ls --open lists only open tasks nobody holds, reserves or paused", async () => {
   const { run } = setup();
   for (const title of ["Free", "Taken", "Paused"]) await run("new", ["acme/web", title]);

@@ -8,6 +8,11 @@ const atWord = (re: RegExp, glued?: string) => new RegExp(String.raw`(?:\b|(?<=\
 // A token body of at least `n` characters with a digit in it, which an identifier like `keyghp_handler` lacks.
 const fullBody = (chars: string, n: number) => `(?=${chars}{0,${n - 1}}\\d)${chars}{${n}}`;
 
+// The credential stops at an escaped \n, \r or \t, where printed JSON may start the next header.
+const AUTH_HEADER = atWord(/Authorization(?:\\*["'])?[ \t]*:[ \t]*(?:\\*["'])?(?:Bearer|Basic)[ \t]+(?:(?!\\[nrt])[^\s"'`])+/gi);
+
+const UNTIL_BEGIN = String.raw`(?:(?!-----BEGIN )[\s\S]){0,65536}?`;
+
 // Each shape's shortest match is at least REDACTED's length, so redacting never lengthens text past a cap.
 export const TOKEN_SHAPES = [
   atWord(/gh[pousr]_[A-Za-z0-9]{20,}/g, `gh[pousr]_${fullBody("[A-Za-z0-9]", 36)}`),
@@ -20,9 +25,9 @@ export const TOKEN_SHAPES = [
   atWord(/eyJ[A-Za-z0-9_]{7,}\.[A-Za-z0-9_-]{2,}\.(?![A-Za-z0-9_-]{0,6}-----BEGIN )(?:[A-Za-z0-9_-]{7,}?(?=-----BEGIN )|[A-Za-z0-9_-]{7,})/g),
   atWord(/td[rjp]_(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g, `td(?:r_${fullBody("[A-Za-z0-9_-]", 43)}|j_${fullBody("[A-Za-z0-9_-]", 20)}|p_${fullBody("[A-Za-z0-9_-]", 32)})`),
   // After the prefixed shapes, whose tokens a cut block's base64-like runs would split, and before the header rule, which would take the BEGIN line; the END scan is bounded and stops at the next header, so a long text stays fast.
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,65536}?-----END [A-Z ]*PRIVATE KEY-----|(?:(?:\s|\\[nrt]?)*[A-Za-z0-9+/=]{20,})*)/g,
-  // The credential stops at an escaped \n, \r or \t, where printed JSON may start the next header.
-  atWord(/Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|Basic)[ \t]+(?:(?!\\[nrt])[^\s"'`])+/gi),
+  // A key with no END of its label runs to the end of the text, as a cut block's headers, short last line or indent have no shape a scan could stop at.
+  new RegExp(String.raw`-----BEGIN ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----(?:${UNTIL_BEGIN}-----END \1-----|[\s\S]*)`, "g"),
+  AUTH_HEADER,
 ];
 
 // Only where no name character precedes, so each name is searched for a keyword once.
@@ -41,20 +46,34 @@ function endsShapeLine(s: string, cover: Int32Array, nl: number) {
 }
 
 // `cover[i]` is the end of a token shape that covers `i`, or 0: a scan jumps it whole, since a key block holds spaces, newlines and quotes.
-function quotedEnd(s: string, start: number, cover: Int32Array): number {
+function quotedEnd(s: string, start: number, cover: Int32Array, memo: Map<number, number>): number {
   const q = s[start];
   if (q !== '"' && q !== "'") return -1;
+  let jumped: number[] | undefined;
+  let res = -1;
   for (let j = start + 1; j < s.length; j++) {
     // A header's credential can end in the backslash of an escaped quote, which then still escapes it.
-    if (cover[j]) j = cover[j] - (q === '"' && s[cover[j] - 1] === "\\" && s[cover[j]] !== "\n" ? 0 : 1);
-    else if (s[j] === "\n" && !endsShapeLine(s, cover, j)) return -1;
+    if (cover[j]) {
+      j = cover[j] - (q === '"' && s[cover[j] - 1] === "\\" && s[cover[j]] !== "\n" ? 0 : 1);
+      const key = j * 2 + (q === '"' ? 1 : 0);
+      const hit = memo.get(key);
+      if (hit !== undefined) {
+        res = hit;
+        break;
+      }
+      (jumped ??= []).push(key);
+    } else if (s[j] === "\n" && !endsShapeLine(s, cover, j)) break;
     else if (q === '"' && s[j] === "\\" && j + 1 < s.length && s[j + 1] !== "\n") j++;
     else if (s[j] === q) {
       if (q === "'" && s[j + 1] === "\\" && s[j + 2] === "'" && s[j + 3] === "'") j += 3;
-      else return j + 1;
+      else {
+        res = j + 1;
+        break;
+      }
     }
   }
-  return -1;
+  if (jumped) for (const key of jumped) memo.set(key, res);
+  return res;
 }
 
 /** `s` with every known token shape replaced by `[redacted]`; unknown formats pass. */
@@ -65,11 +84,13 @@ export function redactEnv(s: string): string {
   // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
   const spans: [number, number][] = [];
   const cover = new Int32Array(s.length);
+  const headerEnds: number[] = [];
   for (const re of TOKEN_SHAPES) {
     re.lastIndex = 0;
     for (let m; (m = re.exec(s)); ) {
       const end = m.index + m[0].length;
       spans.push([m.index, end]);
+      if (re === AUTH_HEADER) headerEnds.push(end);
       for (let i = m.index; i < end; i++) cover[i] = Math.max(cover[i]!, end);
     }
   }
@@ -81,10 +102,15 @@ export function redactEnv(s: string): string {
     while (i < s.length && (cover[i] || !isSpace(s, i))) i = cover[i] || i + 1;
     return (wsEnd = i);
   };
+  // A credential that a key header's space cut, as in `Bearer -----BEGIN PRIVATE KEY-----FAKE`, runs on as a value does.
+  for (const end of headerEnds) if (cover[end]) spans.push([end, wordEnd(end)]);
+  // wordEnd's memo assumes rising starts, and the assignments below start over from 0.
+  wsEnd = 0;
+  const quoteMemo = new Map<number, number>();
   for (let m; (m = ENV_NAME.exec(s)); ) {
     const start = m.index + m[0].length;
     if (start >= s.length || isSpace(s, start) || start < lineCovered) continue;
-    let end = quotedEnd(s, start, cover);
+    let end = quotedEnd(s, start, cover, quoteMemo);
     // A quote opened but not reliably closed, as in a cut line, hides the rest of the line: its words may all be the value.
     if (end < 0 && (s[start] === '"' || s[start] === "'" || (s[start] === "\\" && s[start + 1] === '"'))) {
       let eol = start;
@@ -119,26 +145,45 @@ export function redactEnv(s: string): string {
 /** A session note as `excerpt` cuts it: stripped, then `redactEnv`, then cut, so neither an escape code nor the cut can split a secret from its name. */
 export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
 
-const KEY_MARK = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g;
+const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 
-/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: less the first line, which may have begun in history tmux dropped, a key body cut from its BEGIN or END, redacted while blocks are whole, then the last 20 non-blank lines and the status. */
-export function exitLines(raw: string) {
-  const at = raw.search(/(?:^|\n)exit status \d+\n$/);
-  if (at < 0) return "";
+// nono 0.81.0's capability banner, before the agent starts; `--silent` would also hide its failure diagnostics (exit 127's unreadable binary dir).
+const NONO_BANNER_START = /^ {2}nono v\S+ *\n {2}Capabilities: *$/m;
+const NONO_BANNER_END = "\n  Applying sandbox...";
+
+function dropNonoBanner(s: string) {
+  const start = s.search(NONO_BANNER_START);
+  const end = start < 0 ? -1 : s.indexOf(NONO_BANNER_END, start);
+  if (end < 0) return s;
+  const next = s.indexOf("\n", end + 1);
+  return s.slice(0, start) + (next < 0 ? "" : s.slice(next));
+}
+
+/** Captured pane rows, stripped, less the first row, which may have begun above the capture, cut from its name, and less a key body cut from its BEGIN or END. */
+export function paneText(rows: string) {
   // Stripped per line first, so an invisible character cannot hide a name from redaction; the first-line drop needs the lines kept.
-  const pane = raw.slice(0, at).split("\n").map(strip).join("\n");
+  const pane = rows.split("\n").map(strip).join("\n");
   const lineEnd = (i: number) => pane.indexOf("\n", i) + 1 || pane.length;
   // Markers in order, as the key rule pairs them: an END whose BEGIN is not kept (lost history, the dropped first line) goes with all before it, and a BEGIN not closed by the next marker runs to the end.
   const marks = [...pane.matchAll(KEY_MARK)];
   let [from, to] = [lineEnd(0), pane.length];
+  const pair = (begin: RegExpExecArray | undefined, end: RegExpExecArray | undefined) =>
+    begin?.[1] === "BEGIN" && end?.[1] === "END" && begin[2] === end[2];
   for (const [i, m] of marks.entries()) {
-    if (m[1] === "BEGIN" && marks[i + 1]?.[1] !== "END") {
+    if (m[1] === "BEGIN" && !pair(m, marks[i + 1])) {
       to = m.index;
       break;
     }
-    if (m[1] === "END" && m.index >= from && !(marks[i - 1]?.[1] === "BEGIN" && marks[i - 1].index >= from)) from = lineEnd(m.index);
+    if (m[1] === "END" && m.index >= from && !(pair(marks[i - 1], m) && marks[i - 1]!.index >= from)) from = lineEnd(m.index);
   }
-  return [...redactEnv(pane.slice(from, to)).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
+  return pane.slice(from, to);
+}
+
+/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: `paneText`, redacted while blocks are whole, less nono's first banner, then the last 20 non-blank lines and the status. */
+export function exitLines(raw: string) {
+  const at = raw.search(/(?:^|\n)exit status \d+\n$/);
+  if (at < 0) return "";
+  return [...dropNonoBanner(redactEnv(paneText(raw.slice(0, at)))).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
 }
 
 /** A parsed JSON value with `redact` applied to each string, so it stays valid; throws, naming the key's path under `at` but not the key, when an object key holds a token. */

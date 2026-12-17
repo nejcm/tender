@@ -11,7 +11,7 @@ import { netProfile, writeAuthFiles } from "../src/agents/agent";
 import { CURATED } from "../src/config/network";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, codexRepoMcp, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
-import { AGENTS, type AgentName, authState, pauseAgent, recordedAgentConfig } from "../src/agents";
+import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAgentConfig } from "../src/agents";
 import { MAX_PAUSE } from "../src/protocol";
 import { lastFailure } from "../src/ui/tail";
 import { pushPhases, RESUME } from "../src/pass";
@@ -1849,10 +1849,10 @@ test("a session that died at launch: its pane lines and exit status go to the hu
   expect(logs).toContain("[tender] gh-1: session ended before its agent said anything: TOKEN=[redacted] [env]BUILD_[redacted]=[redacted] BUILD_[redacted]=[redacted] /usr/bin/codex: /nope: bad interpreter: No such file or directory exit status 126");
 });
 
-test("a launch death keeps glued-shape, nested-quote, key-block and header secrets out of both the tracker comment and the runner log", async () => {
+test("a launch death keeps glued-shape, nested-quote, cut-quote, key-block, header and invisible-character secrets out of both the tracker comment and the runner log", async () => {
   const v = "FAKEKEY0".repeat(8);
   const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
-  const cases: [string, string][] = [
+  const cases: [line: string, secret: string, kept?: string][] = [
     ["BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE"],
     [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, v],
     [`SECRET=Authorization: Bearer ${v}`, v],
@@ -1864,14 +1864,21 @@ test("a launch death keeps glued-shape, nested-quote, key-block and header secre
     [`[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
     [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, v],
     [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, v],
-    ["API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "abc"],
+    ["API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "abc", "API_KEY=[redacted]"],
     [`OUTER_TOKEN="foo INNER_PASSWORD="two ${v}" bar"`, v],
     [`API_KEY="outer \\"inner ${v}\\" tail"`, v],
     [`BUILD_tdj_20261215_release_TOKEN=prefixghp_1${"a".repeat(35)}suffix`, "a".repeat(20)],
     [`SECRET="unmatched --password="two ${v}"`, v],
     [`BUILD_tdj_20261215_release_TOKEN='${pem}'`, v],
+    [`TOKEN=-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n${v}\n-----END PGP PRIVATE KEY BLOCK-----`, v],
+    ['DB_PASSWORD="two FAKE_PRIVATE_VALUE\\"\nnext line', "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]\nnext line"],
+    ['BUILD_tdj_20261215_release_TOKEN="two FAKE_PRIVATE_VALUE\\"\nnext line', "FAKE_PRIVATE_VALUE", "BUILD_[redacted]=[redacted]\nnext line"],
+    ["DB_PASSWORD='two FAKE_PRIVATE_VALUE'\\''\nnext line", "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]\nnext line"],
+    ["BUILD_tdj_20261215_release_TOKEN\u200b=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE", "BUILD_[redacted]=[redacted]"],
+    ['DB_PASSWORD=\u200b"two FAKE_PRIVATE_VALUE"', "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]"],
+    ["SECRET=Authori\u200bzation: Bearer FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE", "SECRET=[redacted]"],
   ];
-  for (const [i, [line, secret]] of cases.entries()) {
+  for (const [line, secret, kept] of cases) {
     worktree("gh-1");
     writeFileSync(join(root, "acme/web/gh-1.exit"), `\n${line}\nexit status 126\n`);
     const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
@@ -1883,9 +1890,9 @@ test("a launch death keeps glued-shape, nested-quote, key-block and header secre
     expect(log).toBeDefined();
     expect(comment).not.toContain(secret);
     expect(log).not.toContain(secret);
-    if (i === 11) {
-      expect(comment).toContain("API_KEY=[redacted]");
-      expect(log).toContain("API_KEY=[redacted]");
+    if (kept) {
+      expect(comment).toContain(kept);
+      expect(log).toContain(kept.replaceAll("\n", " "));
     }
     rmSync(join(root, "acme"), { recursive: true });
   }
@@ -2058,6 +2065,31 @@ test("a provider error with assistant text or a tool call after it is not the se
   expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "agent_quota" }]);
 });
 
+test("a stop retried after tender auth's clear exits with no pause end and leaves the agent ok", async () => {
+  failingSession("claude", [E.claudeQuota]);
+  const cfg = config();
+  const { tr, db, wire } = fakeTracker({ inProgress: [ticket(1)] });
+  const exits: Record<string, unknown>[] = [];
+  wire.cut = async (r, go) => {
+    if (new URL(r.url).pathname.endsWith("/exited")) exits.push(await r.clone().json());
+    return go();
+  };
+  let killFails = true;
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[1] === "kill-window" && killFails ? { code: 1, err: "server busy" } : noPr(a)));
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(logs).toContain("[tender] stop gh-1: claude quota");
+  expect(authState(cfg, { home: root }, "claude").status).toBe("paused");
+  expect(exits).toEqual([]);
+  clearPauses(cfg, { home: root }, "claude");
+  killFails = false;
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(exits).toHaveLength(1);
+  expect(exits[0]).toMatchObject({ cause: "quota", agent: "claude" });
+  expect(exits[0]).not.toHaveProperty("until");
+  expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "agent_quota" }]);
+  expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+});
+
 function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean; pane?: string } = {}) {
   worktree("gh-1");
   const wt = join(root, "acme/web/gh-1");
@@ -2072,7 +2104,7 @@ function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped
     a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"])
     // A human's split lists first.
     : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 ${wt}.sh\n` }
-    : a[1] === "capture-pane" ? { out: a[4] === "%5" ? (o.pane ?? "$ bun test\nwaiting for db\n") : "secret" }
+    : a[1] === "capture-pane" ? { out: a[5] === "%5" ? (o.pane ?? "ed above the window\n$ bun test\nwaiting for db\n") : "secret" }
     : a[1] === "pr" && a[2] === "list" ? { out: o.inReview ? JSON.stringify([{ url: "https://github.com/acme/web/pull/7", state: "OPEN" }]) : "[]" } : undefined);
   let state: State = "working";
   return {
@@ -2087,7 +2119,7 @@ test("stall: a quiet working session is parked through the hub, which comments o
   const d = stall();
   await d.run();
   expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
-  expect(d.cmds.filter((c) => c.includes("capture-pane"))).toEqual(["tmux capture-pane -p -t %5 -S -20"]);
+  expect(d.cmds.filter((c) => c.includes("capture-pane"))).toEqual(["tmux capture-pane -J -p -t %5 -S -20"]);
   expect(d.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'stall'").all().map((e) => JSON.parse(e.data))).toEqual([{ quietMinutes: 31 }]);
   expect(d.cmds.filter((c) => /kill|send-keys|paste-buffer|worktree remove/.test(c))).toEqual([]);
   expect(d.cursor()).toBe(String(d.old.getTime()));
@@ -2103,10 +2135,29 @@ test("stall: a quiet working session is parked through the hub, which comments o
 });
 
 test("stall: the pane excerpt is redacted before it is cut, so the cut cannot keep a value whose name it dropped", async () => {
-  const d = stall({ pane: `TOKEN=FAKE_PRIVATE_VALUE\n${"x".repeat(1481)}` });
+  const d = stall({ pane: `row above\nTOKEN=FAKE_PRIVATE_VALUE\n${"x".repeat(1481)}` });
   await d.run();
   expect(d.calls[1]).toContain("TOKEN=[redacted]");
   expect(d.calls[1]).not.toContain("FAKE_PRIVATE_VALUE");
+});
+
+test("stall: a line wrapped across rows is joined, and the first row, which may be the tail of a line above the window, is dropped", async () => {
+  const d = stall({ pane: `PRIVATE_TAIL\nexport API_KEY=${"FAKE_PRIVATE_VALUE".repeat(20)}\nstuck\n` });
+  await d.run();
+  expect(d.calls[1]).toContain("API_KEY=[redacted]\nstuck");
+  expect(d.calls[1]).not.toContain("PRIVATE");
+});
+
+test("stall: a capture that starts inside a key block drops its body through the END, as the exit note does", async () => {
+  for (const pane of [
+    "first continuation\nFAKEPGP0FAKEPGP0\n=AbCd\n-----END PGP PRIVATE KEY BLOCK-----\nwaiting\n",
+    "first continuation\n  FAKEPGP0FAKEPGP0\n  =AbCd\n  -----END PGP PRIVATE KEY BLOCK-----\nwaiting\n",
+  ]) {
+    const d = stall({ pane });
+    await d.run();
+    expect(d.calls[1]).toContain("```\nwaiting\n```");
+    expect(d.calls[1]).not.toContain("FAKEPGP0");
+  }
 });
 
 test("stall: a window whose launcher pane was swapped out is parked without capturing any pane", async () => {
@@ -2729,6 +2780,17 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
   await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(envs[1]).not.toHaveProperty("GIT_CONFIG_VALUE_1");
+});
+
+test("wip push: rev-list and push run in the C locale, with no LC_* the runner inherited", async () => {
+  const dir = join(root, "acme/web");
+  const t = { ...ticket(1), repo: "acme/web" };
+  const r = config().repos["acme/web"]!;
+  const { io } = fakeIo(unpushed);
+  writePhases("gh-1", [phase("a", "done")]);
+  const envs = await withEnv({ LC_ALL: "de_DE.UTF-8", LC_MESSAGES: "fr_FR.UTF-8" }, () => envOf((a) => a.includes("rev-list") || a.includes("push"), (io) => pushPhases(r, t, io, dir, "/tender", { fresh: async () => {} }, []), io));
+  expect(envs).toHaveLength(2);
+  for (const env of envs) expect(Object.entries(env).filter(([k]) => k.startsWith("LC_"))).toEqual([["LC_ALL", "C"]]);
 });
 
 test("wip push: a done phase with no commits beyond the base branch pushes nothing and refreshes no token; its key is recorded and not checked again", async () => {

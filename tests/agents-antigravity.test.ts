@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { AGENT_NAMES, AGENTS, agentSecrets, authTodos, optedIn } from "../src/agents";
@@ -419,6 +420,44 @@ test("dropLogin removes only the sidecar's token file, never through a link, and
   dropLogins(io, wt);
   expect(readFileSync(join(host, "antigravity-cli/antigravity-oauth-token-unified"), "utf8")).toBe("host's own");
   expect(logs).toEqual([`${wt}: login copy not removed: ${join(antigravityHome(wt), ".gemini")} is not a directory`]);
+});
+
+test("dropLogin removes tmp files an agy refresh left beside the copy, but no link named like one nor anything through a linked dir", () => {
+  const wt = join(root, "w");
+  const copy = join(antigravityHome(wt), TOKEN_FILE);
+  const target = join(root, "target");
+  mkdirSync(dirname(copy), { recursive: true });
+  writeFileSync(target, "kept");
+  for (const f of [copy, `${copy}-session`, `${copy}.tmp-123`, `${copy}.tmp-456`]) writeFileSync(f, "{}", { mode: 0o600 });
+  symlinkSync(target, `${copy}.tmp-789`);
+  agy.dropLogin!(wt);
+  expect(readdirSync(dirname(copy))).toEqual(["antigravity-oauth-token-unified.tmp-789"]);
+  expect(readFileSync(target, "utf8")).toBe("kept");
+  const host = join(root, "host-cli");
+  mkdirSync(host);
+  writeFileSync(join(host, "antigravity-oauth-token-unified.tmp-1"), "host's own");
+  rmSync(dirname(copy), { recursive: true });
+  symlinkSync(host, dirname(copy));
+  expect(() => agy.dropLogin!(wt)).toThrow("is not a directory");
+  expect(readdirSync(host)).toEqual(["antigravity-oauth-token-unified.tmp-1"]);
+});
+
+test("dropLogin removes the token and session files even when the dir cannot be listed for tmp files, then reports the listing error", () => {
+  const wt = join(root, "w");
+  const copy = join(antigravityHome(wt), TOKEN_FILE);
+  mkdirSync(dirname(copy), { recursive: true });
+  for (const f of [copy, `${copy}-session`, `${copy}.tmp-123`]) writeFileSync(f, "{}", { mode: 0o600 });
+  const list = spyOn(fs, "readdirSync").mockImplementation((() => {
+    throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  }) as unknown as typeof fs.readdirSync);
+  const { io, logs } = fakeIo();
+  try {
+    dropLogins(io, wt);
+  } finally {
+    list.mockRestore();
+  }
+  expect([existsSync(copy), existsSync(`${copy}-session`), existsSync(`${copy}.tmp-123`)]).toEqual([false, false, true]);
+  expect(logs).toEqual([`${wt}: login copy not removed: EACCES: permission denied`]);
 });
 
 test("tender auth antigravity on the login source runs the agy first on PATH with login --no-browser, then --status, in the store with the keyring unreachable and no Gemini key, and records that agy; --env refuses it with or without agy", async () => {

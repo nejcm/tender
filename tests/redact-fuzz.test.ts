@@ -95,24 +95,27 @@ function header(g: Gen, inside: "" | '"' | "'" | "bare" = "") {
   if (inside !== "'" && inside !== "bare") forms.push(`'${word}': '${scheme} ${cred}'`);
   if (inside === "" || inside === "'") forms.push(`-H "${word}: ${scheme} ${cred}"`);
   if (inside === '"') forms.push(`-H \\"${word}: ${scheme} ${cred}\\"`);
+  if (inside !== "bare") forms.push(`{\\"${word}\\": \\"${scheme} ${cred}\\"}`);
+  if (inside === "" || inside === '"') forms.push(`{\\'${word}\\': \\'${scheme} ${cred}\\'}`);
   return g.pick(forms);
 }
 
 type Block = { escaped?: boolean; truncated?: boolean; quoteFree?: boolean; trail?: boolean };
 
-// A cut block is only redacted through its unbroken run of 20+ character base64 lines, so its marker goes in one of those.
 function keyBlock(g: Gen, { escaped = false, truncated = false, quoteFree = false, trail = true }: Block = {}) {
-  const type = g.pick(["", "RSA ", "OPENSSH ", "EC ", "ENCRYPTED "]);
+  const type = g.pick(["", "RSA ", "OPENSSH ", "EC ", "ENCRYPTED ", "PGP "]);
+  const label = `${type}PRIVATE KEY${type === "PGP " ? " BLOCK" : ""}`;
   const nl = escaped ? "\\n" : g.pick(["\n", "\n", "\r\n", ...(truncated ? [] : [""])]);
   const m = g.mark();
   const lines = Array.from({ length: 1 + g.int(4) }, () => g.fill(B64, 20 + g.int(45)));
   const at = g.int(lines.length);
   lines[at] = m + g.fill(B64, 20 + g.int(40));
-  const begin = `-----BEGIN ${type}PRIVATE KEY-----`;
+  const begin = `-----BEGIN ${label}-----`;
+  if (type === "PGP " && g.chance(0.6)) lines.unshift("Version: GnuPG v2", ...(g.chance(0.5) ? [g.pick(["Comment: https://example.test/key", "Comment: C:\\new\\key\\", ...(quoteFree ? [] : ['Comment: "prod" C:\\keys'])])] : []), "");
   if (truncated) return begin + nl + lines.join(nl) + (g.chance(0.5) ? nl + g.fill(B64, 1 + g.int(19)) : "");
-  if (g.chance(0.3)) lines.unshift("Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,ABCDEF0123456789", "");
+  if (type !== "PGP " && g.chance(0.3)) lines.unshift("Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,ABCDEF0123456789", "");
   if (!quoteFree && g.chance(0.2)) lines.splice(g.int(lines.length + 1), 0, g.pick(['"x"', "'y'", '\\"', "a b c"]));
-  return begin + nl + lines.join(nl) + nl + `-----END ${type}PRIVATE KEY-----` + (trail && g.chance(0.4) ? nl : "");
+  return begin + nl + lines.join(nl) + nl + `-----END ${label}-----` + (trail && g.chance(0.4) ? nl : "");
 }
 
 const jsonPem = (g: Gen) => JSON.stringify(keyBlock(g, { truncated: g.chance(0.3) })).slice(1, -1);

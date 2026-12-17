@@ -1,0 +1,70 @@
+
+
+  nono v0.81.0
+  Capabilities:
+  ────────────────────────────────────────────────────
+    r   /usr/bin (dir)
+    r   /usr/local/bin (dir)
+    r   /usr/lib (dir)
+    r   /usr/local/lib (dir)
+    r   /run/systemd/resolve/stub-resolv.conf (file)
+    r   /run/systemd/resolve (dir)
+    r   /etc/hosts (file)
+    r   /etc/nsswitch.conf (file)
+    r   /etc/gai.conf (file)
+    r   /etc/group (file)
+    r   /etc/ssl (dir)
+    r   /etc/ca-certificates (dir)
+    r   /etc/fonts (dir)
+    r   /etc/ld.so.cache (file)
+    r   /etc/ld.so.conf (file)
+    r   /etc/ld.so.conf.d (dir)
+    r   /etc/locale.conf (file)
+    r   /etc/locale.gen (file)
+    r   /etc/os-release (file)
+    r   /etc/passwd (file)
+    r   /etc/services (file)
+    r   /etc/mime.types (file)
+    r   /etc/man_db.conf (file)
+    r   /var/cache/man (dir)
+    r   /run/systemd/userdb (dir)
+    r   /usr/share (dir)
+    r   /usr/share/locale (dir)
+    r   /usr/share/zoneinfo (dir)
+    r   /usr/share/terminfo (dir)
+    r   /usr/share/ca-certificates (dir)
+   r+w  /dev/null (file)
+   r+w  /dev/zero (file)
+    r   /dev/random (file)
+    r   /dev/urandom (file)
+   r+w  /dev/full (file)
+   r+w  /dev/tty (file)
+    r   /dev/console (file)
+   r+w  /dev/pts/2 (file)
+   r+w  /proc/499845/fd (dir)
+    r   /proc/499845 (dir)
+    r   /proc/cpuinfo (file)
+    r   /proc/meminfo (file)
+    r   /proc/stat (file)
+    r   /proc/loadavg (file)
+    r   /proc/version (file)
+    r   /proc/filesystems (file)
+   r+w  /tmp/nn.53X1/clone (dir)
+    r   /tmp/nn.53X1/bin (dir)
+       + 1 system/group paths (-v to show)
+  sock  /run/systemd/userdb  (directory grant — direct child sockets only)
+   net  proxy
+  ────────────────────────────────────────────────────
+
+  mode supervised (proxy, supervisor)
+  Applying sandbox...
+
+API_KEY=FAKExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+fakeagent: cause: could not reach provider
+
+Command exited with code 3.
+
+No path denials were observed during this session.
+The failure may be unrelated to sandbox restrictions.
+
+exit status 3

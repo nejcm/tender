@@ -1,5 +1,5 @@
-import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { type Agent, type AuthHealth, type AuthSource, files, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
@@ -223,7 +223,11 @@ export const antigravity: Agent = {
   dropLogin: (wt) => {
     const home = antigravityHome(wt);
     linkFree(home, TOKEN_FILE);
-    for (const f of [TOKEN_FILE, SESSION_FILE]) if (lstatSync(join(home, f), { throwIfNoEntry: false })?.isFile()) rmSync(join(home, f));
+    const rmFile = (f: string) => lstatSync(f, { throwIfNoEntry: false })?.isFile() && rmSync(f);
+    // The known files first: a dir without read permission still unlinks them but cannot be listed.
+    for (const f of [TOKEN_FILE, SESSION_FILE]) rmFile(join(home, f));
+    const dir = join(home, dirname(TOKEN_FILE));
+    if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.startsWith(`${basename(TOKEN_FILE)}.tmp-`)) rmFile(join(dir, f));
   },
   auth: {
     "api-key": {

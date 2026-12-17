@@ -262,9 +262,10 @@ export const agentLogins = (cfg: Config, home: string, installed = (a: AgentName
   Object.fromEntries(AGENT_NAMES.filter((a) => cfg.agentAuth?.[a] || (optedIn(cfg, a) && installed(a))).map((a) => [a, authState(cfg, { home }, a)] as const).filter(([, x]) => heard || x.source !== "hub")) as LocalAuth["agents"];
 
 // A hub drops a pause's `until` once it is past, so a stored `paused` may have none.
-const pausedUntil = (until: unknown) => (typeof until === "number" && Number.isFinite(until) ? ` until ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` : "");
+const iso = (ms: unknown) => (typeof ms === "number" && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : undefined);
+const pausedUntil = (until: unknown) => (iso(until) ? ` until ${iso(until)!.slice(0, 16).replace("T", " ")} UTC` : "");
 /** One agent's credential state as `tender status` prints it. */
-export const authWord = (x: AuthState) => `${x.status === "expiry" ? `expires ${new Date(x.expires_at!).toISOString().split("T")[0]}` : x.status === "paused" ? `paused${pausedUntil(x.until)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`;
+export const authWord = (x: AuthState) => `${x.status === "expiry" ? `expires ${iso(x.expires_at)?.split("T")[0] ?? "?"}` : x.status === "paused" ? `paused${pausedUntil(x.until)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`;
 export const authLines = ({ agents, forge }: LocalAuth) => [
   ...Object.entries(agents).map(([a, x]) => `auth ${a} ${x.source}  ${authWord(x)}`),
   `forge ${forge.name}  ${forge.ok ? "logged in" : `not logged in (${clean(forge.error!, 200)})`}${forge.app ? `  App ${forge.app}` : ""}`,
