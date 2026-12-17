@@ -52,7 +52,7 @@ export const noneWarnings = (cfg: Config) => {
   const boxed = repos.filter((r) => r.sandbox === "nono").map((r) => r.key);
   const remote = cfg.node && !cfg.node.local;
   const held = [
-    ...(cfg.hub ? ["the hub store with owner.token and node.token"] : []),
+    ...(cfg.hub ? [remote ? "the hub store" : "the hub store with owner.token and node.token"] : []),
     ...(cfg.hub?.githubApp ? ["the GitHub App key"] : []),
     ...(remote ? ["this runner's hub token file (runner.token)"] : []),
     "every .env key (intake rule secrets included)",

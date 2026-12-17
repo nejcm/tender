@@ -70,10 +70,11 @@ test("noneWarnings: empty without a none repo; names the none repos and what thi
   const trust = 'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust';
   const ignored = 'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there';
   const gh = 'WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs as your gh login';
+  const hubStore = "the hub store, ";
   const token = "this runner's hub token file (runner.token), ";
   expect(noneWarnings(config({ defaults: { sandbox: "none" } }))).toEqual([reach(store), trust, gh, ignored]);
   expect(noneWarnings(config({ defaults: { sandbox: "none" }, ...BARE }))).toEqual([reach(token), trust, ignored]);
-  expect(noneWarnings(config({ defaults: { sandbox: "none" }, runner: NODE }))).toEqual([reach(store + token), trust, ignored]);
+  expect(noneWarnings(config({ defaults: { sandbox: "none" }, runner: NODE }))).toEqual([reach(hubStore + token), trust, ignored]);
   const key = join(root, "app.pem");
   writeFileSync(key, "k", { mode: 0o600 });
   expect(noneWarnings(config({ defaults: { sandbox: "none" }, hub: { githubApp: { id: 1, key: `file:${key}` } } }))).toEqual([reach(`${store}the GitHub App key, `), trust, ignored]);
