@@ -596,6 +596,19 @@ test("a phases batch whose only new keys are dropped stores no artifact, so a fi
   expect(s.db.query("SELECT 1 FROM outbox WHERE json_extract(payload, '$.key') = 'k0' AND json_extract(payload, '$.status') = 'done'").get()).not.toBeNull();
 });
 
+test("at the artifact quota a dropped-only phases batch is still answered, and one that moves a known key is refused with nothing queued", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const keys = (from: number, n: number, status = "todo") => Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status }));
+  expect((await post("phases", { phases: keys(0, 20) }))[0]).toBe(200);
+  for (let i = 1; i < MAX_ARTIFACTS; i++) expect((await post("plan", { n: i }))[0]).toBe(200);
+  const counts = () => ["artifacts", "outbox", "events"].map((t) => s.db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${t}`).get()!.n);
+  const before = counts();
+  expect(await post("phases", { phases: keys(20, 1) })).toEqual([200, { artifact_id: 1, dropped: ["k20"] }]);
+  expect(await post("phases", { phases: [...keys(0, 1, "done"), ...keys(20, 1)], final: true })).toEqual([400, expect.objectContaining({ message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts` })]);
+  expect(counts()).toEqual(before);
+});
+
 test("a tracker without phases or createTicket skips the row once, with no error and no alert", async () => {
   const s = setup();
   const post = artifactPost(s);
