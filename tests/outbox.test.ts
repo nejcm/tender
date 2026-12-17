@@ -711,6 +711,16 @@ test("a finding's footer follows the repo's attribution setting and always keeps
   expect(onUrl.call).toBe(`file gh-12 Bug | details\n\n---\nFiled by tender from the agent session on gh-12 (https://x/12): agent-written, not reviewed by a human.\n\n${onUrl.marker}`);
   const onOther = await run("https://x/12", (repo) => repo === "acme/api");
   expect(onOther.call).toBe(`file gh-12 Bug | details\n\n---\nFrom gh-12 (https://x/12)\n\n${onOther.marker}`);
+  const seen: string[] = [];
+  const s = setup();
+  const post = artifactPost(s);
+  const route: Route = (system, id) => (system === "github" && id === "acme/web#12" ? { tracker: s.f.tr, ticket: { ...TICKET, repo: undefined, url: "https://x/12" } } : undefined);
+  expect((await post("finding", { title: "Bug", body: "details" }))[0]).toBe(200);
+  s.db.run("DELETE FROM repos");
+  await drain(s.db, () => T0, route, () => {}, undefined, () => false, (repo) => (seen.push(repo), true));
+  const key = s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox WHERE op = 'file'").get()!.idempotency_key;
+  expect(seen).toEqual([]);
+  expect(writes(s.f.calls)[0]).toBe(`file gh-12 Bug | details\n\n---\nFrom gh-12 (https://x/12)\n\n${hubMarker(1, key)}`);
 });
 
 test("a finding's label from the runner goes to createTicket, never a workflow label of any source of its tracker, and does not change its dedupe", async () => {

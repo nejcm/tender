@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { feedbackWarnings, noneWarnings, parseConfig } from "../src/config/config";
+import { attributionOf, feedbackWarnings, noneWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
@@ -217,6 +217,16 @@ test("config: attribution per repo entry, else defaults, else false; any non-boo
     expect(() => config({ defaults: { sandbox: "nono", attribution: v } })).toThrow("defaults.attribution: true or false");
     expect(() => config({ repos: [{ name: "acme/web", attribution: v }] })).toThrow("repos[0] (acme/web).attribution: true or false");
   }
+});
+
+test("attributionOf resolves configured repos ignoring case and returns false for unknown or invalid repos", () => {
+  const c = config({ repos: [{ name: "acme/web", path: "/a", attribution: true }, { name: "acme/api", path: "/b" }] });
+  const attr = attributionOf(c);
+  expect(attr("acme/web")).toBe(true);
+  expect(attr("ACME/Web")).toBe(true);
+  expect(attr("acme/api")).toBe(false);
+  expect(attr("other/repo")).toBe(false);
+  expect(attr("../bad")).toBe(false);
 });
 
 test("config: network per repo entry, else defaults, else curated; hosts follow nono's wildcard rules", () => {
