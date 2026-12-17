@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { tx } from "../src/db";
 import { lineComments } from "../src/forges/github";
 import type { Pr } from "../src/forges/forge";
 import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
+import { apply } from "../src/hub/intake";
+import { drain, type Route } from "../src/hub/outbox";
 import { holdArea } from "../src/hub/areas";
 import { claimNext, follow, release, report, standing, unpark } from "../src/hub/tasks";
 import { config, fakeIo, gateRig, prView, repoFiles, useTempRoot, web } from "./helpers";
@@ -419,4 +422,67 @@ test("feedback: a PR reported on a custom branch gets no round", async () => {
   d.gh.pr = prView({ statusCheckRollup: [fail], headRefName: "feature/x" });
   await d.round();
   expect(d.task()).toMatchObject({ state: "in_review", feedback: null });
+});
+
+test("feedback: closing and reopening a feedback-parked ticket before the gate runs does not strip needs-human or open a round", async () => {
+  const live = (d: ReturnType<typeof gateRig>) => {
+    let open = true;
+    d.f.tr.view = async () => ({ title: `Ticket ${d.t.id}`, body: "body", labels: [...(d.t.labels ?? [])], open });
+    d.f.tr.removeLabels = async (t, ls) => {
+      d.f.calls.push(`unlabel ${t.id} [${ls}]`);
+      d.t.labels = (d.t.labels ?? []).filter((l) => !ls.some((r) => r.toLowerCase() === l.toLowerCase()));
+    };
+    const route: Route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: d.f.tr, ticket: d.t } : undefined);
+    const watch = { adapter: "web", system: "github", stateLabels: ["needs-human", "in-progress", "in-review", "ready-to-merge"] };
+    const see = (state: "open" | "closed") => {
+      open = state === "open";
+      tx(d.db, () => apply(d.db, d.clock.now, watch, { tickets: [{ id: d.t.id, ref: d.t.ref, repo: "acme/web", externalId: "acme/web#1", title: d.t.title, body: "", url: d.t.url, state, labels: [...(d.t.labels ?? [])] }], comments: [] }, () => {}, d.clock.now));
+    };
+    return { setOpen: (v: boolean) => (open = v), see, drain: () => drain(d.db, () => d.clock.now, route, () => {}) };
+  };
+
+  const cap = gateRig({ maxRounds: 1 });
+  const capLive = live(cap);
+  cap.gh.pr = prView({ statusCheckRollup: [fail] });
+  await cap.round();
+  reported(cap);
+  cap.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
+  await cap.round();
+  expect(cursor(cap)).toMatchObject({ rounds: 1, capped: true });
+  expect(cap.t.labels).toContain("needs-human");
+  cap.t.labels = ["agent", "in-review", "needs-human"];
+  capLive.see("closed");
+  await capLive.drain();
+  capLive.setOpen(true);
+  await cap.round();
+  expect(cap.task().state).toBe("in_review");
+  expect(cap.t.labels).toEqual(["agent", "in-review", "needs-human"]);
+  expect(cursor(cap)).toMatchObject({ rounds: 1, capped: true });
+  capLive.see("open");
+  expect(cap.db.query("SELECT outcome FROM outbox WHERE op = 'unlabel'").all()).toEqual([{ outcome: "superseded" }]);
+
+  const foreign = gateRig();
+  const foreignLive = live(foreign);
+  await foreign.round();
+  foreign.gh.pr = prView({ headRefOid: "b", comments: [{ id: "c1", author: { login: "op" }, body: "rename foo", createdAt: ago(600_000) }] });
+  await foreign.round();
+  expect(cursor(foreign)).toMatchObject({ head: "a", foreign: "b" });
+  expect(foreign.t.labels).toContain("needs-human");
+  foreign.t.labels = ["agent", "in-review", "needs-human"];
+  foreignLive.see("closed");
+  await foreignLive.drain();
+  foreignLive.see("open");
+  await foreign.round();
+  expect(foreign.task().state).toBe("in_review");
+  expect(foreign.t.labels).toEqual(["agent", "in-review", "needs-human"]);
+  expect(cursor(foreign)).toMatchObject({ head: "a", foreign: "b" });
+  expect(foreign.db.query("SELECT outcome FROM outbox WHERE op = 'unlabel'").all()).toEqual([{ outcome: "superseded" }]);
+
+  foreignLive.see("closed");
+  await foreignLive.drain();
+  expect(foreign.t.labels).toEqual(["agent", "in-review", "needs-human"]);
+  await foreign.round();
+  expect(foreign.task().state).toBe("canceled");
+  expect(foreign.t.labels).toEqual(["agent"]);
+  expect(foreign.db.query("SELECT outcome FROM outbox WHERE op = 'unlabel' ORDER BY id").all()).toEqual([{ outcome: "superseded" }, { outcome: null }]);
 });
