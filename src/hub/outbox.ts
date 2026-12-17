@@ -205,29 +205,35 @@ async function created(db: Database, r: Row, name: string, create: (go: () => vo
 }
 const skipped = (r: Row, why: string) => `outbox ${r.id} (T-${r.task_id} ${r.op}) skipped: ${why}`;
 
-/** Queues inside the caller's transaction what a holder's artifact mirrors on its task's ticket: each phase's sub-ticket at its status (a `done` held at `in-progress` until `final`), once per key and status and never moving back, and a finding's ticket once per content. Refuses a task's 21st phase key besides the round keys, or 6th finding. */
-export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }) {
+/** Queues inside the caller's transaction what a holder's artifact mirrors on its task's ticket: each phase's sub-ticket at its status (a `done` held at `in-progress` until `final`), once per key and status and never moving back, and a finding's ticket once per content. Drops and returns a task's phase keys past the 20th besides the round keys; refuses its 6th finding. */
+export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }): string[] {
   const ref = ticketRef(db, h.taskId);
-  if (!ref) return;
+  if (!ref) return [];
   const queued = (key: string) => db.query("SELECT 1 FROM outbox WHERE idempotency_key = ?").get(key) !== null;
   const count = (sql: string) => db.query<{ n: number }, [number]>(sql).get(h.taskId)!.n;
   if (h.kind === "finding") {
     const f = sanitized(h.body.title as string, (h.body.body as string | undefined) ?? "", ref.system);
     const key = `finding:T-${h.taskId}:${createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex")}`;
-    if (!f.title || queued(key)) return;
+    if (!f.title || queued(key)) return [];
     if (count("SELECT count(*) AS n FROM outbox WHERE task_id = ? AND op = 'file'") >= MAX_FINDINGS) throw new HubError("bad_request", 400, `T-${h.taskId} files at most ${MAX_FINDINGS} findings`);
-    return void enqueue(db, at, actor, h.taskId, { op: "file", ...f }, key, h, ref);
+    enqueue(db, at, actor, h.taskId, { op: "file", ...f }, key, h, ref);
+    return [];
   }
-  if (h.kind !== "phases") return;
+  const dropped: string[] = [];
+  if (h.kind !== "phases") return dropped;
   const statuses = Object.keys(RANK) as Phase["status"][];
   for (const p of h.body.phases as Phase[]) {
     const status = !h.body.final && p.status === "done" ? "in-progress" : p.status;
     const key = (s: string) => `phase:T-${h.taskId}:${p.key}:${s}`;
     if (statuses.slice(RANK[status]).some((s) => queued(key(s)))) continue;
     const capped = !ROUND_KEYS.includes(p.key) && !statuses.some((s) => queued(key(s)));
-    if (capped && count(`SELECT count(DISTINCT json_extract(payload, '$.key')) AS n FROM outbox WHERE task_id = ? AND op = 'phase' AND json_extract(payload, '$.key') NOT IN (${ROUND_KEYS.map((k) => `'${k}'`).join(", ")})`) >= MAX_PHASES) throw new HubError("bad_request", 400, `T-${h.taskId} mirrors at most ${MAX_PHASES} phases`);
+    if (capped && count(`SELECT count(DISTINCT json_extract(payload, '$.key')) AS n FROM outbox WHERE task_id = ? AND op = 'phase' AND json_extract(payload, '$.key') NOT IN (${ROUND_KEYS.map((k) => `'${k}'`).join(", ")})`) >= MAX_PHASES) {
+      dropped.push(p.key);
+      continue;
+    }
     enqueue(db, at, actor, h.taskId, { op: "phase", ...p, status }, key(status), h, ref);
   }
+  return dropped;
 }
 
 function failed(db: Database, at: number, r: Row, error: string, outcome?: "unconfirmed") {

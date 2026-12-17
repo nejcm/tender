@@ -548,7 +548,7 @@ test("a phases artifact is validated and its task gets at most 20 phase keys", a
   for (const bad of [{ phases: [{ key: "Bad Key", title: "x", status: "todo" }] }, { phases: [] , extra: 1 }, { phases: "x" }, { phases: [], final: "yes" }]) expect((await post("phases", bad))[1]).toMatchObject({ error: "bad_request" });
   const keys = (from: number, n: number) => ({ phases: Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status: "todo" })) });
   expect((await post("phases", keys(0, 20)))[0]).toBe(200);
-  expect((await post("phases", keys(20, 1)))[1]).toMatchObject({ error: "bad_request", message: "T-1 mirrors at most 20 phases" });
+  expect(await post("phases", keys(20, 1))).toEqual([200, expect.objectContaining({ dropped: ["k20"] })]);
   expect(s.rows().length).toBe(20);
 });
 
@@ -562,8 +562,24 @@ test("a feedback round's keys never count toward the task's 20 other phase keys,
   expect(await post("phases", { phases: round })).toEqual([200, expect.anything()]);
   expect((await post("phases", { phases: keys(18, 2) }))[0]).toBe(200);
   expect(await post("phases", { phases: round })).toEqual([200, expect.anything()]);
-  expect((await post("phases", { phases: keys(20, 1) }))[1]).toMatchObject({ error: "bad_request", message: "T-1 mirrors at most 20 phases" });
+  expect(await post("phases", { phases: keys(20, 1) })).toEqual([200, expect.objectContaining({ dropped: ["k20"] })]);
   expect(s.rows().length).toBe(22);
+});
+
+test("a retry whose fresh keys pass the 20-key cap has its known keys and new ones up to the cap mirrored, the rest dropped and named", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const keys = (from: number, n: number, status = "todo") => Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status }));
+  expect((await post("phases", { phases: keys(0, 18) }))[0]).toBe(200);
+  const feedback = (status: string) => ({ key: "feedback", title: "Feedback", status });
+  const retry = [...keys(18, 4, "in-progress"), ...keys(0, 1, "in-progress"), feedback("in-progress")];
+  expect(await post("phases", { phases: retry })).toEqual([200, expect.objectContaining({ dropped: ["k20", "k21"] })]);
+  expect(await post("phases", { phases: [...keys(18, 4, "done"), ...keys(0, 1, "done"), feedback("done")], final: true })).toEqual([200, expect.objectContaining({ dropped: ["k20", "k21"] })]);
+  const queued = s.db.query<{ key: string; status: string }, []>("SELECT json_extract(payload, '$.key') AS key, json_extract(payload, '$.status') AS status FROM outbox WHERE id > 18 ORDER BY id").all();
+  expect(queued).toEqual([
+    { key: "k18", status: "in-progress" }, { key: "k19", status: "in-progress" }, { key: "k0", status: "in-progress" }, { key: "feedback", status: "in-progress" },
+    { key: "k18", status: "done" }, { key: "k19", status: "done" }, { key: "k0", status: "done" }, { key: "feedback", status: "done" },
+  ]);
 });
 
 test("a tracker without phases or createTicket skips the row once, with no error and no alert", async () => {

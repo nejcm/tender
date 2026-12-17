@@ -565,7 +565,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       serial(async () => {
         const r = row(repo, ticket);
         if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to attach its ${kind} with`);
-        await post(at(r, "artifacts"), { ...hold(r), kind, body });
+        return (await post(at(r, "artifacts"), { ...hold(r), kind, body })) as { artifact_id: number; dropped?: string[] };
       }),
     /** The ticket's tracker comments the hub took in after hub event `after`, in that order, page by page, while this node holds its task. */
     comments: async (repo: string, ticket: string, after = 0): Promise<TicketComment[]> => {

@@ -284,11 +284,21 @@ test("syncPhases: only a type recorded with mirrorPhases mirrors; no key, no fil
   expect(sent).toHaveLength(1);
 });
 
-test("syncPhases: a hub 400 (its phase cap) is final: logged and recorded, so it is not sent every pass", async () => {
+test("syncPhases: logs the phase keys the hub dropped past its cap", async () => {
+  const dir = join(root, "acme/web");
+  const { io, logs } = fakeIo();
+  const worker = { attach: async () => ({ artifact_id: 1, dropped: ["b", "c"] }) } as any;
+  writePhases("gh-1", [phase("a", "todo"), phase("b", "todo"), phase("c", "todo")]);
+  mirrors("gh-1");
+  await syncPhases(mirrored(), io, dir, false, worker);
+  expect(logs).toContain("phases gh-1: the hub mirrors at most 20 phase keys a task, dropped: b, c");
+});
+
+test("syncPhases: a hub 400 is final: logged and recorded, so it is not sent every pass", async () => {
   const dir = join(root, "acme/web");
   const { io, logs } = fakeIo();
   let calls = 0;
-  const worker = { attach: async () => (calls++, Promise.reject(Object.assign(new Error("hub: bad_request: T-1 mirrors at most 20 phases"), { status: 400 }))) } as any;
+  const worker = { attach: async () => (calls++, Promise.reject(Object.assign(new Error("hub: bad_request: T-1 holds at most 100 artifacts"), { status: 400 }))) } as any;
   writePhases("gh-1", [phase("a", "todo")]);
   mirrors("gh-1");
   await syncPhases(mirrored(), io, dir, false, worker);
