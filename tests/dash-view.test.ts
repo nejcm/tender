@@ -207,51 +207,35 @@ test("the maxInReview note stays in the header at narrow widths", () => {
 });
 
 test("card and detail show non-running unparked reasons, clean and cap them, and skip running or parked rows", () => {
-  const kept = row({ session: "orphan", state: "ended", kept: "2 local commits not on any remote branch", reason: "cleanup blocked: 2 local commits not on any remote branch" });
-  for (const two of [true, false]) expect(text(card(kept, 98, two, false, C)[0]!)).toContain("PER-1  cleanup blocked: 2 local commits not on any remote branch  acme/web");
-  expect(text(detail(kept, 120, 1, ctx, C)[0]!)).toBe("PER-1  acme/web   claude   ◌ orphan  cleanup blocked: 2 local commits not on any remote branch");
+  const whole = (r: Parameters<typeof detail>[0]) => detail(r, 120, 30, ctx, C).map(text);
+  const kept = row({ session: "orphan", state: "ended", reason: "cleanup blocked: 2 local commits not on any remote branch" });
+  for (const two of [true, false]) expect(text(card(kept, 98, two, false, C)[0]!)).toContain("PER-1  cleanup blocked: 2 local  acme/web");
+  expect(whole(kept)).toContain("why      cleanup blocked: 2 local commits not on any remote branch");
 
-  const endedKept = row({ session: "ended", state: "ended", kept: "uncommitted changes" });
-  expect(text(card(endedKept, 80, false, false, C)[0]!)).toContain("PER-1  cleanup blocked: uncommitted changes  acme/web");
-  expect(text(detail(endedKept, 120, 1, ctx, C)[0]!)).toBe("PER-1  acme/web   claude   ✕ ended  cleanup blocked: uncommitted changes");
-
-  const orphanPr = row({ session: "orphan", state: "ended", pr: "https://github.com/acme/web/pull/42" });
+  const orphanPr = row({ session: "orphan", state: "ended", reason: "session gone, PR #42" });
   expect(text(card(orphanPr, 80, false, false, C)[0]!)).toContain("PER-1  session gone, PR #42  acme/web");
-  expect(text(detail(orphanPr, 120, 1, ctx, C)[0]!)).toBe("PER-1  acme/web   claude   ◌ orphan  session gone, PR #42");
+  expect(whole(orphanPr)).toContain("why      session gone, PR #42");
 
-  const orphanBare = row({ session: "orphan", state: "ended", pr: null });
-  expect(text(card(orphanBare, 80, false, false, C)[0]!)).toContain("PER-1  process gone  acme/web");
-  expect(text(detail(orphanBare, 120, 1, ctx, C)[0]!)).toBe("PER-1  acme/web   claude   ◌ orphan  process gone");
-
-  const plainEnded = row({ session: "ended", state: "ended" });
+  const plainEnded = row({ session: "ended", state: "ended", reason: null });
   expect(text(card(plainEnded, 80, false, false, C)[0]!)).toContain("PER-1  acme/web");
-  expect(text(detail(plainEnded, 120, 1, ctx, C)[0]!)).toBe("PER-1  acme/web   claude   ✕ ended ");
+  expect(whole(plainEnded).join("\n")).not.toContain("why ");
 
-  const runningKept = row({ session: "running", state: "working", kept: "2 local commits", reason: "cleanup blocked: 2 local commits" });
+  const runningKept = row({ session: "running", state: "working", reason: "cleanup blocked: 2 local commits" });
   expect(text(card(runningKept, 80, false, false, C)[0]!)).not.toContain("cleanup blocked");
-  expect(text(detail(runningKept, 120, 1, ctx, C)[0]!)).not.toContain("cleanup blocked");
+  expect(whole(runningKept).join("\n")).not.toContain("cleanup blocked");
 
-  const parkedKept = row({ session: "orphan", state: "ended", parked: { reason: "stall", since: ctx.now - 60_000 }, kept: "2 local commits", reason: "cleanup blocked: 2 local commits" });
+  const parkedKept = row({ session: "orphan", state: "ended", parked: { reason: "stall", since: ctx.now - 60_000 }, reason: "cleanup blocked: 2 local commits" });
   expect(text(card(parkedKept, 80, false, false, C)[0]!)).toContain("PER-1  stall  acme/web");
-  expect(text(card(parkedKept, 80, false, false, C)[0]!)).not.toContain("cleanup blocked");
-  expect(text(detail(parkedKept, 120, 1, ctx, C)[0]!)).not.toContain("cleanup blocked");
+  expect(whole(parkedKept).join("\n")).not.toContain("cleanup blocked");
 
-  const hostileKept = row({ session: "orphan", state: "ended", kept: `\x1b[2J\x07${"x".repeat(200)}‮`, reason: null });
-  const hostileReason = row({ session: "ended", state: "ended", reason: `\x1b]52;c;ZXZpbA==\x07cleanup blocked: ${"y".repeat(200)}‮` });
-  for (const r of [hostileKept, hostileReason]) {
-    for (const n of [36, 40, 98])
-      for (const two of [true, false]) {
-        const ls = card(r, n, two, false, C, 6);
-        expect(text(ls[0]!)).toContain("cleanup blocked:");
-        for (const l of ls) {
-          expect(W(l)).toBe(n);
-          expect(text(l)).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
-        }
+  const hostile = row({ session: "ended", state: "ended", reason: `\x1b]52;c;ZXZpbA==\x07cleanup blocked: ${"y".repeat(200)}‮` });
+  for (const n of [36, 40, 98])
+    for (const two of [true, false])
+      for (const l of card(hostile, n, two, false, C, 6)) {
+        expect(W(l)).toBe(n);
+        expect(text(l)).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
       }
-    const line = text(detail(r, 200, 1, ctx, C)[0]!);
-    expect(line).toContain("cleanup blocked:");
-    expect(line).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
-    const tail = line.slice(line.indexOf("cleanup blocked:"));
-    expect(tail.length).toBeLessThanOrEqual(100);
-  }
+  const why = whole(hostile).find((l) => l.startsWith("why "))!;
+  expect(why).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
+  expect(why.slice(9).length).toBeLessThanOrEqual(100);
 });
