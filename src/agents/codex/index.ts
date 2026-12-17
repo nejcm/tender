@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { type Agent, argSummary, jsonl, textOf, tmpHome, UUID } from "../agent";
+import { type Agent, argSummary, jsonl, textOf, tmpHome, UUID, withOpenTool } from "../agent";
 import { claudeHome } from "../claude";
 import { writeFileSync } from "node:fs";
 import { codexHooksWarning, codexHubSource, codexRepoMcp, codexSource, codexTemplateMcp, seedCodex } from "./login";
@@ -44,7 +44,7 @@ export const codex: Agent = {
   store: (wt) => [codexHome(wt), "sessions"],
   transcripts: (wt) => jsonl(join(codexHome(wt), "sessions"), true),
   cwd: (o) => o?.type === "session_meta" && o.payload?.cwd,
-  live: async () => codexState,
+  live: async () => (wt, since, now) => withOpenTool(codex, codexState(wt, since, now), wt, since),
   efforts: ["minimal", "low", "medium", "high", "xhigh"],
   home: codexHome,
   envPrefixes: ["CODEX", "OPENAI"],
@@ -66,6 +66,18 @@ export const codex: Agent = {
       return t ? [["say", t]] : [];
     }
     return (p?.type === "function_call" || p?.type === "custom_tool_call") && typeof p.name === "string" ? [[p.name, argSummary(p.arguments ?? p.input)]] : [];
+  },
+  toolEvents: (o) => {
+    const p = o?.type === "response_item" || o?.type === "event_msg" ? o.payload : undefined;
+    if (!p || typeof p !== "object") return [];
+    if (o.type === "event_msg") return p.type === "task_complete" || p.type === "turn_aborted" || p.type === "user_message" ? [{ kind: "clear" }] : [];
+    if ((p.type === "function_call" || p.type === "custom_tool_call") && typeof p.name === "string") {
+      const at = typeof o.timestamp === "string" ? Date.parse(o.timestamp) : NaN;
+      return [{ kind: "open", id: typeof p.call_id === "string" ? p.call_id : "", name: p.name, at: Number.isFinite(at) ? at : null }];
+    }
+    if (p.type === "function_call_output" || p.type === "custom_tool_call_output") return [{ kind: "close", id: typeof p.call_id === "string" ? p.call_id : undefined }];
+    if (p.type === "message" && (p.role === "user" || p.role === "assistant")) return [{ kind: "clear" }];
+    return [];
   },
   say: (o) => (o?.type === "response_item" && o.payload?.type === "message" && o.payload.role === "assistant" ? textOf(o.payload.content) : ""),
   failure: (o, since, earlier) => {

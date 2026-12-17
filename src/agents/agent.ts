@@ -1,13 +1,18 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { closeSync, constants as C, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { Spec } from "../intake-protocol";
 import type { Deliverer } from "../node/deliver";
 import type { Failure } from "./failure";
 import type { HubLoginState, LoginBroker } from "../protocol";
-import type { Live } from "../session/state";
+import type { Live, ToolCall } from "../session/state";
 import type { Io, McpServer, Repo } from "../types";
 import { CURATED, DENY } from "../config/network";
-import { clean, save } from "../util";
+import { clean, mtime, save } from "../util";
+
+export type ToolEvent =
+  | { kind: "open"; id: string; name: string; at: number | null; msgId?: string }
+  | { kind: "close"; id?: string }
+  | { kind: "clear"; exceptMsgId?: string };
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
 
@@ -149,6 +154,7 @@ export interface Agent {
   auth: Record<string, AuthSource>;
   /** One transcript line as tail events, [kind, detail]; [] for any other shape. */
   events(o: any): [kind: string, detail: string][];
+  toolEvents?(o: any): ToolEvent[];
   /** One transcript line's assistant text; "" for any other shape. */
   say(o: any): string;
   /** The provider error one transcript line written at or after `since` (ms) reports; `earlier` gives the lines before it in the transcript's tail, newest first. */
@@ -234,3 +240,106 @@ export function argSummary(input: unknown): string {
 }
 
 export const textOf = (c: unknown): string => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => (typeof b?.text === "string" ? b.text : "")).join(" ") : "");
+
+const TAIL_CHUNK = 256 * 1024;
+
+// Transcript dirs are agent-writable: never follow a symlink or block on a FIFO; undefined if gone, unreadable or not a regular file.
+export function withFile<T>(path: string, fn: (fd: number, st: Stats) => T): T | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
+  } catch {
+    return undefined;
+  }
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() ? fn(fd, st) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function fdCwd(fd: number, cwdOf: Agent["cwd"]) {
+  const buf = Buffer.alloc(TAIL_CHUNK);
+  for (const l of buf.toString("utf8", 0, readSync(fd, buf, 0, TAIL_CHUNK, 0)).split("\n"))
+    try {
+      const c = cwdOf(JSON.parse(l));
+      if (typeof c === "string") return c;
+    } catch {}
+}
+
+// A store's dir name can collide (a-b vs a.b) or hold every cwd, so transcripts are matched on the recorded cwd.
+export const ownedTranscript = (a: Agent, wt: string, home: string, since: number) =>
+  a
+    .transcripts(wt, home)
+    .map((p) => ({ p, m: mtime(p) ?? -1 }))
+    .filter((x) => x.m >= since)
+    .sort((a, b) => b.m - a.m)
+    .find((x) => withFile(x.p, (fd) => fdCwd(fd, a.cwd)) === wt)?.p;
+
+export function readTail(a: Agent, wt: string, since: number, home = ""): { records: any[]; mtimeMs: number } | undefined {
+  const p = ownedTranscript(a, wt, home, since);
+  if (!p) return undefined;
+  let own: string;
+  try {
+    const [storeHome, sub] = a.store(wt);
+    own = join(realpathSync(storeHome), sub) + "/";
+  } catch {
+    return undefined;
+  }
+  // One open: where the fd really points and what it records, so a dir swapped in after the lookup is refused.
+  return withFile(p, (fd, st) => {
+    if (!readlinkSync(`/proc/self/fd/${fd}`).startsWith(own) || fdCwd(fd, a.cwd) !== wt) return undefined;
+    const from = Math.max(0, st.size - TAIL_CHUNK - 1);
+    const buf = Buffer.alloc(st.size - from);
+    const b = buf.subarray(0, readSync(fd, buf, 0, buf.length, from));
+    const nl = from > 0 ? b.indexOf(10) : -1;
+    if (from > 0 && nl < 0) return undefined;
+    const records = b
+      .toString("utf8", nl + 1)
+      .split("\n")
+      .reverse()
+      .flatMap((l) => {
+        try {
+          return [JSON.parse(l)];
+        } catch {
+          return [];
+        }
+      });
+    return { records, mtimeMs: st.mtimeMs };
+  });
+}
+
+export function openTool(a: Agent, wt: string, since: number): ToolCall | undefined {
+  if (!a.toolEvents) return undefined;
+  const tail = readTail(a, wt, since);
+  if (!tail) return undefined;
+  const open = new Map<string, { name: string; since: number | null; msgId?: string }>();
+  let seq = 0;
+  for (let i = tail.records.length - 1; i >= 0; i--) {
+    for (const e of a.toolEvents(tail.records[i])) {
+      if (e.kind === "open") {
+        open.set(e.id || `#${seq++}`, { name: clean(e.name, 40) || "tool", since: e.at ?? tail.mtimeMs, msgId: e.msgId });
+      } else if (e.kind === "close") {
+        if (e.id !== undefined) open.delete(e.id);
+        else open.clear();
+      } else if (e.exceptMsgId) {
+        for (const [k, v] of open) if (v.msgId !== e.exceptMsgId) open.delete(k);
+      } else {
+        open.clear();
+      }
+    }
+  }
+  const first = open.values().next().value;
+  return first && { name: first.name, since: first.since };
+}
+
+export function withOpenTool(a: Agent, live: Live | undefined, wt: string, since: number): Live | undefined {
+  if (live && live.state !== "unknown" && live.state !== "working") return live;
+  const tool = openTool(a, wt, since);
+  if (!tool) return live;
+  if (!live || live.state === "unknown") return { state: "working", since: tool.since, waitingFor: null, tool };
+  return { ...live, since: live.since ?? tool.since, tool };
+}

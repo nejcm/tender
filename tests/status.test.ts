@@ -176,3 +176,20 @@ test("status lists an installed Antigravity that hub.judge.agent names, as one r
   expect(Object.keys(agentLogins(judged, root, () => true))).toEqual(["claude", "codex", "antigravity"]);
   expect(Object.keys(agentLogins(judged, root, (a) => a !== "antigravity"))).toEqual(["claude", "codex"]);
 });
+
+test("table formats working rows with an open tool call, keeps parked ahead of it, and round-trips tool in JSON", () => {
+  for (const id of ["PER-1", "PER-2", "PER-3"]) worktree(id);
+  writeFileSync(join(dir(), "PER-3.parked"), JSON.stringify({ reason: "stall", since: (T - 60) * 1000 }));
+  const feed = (wt: string) => {
+    const id = wt.slice(wt.lastIndexOf("/") + 1);
+    if (id === "PER-1") return { state: "working" as const, since: (T - 360) * 1000, waitingFor: null, tool: { name: "Bash", since: (T - 360) * 1000 } };
+    if (id === "PER-2") return { state: "working" as const, since: null, waitingFor: null, tool: { name: "Bash", since: null } };
+    return { state: "working" as const, since: (T - 360) * 1000, waitingFor: null, tool: { name: "Bash", since: (T - 360) * 1000 } };
+  };
+  const rs = rows(config(), wins("PER-1", "PER-2", "PER-3"), root, T * 1000, { claude: feed });
+  expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
+  const lines = table(rs).split("\n");
+  expect(lines[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+running\s+working \(tool running 6m\)\s+/);
+  expect(lines[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+running\s+working \(tool running\)\s+/);
+  expect(lines[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+running\s+parked: stall\s+/);
+});

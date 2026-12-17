@@ -323,6 +323,7 @@ test("each agent parses only its own transcript shape, so the union matches the 
       for (const other of AGENT_NAMES.filter((n) => n !== name)) {
         expect(AGENTS[other].events(o)).toEqual([]);
         expect(AGENTS[other].say(o)).toBe("");
+        expect(AGENTS[other].toolEvents?.(o) ?? []).toEqual([]);
       }
       expect(events(l)).toEqual(AGENTS[name].events(o).map(([k, d]) => `${new Date(ts).toTimeString().slice(0, 8)} ${fit(clean(k, 24), KIND)} ${d}`));
     }

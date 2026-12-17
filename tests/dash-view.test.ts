@@ -133,6 +133,8 @@ test("detail shows title, meta, phase strip and checklist, and degrades to fit",
   expect(one.slice(-3)).toEqual(["PHASES  0/1  0%", "━".repeat(80), "◐ Phase 0"]);
   const orphan = detail(row({ session: "orphan", state: "ended" }), 80, 1, ctx, C).map(text);
   expect(orphan[0]).toContain("◌ orphan");
+  const runningTool = detail(row({ state: "working", tool: { name: "Bash", since: ctx.now - 360_000, ageMs: 360_000 } }), 80, 1, ctx, C).map(text);
+  expect(runningTool[0]).toBe("PER-1  acme/web   claude   ● working  tool running 6m");
 });
 
 test("20 phases scroll the checklist to the current one with +N more", () => {
