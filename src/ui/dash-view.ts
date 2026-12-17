@@ -2,6 +2,7 @@ import type { State } from "../session/state";
 import type { PhaseStatus } from "../review/phases";
 import { label, sessionLook, type Row } from "./status";
 import { fit, KIND } from "./tail";
+import { hasPhases, renderTree } from "./tree";
 import { agentBranch, clean, dur } from "../util";
 
 export interface Span {
@@ -189,16 +190,24 @@ export interface Layout {
   body: number;
   listW: number;
   listH: number;
+  treeH: number;
   detailH: number;
   tailH: number;
   cardH: 1 | 2;
 }
 
-/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows. */
-export function layout(width: number, height: number, n: number, max: boolean, need: number): Layout {
+const maxTop = (body: number) => (body >= 4 ? body - Math.ceil(body * 0.5) : 0);
+
+/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows (and `treeH` tree rows in max). */
+export function layout(width: number, height: number, n: number, max: boolean, need: number, treeH = 0): Layout {
   const body = Math.max(0, height - 2);
-  const base = { body, listW: width, listH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
-  if (max) return { ...base, mode: "max", tailH: body };
+  const base = { body, listW: width, listH: 0, treeH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
+  if (max) {
+    const top = maxTop(body);
+    const usedTree = Math.min(Math.max(0, treeH), top);
+    const detailH = Math.min(Math.max(0, need), top - usedTree);
+    return { ...base, mode: "max", treeH: usedTree, detailH, tailH: body - usedTree - detailH };
+  }
   if (width < 50 || body < 12) {
     const listH = Math.min(Math.max(n, 1), body > 4 ? Math.ceil(body / 2) : body);
     return { ...base, mode: "tiny", listH, tailH: body - listH };
@@ -261,12 +270,12 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
         ...(h.pane === "tail" ? [k("j/k", "scroll"), k("g/G", "top/end")] : [k("j/k", "select")]),
         k("tab", h.pane === "tail" ? "list" : "transcript"),
         k("⏎", h.max ? "restore" : "maximise"),
+        ...(h.max ? [k("t", "tree")] : []),
         ...(h.window ? [k("a", "attach")] : []),
         ...(h.pr ? [k("o", "open PR")] : []),
         k("r", "refresh"),
         k("?", "help"),
         k("q", "quit"),
-        k("t", "tree"),
         k("i", "intake"),
         k("w", "team"),
       ];
@@ -278,7 +287,8 @@ const HELP: [string, string][] = [
   ["j k ↓ ↑", "select ticket / scroll transcript"],
   ["g G", "first / last"],
   ["tab  ← →", "switch list ↔ transcript"],
-  ["enter", "maximise / restore transcript"],
+  ["enter", "maximise / restore ticket"],
+  ["t", "show / hide phase tree (maximised)"],
   ["a", "attach to the ticket's tmux window"],
   ["o", "open the PR in a browser"],
   ["r", "refresh now"],
@@ -289,17 +299,10 @@ const HELP: [string, string][] = [
   ["q", "quit"],
 ];
 
-const TREE_HELP: [string, string][] = [
-  ["t", "switch list ↔ tree"],
-  ["↓ ↑ ← →", "select tree card by position"],
-  ["enter", "open / close tree card detail"],
-  ["tab  ⇧tab", "next ticket in tree view / previous"],
-];
-
 /** The key help box drawn over the middle of `screen` rows 1..n-2. */
-export function helpOverlay(screen: Line[], n: number, P: Palette, tree = false): Line[] {
+export function helpOverlay(screen: Line[], n: number, P: Palette): Line[] {
   const bw = Math.min(n, 50);
-  const lines = (tree ? [...TREE_HELP, ...HELP] : [...HELP, ...TREE_HELP]).map(([key, what]) => [s(P, "accent", key.padEnd(11), { b: true }), s(P, "fg", what)]);
+  const lines = HELP.map(([key, what]) => [s(P, "accent", key.padEnd(11), { b: true }), s(P, "fg", what)]);
   const bh = Math.min(lines.length + 2, screen.length - 2);
   if (bh < 3 || bw < 10) return screen;
   const panel = box({ title: [s(P, "fg", " keys ", { b: true })], focused: true, pad: true }, lines, bw, bh, P).map((l) => l.map((x) => ({ ...x, bg: x.bg ?? P.head })));
@@ -344,8 +347,8 @@ export interface DetailCtx {
 }
 
 /** The selected ticket's detail rows for an `n`-column pane, at most `rows` (Infinity: its natural height). */
-export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette): Line[] {
-  if (!r) return [[s(P, "dim", "no ticket selected")]];
+export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette, showPhases = true): Line[] {
+  if (!r) return [[s(P, "dim", "no ticket selected")]].slice(0, Math.max(0, rows));
   const look = label(r);
   const badge = (t: string, tone: Tone): Span => (P.mono ? { t: `[${t}]`, b: true } : s(P, tone, ` ${t} `, { bg: P.badge }));
   const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
@@ -376,6 +379,7 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
   if (type) meta.push(type);
   const why = rowNote(r);
   if (why) meta.push(kv("why", [s(P, "warn", clean(why, 100))]));
+  if (!showPhases) return [title, ...meta].slice(0, Math.max(0, rows));
   const p = r.phases;
   const items = p?.items ?? [];
   const phHead: Line = p
@@ -468,6 +472,7 @@ export interface Model {
   sel: number;
   pane: Pane;
   max: boolean;
+  tree: boolean;
   help: boolean;
   back: number;
   host: string;
@@ -491,8 +496,14 @@ export interface Model {
 export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<string, Line[]>) {
   if (h <= 0) return { lines: [] as Line[], maxBack: 0 };
   const sel = m.rs[m.sel];
-  const need = detail(sel, Math.max(0, n - 4), Infinity, m.ctx, P).length;
-  const L = layout(n, h, m.rs.length, m.max, need);
+  const bodyH = Math.max(0, h - 2);
+  const showTree = m.max && m.tree && hasPhases(sel);
+  const pad = m.max && n >= 4 ? 2 : 0;
+  const detailW = m.max ? Math.max(0, n - pad * 2) : Math.max(0, n - 4);
+  const need = detail(sel, detailW, Infinity, m.ctx, P, !showTree).length;
+  const treeCap = showTree ? Math.min(Math.ceil(bodyH * 0.4), maxTop(bodyH)) : 0;
+  const treeLines = treeCap > 0 ? renderTree(sel, n, treeCap, P, m.frame) : [];
+  const L = layout(n, h, m.rs.length, m.max, need, treeLines.length);
   const bar = (t: string, x: Omit<Span, "t"> = {}) => s(P, "dim", t, x);
   const name = sel ? clean(`${sel.id} · ${sel.repo}`, 120) : "transcript";
   let maxBack = 0;
@@ -524,8 +535,12 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   const detailBox = (bw: number, bh: number): Line[] => box({ title: [bar(" detail ")], focused: false, pad: true }, detail(sel, bw - 4, bh - 2, m.ctx, P), bw, bh, P);
 
   let body: Line[];
-  if (L.mode === "max") body = tailBox(n, L.tailH);
-  else if (L.mode === "tiny") {
+  if (L.mode === "max") {
+    const info = L.detailH
+      ? detail(sel, detailW, L.detailH, m.ctx, P, !showTree).map((l) => clip([...(pad ? [{ t: " ".repeat(pad) }] : []), ...l], n))
+      : [];
+    body = [...treeLines.slice(0, L.treeH), ...info, ...tailBox(n, L.tailH)];
+  } else if (L.mode === "tiny") {
     const head = clip([bar(`── ${name} `)], Math.min(n, Bun.stringWidth(`── ${name} `)));
     const rule: Line[] = L.tailH > 0 ? [[...head, s(P, "faint", "─".repeat(Math.max(0, n - w(head))))]] : [];
     body = [...listBox(n, L.listH, 1, true), ...rule, ...(L.tailH > 1 ? tailBox(n, L.tailH - 1, true) : [])];

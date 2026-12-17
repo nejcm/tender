@@ -2,14 +2,13 @@ import { expect, test } from "bun:test";
 import { action, inert, reduce, refreshed, type View } from "../src/ui/dash";
 import type { Row } from "../src/ui/status";
 
-const v: View = { sel: 0, pane: "list", max: false, help: false, back: 0 };
+const v: View = { sel: 0, pane: "list", max: false, tree: true, help: false, back: 0 };
 
-test("shift+tab is prev; in the tree it steps back and wraps", () => {
+test("shift+tab is prev and toggles focus like tab", () => {
   expect(action({ name: "tab", shift: true })).toBe("prev");
   expect(action({ name: "tab" })).toBe("tab");
-  const tree = { ...v, tree: { sel: 2, detail: false } };
-  expect(reduce(tree, "prev", 3).sel).toBe(2);
-  expect(reduce({ ...tree, sel: 2 }, "tab", 3).sel).toBe(0);
+  expect(reduce(v, "prev", 3)).toEqual({ ...v, pane: "tail" });
+  expect(reduce({ ...v, max: true, pane: "tail" }, "prev", 3)).toEqual({ ...v, max: false, pane: "list" });
 });
 
 test("left/right pick the list or transcript pane", () => {
@@ -19,35 +18,42 @@ test("left/right pick the list or transcript pane", () => {
 
 test("in intake, left closes it and right opens an errored rule", () => {
   const i = { ...v, intake: { sel: 0 } };
-  expect(reduce(i, "left", 3, 0, [], 2).intake).toBeUndefined();
-  expect(reduce(i, "right", 3, 0, [], 2, "acme/web:x").intake?.detail).toBe(0);
-  expect(reduce({ ...v, intake: { sel: 0, detail: 0, of: "acme/web:x" } }, "left", 3, 0, [], 2, "acme/web:x").intake).toEqual({ sel: 0 });
+  expect(reduce(i, "left", 3, 0, 2).intake).toBeUndefined();
+  expect(reduce(i, "right", 3, 0, 2, "acme/web:x").intake?.detail).toBe(0);
+  expect(reduce({ ...v, intake: { sel: 0, detail: 0, of: "acme/web:x" } }, "left", 3, 0, 2, "acme/web:x").intake).toEqual({ sel: 0 });
 });
 
-test("a state change does not reorder tickets while the tree is open", () => {
-  const row = (id: string, state: string) => ({ id, repo: "acme/web", state, session: "running" }) as unknown as Row;
-  const before = [row("A", "waiting"), row("B", "working"), row("C", "unknown")];
-  const after = [row("A", "unknown"), row("B", "working"), row("C", "unknown"), row("D", "waiting")];
-  const tree = refreshed({ ...v, tree: { sel: 0, detail: false } }, before, after);
-  expect(tree.rs.map((r) => r.id)).toEqual(["A", "B", "C", "D"]);
-  expect(reduce(tree.view, "tab", tree.rs.length).sel).toBe(1);
-  expect(refreshed(v, before, after).rs.map((r) => r.id)).toEqual(["D", "B", "A", "C"]);
+test("t toggles the embedded tree only in the maximised view and never closes intake or team", () => {
+  expect(reduce(v, "tree", 3)).toEqual(v);
+  expect(reduce({ ...v, pane: "tail" }, "tree", 3)).toEqual({ ...v, pane: "tail" });
+  const max = { ...v, max: true, pane: "tail" as const };
+  const hidden = reduce(max, "tree", 3);
+  expect(hidden).toEqual({ ...max, tree: false });
+  expect(reduce(hidden, "tree", 3)).toEqual(max);
+  expect(reduce(hidden, "focus", 3).tree).toBe(false);
+  const inTeam = { ...max, team: { sel: 0 } };
+  expect(reduce(inTeam, "tree", 3)).toEqual(inTeam);
+  const inIntake = { ...max, intake: { sel: 0 } };
+  expect(reduce(inIntake, "tree", 3)).toEqual(inIntake);
 });
 
 test("right keeps a maximised transcript; left in intake closes help first", () => {
   const max = { ...v, max: true, pane: "tail" as const };
   expect(reduce(max, "right", 3)).toEqual(max);
   const help = { ...v, help: true, intake: { sel: 0 } };
-  expect(reduce(help, "left", 3, 0, [], 2)).toEqual({ ...help, help: false });
+  expect(reduce(help, "left", 3, 0, 2)).toEqual({ ...help, help: false });
 });
 
-test("leaving the tree re-sorts the kept order", () => {
+test("refreshed always sorts tickets by state and keeps the tree flag", () => {
   const row = (id: string, state: string) => ({ id, repo: "acme/web", state, session: "running" }) as unknown as Row;
-  const kept = [row("A", "unknown"), row("B", "waiting")];
-  expect(refreshed(v, kept, kept).rs.map((r) => r.id)).toEqual(["B", "A"]);
+  const before = [row("A", "waiting"), row("B", "working"), row("C", "unknown")];
+  const after = [row("A", "unknown"), row("B", "working"), row("C", "unknown"), row("D", "waiting")];
+  const out = refreshed({ ...v, max: true, tree: false }, before, after);
+  expect(out.rs.map((r) => r.id)).toEqual(["D", "B", "A", "C"]);
+  expect(out.view.tree).toBe(false);
 });
 
-test("w switches to the team view and back, exclusive with the tree and intake", () => {
+test("w switches to the team view and back, exclusive with intake", () => {
   expect(action({ name: "w" })).toBe("team");
   const w = reduce(v, "team", 3);
   expect(w.team).toEqual({ sel: 0 });
@@ -55,24 +61,22 @@ test("w switches to the team view and back, exclusive with the tree and intake",
   expect(reduce(w, "back", 3).team).toBeUndefined();
   expect(reduce(w, "left", 3).team).toBeUndefined();
   expect(reduce({ ...w, help: true }, "back", 3)).toEqual(w);
-  for (const [k, other] of [["tree", "tree"], ["intake", "intake"]] as const) {
-    const o = reduce(w, k, 3);
-    expect([o.team, !!o[other]]).toEqual([undefined, true]);
-    const back = reduce(o, "team", 3);
-    expect([back.team, back[other]]).toEqual([{ sel: 0 }, undefined]);
-    const out = reduce(reduce(o, "back", 3), "back", 3);
-    expect([out.team, out.tree, out.intake, out.pane]).toEqual([undefined, undefined, undefined, "list"]);
-  }
+  const o = reduce(w, "intake", 3);
+  expect([o.team, !!o.intake]).toEqual([undefined, true]);
+  const back = reduce(o, "team", 3);
+  expect([back.team, back.intake]).toEqual([{ sel: 0 }, undefined]);
+  const out = reduce(reduce(o, "back", 3), "back", 3);
+  expect([out.team, out.intake, out.pane]).toEqual([undefined, undefined, "list"]);
 });
 
 test("in the team view j/k move within the rows and a/o are inert", () => {
   const w = { ...v, team: { sel: 0 } };
-  expect(reduce(w, "down", 9, 0, [], 2).team).toEqual({ sel: 1 });
-  expect(reduce(w, "last", 9, 0, [], 4).team).toEqual({ sel: 3 });
-  expect(reduce(w, "up", 9, 0, [], 4).team).toEqual({ sel: 0 });
-  expect(reduce({ ...v, team: { sel: 5 } }, "up", 9, 0, [], 3).team).toEqual({ sel: 1 });
-  expect(reduce(w, "down", 9, 0, [], 0).team).toEqual({ sel: 0 });
-  expect(reduce(w, "down", 9, 0, [], 2).sel).toBe(0);
+  expect(reduce(w, "down", 9, 0, 2).team).toEqual({ sel: 1 });
+  expect(reduce(w, "last", 9, 0, 4).team).toEqual({ sel: 3 });
+  expect(reduce(w, "up", 9, 0, 4).team).toEqual({ sel: 0 });
+  expect(reduce({ ...v, team: { sel: 5 } }, "up", 9, 0, 3).team).toEqual({ sel: 1 });
+  expect(reduce(w, "down", 9, 0, 0).team).toEqual({ sel: 0 });
+  expect(reduce(w, "down", 9, 0, 2).sel).toBe(0);
   for (const a of ["attach", "open"] as const) {
     expect(inert(w, a)).toBe(true);
     expect(inert(v, a)).toBe(false);

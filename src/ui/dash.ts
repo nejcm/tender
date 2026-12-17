@@ -10,7 +10,7 @@ import { forgeOf } from "../forges";
 import { type Row, reviewLimit, snapshot } from "./status";
 import { follower } from "./tail";
 import { clean } from "../util";
-import { ticketTree, treeFit, treeLive, treeMove, treeScreen, type TreeSelection } from "./tree";
+import { hasPhases, treeLive } from "./tree";
 import type { Config, Io } from "../types";
 
 export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "attach" | "open" | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
@@ -18,10 +18,10 @@ export interface View {
   sel: number;
   pane: Pane;
   max: boolean;
+  tree: boolean;
   help: boolean;
   /** Transcript rows scrolled up from the end; 0 follows new events. */
   back: number;
-  tree?: TreeSelection;
   /** The selected rule while the intake view is open; `detail` scrolls the full error of rule `of`. */
   intake?: { sel: number; detail?: number; of?: string };
   /** The selected row while the team view is open. */
@@ -60,13 +60,12 @@ export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?
 /** `v` without an intake detail that no longer matches `errored`, the selected rule's id while it has an error. */
 export const settled = (v: View, errored?: string): View => (v.intake?.detail !== undefined && v.intake.of !== errored ? { ...v, intake: { sel: v.intake.sel } } : v);
 
-/** Applies `a` on `n` tickets, laid-out `cards`, `rules` intake or team rows (`errored`: see settled), or transcript scroll bounded by `maxBack`. */
-export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards: ReturnType<typeof treeFit>["cards"] = [], rules = 0, errored?: string): View {
+/** Applies `a` on `n` tickets, `rules` intake or team rows (`errored`: see settled), or transcript scroll bounded by `maxBack`. */
+export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules = 0, errored?: string): View {
   v = settled(v, errored);
   const last = Math.max(0, n - 1);
-  if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, tree: undefined, team: undefined };
-  if (a === "team") return { ...v, team: v.team ? undefined : { sel: 0 }, tree: undefined, intake: undefined };
-  if (a === "tree") return { ...v, tree: v.tree ? undefined : { sel: 0, detail: false }, intake: undefined, team: undefined, pane: "list", max: false, back: 0 };
+  if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, team: undefined };
+  if (a === "team") return { ...v, team: v.team ? undefined : { sel: 0 }, intake: undefined };
   if (v.team) {
     const pick = (sel: number) => ({ ...v, team: { sel: Math.max(0, Math.min(rules - 1, sel)) } });
     const cur = Math.min(v.team.sel, rules - 1);
@@ -101,18 +100,7 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
     if (a === "help") return { ...v, help: !v.help };
     return v;
   }
-  if (v.tree) {
-    const t = v.tree;
-    const moveNode = (sel: number) => ({ ...v, tree: { ...t, sel: Math.max(0, Math.min(cards.length - 1, sel)) } });
-    if (a === "down" || a === "right" || a === "up" || a === "left") return moveNode(treeMove(cards, t.sel, a));
-    if (a === "first") return moveNode(0);
-    if (a === "last") return moveNode(cards.length - 1);
-    if (a === "focus") return { ...v, tree: { ...t, detail: !t.detail } };
-    if (a === "tab" || a === "prev") return { ...v, sel: n ? (v.sel + (a === "tab" ? 1 : n - 1)) % n : 0, tree: { sel: 0, detail: false } };
-    if (a === "back") return v.help ? { ...v, help: false } : { ...v, tree: t.detail ? { ...t, detail: false } : undefined };
-    if (a === "help") return { ...v, help: !v.help };
-    return v;
-  }
+  if (a === "tree") return v.max ? { ...v, tree: !v.tree } : v;
   const move = (i: number) => {
     const sel = Math.max(0, Math.min(last, i));
     return sel === v.sel ? v : { ...v, sel, back: 0 };
@@ -161,8 +149,9 @@ export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show:
   return { open: () => (reset(true), load()), close: () => reset(false), tick: load };
 }
 
-/** Whether the tree's frame clock runs: tree shown, help closed, terminal focused, motion on and the ticket live. */
-export const animates = (v: View, r: Row | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) => !!v.tree && !v.help && focused && env.TENDER_MOTION !== "off" && !!r && treeLive(r);
+/** Whether the tree's frame clock runs: maximised with tree shown, help closed, terminal focused, motion on, live ticket with phases. */
+export const animates = (v: View, r: Row | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) =>
+  v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && !!r && treeLive(r) && hasPhases(r);
 
 const key = (r: Row | undefined) => (r ? `${r.repo}/${r.id}` : undefined);
 
@@ -172,20 +161,13 @@ export function reselect(prev: string | undefined, next: Row[], sel: number) {
   return i >= 0 ? i : Math.max(0, Math.min(next.length - 1, sel));
 }
 
-// The tree steps through tickets with Tab, so a state change must not reshuffle them under it.
-const keepOrder = (old: Row[], next: Row[]) => {
-  const at = new Map(old.map((r, i) => [key(r), i]));
-  return next.map((r, i) => ({ r, k: at.get(key(r)) ?? old.length + i })).sort((a, b) => a.k - b.k).map((x) => x.r);
-};
-
-/** `next` sorted (kept in place while the tree is open) and reselected; a changed ticket resets scroll and tree like a manual selection change. */
+/** `next` sorted and reselected; a changed ticket resets scroll like a manual selection change. */
 export function refreshed(v: View, rs: Row[], next: Row[]): { rs: Row[]; view: View } {
   const prev = key(rs[v.sel]);
-  const sorted = v.tree ? keepOrder(rs, sortRows(next)) : sortRows(next);
+  const sorted = sortRows(next);
   const sel = reselect(prev, sorted, v.sel);
   const same = prev === key(sorted[sel]);
-  const tree = v.tree && (same ? { ...v.tree, sel: Math.min(v.tree.sel, sorted[sel]?.phases?.items.length ?? 0) } : { sel: 0, detail: false });
-  return { rs: sorted, view: { ...v, sel, tree, back: same ? v.back : 0 } };
+  return { rs: sorted, view: { ...v, sel, back: same ? v.back : 0 } };
 }
 
 /** tmux argv to show window `win` of `session`: a client switch inside tmux, else an attach the dashboard suspends for. */
@@ -271,7 +253,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   for (const [sig, code] of SIGNALS) process.on(sig, () => void exit(code));
 
   let rs: Row[] = [];
-  let view: View = { sel: 0, pane: "list", max: false, help: false, back: 0 };
+  let view: View = { sel: 0, pane: "list", max: false, tree: true, help: false, back: 0 };
   let maxBack = 0;
   let at = "--:--:--";
   let msg = "";
@@ -350,9 +332,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     const out = view.team
       ? { lines: overlay(teamScreen(runners(), view.team.sel, msg, Date.now(), width, height, P)), maxBack: 0 }
       : view.intake
-      ? ((o) => ({ ...o, lines: overlay(o.lines) }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
-      : view.tree
-        ? treeScreen(model, width, height, P, view.tree)
+        ? ((o) => ({ ...o, lines: overlay(o.lines) }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
         : screen(model, width, height, P, memo);
     maxBack = out.maxBack;
     while (pool.length < out.lines.length) {
@@ -447,13 +427,9 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     if (a === "attach") return void attach();
     if (a === "open") return open();
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
-    const row = rs[view.sel];
-    const cards = view.tree && row ? treeFit(ticketTree(row), r.width).cards : [];
-    const wasTree = !!view.tree;
     const wasTeam = !!view.team;
     const rows = view.team ? (crew && !("error" in crew) ? teamLines(runners()!).length : 0) : info?.rules.length ?? 0;
-    view = reduce(view, a, rs.length, maxBack, cards, rows, errorOf(info, view.intake?.sel ?? 0));
-    if (wasTree && !view.tree) ({ rs, view } = refreshed(view, rs, rs));
+    view = reduce(view, a, rs.length, maxBack, rows, errorOf(info, view.intake?.sel ?? 0));
     if (view.team && !wasTeam) void crewPane.open();
     if (wasTeam && !view.team) {
       crewPane.close();

@@ -4,9 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { action, animates, attachCmd, exclusive, installed, openable, reduce, refreshed, reselect, settled, type View, watch } from "../src/ui/dash";
 import { statusRow as row } from "./helpers";
-import { ticketTree, treeLayout } from "../src/ui/tree";
 
-const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, help: false, back: 0, ...over });
+const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, ...over });
 
 test("keys map to actions; unknown, ctrl and meta combos do nothing", () => {
   const k = (name: string, o = {}) => action({ name, ...o });
@@ -17,24 +16,14 @@ test("keys map to actions; unknown, ctrl and meta combos do nothing", () => {
   expect([k("t"), k("left"), k("right")]).toEqual(["tree", "left", "right"]);
 });
 
-test("tree mode selects cards, toggles detail, cycles tickets and restores the default view", () => {
-  const tree = reduce(v({ pane: "tail", max: true }), "tree", 3);
-  const cards = treeLayout(ticketTree(row()), 120).cards;
-  expect(tree).toEqual(v({ tree: { sel: 0, detail: false } }));
-  const moved = reduce(tree, "down", 3, 0, cards);
-  expect(moved.tree?.sel).toBe(2);
-  expect(reduce(moved, "left", 3, 0, cards).tree?.sel).toBe(1);
-  expect(reduce(tree, "up", 3, 0, cards).tree?.sel).toBe(0);
-  expect(reduce(moved, "last", 3, 0, cards).tree?.sel).toBe(3);
-  expect(reduce({ ...tree, tree: { sel: 3, detail: false } }, "down", 3, 0, cards).tree?.sel).toBe(3);
-  const detail = reduce(moved, "focus", 3);
-  expect(detail.tree).toEqual({ sel: 2, detail: true });
-  expect(reduce(detail, "focus", 3)).toEqual(moved);
-  expect(reduce(detail, "back", 3)).toEqual(moved);
-  expect(reduce({ ...detail, help: true }, "back", 3)).toEqual(detail);
-  expect(reduce(detail, "tab", 3)).toEqual(v({ sel: 1, tree: { sel: 0, detail: false } }));
-  expect(reduce({ ...tree, sel: 2 }, "tab", 3).sel).toBe(0);
-  expect(reduce(tree, "tree", 3)).toEqual(v({ tree: undefined }));
+test("tree toggle flips only in the maximised view and persists across restoring", () => {
+  expect(reduce(v(), "tree", 3)).toEqual(v());
+  const max = reduce(v(), "focus", 3);
+  expect(max).toEqual(v({ max: true, pane: "tail", tree: true }));
+  const hidden = reduce(max, "tree", 3);
+  expect(hidden).toEqual(v({ max: true, pane: "tail", tree: false }));
+  expect(reduce(hidden, "tree", 3)).toEqual(max);
+  expect(reduce(hidden, "focus", 3)).toEqual(v({ tree: false }));
 });
 
 test("reduce clamps selection, resets the scroll on a move, and toggles panes, maximise and help", () => {
@@ -65,26 +54,26 @@ test("movement scrolls the transcript within its range while it has focus", () =
 
 test("i opens the intake view, j/k move its rule, esc or i leave it", () => {
   expect(action({ name: "i" })).toBe("intake");
-  const open = reduce(v({ tree: { sel: 1, detail: false } }), "intake", 3);
-  expect(open).toEqual(v({ intake: { sel: 0 } }));
-  expect(reduce(open, "down", 3, 0, [], 2).intake).toEqual({ sel: 1 });
-  expect(reduce({ ...open, intake: { sel: 1 } }, "down", 3, 0, [], 2).intake).toEqual({ sel: 1 });
-  expect(reduce(open, "last", 3, 0, [], 0).intake).toEqual({ sel: 0 });
+  const open = reduce(v({ tree: false }), "intake", 3);
+  expect(open).toEqual(v({ tree: false, intake: { sel: 0 } }));
+  expect(reduce(open, "down", 3, 0, 2).intake).toEqual({ sel: 1 });
+  expect(reduce({ ...open, intake: { sel: 1 } }, "down", 3, 0, 2).intake).toEqual({ sel: 1 });
+  expect(reduce(open, "last", 3, 0, 0).intake).toEqual({ sel: 0 });
   expect(reduce(open, "down", 3).sel).toBe(0);
-  expect(reduce(open, "back", 3)).toEqual(v());
+  expect(reduce(open, "back", 3)).toEqual(v({ tree: false }));
   expect(reduce({ ...open, help: true }, "back", 3)).toEqual(open);
-  expect(reduce(open, "intake", 3)).toEqual(v());
-  expect(reduce(open, "tree", 3).intake).toBeUndefined();
-  expect(reduce(open, "focus", 3, 4, [], 2)).toEqual(open);
+  expect(reduce(open, "intake", 3)).toEqual(v({ tree: false }));
+  expect(reduce(open, "tree", 3)).toEqual(open);
+  expect(reduce(open, "focus", 3, 4, 2)).toEqual(open);
   const e = "acme/web:errs";
-  const detail = reduce({ ...open, help: true }, "focus", 3, 4, [], 2, e);
+  const detail = reduce({ ...open, help: true }, "focus", 3, 4, 2, e);
   expect(detail).toEqual({ ...open, intake: { sel: 0, detail: 0, of: e } });
-  expect(reduce(detail, "down", 3, 4, [], 2, e).intake?.detail).toBe(1);
-  expect(reduce({ ...detail, intake: { sel: 0, detail: 4, of: e } }, "down", 3, 4, [], 2, e).intake?.detail).toBe(4);
-  expect(reduce(detail, "up", 3, 4, [], 2, e).intake?.detail).toBe(0);
-  expect(reduce(detail, "last", 3, 4, [], 2, e).intake?.detail).toBe(4);
-  expect(reduce(detail, "back", 3, 4, [], 2, e)).toEqual(open);
-  expect(reduce(detail, "focus", 3, 4, [], 2, e)).toEqual(open);
+  expect(reduce(detail, "down", 3, 4, 2, e).intake?.detail).toBe(1);
+  expect(reduce({ ...detail, intake: { sel: 0, detail: 4, of: e } }, "down", 3, 4, 2, e).intake?.detail).toBe(4);
+  expect(reduce(detail, "up", 3, 4, 2, e).intake?.detail).toBe(0);
+  expect(reduce(detail, "last", 3, 4, 2, e).intake?.detail).toBe(4);
+  expect(reduce(detail, "back", 3, 4, 2, e)).toEqual(open);
+  expect(reduce(detail, "focus", 3, 4, 2, e)).toEqual(open);
 });
 
 test("an intake detail closes once its rule's error clears or another rule is selected, so j/k select again", () => {
@@ -92,8 +81,8 @@ test("an intake detail closes once its rule's error clears or another rule is se
   expect(settled(detail, undefined)).toEqual(v({ intake: { sel: 0 } }));
   expect(settled(detail, "acme/web:deps")).toEqual(v({ intake: { sel: 0 } }));
   expect(settled(detail, "acme/web:errs")).toBe(detail);
-  expect(reduce(detail, "down", 3, 4, [], 2).intake).toEqual({ sel: 1 });
-  expect(reduce(v({ intake: { sel: 7 } }), "up", 3, 0, [], 3).intake).toEqual({ sel: 1 });
+  expect(reduce(detail, "down", 3, 4, 2).intake).toEqual({ sel: 1 });
+  expect(reduce(v({ intake: { sel: 7 } }), "up", 3, 0, 3).intake).toEqual({ sel: 1 });
 });
 
 test("reselect follows the ticket across refreshes, else clamps", () => {
@@ -103,15 +92,12 @@ test("reselect follows the ticket across refreshes, else clamps", () => {
   expect(reselect(undefined, [], 3)).toBe(0);
 });
 
-test("refresh keeps the selected ticket's scroll and tree, and resets both when it changes", () => {
+test("refresh keeps the selected ticket's scroll and tree flag, and resets scroll when it changes", () => {
   const rs = [row({ id: "A" }), row({ id: "B" }), row({ id: "C" })];
-  const gone = refreshed(v({ sel: 1, back: 3 }), rs, [rs[0]!, rs[2]!]);
+  const gone = refreshed(v({ sel: 1, back: 3, tree: false }), rs, [rs[0]!, rs[2]!]);
   expect(gone.rs.map((r) => r.id)).toEqual(["A", "C"]);
-  expect(gone.view).toEqual(v({ sel: 1, back: 0 }));
-  expect(refreshed(v({ sel: 1, back: 3 }), rs, [row({ id: "0" }), ...rs]).view).toEqual(v({ sel: 2, back: 3 }));
-  const fewer = row({ id: "B", phases: { done: 0, total: 1, items: [{ key: "a", title: "Do a", status: "todo", startedAt: null, endedAt: null }] } });
-  expect(refreshed(v({ sel: 1, tree: { sel: 3, detail: true } }), rs, [rs[0]!, fewer, rs[2]!]).view.tree).toEqual({ sel: 1, detail: true });
-  expect(refreshed(v({ sel: 1, tree: { sel: 2, detail: true } }), rs, [rs[0]!, rs[2]!]).view.tree).toEqual({ sel: 0, detail: false });
+  expect(gone.view).toEqual(v({ sel: 1, back: 0, tree: false }));
+  expect(refreshed(v({ sel: 1, back: 3, tree: false }), rs, [row({ id: "0" }), ...rs]).view).toEqual(v({ sel: 2, back: 3, tree: false }));
 });
 
 test("attach targets the window id, switches inside tmux and suspends outside", () => {
@@ -181,7 +167,7 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
     mkdirSync(join(dir, "bin"));
     writeFileSync(join(dir, "tender.json"), JSON.stringify({ host: "box", workspaceRoot: join(dir, "ws"), defaults: { sandbox: "nono" }, repos: ["acme/web"], hub: { sources: [{ name: "gh", tracker: "github" }] }, runner: { tmuxSession: "tendertest-none" } }));
     const cmd = `NO_COLOR= HOME=${dir} PATH=${dir}/bin:$PATH ${process.execPath} ${join(repo, "tender.ts")} watch --config ${dir}/tender.json; echo EXIT=$? > ${dir}/out; stty -a >> ${dir}/out; sleep 30`;
-    expect(tmux("new-session", "-d", "-x", "80", "-y", "20", cmd).exitCode).toBe(0);
+    expect(tmux("new-session", "-d", "-x", "80", "-y", "24", cmd).exitCode).toBe(0);
     const pane = () => tmux("capture-pane", "-p").stdout.toString();
     const until = async (ok: () => boolean) => {
       for (let i = 0; i < 100 && !ok(); i++) await Bun.sleep(50);
@@ -195,21 +181,21 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
     expect(await until(() => /▌. PER-2\s+process gone\s+acme\/web/.test(pane()))).toBe(true);
     expect(pane()).toMatch(/│ . PER-1\s+process gone\s+acme\/web/);
     tmux("send-keys", "t");
-    expect(await until(() => pane().includes("Tab ticket"))).toBe(true);
+    await Bun.sleep(150);
+    expect(pane()).toMatch(/▌. PER-2\s+process gone\s+acme\/web/);
+    expect(pane().split("\n").at(-1)).not.toContain("t tree");
+    tmux("send-keys", "Enter");
+    expect(await until(() => pane().includes("t tree") && pane().includes("Verify behavior") && pane().includes("◐ Active"))).toBe(true);
     expect(pane()).toContain("PER-2");
-    expect(pane()).toContain("Verify behavior");
-    tmux("send-keys", "Down", "Left", "Enter");
-    expect(await until(() => pane().includes("phase · verify · Active"))).toBe(true);
-    expect(pane()).toContain("[Enter Close]");
-    tmux("send-keys", "Right");
-    expect(await until(() => pane().includes("phase · review · Todo"))).toBe(true);
-    tmux("send-keys", "Left");
-    expect(await until(() => pane().includes("phase · verify · Active"))).toBe(true);
-    tmux("send-keys", "Enter", "Tab");
-    expect(await until(() => pane().includes("PER-1 · acme/web"))).toBe(true);
-    expect(pane()).not.toContain("[Enter Close]");
+    expect(pane()).toContain("Review result");
+    expect(pane()).not.toContain("PHASES");
     tmux("send-keys", "t");
-    expect(await until(() => /▌. PER-1\s+process gone\s+acme\/web/.test(pane()))).toBe(true);
+    expect(await until(() => pane().includes("PHASES") && !pane().includes("◐ Active"))).toBe(true);
+    expect(pane()).toContain("Verify behavior");
+    tmux("send-keys", "t");
+    expect(await until(() => pane().includes("◐ Active") && !pane().includes("PHASES"))).toBe(true);
+    tmux("send-keys", "Escape");
+    expect(await until(() => /▌. PER-2\s+process gone\s+acme\/web/.test(pane()))).toBe(true);
     const restored = async (status: string) => {
       expect(await until(() => out().includes("icanon"))).toBe(true);
       expect(out()).toStartWith(status);
@@ -264,15 +250,21 @@ test("installed walks up to a hoisted node_modules without resolving the package
   }
 });
 
-test("the frame clock runs only for a live ticket in the focused tree, and never with TENDER_MOTION=off", () => {
-  const tree = v({ tree: { sel: 0, detail: false } });
-  expect(animates(tree, row(), true, {})).toBe(true);
-  expect(animates(tree, row({ state: "waiting" }), true, {})).toBe(true);
-  expect(animates(tree, row({ state: "idle" }), true, {})).toBe(false);
-  expect(animates(tree, row({ state: "unknown" }), true, {})).toBe(false);
-  expect(animates(tree, undefined, true, {})).toBe(false);
-  expect(animates(tree, row(), true, { TENDER_MOTION: "off" })).toBe(false);
-  expect(animates(tree, row(), false, {})).toBe(false);
-  expect(animates({ ...tree, help: true }, row(), true, {})).toBe(false);
+test("the frame clock runs only for a live ticket with phases in a focused maximised view with the tree shown, and never with TENDER_MOTION=off", () => {
+  const max = v({ max: true, tree: true });
+  expect(animates(max, row(), true, {})).toBe(true);
+  expect(animates(max, row({ state: "waiting" }), true, {})).toBe(true);
+  expect(animates(max, row({ state: "question" }), true, {})).toBe(true);
+  expect(animates(max, row({ state: "idle" }), true, {})).toBe(false);
+  expect(animates(max, row({ state: "unknown" }), true, {})).toBe(false);
+  expect(animates(max, row({ phases: null }), true, {})).toBe(false);
+  expect(animates(max, row({ phases: { done: 0, total: 0, items: [] } }), true, {})).toBe(false);
+  expect(animates(max, undefined, true, {})).toBe(false);
+  expect(animates(max, row(), true, { TENDER_MOTION: "off" })).toBe(false);
+  expect(animates(max, row(), false, {})).toBe(false);
+  expect(animates({ ...max, help: true }, row(), true, {})).toBe(false);
+  expect(animates({ ...max, tree: false }, row(), true, {})).toBe(false);
+  expect(animates({ ...max, team: { sel: 0 } }, row(), true, {})).toBe(false);
+  expect(animates({ ...max, intake: { sel: 0 } }, row(), true, {})).toBe(false);
   expect(animates(v(), row(), true, {})).toBe(false);
 });
