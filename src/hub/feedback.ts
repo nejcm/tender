@@ -14,7 +14,16 @@ const LOG_LINES = 80;
 const MAX_ITEM_CHARS = 8000;
 
 // seenAt: code-host time of the newest comment taken; the SHA lists keep the last 10 heads taken.
-type Cursor = { seenAt: number; ciShas?: string[]; dirtyShas?: string[]; rounds: number; capped?: boolean };
+// head: the PR head the gate first saw after `attempt` reported; foreign: a later head no tender session pushed, parked for a human; held: a human held the task since.
+type Cursor = { seenAt: number; ciShas?: string[]; dirtyShas?: string[]; rounds: number; capped?: boolean; head?: string; attempt?: number; foreign?: string; held?: boolean };
+
+const cursorOf = (db: Database, id: number): Cursor => JSON.parse(db.query<{ c: string | null }, [number]>("SELECT feedback_cursor AS c FROM tasks WHERE id = ?").get(id)?.c ?? '{"seenAt":0,"rounds":0}');
+
+/** Records that a human holds task `id` (its park label or pause is set), so the next feedback read takes the PR head they leave as tender's own. */
+export function humanHeld(db: Database, id: number) {
+  const cur = cursorOf(db, id);
+  if (cur.head && !cur.held) db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, held: true } satisfies Cursor), id]);
+}
 
 type Item = TicketComment & { on?: string; cursorAt?: string };
 
@@ -43,15 +52,22 @@ async function runLog(io: Io, repo: string, run: string) {
 /** What `prFeedback` asks of its caller: the round limit, read only once feedback is found, and whether a human holds the task now; `delivered` gets the comment ids a round it opens carries. */
 export type FeedbackHold = { rounds: () => Promise<number>; held?: () => boolean; parked?: () => Promise<boolean>; delivered?: (ids: string[]) => void };
 
-/** Reopens in-review task `t` as a feedback round on its unparked PR's new author comments, failed checks or conflict; parks it past `rounds`. */
-export async function prFeedback(db: Database, at: () => number, io: Io, t: { id: number; slug: string; attempt: number }, r: Repo, pr: Pr, h: FeedbackHold): Promise<"clear" | "pending" | "round" | "capped"> {
+/** Reopens in-review task `t` as a feedback round on its unparked PR's new author comments, failed checks or conflict; parks it past `rounds`, or when someone else moved its PR head since tender's last report. */
+export async function prFeedback(db: Database, at: () => number, io: Io, t: { id: number; slug: string; attempt: number }, r: Repo, pr: Pr, h: FeedbackHold): Promise<"clear" | "pending" | "round" | "capped" | "foreign"> {
   const forge = forgeOf(t.slug);
   const n = String(pr.number);
-  const saved: Cursor = JSON.parse(db.query<{ c: string | null }, [number]>("SELECT feedback_cursor AS c FROM tasks WHERE id = ?").get(t.id)?.c ?? '{"seenAt":0,"rounds":0}');
+  const saved = cursorOf(db, t.id);
+  const was = JSON.stringify(saved);
   // Called only for an unparked task, so a capped cursor here means a human removed the park, unless the park never went out.
-  const dropped = saved.capped && db.query("SELECT outcome FROM outbox WHERE task_id = ? AND op = 'park' AND idempotency_key LIKE 'feedback-cap:%' ORDER BY id DESC LIMIT 1").get(t.id) as { outcome: string | null } | null;
-  if (dropped && dropped.outcome === "superseded") return "pending";
-  const cur: Cursor = saved.capped ? { ...saved, rounds: 0, capped: undefined } : saved;
+  const park = (kind: string) => db.query<{ outcome: string | null }, [number, string]>("SELECT outcome FROM outbox WHERE task_id = ? AND op = 'park' AND idempotency_key LIKE ? ORDER BY id DESC LIMIT 1").get(t.id, `${kind}:%`);
+  if (saved.capped && park("feedback-cap")?.outcome === "superseded") return "pending";
+  // No session pushes while its attempt is in review, so the head seen after its report is tender's own; a lifted hold takes the head the human left.
+  // A foreign-head park that never went out holds nothing: the head is judged again.
+  const lost = !!saved.foreign && park("feedback-foreign")?.outcome === "superseded";
+  if (saved.attempt !== t.attempt || saved.held || saved.capped || (saved.foreign && !lost)) Object.assign(saved, { head: pr.headSha, attempt: t.attempt, foreign: undefined, held: undefined, ...(saved.capped && { rounds: 0, capped: undefined }) });
+  else if (lost) saved.foreign = undefined;
+  if (JSON.stringify(saved) !== was) db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify(saved), t.id]);
+  const cur = saved;
   const lines = r.feedbackAuthors.length ? await forge.lineComments(io, t.slug, n) : [];
   const ok = byOperator(r.feedbackAuthors);
   const when = (c: Item) => Date.parse(c.cursorAt ?? c.createdAt);
@@ -66,9 +82,24 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   if (!items.length && !failed.length && !dirty) return "clear";
   const hold = db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(t.id, t.attempt);
   if (!hold) return "pending";
-  const rounds = await h.rounds();
   // A hand-off, park, pause or cancel may have landed while the feedback was read.
   const still = () => !h.held?.() && db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review' AND NOT paused").get(t.id, t.attempt) !== null;
+  if (cur.head && pr.headSha !== cur.head) {
+    if (await h.parked?.()) return "pending";
+    return tx(db, () => {
+      if (!still()) return "pending";
+      db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, foreign: pr.headSha } satisfies Cursor), t.id]);
+      const why = `PR feedback waiting: ${pr.head ?? "its branch"} changed by someone else since tender's last push (now at ${pr.headSha.slice(0, 12)}) on ${pr.url}; no feedback round starts until a human removes the park`;
+      if (!ticketRef(db, t.id)) return pause(db, at(), null, t.id, true, { by: "hub", cause: "feedback foreign head", reason: why }), "foreign";
+      const by = { taskId: t.id, attemptId: t.attempt, fence: hold.fence };
+      // Unique: the branch can come back to a head parked before.
+      const key = `feedback-foreign:${t.id}:${t.attempt}:${crypto.randomUUID()}`;
+      enqueue(db, at(), null, t.id, { op: "park" }, `${key}:park`, by);
+      enqueue(db, at(), null, t.id, { op: "comment", body: why }, `${key}:comment`, by);
+      return "foreign";
+    });
+  }
+  const rounds = await h.rounds();
   if (cur.rounds >= rounds) {
     if (await h.parked?.()) return "pending";
     return tx(db, () => {
@@ -94,7 +125,7 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
     ...(dirty ? [`<conflict>The PR conflicts with origin/${attr(pr.base)}: rebase on it, resolve the conflicts, run the tests and push with --force-with-lease.</conflict>`] : []),
     "</feedback>\n",
   ].join("\n");
-  const next: Cursor = { seenAt: newest ?? cur.seenAt, ciShas: failed.length ? [...(cur.ciShas ?? []), pr.headSha].slice(-10) : cur.ciShas, dirtyShas: dirty ? [...(cur.dirtyShas ?? []), pr.headSha].slice(-10) : cur.dirtyShas, rounds: cur.rounds + 1 };
+  const next: Cursor = { seenAt: newest ?? cur.seenAt, ciShas: failed.length ? [...(cur.ciShas ?? []), pr.headSha].slice(-10) : cur.ciShas, dirtyShas: dirty ? [...(cur.dirtyShas ?? []), pr.headSha].slice(-10) : cur.dirtyShas, rounds: cur.rounds + 1, head: cur.head, attempt: cur.attempt };
   return tx(db, () => {
     const now = at();
     if (!still()) return "pending";
