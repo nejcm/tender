@@ -188,6 +188,7 @@ test("doctor: the same network mode with and without an inherited agy helper nee
 
 test("doctor: probes each network mode the agent's repos use, labelled with it, curated by default; an open repo with intake rules or outside feedback authors notes the skipped private-repo warning", async () => {
   repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
+  onPath("claude");
   for (const d of ["src-web", "src-api", "src-docs"]) mkdirSync(join(root, d));
   const cfg = config({
     repos: [
