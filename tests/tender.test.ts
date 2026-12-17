@@ -13,6 +13,8 @@ useTempRoot();
 
 test("parseArgs accepts known commands and flags", () => {
   expect(parseArgs(["status", "--json"])).toMatchObject({ cmd: "status", interval: 2, n: 20 });
+  expect(parseArgs(["status", "--all"])).toMatchObject({ cmd: "status", interval: 2, n: 20 });
+  expect(parseArgs(["status", "--all", "--json"])).toMatchObject({ cmd: "status", interval: 2, n: 20 });
   expect(parseArgs(["watch", "--interval", "2", "--config", "x.json"])).toMatchObject({ cmd: "watch", interval: 2, path: resolve("x.json") });
   expect(parseArgs(["watch", "--plain"])).toMatchObject({ cmd: "watch", interval: 2 });
   expect(parseArgs(["watch", "--plain", "--interval", "7"])).toMatchObject({ cmd: "watch", interval: 7 });
@@ -68,6 +70,7 @@ test("parseArgs rejects unknown flags, stray args and out-of-range numbers", () 
     ["intake", "a", "b"],
     ["prs", "acme/web"],
     ["watch", "--json"],
+    ["watch", "--all"],
     ["status", "-n", "5"],
     ["status", "--interval", "5"],
     ["status", "--plain"],
@@ -187,6 +190,40 @@ test("status shows the worktrees alone when the local hub's lock cannot even be 
   const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
   expect([code, JSON.parse(out)]).toEqual([0, []]);
   expect(err).toContain("local hub not shown");
+}, 20_000);
+
+test("status CLI hides finished rows by default, shows them with --all, and lists all with reason in --json", async () => {
+  const t = localCli();
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [] } })));
+  mkdirSync(join(root, "acme/web/PER-1"), { recursive: true });
+  writeFileSync(join(root, "acme/web/PER-1.ended"), "");
+  writeFileSync(join(root, "acme/web/PER-1.pr"), "https://github.com/acme/web/pull/312");
+  mkdirSync(join(root, "acme/web/PER-2"), { recursive: true });
+  writeFileSync(join(root, "acme/web/PER-2.kept"), "2 local commits not on any remote branch");
+  const run = async (...argv: string[]) => {
+    const p = t.tender(...argv);
+    return { code: await p.exited, out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text() };
+  };
+  const def = await run("status");
+  expect(def.code).toBe(0);
+  expect(def.out).toContain("PER-2");
+  expect(def.out).toContain("cleanup blocked: 2 local commits not on any remote branch");
+  expect(def.out).not.toContain("PER-1");
+  expect(def.out).toContain("1 finished row hidden; pass --all to show");
+
+  const all = await run("status", "--all");
+  expect(all.code).toBe(0);
+  expect(all.out).toContain("PER-1");
+  expect(all.out).toContain("PER-2");
+  expect(all.out).not.toContain("finished row hidden");
+
+  const json = await run("status", "--json");
+  expect(json.code).toBe(0);
+  const parsed = JSON.parse(json.out);
+  expect(parsed.worktrees.map((r: any) => [r.id, r.session, r.reason])).toEqual([
+    ["PER-1", "ended", null],
+    ["PER-2", "orphan", "cleanup blocked: 2 local commits not on any remote branch"],
+  ]);
 }, 20_000);
 
 test.skipIf(!existsSync("/proc/self/fd"))("a refused lock leaves no descriptor open", async () => {

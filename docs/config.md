@@ -436,7 +436,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   runner notify-test
   auth claude | codex | antigravity | auth codex --device-auth | auth --env [claude | codex | antigravity]
   auth claude --expires <YYYY-MM-DD>
-  status [--json]
+  status [--all] [--json]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
