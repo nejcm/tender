@@ -235,7 +235,7 @@ export const githubAdapter: Adapter<GitHubSource> = {
   make: (s, c) => github(s, c.io, c.repos, c.bases),
   ticket(_s, externalId) {
     const m = ISSUE_REF.exec(externalId);
-    return m ? issue(m[1]!, m[2]!) : undefined;
+    return m ? issue(m[1]!, m[2]!, `https://github.com/${m[1]}/issues/${m[2]}`) : undefined;
   },
   ownsId: (id) => issueNumber(id) !== undefined,
   issuePath: /^\/[\w.-]+\/[\w.-]+\/issues\/\d+$/,

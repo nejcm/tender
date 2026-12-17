@@ -40,7 +40,7 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 | `system` | yes | the tracker name sources give as `tracker`, and the hub ref system |
 | `parse(raw, at, check)` | yes | the source's own keys from its `tender.json` entry, as written (`null` included: the plugin decides what an explicit `null` means); report errors through `check(ok, message)` |
 | `make(s, ctx)` | yes | builds the source's `Tracker`; `ctx` has `io` (`run`, `fetch`, `dry`, `log`), `repos`, `bases` and `repoTargets()`. It runs once at config load, with an inert `io` that refuses commands and network, so it must not call them, nor throw for a missing secret |
-| `ticket(s, externalId)` | yes | the ticket a hub ref names, when it is one of `s`'s |
+| `ticket(s, externalId)` | yes | the ticket a hub ref names, when it is one of `s`'s; with its `url` when the source and id give it, else `""`: the hub stores it on a ticket ref proposed by key |
 | `ownsId(id, s?)` | yes | whether a local id or bare key has this tracker's shape; with `s`, whether it is one of `s`'s. Used for `--ticket`, branch names and recovery of older worktrees |
 | `label(t)` | yes | how a ticket is shown, e.g. `ENG-1` |
 | `secretEnv` | yes | environment names it reads secrets from, webhook secrets included. They join the reserved intake secrets, are unset in every session launcher, the tmux server and `open --exec`, and are probed by `tender runner doctor` |

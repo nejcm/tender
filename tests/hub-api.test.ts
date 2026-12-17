@@ -332,6 +332,30 @@ test("T-<n>, tender:T-<n> and a propose with ticket T-<n> name the same task; a 
   expect(h.count("tasks")).toBe(2);
 });
 
+test("a propose with a ticket no poll has listed stores the ticket ref with the URL its route derives", async () => {
+  const { tr } = fakeTracker({});
+  const h = setup((system, id) => (system === "github" && id === "acme/web#12" ? { tracker: tr, ticket: { ...ticket(12), url: "https://github.com/acme/web/issues/12" } } : undefined));
+  expect((await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it", ticket: "#12" })).status).toBe(200);
+  expect(h.db.query("SELECT system, external_id, url FROM external_refs WHERE kind = 'ticket'").all()).toEqual([{ system: "github", external_id: "acme/web#12", url: "https://github.com/acme/web/issues/12" }]);
+});
+
+test("a propose with a ticket whose route derives no URL stores the ref without one", async () => {
+  const { tr } = fakeTracker({});
+  const h = setup((system, id) => (system === "linear" && id === "ENG-12" ? { tracker: tr, ticket: { ...ticket(12), id: "ENG-12", url: "" } } : undefined));
+  const res = await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it", ticket: "ENG-12" });
+  expect([res.status, res.body.task.ticket.url]).toEqual([200, null]);
+  expect(h.db.query("SELECT url FROM external_refs WHERE kind = 'ticket'").all()).toEqual([{ url: null }]);
+});
+
+test("a ticket ref stored without a URL is served with the one its route derives", async () => {
+  const { tr } = fakeTracker({});
+  const h = setup((system, id) => (system === "github" && id === "acme/web#12" ? { tracker: tr, ticket: { ...ticket(12), url: "https://github.com/acme/web/issues/12" } } : undefined));
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it", refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  expect((await h.call(h.owner, "GET", "/v1/tasks/T-1")).body.task.ticket.url).toBe("https://github.com/acme/web/issues/12");
+  h.db.run("UPDATE external_refs SET url = 'https://github.com/acme/web/issues/12#stored'");
+  expect((await h.call(h.owner, "GET", "/v1/tasks/T-1")).body.task.ticket.url).toBe("https://github.com/acme/web/issues/12#stored");
+});
+
 test("a task answers its labels, priority, ticket and blockers; a runner's claim of a task its ticket holds is refused needs_open, and claim-next skips it", async () => {
   const f = fakeTracker({});
   const h = setup((system, id) => (system === "github" && id === "acme/web#1" ? { tracker: f.tr, ticket: { ...ticket(1), externalId: id } } : undefined));
