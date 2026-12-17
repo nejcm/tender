@@ -9,7 +9,7 @@ import { authCommand, type AuthResolution } from "../src/agents/agent";
 import { CLAUDE_MINTED, CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { CODEX_AUTH } from "../src/agents/codex/login";
 import { TENDER_DIR } from "../src/util";
-import { config, FAKE_API_KEY, fakeApiKey, fakeIo, root, useTempRoot } from "./helpers";
+import { config, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -157,12 +157,13 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
 
 test.each([...AGENT_NAMES])("every %s source stores its credential through tender auth, then reads healthy", async (name) => {
   const { io } = fakeIo();
+  const agyExe = join(onPath("agy"), "agy");
   const env = { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN, [fixtures[name].env]: FAKE_API_KEY };
   const execs: string[][] = [];
   // Stands in for `codex login` and `agy login`, which write the login the fixture holds.
   const exec = async (argv: string[], e?: Record<string, string>) => {
     execs.push([...argv, JSON.stringify(e ?? {})]);
-    if (argv.includes("agy")) {
+    if (argv.includes(agyExe)) {
       if (argv.includes("--no-browser")) {
         mkdirSync(dirname(join(e!.HOME!, AGY_TOKEN)), { recursive: true });
         writeFileSync(join(e!.HOME!, AGY_TOKEN), AGY_LOGIN, { mode: 0o600 });
@@ -177,7 +178,7 @@ test.each([...AGENT_NAMES])("every %s source stores its credential through tende
   }
   const store = join(root, ".antigravity-tender/login");
   const agyEnv = JSON.stringify({ HOME: store, XDG_CONFIG_HOME: `${store}/.config`, XDG_DATA_HOME: `${store}/.local/share`, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" });
-  const agy = (flag: string) => ["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", "agy", "login", flag, agyEnv];
+  const agy = (flag: string) => ["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", agyExe, "login", flag, agyEnv];
   expect(execs).toEqual(name === "codex" ? [["codex", "login", JSON.stringify({ CODEX_HOME: join(root, ".codex-tender") })]] : name === "antigravity" ? [agy("--no-browser"), agy("--status")] : []);
 });
 

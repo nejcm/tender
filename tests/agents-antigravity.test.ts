@@ -421,8 +421,9 @@ test("dropLogin removes only the sidecar's token file, never through a link, and
   expect(logs).toEqual([`${wt}: login copy not removed: ${join(antigravityHome(wt), ".gemini")} is not a directory`]);
 });
 
-test("tender auth antigravity on the login source runs agy login --no-browser, then --status, in the store with the keyring unreachable and no Gemini key", async () => {
+test("tender auth antigravity on the login source runs the agy first on PATH with login --no-browser, then --status, in the store with the keyring unreachable and no Gemini key, and records that agy; --env refuses it with or without agy", async () => {
   const { io } = fakeIo();
+  const agyExe = join(onPath("agy"), "agy");
   const execs: [string[], Record<string, string> | undefined][] = [];
   const codes: number[] = [];
   const exec = async (argv: string[], env?: Record<string, string>) => {
@@ -434,8 +435,9 @@ test("tender auth antigravity on the login source runs agy login --no-browser, t
   expect(await login.store(io, flow)).toBe(loginStore());
   const store = loginStore();
   const env = { HOME: store, XDG_CONFIG_HOME: `${store}/.config`, XDG_DATA_HOME: `${store}/.local/share`, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" };
-  const argv = (flag: string) => ["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", "agy", "login", flag];
+  const argv = (flag: string) => ["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", agyExe, "login", flag];
   expect(execs).toEqual([[argv("--no-browser"), env], [argv("--status"), env]]);
+  expect(readFileSync(join(store, "tender-agy"), "utf8")).toBe(agyExe);
   expect([statSync(store).mode & 0o777, statSync(dirname(store)).mode & 0o777]).toEqual([0o700, 0o700]);
   expect(login.deviceAuth).toBeUndefined();
   codes.push(1);
@@ -445,6 +447,7 @@ test("tender auth antigravity on the login source runs agy login --no-browser, t
   rmSync(store, { recursive: true });
   const elsewhere = async (a: string[], e?: Record<string, string>) => (a.includes("--no-browser") && (mkdirSync(join(e!.HOME!, "x"), { recursive: true }), writeFileSync(join(e!.HOME!, "x/blob"), "opaque")), 0);
   await expect(login.store(io, { ...flow, exec: elsewhere })).rejects.toThrow(`${join(store, TOKEN_FILE)} is missing: ${FIX}`);
+  process.env.PATH = join(root, "nowhere");
   await expect(login.store(io, { ...flow, tty: false, exec: async () => { throw new Error("nothing in env"); } })).rejects.toThrow("nothing in env");
 });
 

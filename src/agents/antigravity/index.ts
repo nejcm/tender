@@ -1,9 +1,10 @@
-import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Agent, type AuthHealth, type AuthSource, files, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
+import type { Io } from "../../types";
 import { clean, quote } from "../../util";
 
 const API_KEY_FILE = ".antigravity-tender/api-key";
@@ -19,6 +20,8 @@ const LOGIN_HOSTS = ["oauth2.googleapis.com", "www.googleapis.com", "cloudcode-p
 const TOKEN_FILE = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
 const SESSION_FILE = `${TOKEN_FILE}-session`;
 const MAX_LOGIN_FILE = 64 * 1024;
+// The agy `tender auth antigravity` ran, in the store, so doctor can tell when the runner's PATH finds another.
+const AGY_FILE = "tender-agy";
 // agy falls back to its file token store when no D-Bus session bus is reachable; the variable forces it outright.
 const FILE_TOKENS = { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" };
 const agyDirs = (home: string) => ({ HOME: home, XDG_CONFIG_HOME: `${home}/.config`, XDG_DATA_HOME: `${home}/.local/share` });
@@ -94,11 +97,13 @@ const loginSource: AuthSource = {
     const dir = antigravityStore(io.home);
     for (const d of [dirname(dir), dir]) if (!lstatSync(d, { throwIfNoEntry: false })) mkdirSync(d, { mode: 0o700 });
     privateStore(io.home);
-    const agy = (...args: string[]) => flow.exec(["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", "agy", "login", ...args], { ...agyDirs(dir), ...FILE_TOKENS });
+    const found = Bun.which("agy", { PATH: process.env.PATH ?? "" });
+    const agy = (...args: string[]) => flow.exec(["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY", found ?? "agy", "login", ...args], { ...agyDirs(dir), ...FILE_TOKENS });
     if (await agy("--no-browser")) throw new Error("`agy login` failed");
     if (await agy("--status")) throw new Error("`agy login --status` reports no login");
     const { health } = loginState(io.home);
     if (health.status === "broken") throw new Error(health.reason);
+    if (found) writeFileSync(join(dir, AGY_FILE), found, { mode: 0o600 });
     return dir;
   },
   health: (io) => loginState(io.home).health,
@@ -114,6 +119,56 @@ const loginSource: AuthSource = {
     return { domains: LOGIN_HOSTS, files: () => (linkFree(dir, TOKEN_FILE), { [join(dir, TOKEN_FILE)]: text!, [join(dir, SESSION_FILE)]: "" }), tokens: () => copyTokens(dir) };
   },
 };
+
+const NOT_LOGGED_IN = /not logged in/i;
+const lines = (r: { out: string; err: string }) => `${r.out}\n${r.err}`.split("\n").filter((l) => l.trim());
+// The line that says why, never one holding a token of the copy it ran on; checked whole, before clean shortens it.
+const why = (r: { code: number; out: string; err: string }, tokens: string[]) => {
+  const all = lines(r);
+  const line = all.find((l) => NOT_LOGGED_IN.test(l)) ?? all.at(-1);
+  return line && !tokens.some((t) => line.includes(t)) ? clean(line) : `exit ${r.code}`;
+};
+const realOr = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
+const refreshed = (dir: string) => {
+  try {
+    return copyTokens(dir);
+  } catch {
+    return [];
+  }
+};
+
+// The token as a session gets it, in a scratch HOME beside the store, so agy writes nothing into the store or the host's login.
+async function loginCheck(io: Io, exe: string) {
+  const { text, health } = loginState(io.home);
+  if (health.status === "broken") return {};
+  const { token } = JSON.parse(text!);
+  const store = antigravityStore(io.home);
+  const recorded = lstatSync(join(store, AGY_FILE), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(store, AGY_FILE), "utf8").trim() : "";
+  const scratch = mkdtempSync(join(dirname(store), "doctor-"));
+  try {
+    for (const [f, t] of [[TOKEN_FILE, text!], [SESSION_FILE, ""]] as const) {
+      mkdirSync(dirname(join(scratch, f)), { recursive: true, mode: 0o700 });
+      writeFileSync(join(scratch, f), t, { mode: 0o600 });
+    }
+    const { GEMINI_API_KEY: _g, GOOGLE_API_KEY: _k, ...host } = process.env as Record<string, string>;
+    const env = { ...host, ...agyDirs(scratch), ...FILE_TOKENS };
+    const version = await io.run([exe, "--version"], scratch, 30, { env });
+    const named = `the runner's agy ${exe} (${version.code === 0 ? clean(lines(version)[0] ?? "") || "no version" : "--version failed"})`;
+    const warn = recorded && realOr(recorded) !== realOr(exe) ? `${named} is not the agy \`tender auth antigravity\` ran, ${recorded}` : undefined;
+    const r = await io.run([exe, "login", "--status"], scratch, 30, { env });
+    if (r.code !== 0 || NOT_LOGGED_IN.test(`${r.out}\n${r.err}`)) return { fail: `${named} does not read tender's login: ${why(r, [token.access_token, token.refresh_token, ...refreshed(scratch)])}`, warn };
+    return { ok: `${named} reads tender's login`, warn };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
 
 /** The ticket's own HOME for agy, a sidecar of its worktree: agy keeps its config under `$HOME/.gemini`. */
 export const antigravityHome = (wt: string) => `${wt}.antigravity`;
@@ -217,6 +272,7 @@ export const antigravity: Agent = {
         const { health } = loginState(home);
         return health.status === "broken" ? `its agentClis helper agy gets no Antigravity login: ${health.reason}` : `its agentClis helper agy runs on a copy of tender's Antigravity login in each session's <ID>.antigravity, which the session can read`;
       } : undefined,
+      ...(source === "login" && { login: loginCheck }),
       deny: { probe: "reads of the Antigravity API-key file and login store are denied", write: [], read: [join(home, API_KEY_FILE), join(home, LOGIN_HOME), join(home, LOGIN_HOME, TOKEN_FILE)] },
       ...(primary && { reach: { probe: `Antigravity reaches ${domains.join(" and ")}`, domains } }),
     };
