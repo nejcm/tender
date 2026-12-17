@@ -14,8 +14,8 @@ export interface Finding {
   type?: unknown;
 }
 export const MAX_FINDINGS = 5;
-/** The labels the hub files a finding with: 1-100 characters, trimmed, with no control or line-break characters. */
-export const fileableLabel = (l: string) => l.length >= 1 && l.length <= 100 && l === l.trim() && !/[\p{Cc}\u2028\u2029]/u.test(l);
+/** The labels the hub files a finding with: 1-100 characters of well-formed UTF-16, trimmed, with no control or line-break characters. */
+export const fileableLabel = (l: string) => l.isWellFormed() && l.length >= 1 && l.length <= 100 && l === l.trim() && !/[\p{Cc}\u2028\u2029]/u.test(l);
 const MAX_FINDINGS_BYTES = 64 * 1024;
 
 const MAX_SENT_BYTES = 16 * 1024;
@@ -65,10 +65,10 @@ export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: st
     if (sent.includes(h)) continue;
     if (sent.length >= MAX_FINDINGS) return io.log(`findings ${t.id}: ${MAX_FINDINGS} already sent, rest ignored`);
     const typed = typeof type === "string" && Object.hasOwn(labels, type) ? labels[type] : undefined;
-    const unfit = typed === undefined ? undefined : !fileableLabel(typed) ? "is not 1-100 trimmed characters without control characters" : JSON.stringify({ ...f, label: typed }).length > MAX_ARTIFACT ? `would take the finding over ${MAX_ARTIFACT} characters of JSON` : undefined;
+    const unfit = typed === undefined ? undefined : !fileableLabel(typed) ? "is not 1-100 trimmed characters of well-formed text without control characters" : JSON.stringify({ ...f, label: typed }).length > MAX_ARTIFACT ? `would take the finding over ${MAX_ARTIFACT} characters of JSON` : undefined;
     const label = unfit ? undefined : typed;
-    if (type !== undefined && typed === undefined) io.log(`finding ${t.id}: type ${String(JSON.stringify(type)).slice(0, 40)} is not a configured type, filed without a label`);
-    if (unfit) io.log(`finding ${t.id}: label ${JSON.stringify(typed)} of type ${type} ${unfit}, filed without a label`);
+    if (type !== undefined && typed === undefined) io.log(`finding ${t.id}: type ${clean(String(JSON.stringify(type)), 40)} is not a configured type, filed without a label`);
+    if (unfit) io.log(`finding ${t.id}: label ${clean(JSON.stringify(typed), 120)} of type ${clean(String(type), 40)} ${unfit}, filed without a label`);
     await worker.attach(t.repo, t.id, "finding", { ...f, ...(label && { label }) }).catch((e) => refused(io, `finding ${t.id}`, e));
     sent.push(h);
     put(io, file, JSON.stringify(sent));

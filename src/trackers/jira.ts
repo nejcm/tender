@@ -54,6 +54,15 @@ function rest(io: Io, site: string, method: string, path: string, body?: object,
   return restJson(io, "jira", `${site}/rest/api/2/`, path, { method, headers, body }, mutate);
 }
 
+const refusesLabels = (e: { response?: { status: number; text: string } }) => {
+  try {
+    const errors = e.response?.status === 400 && JSON.parse(e.response.text)?.errors;
+    return !!errors && typeof errors === "object" && Object.hasOwn(errors, "labels");
+  } catch {
+    return false;
+  }
+};
+
 export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
   const api = (method: string, path: string, body?: object, mutate?: boolean) => rest(io, l.site, method, path, body, mutate);
   const issue = (key: string) => `issue/${encodeURIComponent(key)}`;
@@ -173,13 +182,11 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     createPhase: (parent, title, description, go) => create({ summary: title, description, parent: { key: parent.ref } }, true, go),
     async createTicket(_from, title, description, go, label) {
       const fields = { summary: title, description };
-      // Jira refuses a label with a space, which would fail the create after `go`.
       if (label && /\s/.test(label)) io.log(`jira label ${JSON.stringify(label)} has a space; filed without it`);
       if (!label || /\s/.test(label)) return url(await create(fields, false, go));
-      // A 400 on the labels field created nothing, so the one unlabelled retry cannot duplicate the ticket.
-      const key = await create({ ...fields, labels: [label] }, false, go).catch((e: Error) => {
-        if (!/^jira 400: .*"labels"/s.test(e.message)) throw e;
-        io.log(`jira ${l.project}: labels cannot be set on a create (${e.message}); filed without it`);
+      const key = await create({ ...fields, labels: [label] }, false, go).catch((e) => {
+        if (!refusesLabels(e)) throw e;
+        io.log(`jira ${l.project}: the create refused its labels (${e.message}); retrying without the label`);
         return create(fields, false, go);
       });
       return url(key);

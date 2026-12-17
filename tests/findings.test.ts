@@ -63,8 +63,20 @@ test("findings: a configured label the hub would refuse files the finding withou
   await fileFindings(filing(), io, dir(), worker);
   const big = sent.at(-1)![3] as object;
   expect([sent.at(-2)![3], "label" in big, JSON.stringify(big).length > 15_900 && JSON.stringify({ ...big, label: "type:bug" }).length > 16_000]).toEqual([f(2), false, true]);
-  expect(logs.some((l) => l.includes("of type esc is not 1-100 trimmed characters without control characters"))).toBe(true);
+  expect(logs.some((l) => l.includes("of type esc is not 1-100 trimmed characters of well-formed text without control characters"))).toBe(true);
   expect(logs.some((l) => l.includes("of type bug would take the finding over 16000 characters of JSON"))).toBe(true);
+});
+
+test("findings: a malformed UTF-16 label is not sent, and no diagnostic logs a C1 control or line separator", async () => {
+  const { sent, worker } = sink();
+  const { io, logs } = fakeIo();
+  writeFindings("gh-1", [f(1, { type: "lone" }), f(2, { type: "c1" }), f(3, { type: "x\u0085y\u2028z\u009b" })]);
+  writeFileSync(join(dir(), "gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md", labels: { lone: "\ud800", c1: "a\u0085b\u2028c" } }));
+  await fileFindings(filing(), io, dir(), worker);
+  expect(sent.map((a) => a[3])).toEqual([f(1), f(2), f(3)]);
+  const said = logs.filter((l) => l.startsWith("finding gh-1:"));
+  expect(said).toHaveLength(3);
+  for (const l of said) expect(/[\p{Cc}\u2028\u2029]/u.test(l)).toBe(false);
 });
 
 test("findings: nothing is sent when the hub does not file for the ticket's tracker", async () => {
