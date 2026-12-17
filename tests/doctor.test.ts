@@ -590,12 +590,12 @@ test("doctor: on the Antigravity login, runs agy login --status with the agy fir
   symlinkSync(exe, join(root, "agy-link"));
   writeFileSync(join(store, "tender-agy"), join(root, "agy-link"));
   expect(await run({})).toEqual(passed);
-  // A stale agy beside claude comes first on the service PATH, though the shell finds the newer one first.
+  // A stale agy beside claude stays behind the shell's agy on the service PATH.
   const stale = join(root, "stale");
   mkdirSync(stale);
   for (const n of ["claude", "agy"]) writeFileSync(join(stale, n), "#!/bin/sh\n", { mode: 0o755 });
   process.env.PATH = `${bin}:${stale}`;
-  expect((await run({})).lines[0]).toBe(`WARN antigravity login: the runner's agy ${join(stale, "agy")} (1.5.17) is not the agy \`tender auth antigravity\` ran, ${join(root, "agy-link")}`);
+  expect(await run({})).toEqual(passed);
   const which = spyOn(Bun, "which").mockReturnValue(null);
   try {
     const missing = await run({});
