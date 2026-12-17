@@ -8,6 +8,7 @@ import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
 import { agentExeGrant, cloned, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
+import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
 import { secretEnv } from "./trackers/registry";
 import { GIT, quote, read, SYSTEMD } from "./util";
@@ -123,10 +124,10 @@ export function verdicts(cs: Check[], out: string) {
 }
 
 /** `keyWarnings` for the agents each `none` repo's config runs; a repo whose config is unknown counts as the default agent. */
-export async function bareKeyWarnings(cfg: Config, io: Io) {
+export async function bareKeyWarnings(cfg: Config, io: Io, hubJudge?: HubJudge) {
   const uses = new Map<string, Set<AgentName>>();
   for (const r of Object.values(cfg.repos)) if (r.sandbox === "none") uses.set(r.key, await agentsOf(io, [r], () => {}));
-  return keyWarnings(cfg, uses);
+  return keyWarnings(cfg, uses, hubJudge);
 }
 
 async function configOf(io: Io, r: Repo, say: (m: string) => void) {
@@ -174,7 +175,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
     const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
     if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
   }
-  for (const w of await bareKeyWarnings(cfg, quiet)) say(w);
+  for (const w of await bareKeyWarnings(cfg, quiet, hub && !("error" in hub) ? hub.judge : undefined)) say(w);
   const used = await agentsOf(quiet, Object.values(cfg.repos), () => {});
   if (cfg.judge) used.add(cfg.judge.agent);
   for (const name of AGENT_NAMES) {

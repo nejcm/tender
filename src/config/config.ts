@@ -12,6 +12,7 @@ import { validBranch } from "../util";
 import { DB_FILE } from "../db";
 import { forgeOf } from "../forges";
 import { NAME as AGENT_NAME } from "../hub/auth";
+import type { HubJudge } from "../protocol";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const INTAKE_NAME = NAME;
@@ -38,15 +39,19 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
-// Mirrors `takesIntake` and the hub's `intake`: judge tasks go to a repo with an enabled rule, guardrails to any; a remote runner has no `hub.judge` to go by.
-const judgedHere = (cfg: Config, a: AgentName, key: string) =>
-  !!cfg.runner && cfg.judge?.agent === a && !AGENT_NAMES.some((n) => authSource(cfg, n).broker) && (!!cfg.judge.guardrails || !!cfg.intake?.enabled.some((e) => e.slice(0, e.lastIndexOf(":")) === key));
-/** `uses`: the agents each repo's config runs sessions with, by repo key; a runner's judge calls for a `none` repo run unboxed too. */
-export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>) =>
+/** The `hub.judge` this config's hub runs, as `GET /v1/status` shows it: judge tasks go to a repo with an enabled rule, guardrails to any. */
+export const judgeOf = (cfg: Config): HubJudge | undefined =>
+  cfg.judge && { agent: cfg.judge.agent, repos: cfg.judge.guardrails ? Object.keys(cfg.repos) : [...new Set((cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))))] };
+// Mirrors `takesIntake`: a runner with a hub-held login takes no judge task.
+const judgedHere = (cfg: Config, judge: HubJudge | undefined, a: AgentName, key: string) =>
+  !!cfg.runner && judge?.agent === a && !AGENT_NAMES.some((n) => authSource(cfg, n).broker) && judge.repos.some((r) => r.toLowerCase() === key.toLowerCase());
+/** `uses`: the agents each repo's config runs sessions with, by repo key; a runner's judge calls for a `none` repo run unboxed too. `hubJudge`: a remote hub's judge from `GET /v1/status`, used when this config has no `hub.judge`. */
+export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>, hubJudge?: HubJudge) =>
   AGENT_NAMES.filter((a) => authName(cfg, a) === "api-key").flatMap((a) => {
+    const judge = judgeOf(cfg) ?? hubJudge;
     const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none").map((r) => r.key);
     const sessions = bare.filter((k) => uses.get(k)?.has(a));
-    const judged = bare.filter((k) => !sessions.includes(k) && judgedHere(cfg, a, k));
+    const judged = bare.filter((k) => !sessions.includes(k) && judgedHere(cfg, judge, a, k));
     return [
       ...(sessions.length ? [`WARN ${a} api-key: sandbox "none" sessions (${sessions.join(", ")}) see the real key`] : []),
       ...(judged.length ? [`WARN ${a} api-key: the judge's calls for sandbox "none" repos (${judged.join(", ")}) see the real key`] : []),

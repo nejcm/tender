@@ -401,6 +401,21 @@ test("preflight reads a hub source broken when the hub's status answers its logi
   }
 });
 
+test("preflight warns for the remote hub's judge api-key on this runner's none repos it judges", async () => {
+  const tokenFile = join(root, "runner.token");
+  writeFileSync(tokenFile, "tok");
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "web"), sandbox: "none" }], hub: undefined, runner: { hub: "http://hub", token: `file:${tokenFile}` } });
+  const judged = async (judge?: object) => {
+    const { io } = fakeIo();
+    io.fetch = (async () => Response.json({ nodes: [], areas: [], asks: [], outbox: 0, ...(judge && { judge }) })) as any;
+    const out: string[] = [];
+    await preflight(cfg, io, async () => {}, (m) => out.push(m));
+    return out.filter((l) => l.includes("judge's calls"));
+  };
+  expect(await judged({ agent: "antigravity", repos: ["acme/web"] })).toEqual(['WARN antigravity api-key: the judge\'s calls for sandbox "none" repos (acme/web) see the real key']);
+  expect(await judged()).toEqual([]);
+});
+
 test("preflight: on a host with node, one read-only hub call checks the hub's URL and token", async () => {
   const tokenFile = join(root, "node.token");
   writeFileSync(tokenFile, "tok");

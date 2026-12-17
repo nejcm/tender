@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { checkTarget, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
+import { checkTarget, feedbackWarnings, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
@@ -608,7 +608,7 @@ async function main(argv: string[]) {
     const { areasOf, pace, app } = hubPolicy(cfg, io);
     const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
     const logins = hubLogins(hubDb, brokers, io, lockFd);
-    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins);
+    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins, judgeOf(cfg));
     let asked = false;
     // A second signal does not wait for the loops' running work.
     const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
@@ -901,7 +901,8 @@ async function main(argv: string[]) {
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
   await cloneAll(cfg, io);
-  for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} })) io.log(w);
+  const remote = !cfg.judge && cfg.node ? await hubStatus(io, cfg.node) : undefined;
+  for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} }, remote && !("error" in remote) ? remote.judge : undefined)) io.log(w);
   if (process.platform === "linux" && !SYSTEMD) io.log("sessions run without systemd scopes: no user manager ($XDG_RUNTIME_DIR/systemd/private missing), so a stop kills only the tmux window");
   // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
   hub?.start();

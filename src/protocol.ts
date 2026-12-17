@@ -46,6 +46,8 @@ export type AuthState = { source: string; status: "ok" | "expiry" | "broken" | "
 export type LoginBroker = { due(login: string, now: number): boolean; refresh(login: string, io: { fetch: typeof fetch }, now: number): Promise<string>; serve(login: string, now: number): { login: string; expires_at: number } };
 /** The state of an agent login the hub holds, as every `POST /v1/renew` answers it. */
 export type HubLoginState = { status: "ok" } | { status: "broken"; reason: string };
+/** The hub's judge: its agent and the repos it asks verdicts for (with an enabled intake rule, or all with guardrails). */
+export type HubJudge = { agent: string; repos: string[] };
 /** `GET /v1/status`. */
 export type HubStatus = {
   nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState> }[];
@@ -54,4 +56,5 @@ export type HubStatus = {
   outbox: number;
   overlaps?: { session: string; repo: string; task: string | null; other: string | null; by: string | null; files: string | null; dirs: string[] }[];
   logins?: Record<string, HubLoginState>;
+  judge?: HubJudge;
 };

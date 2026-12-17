@@ -11,6 +11,7 @@ import { deliverEvent } from "./node/deliver";
 import { notifying } from "./notify";
 import { invalidTracker, makeTracker, refRouter, watches } from "./trackers";
 import { sessionOf } from "./config/repo-config";
+import { judgeOf } from "./config/config";
 import { cloned } from "./session/launcher";
 import type { Config, Io, Session } from "./types";
 import { save } from "./util";
@@ -114,7 +115,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   const old = new Set<string>();
   const nodeCap = { claims: cfg.maxConcurrent, is: (identityId: number) => identityId === nodeHeld?.agentId };
   // A hub-only host's store is the one `hub serve` runs, so its commands refuse what that hub refuses.
-  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, !cfg.runner && !cfg.hub?.githubApp);
+  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, !cfg.runner && !cfg.hub?.githubApp, undefined, judgeOf(cfg));
   // A node token is a session token, dead after SESSION_LIFE; a long run re-mints it, and callers holding an old one (the feed) get the new one.
   const fresh = (bearer: string) => {
     if (nodeHeld === undefined || (bearer !== nodeHeld.token && !old.has(bearer))) return bearer;
