@@ -109,7 +109,7 @@ export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session
     if (tier === "medium") {
       if (!a) return no("medium change without a valid .tender/run/merge.json");
       if (a.confidence !== "high") return no(`medium change needs high confidence from the agent: ${a.reason}`);
-      if (!a.reviewed) return no(`medium change not reviewed by a model from another family: ${a.reason}`);
+      if (!a.reviewed) return no(`medium change not independently reviewed: ${a.reason}`);
       if (!checks.includes("success")) return no("medium change with no successful check");
     }
   }
