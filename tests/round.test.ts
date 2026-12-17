@@ -4,13 +4,16 @@ import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { forgeOf } from "../src/forges";
 import type { Pr } from "../src/forges/forge";
-import { authenticate } from "../src/hub/auth";
+import { authenticate, createIdentity, issue } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
 import { prFeedback } from "../src/hub/feedback";
 import { deliverEvent } from "../src/node/deliver";
-import { cancel, claim, claimNext, propose } from "../src/hub/tasks";
+import { cancel, claim, claimNext, propose, unpark } from "../src/hub/tasks";
+import { drain } from "../src/hub/outbox";
+import { readParked } from "../src/session/parked";
 import { memoryDb } from "../src/db";
-import { claudeFile, config, fakeIo, fakeTracker, ticket, useTempRoot, web } from "./helpers";
+import { GIT } from "../src/util";
+import { claudeFile, config, fakeIo, fakeTracker, root, ticket, useTempRoot, web } from "./helpers";
 import { NEW, nodeSetup, PR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -311,7 +314,7 @@ test("a tick never stops a round claimed after it read the ended row", async () 
   expect([kills(), readFileSync(token, "utf8")]).toEqual([before, "round"]);
 });
 
-test("a round never runs git in the kept clone: it is replaced by a fresh clone of the pushed branch, fetched in the base clone", async () => {
+test("a round checks the kept clone read-only under tender-check and replaces it with a fresh clone of the pushed branch, fetched in the base clone", async () => {
   const { h, a, tr } = await inReview();
   await openRound(h);
   const wt = join(repoDir(a.cfg, "acme/web"), "gh-1");
@@ -323,7 +326,9 @@ test("a round never runs git in the kept clone: it is replaced by a fresh clone 
   const cmds = a.cmds.slice(before);
   expect(a.starts()).toBe(2);
   expect(existsSync(join(wt, "planted"))).toBe(false);
-  expect(cmds.filter((c) => c.includes(`-C ${wt} `))).toEqual([]);
+  const inWt = cmds.filter((c) => c.includes(`-C ${wt} `));
+  expect(inWt.length).toBeGreaterThan(0);
+  expect(inWt.every((c) => c.startsWith("nono run ") && c.includes("tender-check.json"))).toBe(true);
   expect(cmds.filter((c) => c.includes("fetch -q origin +refs/heads/agent/gh-1:")).map((c) => c.includes(wt))).toEqual([false]);
   expect(cmds).toContainEqual(expect.stringContaining(`switch -q -c agent/gh-1 ${PUSHED}`));
 });
@@ -348,4 +353,147 @@ test("a held round's PR counts once against maxInReview, so a fresh task still s
   a.cfg.repos["acme/web"]!.maxInReview = 2;
   await a.run(fakeTracker({ ready: [t1(), { ...ticket(2), externalId: "acme/web#2" }] }).tr);
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/gh-2"))).toHaveLength(1);
+});
+
+const sh = (env: Record<string, string> | undefined, ...a: string[]) => Bun.spawnSync(a, { env, stdout: "pipe", stderr: "pipe" });
+const runGit = (dir: string, ...a: string[]) => expect(sh(undefined, "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a).exitCode).toBe(0);
+
+async function realGitRound() {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const origin = join(root, "origin.git");
+  const base = a.cfg.repos["acme/web"]!.path;
+  expect(sh(undefined, "git", "init", "-q", "--bare", "-b", "main", origin).exitCode).toBe(0);
+  expect(sh(undefined, "git", "clone", "-q", origin, base).exitCode).toBe(0);
+  runGit(base, "commit", "-q", "--allow-empty", "-m", "base");
+  runGit(base, "push", "-q", "origin", "HEAD:main");
+  const run0 = a.io.run;
+  const auth = forgeOf().gitAuth;
+  a.io.run = async (argv, cwd, secs, opts) => {
+    const inner = argv[0] === "nono" ? argv.slice(argv.indexOf("--") + 1) : argv;
+    if (inner[0] !== "git") return run0(argv, cwd, secs, opts);
+    a.cmds.push(argv.join(" "));
+    const authed = inner.slice(GIT.length, GIT.length + auth.length).join("\0") === auth.join("\0");
+    const fixed = [...GIT, "-c", "protocol.file.allow=always", ...inner.slice(GIT.length + (authed ? auth.length : 0))];
+    const r = sh(opts?.env, ...fixed);
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  };
+  const { tr, calls } = fakeTracker({ ready: [t1()] });
+  await a.run(tr);
+  const wt = join(repoDir(a.cfg, "acme/web"), "gh-1");
+  runGit(wt, "commit", "-q", "--allow-empty", "-m", "pushed");
+  runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "-u", "origin", "HEAD:refs/heads/agent/gh-1");
+  a.live.wins = ["acme/web/gh-1"];
+  a.live.pr = PR;
+  await a.run(tr);
+  a.live.wins = [];
+  return { h, a, tr, calls, origin, base, wt };
+}
+
+test("a feedback round keeps a clone with never-pushed commits, parks the task without looping give-backs, blocks another runner, and resumes once pushed and unparked", async () => {
+  const { h, a, tr, calls, wt } = await realGitRound();
+  const b = h.node("b");
+  writeFileSync(join(wt, "local.txt"), "keep");
+  runGit(wt, "add", "local.txt");
+  runGit(wt, "commit", "-q", "-m", "never pushed");
+  await openRound(h);
+  await a.run(tr);
+  expect(a.starts()).toBe(1);
+  expect(existsSync(join(wt, "local.txt"))).toBe(true);
+  expect(calls).toContain("park gh-1");
+  expect(calls.some((c) => c.startsWith("comment gh-1 ") && c.includes("1 local commit never pushed"))).toBe(true);
+  expect(readParked(repoDir(a.cfg, "acme/web"), "gh-1")?.reason).toBe("1 local commit never pushed");
+  const releases = () => h.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'task.released'").get()!.n;
+  expect(releases()).toBe(1);
+  await a.run(tr);
+  await b.run(tr);
+  expect([a.starts(), b.starts(), releases(), h.state()]).toEqual([1, 0, 1, "open"]);
+  expect(readParked(repoDir(a.cfg, "acme/web"), "gh-1")?.reason).toBe("1 local commit never pushed");
+  runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+  h.db.run("UPDATE tasks SET labels = '[]' WHERE id = 1");
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  expect(existsSync(join(wt, "local.txt"))).toBe(true);
+  expect(readParked(repoDir(a.cfg, "acme/web"), "gh-1")).toBeNull();
+});
+
+test("a feedback round proceeds despite untracked files, a nested repo, and earlier commits overwritten by someone else's force-push", async () => {
+  const { h, a, tr, origin, wt } = await realGitRound();
+  const other = join(root, "other");
+  expect(sh(undefined, "git", "clone", "-q", origin, other).exitCode).toBe(0);
+  runGit(other, "switch", "-q", "-c", "agent/gh-1", "origin/main");
+  writeFileSync(join(other, "forced.txt"), "from other");
+  runGit(other, "add", "forced.txt");
+  runGit(other, "commit", "-q", "-m", "force-pushed");
+  runGit(other, "-c", "protocol.file.allow=always", "push", "-q", "-f", "origin", "HEAD:refs/heads/agent/gh-1");
+  runGit(wt, "-c", "protocol.file.allow=always", "fetch", "-q", "origin");
+  writeFileSync(join(wt, "scratch.tmp"), "untracked");
+  runGit(wt, "init", "-q", "nested-repo");
+  await openRound(h);
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  expect(existsSync(join(wt, "forced.txt"))).toBe(true);
+  expect(existsSync(join(wt, "scratch.tmp"))).toBe(false);
+});
+
+test("a feedback round on a hub-only task with unpushed commits pauses it until unparked", async () => {
+  const h = nodeSetup();
+  propose(h.db, h.now(), 1, { repo: "acme/web", title: "Hub only" });
+  const a = h.node("a");
+  const origin = join(root, "origin2.git");
+  const base = a.cfg.repos["acme/web"]!.path;
+  expect(sh(undefined, "git", "init", "-q", "--bare", "-b", "main", origin).exitCode).toBe(0);
+  expect(sh(undefined, "git", "clone", "-q", origin, base).exitCode).toBe(0);
+  runGit(base, "commit", "-q", "--allow-empty", "-m", "base");
+  runGit(base, "push", "-q", "origin", "HEAD:main");
+  const run0 = a.io.run;
+  const auth = forgeOf().gitAuth;
+  a.io.run = async (argv, cwd, secs, opts) => {
+    const inner = argv[0] === "nono" ? argv.slice(argv.indexOf("--") + 1) : argv;
+    if (inner[0] !== "git") return run0(argv, cwd, secs, opts);
+    a.cmds.push(argv.join(" "));
+    const authed = inner.slice(GIT.length, GIT.length + auth.length).join("\0") === auth.join("\0");
+    const fixed = [...GIT, "-c", "protocol.file.allow=always", ...inner.slice(GIT.length + (authed ? auth.length : 0))];
+    const r = sh(opts?.env, ...fixed);
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  };
+  cancel(h.db, h.now(), 1, 1);
+  const { tr } = fakeTracker({});
+  await a.run(tr);
+  const wt = join(repoDir(a.cfg, "acme/web"), "T-2");
+  runGit(wt, "commit", "-q", "--allow-empty", "-m", "pushed");
+  runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "-u", "origin", "HEAD:refs/heads/agent/T-2");
+  a.live.wins = ["acme/web/T-2"];
+  a.live.pr = PR;
+  await a.run(tr);
+  a.live.wins = [];
+  runGit(wt, "commit", "-q", "--allow-empty", "-m", "local only");
+  const att2 = h.db.query<{ a: number }, []>("SELECT attempt_id AS a FROM tasks WHERE id = 2").get()!.a;
+  await prFeedback(h.db, h.now, fakeIo(() => undefined).io, { id: 2, slug: "acme/web", attempt: att2 }, web(config()), conflict, { rounds: async () => 3 });
+  await a.run(tr);
+  expect(h.db.query<{ paused: number; state: string }, []>("SELECT paused, state FROM tasks WHERE id = 2").get()).toEqual({ paused: 1, state: "open" });
+  expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/T-2"))).toHaveLength(1);
+  runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/T-2");
+  unpark(h.db, h.now(), 1, 2);
+  await a.run(tr);
+  expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/T-2"))).toHaveLength(2);
+});
+
+test("release with park: true validates inputs/scope, holds claim-next before drain and drops as superseded if canceled before drain", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const b = h.node("b");
+  const limited = issue(h.db, h.now(), createIdentity(h.db, h.now(), "agent", "c", 1), { idle: 60_000, ttl: 60_000 }, null, { repos: ["*"], actions: ["tasks:claim"] }).token;
+  h.db.run("UPDATE tasks SET labels = '[]', blocked = NULL WHERE id = 1");
+  const c0 = (await h.send(limited, "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.send(limited, "/v1/tasks/T-1/release", { attempt_id: c0.attempt_id, fence: c0.fence, reason: "x", park: "yes" })).status).toBe(400);
+  expect((await h.send(limited, "/v1/tasks/T-1/release", { attempt_id: c0.attempt_id, fence: c0.fence, reason: "x", park: true })).status).toBe(403);
+  expect((await h.send(limited, "/v1/tasks/T-1/release", { attempt_id: c0.attempt_id, fence: c0.fence, reason: "x" })).status).toBe(200);
+  const c = (await h.send(a.token, "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.send(a.token, "/v1/tasks/T-1/release", { attempt_id: c.attempt_id, fence: c.fence, reason: "1 local commit never pushed", park: true })).status).toBe(200);
+  const nextRes = await h.api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${b.token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ max: 1, repos: ["acme/web"] }) }));
+  expect(nextRes.status).toBe(204);
+  cancel(h.db, h.now(), 1, 1);
+  await drain(h.db, h.now, () => undefined, () => {});
+  expect(h.db.query<{ outcome: string | null }, []>("SELECT outcome FROM outbox WHERE op = 'park'").get()).toEqual({ outcome: "superseded" });
 });

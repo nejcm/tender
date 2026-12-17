@@ -16,6 +16,7 @@ export const readParked = (dir: string, id: string) =>
   }) ?? null;
 
 export const clearParked = (io: Io, dir: string, id: string) => remove(io, marker(dir, id));
+export const setParked = (io: Io, dir: string, id: string, reason: string) => put(io, marker(dir, id), JSON.stringify({ reason, since: Date.now() }));
 
 // The newest park sidecar names the reason: `.stall` is never cleared, so a later park must outrank it. None: a hand-added label.
 function markParked(io: Io, dir: string, id: string, labeled: boolean) {

@@ -102,9 +102,13 @@ const DELIVERS: Partial<Record<Op["op"], (s: Standing) => boolean>> = {
   to_ready: (s) => s.as === "review" && s.of === "work" && s.pr() !== null,
   to_review: (s) => (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work" && s.pr() !== null),
 };
+const parkedRelease = (db: Database, r: Row) =>
+  r.op === "park" &&
+  r.idempotency_key.startsWith("release-park:") &&
+  db.query("SELECT 1 FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.id = ?1 AND t.state = 'open' AND t.attempt_id = ?2 AND t.fence = ?3 AND a.end_reason = 'given_back'").get(r.task_id, r.attempt_id, r.fence) !== null;
 const superseded = (db: Database, at: number, r: Row) => {
   const delivers = DELIVERS[r.op];
-  return r.attempt_id !== null && delivers !== undefined && !delivers(standing(db, at, r.requested_by, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! })) && !pinBlocked(db, r.task_id, r.attempt_id);
+  return r.attempt_id !== null && delivers !== undefined && !delivers(standing(db, at, r.requested_by, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! })) && !pinBlocked(db, r.task_id, r.attempt_id) && !parkedRelease(db, r);
 };
 
 /** Whether the task's current attempt has a park still undelivered, which holds its PR as the label would. */

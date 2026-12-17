@@ -20,7 +20,7 @@ type Fault = keyof typeof FAULTS;
 type CauseEnd = `agent_${Exclude<FailureCause, "model">}`;
 /** A runner's reading of why its session stopped: `until` (ms) when its pause of that agent ends; `agent` and `model` only name them in the owner's comment. */
 export type Exit = { cause: FailureCause; until?: number; agent?: string; model?: string };
-type Uncounted = false | "login_outage" | "agent_paused";
+type Uncounted = false | "login_outage" | "agent_paused" | "parked";
 export type Task = {
   id: number;
   repo_id: number;

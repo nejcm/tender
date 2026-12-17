@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { dispose } from "../src/session/dispose";
+import { checkFeedbackClone, dispose, KeptClone } from "../src/session/dispose";
 import { cloneSession, secretNames } from "../src/session/launcher";
 import type { Session } from "../src/types";
 import { agentBranch, GIT, Kept } from "../src/util";
@@ -192,4 +192,106 @@ test("removes a handed-off clone despite another tool's refs, stale remote-track
   git(wt7, "update-ref", "refs/refs/remotes/origin/agent/gh-7", "HEAD");
   git(wt7, "reset", "-q", "--hard", "origin/main");
   expect(await outcomes()).toEqual(["removed", "removed", "removed", unpushed(wt4), unpushed(wt5), "removed", "removed"]);
+});
+
+test("checkFeedbackClone keeps never-pushed commits (branch, detached HEAD, side branch, amended, replace graft) and grafts/bad .git, while allowing force-pushed history, untracked/modified files, nested repos and submodules", async () => {
+  const origin = join(root, "origin.git");
+  const base = join(root, "src-web");
+  expect(sh("git", "init", "-q", "--bare", "-b", "main", origin).exitCode).toBe(0);
+  expect(sh("git", "clone", "-q", origin, base).exitCode).toBe(0);
+  git(base, "commit", "-q", "--allow-empty", "-m", "base");
+  git(base, "push", "-q", "origin", "HEAD:main");
+  const baseSha = sh("git", "-C", base, "rev-parse", "HEAD").stdout.toString().trim();
+  const envs: (Record<string, string> | undefined)[] = [];
+  const { io } = fakeIo((x, o) => {
+    if (x.some((a) => a.startsWith("--git-dir="))) envs.push(o?.env);
+    return real(x, o?.env);
+  });
+  const c = config({ repos: [{ name: "acme/web", path: base, baseBranch: "main" }] });
+  const r = web(c);
+  r.secrets = repoSecret;
+  const dir = join(root, "acme/web");
+  mkdirSync(dir, { recursive: true });
+  const tenderDir = tenderFixture();
+  const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  for (const n of ids) await cloneSession(io, r as Session, join(dir, `gh-${n}`), agentBranch(`gh-${n}`));
+  const wts = ids.map((n) => join(dir, `gh-${n}`));
+  const [wt1, wt2, wt3, wt4, wt5, wt6, wt7, wt8, wt9, wt10] = wts as [string, string, string, string, string, string, string, string, string, string];
+  const push = (wt: string, ...args: string[]) => git(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", ...args);
+  const check = (n: number, remoteTip?: string) =>
+    checkFeedbackClone(io, r, join(dir, `gh-${n}`), agentBranch(`gh-${n}`), tenderDir, secretNames(c), [baseSha, remoteTip]).then(
+      () => "ok",
+      (e) => (e instanceof KeptClone ? e.reason : `err:${(e as Error).message}`),
+    );
+
+  git(wt1, "commit", "-q", "--allow-empty", "-m", "local 1");
+  git(wt1, "commit", "-q", "--allow-empty", "-m", "local 2");
+  git(wt2, "commit", "-q", "--allow-empty", "-m", "v1");
+  push(wt2, "HEAD:refs/heads/agent/gh-2");
+  git(wt2, "commit", "-q", "--allow-empty", "--amend", "-m", "v2");
+  git(wt3, "switch", "-q", "--detach");
+  git(wt3, "commit", "-q", "--allow-empty", "-m", "detached");
+  git(wt4, "switch", "-q", "-c", "wip");
+  git(wt4, "commit", "-q", "--allow-empty", "-m", "side");
+  git(wt4, "switch", "-q", "agent/gh-4");
+  git(wt5, "commit", "-q", "--allow-empty", "-m", "hidden");
+  git(wt5, "replace", "--graft", baseSha, "HEAD");
+  git(wt6, "commit", "-q", "--allow-empty", "-m", "old pushed");
+  push(wt6, "HEAD:refs/heads/agent/gh-6");
+  const other = join(root, "other");
+  expect(sh("git", "clone", "-q", origin, other).exitCode).toBe(0);
+  git(other, "switch", "-q", "-c", "agent/gh-6", "origin/main");
+  git(other, "commit", "-q", "--allow-empty", "-m", "rebased by someone else");
+  push(other, "-f", "HEAD:refs/heads/agent/gh-6");
+  const forced6 = sh("git", "-C", other, "rev-parse", "HEAD").stdout.toString().trim();
+  git(wt7, "commit", "-q", "--allow-empty", "-m", "old pushed 7");
+  push(wt7, "HEAD:refs/heads/agent/gh-7");
+  git(other, "switch", "-q", "-c", "agent/gh-7", "origin/main");
+  git(other, "commit", "-q", "--allow-empty", "-m", "rebased 7");
+  push(other, "-f", "HEAD:refs/heads/agent/gh-7");
+  const forced7 = sh("git", "-C", other, "rev-parse", "HEAD").stdout.toString().trim();
+  git(wt7, "-c", "protocol.file.allow=always", "fetch", "-q", "origin");
+  writeFileSync(join(wt8, "HEAD"), "tracked");
+  git(wt8, "add", "HEAD");
+  git(wt8, "commit", "-q", "-m", "pushed with file named HEAD");
+  push(wt8, "HEAD:refs/heads/agent/gh-8");
+  writeFileSync(join(wt8, "HEAD"), "dirty");
+  writeFileSync(join(wt8, "untracked.txt"), "scratch");
+  mkdirSync(join(wt8, "node_modules/pkg"), { recursive: true });
+  git(wt8, "init", "-q", "node_modules/pkg");
+  mkdirSync(join(wt8, ".git/modules/sub"), { recursive: true });
+  git(wt8, "update-ref", "refs/t3/checkpoints/x", "HEAD");
+  git(wt8, "tag", "local-tag");
+  git(wt9, "commit", "-q", "--allow-empty", "-m", "pushed by url");
+  git(wt9, "-c", "protocol.file.allow=always", "push", "-q", origin, "HEAD:refs/heads/agent/gh-9");
+  git(base, "-c", "protocol.file.allow=always", "fetch", "-q", "origin", "+refs/heads/agent/gh-9:refs/remotes/origin/agent/gh-9");
+  const tip9 = sh("git", "-C", base, "rev-parse", "refs/remotes/origin/agent/gh-9").stdout.toString().trim();
+  writeFileSync(join(wt10, ".git/info/grafts"), `${baseSha} ${baseSha}\n`);
+
+  const got = await withEnv(SESSION_SECRETS, async () => [
+    await check(1),
+    await check(2),
+    await check(3),
+    await check(4),
+    await check(5),
+    await check(6, forced6),
+    await check(7, forced7),
+    await check(8),
+    await check(9, tip9),
+    await check(10),
+  ]);
+  expect(got).toEqual([
+    "2 local commits never pushed",
+    "1 local commit never pushed",
+    "1 local commit never pushed",
+    "1 local commit never pushed",
+    "1 local commit never pushed",
+    "ok",
+    "ok",
+    "ok",
+    "ok",
+    "a graft file, commondir or linked worktree",
+  ]);
+  expect(envs.length).toBeGreaterThan(0);
+  for (const e of envs) noSessionSecrets(e);
 });
