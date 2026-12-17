@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
-import { action, animates, attachCmd, cleanSelection, copy, copySelection, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch } from "../src/ui/dash";
+import { action, animates, attachCmd, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch } from "../src/ui/dash";
 import { palette, screen, type Line, type Model } from "../src/ui/dash-view";
 import { statusRow as row } from "./helpers";
 
@@ -298,6 +298,38 @@ test("copy calls copyToClipboardOSC52 and flashes the count or unsupported messa
   expect(copy(fake(true), "", (m) => said.push(m))).toBe(false);
   expect(seen).toEqual(["hello", "x", "hello"]);
   expect(said).toEqual(["copied 5 chars", "copied 1 char", "copy not supported by this terminal", "copy failed"]);
+});
+
+test("copyTicket copies ID, PR URL, branch and worktree via copy and flashes when missing or unsupported", () => {
+  const seen: string[] = [];
+  const said: string[] = [];
+  let allow = true;
+  const fake = { copyToClipboardOSC52: (t: string) => (seen.push(t), allow) };
+  const say = (m: string) => void said.push(m);
+  const r = row({ id: "PER-1", pr: "https://github.com/acme/web/pull/4" });
+  const wt = "/home/u/ws/acme/web/PER-1";
+
+  expect(copyTicket(fake, "copyId", r, wt, say)).toBe(true);
+  expect(copyTicket(fake, "copyPr", r, wt, say)).toBe(true);
+  expect(copyTicket(fake, "copyBranch", r, wt, say)).toBe(true);
+  expect(copyTicket(fake, "copyWorktree", r, wt, say)).toBe(true);
+  expect(copyTicket(fake, "copyPr", row({ id: "PER-2", pr: null }), wt, say)).toBe(false);
+  expect(copyTicket(fake, "copyWorktree", r, "", say)).toBe(false);
+  expect(copyTicket(fake, "copyId", undefined, "", say)).toBe(false);
+  allow = false;
+  expect(copyTicket(fake, "copyId", r, wt, say)).toBe(false);
+
+  expect(seen).toEqual(["PER-1", "https://github.com/acme/web/pull/4", "agent/PER-1", wt, "PER-1"]);
+  expect(said).toEqual([
+    "copied 5 chars",
+    "copied 34 chars",
+    "copied 11 chars",
+    `copied ${wt.length} chars`,
+    "no PR for this ticket",
+    "no worktree for this ticket",
+    "no ticket selected",
+    "copy not supported by this terminal",
+  ]);
 });
 
 test("cleanSelection strips box side borders and padding while preserving wrapped indentation", () => {

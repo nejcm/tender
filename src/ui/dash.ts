@@ -9,11 +9,12 @@ import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "
 import { forgeOf } from "../forges";
 import { type Row, reviewLimit, snapshot } from "./status";
 import { follower } from "./tail";
-import { clean } from "../util";
+import { agentBranch, clean } from "../util";
 import { hasPhases, treeLive } from "./tree";
 import type { Config, Io } from "../types";
 
-export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "attach" | "open" | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
+export type CopyAction = "copyId" | "copyPr" | "copyBranch" | "copyWorktree";
+export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "attach" | "open" | CopyAction | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
 export interface View {
   sel: number;
   pane: Pane;
@@ -28,7 +29,7 @@ export interface View {
   team?: { sel: number };
 }
 
-const KEYS = new Map<string, Action>([
+export const KEYS: ReadonlyMap<string, Action> = new Map<string, Action>([
   ["j", "down"],
   ["down", "down"],
   ["k", "up"],
@@ -44,6 +45,10 @@ const KEYS = new Map<string, Action>([
   ["escape", "back"],
   ["a", "attach"],
   ["o", "open"],
+  ["y", "copyId"],
+  ["u", "copyPr"],
+  ["b", "copyBranch"],
+  ["p", "copyWorktree"],
   ["r", "refresh"],
   ["?", "help"],
   ["q", "quit"],
@@ -120,8 +125,10 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
   return v;
 }
 
-/** Keys that act on the selected ticket, which the team view hides. */
-export const inert = (v: View, a: Action) => !!v.team && (a === "attach" || a === "open");
+const TICKET_ACTIONS = new Set<Action>(["attach", "open", "copyId", "copyPr", "copyBranch", "copyWorktree"]);
+
+/** Keys that act on the selected ticket, which the team and intake views hide. */
+export const inert = (v: View, a: Action) => !!(v.team || v.intake) && TICKET_ACTIONS.has(a);
 
 type TeamView = Team | { error: string };
 
@@ -190,6 +197,21 @@ export function copy(r: { copyToClipboardOSC52(text: string): boolean }, text: s
     say("copy failed");
     return false;
   }
+}
+
+/** Copies a field of the selected ticket (`id`, PR URL, branch, or worktree path) via `copy`. */
+export function copyTicket(
+  r: { copyToClipboardOSC52(text: string): boolean },
+  a: CopyAction,
+  row: Pick<Row, "id" | "pr"> | undefined,
+  wt: string,
+  say: (m: string) => void,
+): boolean {
+  if (!row) return say("no ticket selected"), false;
+  if (a === "copyId") return copy(r, row.id, say);
+  if (a === "copyPr") return row.pr ? copy(r, row.pr, say) : (say("no PR for this ticket"), false);
+  if (a === "copyBranch") return copy(r, agentBranch(row.id), say);
+  return wt ? copy(r, wt, say) : (say("no worktree for this ticket"), false);
 }
 
 const edgesOf = (sel: { anchor?: { x: number; y: number }; focus?: { x: number; y: number }; behavior?: string }, width?: number) => {
@@ -395,12 +417,14 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     }
   }
 
+  const wtOf = (row: Row | undefined) => (row ? join(repoDir(cfg, row.repo), row.id) : "");
+
   function draw() {
     if (exiting) return;
     if (memo.size > 4 * MAX_TAIL) memo.clear();
     const { width, height } = r;
     const sel = rs[view.sel];
-    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], short: hubChip(hub, P, true), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" }, frame: motion ? frame : undefined };
+    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], short: hubChip(hub, P, true), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: wtOf(sel) }, frame: motion ? frame : undefined };
     const overlay = (lines: Line[]) => (view.help ? helpOverlay(lines, width, P) : lines);
     const out = view.team
       ? { lines: overlay(teamScreen(runners(), view.team.sel, msg, Date.now(), width, height, P)), maxBack: 0 }
@@ -486,9 +510,10 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     const a = action(k);
     if (!a) return;
     if (a === "quit") return void exit(0);
-    if (inert(view, a)) return say("a and o act on tickets; leave the team view first");
+    if (inert(view, a)) return say(`ticket keys do nothing here; leave the ${view.team ? "team" : "intake"} view first`);
     if (a === "attach") return void attach();
     if (a === "open") return open();
+    if (a === "copyId" || a === "copyPr" || a === "copyBranch" || a === "copyWorktree") return void copyTicket(r, a, rs[view.sel], wtOf(rs[view.sel]), say);
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
     const wasTeam = !!view.team;
     const rows = view.team ? (crew && !("error" in crew) ? teamLines(runners()!).length : 0) : info?.rules.length ?? 0;

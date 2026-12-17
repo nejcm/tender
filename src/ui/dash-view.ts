@@ -258,6 +258,7 @@ interface Hints {
   pane: Pane;
   max: boolean;
   help: boolean;
+  ticket: boolean;
   window: boolean;
   pr: boolean;
 }
@@ -278,6 +279,7 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
         k("q", "quit"),
         k("i", "intake"),
         k("w", "team"),
+        ...(h.ticket ? [k("y/u/b/p", "copy")] : []),
       ];
   const flat = keys.flat();
   return msg ? clip([s(P, "warn", ` ${msg} `, { b: true }), s(P, "faint", "│"), ...flat], n) : clip(flat, n);
@@ -291,6 +293,10 @@ const HELP: [string, string][] = [
   ["t", "show / hide phase tree (maximised)"],
   ["a", "attach to the ticket's tmux window"],
   ["o", "open the PR in a browser"],
+  ["y", "copy ticket ID"],
+  ["u", "copy PR URL"],
+  ["b", "copy branch"],
+  ["p", "copy worktree path"],
   ["r", "refresh now"],
   ["i", "intake rules and timer"],
   ["→ ←", "intake: open error / back"],
@@ -550,7 +556,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const right = [...detailBox(n - L.listW, L.detailH), ...tailBox(n - L.listW, L.tailH)];
     body = left.map((l, i) => [...l, ...(right[i] ?? [])]);
   }
-  const hints = { pane: m.pane, max: m.max, help: m.help, window: !!sel?.window, pr: !!sel?.pr };
+  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, window: !!sel?.window, pr: !!sel?.pr };
   let lines = [header(m.rs, m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
   if (h >= 2) lines.push(footer(hints, m.msg, n, P));

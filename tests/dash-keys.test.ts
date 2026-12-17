@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { action, inert, reduce, refreshed, type View } from "../src/ui/dash";
+import { action, inert, KEYS, reduce, refreshed, type View } from "../src/ui/dash";
+import { helpOverlay, palette } from "../src/ui/dash-view";
 import type { Row } from "../src/ui/status";
 
 const v: View = { sel: 0, pane: "list", max: false, tree: true, help: false, back: 0 };
@@ -77,9 +78,32 @@ test("in the team view j/k move within the rows and a/o are inert", () => {
   expect(reduce({ ...v, team: { sel: 5 } }, "up", 9, 0, 3).team).toEqual({ sel: 1 });
   expect(reduce(w, "down", 9, 0, 0).team).toEqual({ sel: 0 });
   expect(reduce(w, "down", 9, 0, 2).sel).toBe(0);
-  for (const a of ["attach", "open"] as const) {
+  for (const a of ["attach", "open", "copyId", "copyPr", "copyBranch", "copyWorktree"] as const) {
     expect(inert(w, a)).toBe(true);
     expect(inert(v, a)).toBe(false);
     expect(reduce(w, a, 9)).toEqual(w);
   }
+});
+
+test("copy keys map without clashes, are inert in team and intake, and appear in help", () => {
+  for (const [k, a] of KEYS) expect(action({ name: k })).toBe(a);
+  expect([action({ name: "y" }), action({ name: "u" }), action({ name: "b" }), action({ name: "p" })]).toEqual(["copyId", "copyPr", "copyBranch", "copyWorktree"]);
+  const max = { ...v, max: true, pane: "tail" as const };
+  const inTeam = { ...v, team: { sel: 0 } };
+  const inIntake = { ...v, intake: { sel: 0 } };
+  const inDetail = { ...v, intake: { sel: 0, detail: 0, of: "acme/web:x" } };
+  for (const a of ["attach", "open", "copyId", "copyPr", "copyBranch", "copyWorktree"] as const) {
+    expect(inert(v, a)).toBe(false);
+    expect(inert(max, a)).toBe(false);
+    expect(inert(inTeam, a)).toBe(true);
+    expect(inert(inIntake, a)).toBe(true);
+    expect(inert(inDetail, a)).toBe(true);
+    expect(reduce(v, a, 3)).toEqual(v);
+    expect(reduce(max, a, 3)).toEqual(max);
+  }
+  const blank = Array.from({ length: 24 }, () => [{ t: " ".repeat(80) }]);
+  const help = helpOverlay(blank, 80, palette({ NO_COLOR: "1" }))
+    .map((l) => l.map((x) => x.t).join(""))
+    .join("\n");
+  for (const line of ["y          copy ticket ID", "u          copy PR URL", "b          copy branch", "p          copy worktree path"]) expect(help).toContain(line);
 });
