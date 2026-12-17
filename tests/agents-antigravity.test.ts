@@ -64,7 +64,7 @@ test("antigravity launches agy interactively in Gemini API mode with HOME set to
     "export CODEX_HOME='/ws/a'.codex CLAUDE_CONFIG_DIR='/ws/a'.claude CLAUDE_CODE_TMPDIR='/ws/a'.tmpdir",
     ["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", "agy", "--settings", "'{\"modelProvider\":\"gemini\"}'", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "--model", "'gemini-4-neon-high'", "--effort", "'xhigh'", "-i", prompt],
   ]);
-  expect(agy.launch("'/ws/a'", prompt, false)).toEqual(["export CODEX_HOME='/ws/a'.codex", ["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", "agy", "--settings", "'{\"modelProvider\":\"gemini\"}'", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "-i", prompt]]);
+  expect(agy.launch("'/ws/a'", prompt, false)).toEqual(["export CODEX_HOME='/ws/a'.codex CLAUDE_CONFIG_DIR='/ws/a'.claude CLAUDE_CODE_TMPDIR='/ws/a'.tmpdir", ["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", "agy", "--settings", "'{\"modelProvider\":\"gemini\"}'", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "-i", prompt]]);
 });
 
 test("antigravity keeps its config under the sidecar's .gemini, takes efforts low to xhigh, and resumes with agy", () => {

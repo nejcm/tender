@@ -234,7 +234,7 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
   bad({ mcpServers: { s: { command: "x", domains: ["*.*"] } } }, "mcpServers.s.domains: ");
   bad({ mcpServers: { "a b": { command: "x" } } }, "mcpServers.a b: name of 1-64");
   for (const k of ["ANTHROPIC_API_KEY", "GITHUB", "PATH", "lower", "NONO_X", "LC", "LC_FOO"]) bad({ repos: [{ name: "acme/web", secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
-  for (const k of ["UID", "EUID", "PPID", "SHELLOPTS", "BASHOPTS", "BASH_ENV", "RANDOM", "SECONDS", "IFS"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
+  for (const k of ["UID", "EUID", "PPID", "SHELLOPTS", "BASHOPTS", "BASH_ENV", "RANDOM", "SECONDS", "IFS", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   expect(web(config({ repos: [{ name: "acme/web", sandbox: "none", secrets: { UIDS: fc, MY_UID: fc } }] })).secrets).toEqual({ UIDS: fc, MY_UID: fc });
   for (const k of ["PWD", "OLDPWD", "PIPESTATUS", "COMP_WORDBREAKS"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   for (const k of ["GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "HTTPS_PROXY", "SSL_CERT_FILE", "BROWSER"]) bad({ repos: [{ name: "acme/web", secrets: { FC: fc, [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);

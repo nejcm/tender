@@ -24,6 +24,10 @@
       "network": [
         "docs.acme.com"
       ]
+    },
+    {
+      "name": "acme/docs",
+      "sandbox": "none"
     }
   ],
   "hub": {

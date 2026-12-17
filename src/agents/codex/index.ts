@@ -39,7 +39,7 @@ export const codex: Agent = {
   // Hook trust is keyed on the config file's path, so every fresh CODEX_HOME would skip the hooks tender seeds from the template.
   launch: (wt, prompt, nono, a = {}) => {
     const repoMcp = a.clone && codexRepoMcp(a.clone, codexHome(a.clone));
-    return [`export CODEX_HOME=${codexHome(wt)}${nono ? ` CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}` : ""}`, ["codex", ...(nono ? ["--no-daemon"] : []), "--dangerously-bypass-hook-trust", "--sandbox", "danger-full-access", "--ask-for-approval", "never", ...(a.model ? ["-m", quote(a.model)] : []), ...(a.effort ? ["-c", quote(`model_reasoning_effort="${a.effort}"`)] : []), ...(repoMcp ? ["-c", quote(repoMcp)] : []), "-C", wt, prompt]];
+    return [`export CODEX_HOME=${codexHome(wt)} CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["codex", ...(nono ? ["--no-daemon"] : []), "--dangerously-bypass-hook-trust", "--sandbox", "danger-full-access", "--ask-for-approval", "never", ...(a.model ? ["-m", quote(a.model)] : []), ...(a.effort ? ["-c", quote(`model_reasoning_effort="${a.effort}"`)] : []), ...(repoMcp ? ["-c", quote(repoMcp)] : []), "-C", wt, prompt]];
   },
   store: (wt) => [codexHome(wt), "sessions"],
   transcripts: (wt) => jsonl(join(codexHome(wt), "sessions"), true),

@@ -172,10 +172,12 @@ export async function runTask(cfg: Config, io: Io, tenderDir: string, task: { id
     body = JSON.parse(task.body);
   } catch {}
   if (!body || typeof body !== "object" || Array.isArray(body)) return { result: { error: `${task.id}: its body is not a JSON object`, rechecks: [] } };
-  if ("ask" in body) {
-    const key = allowedRepo(cfg, task.repo);
-    if (!key) return { verdict: { error: clean(`${task.repo}: not a repo of this runner`, 500) } };
-    return { verdict: await runJudge(cfg, io, tenderDir, body as JudgeRun, call, root, cfg.repos[key]!.sandbox) };
-  }
+  const key = allowedRepo(cfg, task.repo);
+  const unknown = clean(`${task.repo}: not a repo of this runner`, 500);
+  if ("ask" in body) return { verdict: key ? await runJudge(cfg, io, tenderDir, body as JudgeRun, call, root, cfg.repos[key]!.sandbox) : { error: unknown } };
+  if (!key) return { result: { error: unknown, rechecks: [] } };
+  const rule = String((body as IntakeRun).rule);
+  const ruleKey = allowedRepo(cfg, rule.slice(0, rule.lastIndexOf(":")));
+  if (ruleKey && ruleKey !== key) return { result: { error: clean(`${task.id}: its rule is not one of ${task.repo}'s`, 500), rechecks: [] } };
   return { result: await runIntake(cfg, io, tenderDir, body as IntakeRun, state, root) };
 }

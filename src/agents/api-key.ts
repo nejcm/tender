@@ -55,7 +55,14 @@ export function apiKey(name: string, file: string, route: Omit<CredentialRoute, 
         const v = route.env_var;
         // Tracing off first: an inherited SHELLOPTS=xtrace would print the key. The mode and EOL tests are health's.
         const shellEnv = `{ set +x; } 2>/dev/null\n[[ -f ${quote(path)} && $(ls -ln ${quote(path)}) == -r[w-][x-]------* ]] && ${v}="$(cat ${quote(path)})" && ${v}=\${${v}%"\${${v}##*[!$'\\r\\n']}"} && [[ $${v} =~ ^[${KEY_CHARS}]+$ ]] || { echo ${quote(`${path} must be a private API key file (chmod 600) of ${KEY_CHARS}`)} >&2; exit 1; }\nexport ${v}\n`;
-        return { shellEnv, ...(script && { sandboxSetup: script }) };
+        const key = () => {
+          try {
+            return [unEol(readFileSync(path, "utf8"))].filter(Boolean);
+          } catch {
+            return [];
+          }
+        };
+        return { shellEnv, ...(script && { sandboxSetup: script }), ...(purpose === "judge" && { tokens: key }) };
       }
       return {
         domains: [new URL(route.upstream).hostname],

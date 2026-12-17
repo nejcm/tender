@@ -85,7 +85,7 @@ test("a shared API-key source stores its env var or a pasted key as a private fi
   await expect(source.store(io, flow({}, ""))).rejects.toThrow("one line of printable characters");
 });
 
-test("unsandboxed, an API-key source gives the primary and the judge the key's export, the judge only its own setup, never the session's, and a helper or probe nothing", async () => {
+test("unsandboxed, an API-key source gives the primary and the judge the key's export, the judge only its own setup, never the session's, and a helper or probe nothing; the judge reports the key for its output check", async () => {
   const io = fakeIo().io;
   const target = { dir: join(root, "j"), nono: false, purpose: "judge" } as const;
   const generic = (setup?: { session: string; judge?: string }) => apiKey("example", "provider-key", { upstream: "https://api.example.com", env_var: "EXAMPLE_API_KEY" }, setup);
@@ -102,7 +102,9 @@ test("unsandboxed, an API-key source gives the primary and the judge the key's e
   ] as const;
   for (const [source, session, judge] of sources) {
     const primary = await source.resolve(io, { ...target, purpose: "primary" });
-    expect([primary.sandboxSetup, await source.resolve(io, target)]).toEqual([session, { shellEnv: primary.shellEnv, ...(judge && { sandboxSetup: judge }) }]);
+    const judged = await source.resolve(io, target);
+    expect([primary.sandboxSetup, primary.tokens, judged]).toEqual([session, undefined, { shellEnv: primary.shellEnv, ...(judge && { sandboxSetup: judge }), tokens: expect.any(Function) }]);
+    expect(judged.tokens!()).toEqual([readFileSync(join(root, source.file!), "utf8").replace(/[\r\n]+$/, "")]);
     expect(primary.shellEnv).toStartWith("{ set +x; } 2>/dev/null\n");
     for (const purpose of ["helper", "probe"] as const) expect(await source.resolve(io, { ...target, purpose })).toEqual({});
   }

@@ -266,7 +266,17 @@ test("a judge task of a repo this runner does not have answers an error verdict 
   expect([calls, cmds]).toEqual([[], []]);
 });
 
-test("an unboxed judge gets its credential on each Claude and Codex source, no nono or profile, and nothing secret in its argv or env; only Codex's api-key runs a setup", async () => {
+test("an intake task runs only its own repo's rule: an unknown repo, or a rule of another repo, is an error and runs nothing", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const { io, cmds } = fakeIo();
+  const run = (repo: string, rule: string) => runTask(unboxed(), io, TENDER_DIR, { id: "T-1", repo, body: JSON.stringify({ rule, rechecks: [] }) });
+  expect(await run("acme/gone", "acme/web:errs")).toEqual({ result: { error: "acme/gone: not a repo of this runner", rechecks: [] } });
+  expect(await run("acme/api", "acme/web:errs")).toEqual({ result: { error: "T-1: its rule is not one of acme/api's", rechecks: [] } });
+  expect(await run("acme/web", "acme/api:errs")).toEqual({ result: { error: "T-1: its rule is not one of acme/web's", rechecks: [] } });
+  expect(cmds).toEqual([]);
+});
+
+test("an unboxed judge gets its credential on each Claude and Codex source, no nono or profile, and nothing secret in its argv, env or passed-on output; only Codex's api-key runs a setup", async () => {
   const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
   const access = `x.${Buffer.from(JSON.stringify({ exp: Math.trunc(Date.now() / 1000) + 7 * 86_400 })).toString("base64url")}.x`;
   mkdirSync(dirname(join(root, CODEX_AUTH)), { recursive: true, mode: 0o700 });
@@ -285,9 +295,11 @@ test("an unboxed judge gets its credential on each Claude and Codex source, no n
     for (const [agent, source, name, secret] of cases) {
       const cfg = config({ defaults: { sandbox: "none" }, runner: { auth: { [agent]: source } } });
       let given = "";
+      let leak = "";
       const { io, cmds } = fakeIo((argv, opts) => {
         if (argv[0] === "mise") return { out: process.execPath };
         if (argv.includes("features")) return { out: CODEX_FEATURES };
+        if (leak) return { code: 1, err: `rejected ${leak}` };
         const env = opts!.env!;
         const home = agent === "claude" ? env.CLAUDE_CONFIG_DIR! : env.CODEX_HOME!;
         expect(readdirSync(dirname(home)).sort()).toEqual(["cwd", "home", "tmp"]);
@@ -307,6 +319,8 @@ test("an unboxed judge gets its credential on each Claude and Codex source, no n
       });
       expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { reply: { worth: 1 } } }]);
       expect(given).toBe(secret ? `${secret}\n` : "");
+      leak = secret ?? access;
+      expect([source, await runTask(cfg, io, TENDER_DIR, { id: "T-1", repo: "acme/web", body: verdict(agent, agent === "claude" ? "sonnet" : "gpt-5") })]).toEqual([source, { verdict: { error: `${agent}'s output holds a token of its login copy, so it is not passed on` } }]);
       expect(cmds.some((c) => c.startsWith("nono"))).toBe(false);
       expect(readdirSync(join(root, ".intake"))).toEqual([]);
     }

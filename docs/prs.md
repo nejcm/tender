@@ -56,4 +56,4 @@ The report is printed to stdout (the journal under the timer). With `hub.prs.dig
 
 See [Config reference](config.md#prs). Without `prs`, `tender prs` runs with the defaults and no digest.
 
-Under nono the agent's GitHub API token is read-only, so it cannot comment on the PR. With `sandbox: "none"` it shares the operator's `gh` login, so a PR comment it posts counts as the operator's and is fed back as a new round (bounded by the round limit); not replying on the PR is then a prompt rule.
+Under nono the agent's GitHub API token is read-only, so it cannot comment on the PR. With `sandbox: "none"` it runs as the operator and can use the operator's `gh` login, so a PR comment it posts counts as the operator's and is fed back as a new round (bounded by the round limit); not replying on the PR is then a prompt rule, and feedback trust is advisory ([Without a sandbox](sandbox.md#without-a-sandbox)).
