@@ -206,14 +206,14 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   }
   // Every session seeds every agent's config dir, sandboxed or not.
   for (const a of AGENT_NAMES) {
-    const note = AGENTS[a].doctor(io.home, true, authName(cfg, a)).note;
+    const { note, helper } = AGENTS[a].doctor(io.home, true, authName(cfg, a));
     if (note) say(note);
-  }
-  for (const r of nono)
-    for (const a of AGENT_NAMES) {
-      const helper = AGENTS[a].doctor(io.home, false, authName(cfg, a), r.agentClis).helper;
-      if (helper) say(`${r.key}: ${helper}`);
+    const listed = nono.filter((r) => r.agentClis.includes(AGENTS[a].binary));
+    if (helper && listed.length) {
+      const message = helper();
+      for (const r of listed) say(`${r.key}: ${message}`);
     }
+  }
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
     const nets = new Map<string, { agent: AgentName; repo: Repo }>();
@@ -241,8 +241,8 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
         const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network);
-        const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary])];
-        refuseLoginGrants(io.home, grants);
+        const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary]).grants];
+        refuseLoginGrants(io.home, grants, cfg);
         const res = await io.run([...nonoRun(path, tenderDir, grants), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile} (network ${netLabel(network)}${resolved.linux.isolate ? ", isolated" : ""}):`);

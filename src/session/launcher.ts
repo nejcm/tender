@@ -87,11 +87,20 @@ const realPath = (p: string): string => {
   }
 };
 const nested = (a: string, b: string) => a === b || a === "/" || b === "/" || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-/** Throws for a grant whose path is, holds or lies in an agent's login store under `home`, links resolved: nono's deny refuses only a grant that holds it. */
-export function refuseLoginGrants(home: string, grants: [string, string][]) {
-  for (const store of Object.values(AGENTS).flatMap((a) => a.loginStore?.(home) ?? []))
-    for (const [flag, path] of grants)
-      if (isAbsolute(path) && [resolve(path), realPath(path)].some((p) => [store, realPath(store)].some((s) => nested(p, s)))) throw new Error(`${flag} ${path} reaches ${store}, which no sandbox may read`);
+function refuseGrants(grants: [string, string][], roots: string[], reason: string) {
+  const paths = grants.filter(([, path]) => isAbsolute(path)).map(([flag, path]) => ({ flag, path, targets: [resolve(path), realPath(path)] }));
+  for (const root of roots) {
+    const real = realPath(root);
+    for (const { flag, path, targets } of paths)
+      if (targets.some((p) => nested(p, root) || nested(p, real))) throw new Error(`${flag} ${path} reaches ${root}, ${reason}`);
+  }
+}
+
+const privateClis = (cfg: Config) => AGENT_NAMES.filter((n) => authSource(cfg, n).helperEnv).map((n) => AGENTS[n].binary);
+
+/** Nono's deny misses grants inside a login directory. Check both the grant and its link target. */
+export function refuseLoginGrants(home: string, grants: [string, string][], cfg: Config) {
+  refuseGrants(grants, [...Object.values(AGENTS).flatMap((a) => a.loginStore?.(home) ?? []), ...cliDirs(home, privateClis(cfg))], "which no sandbox may read");
 }
 
 /** Removes the agents' login copies from `wt`'s sidecars, once its session no longer runs. */
@@ -161,15 +170,16 @@ export const withoutSessionSecrets = (secrets: string[], env: Record<string, str
   return Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !dropped.has(k)));
 };
 
-const cliDirs = (home: string, r: Repo) => r.agentClis.flatMap((c) => AGENT_CLIS[c]!.dirs.map((d) => join(home, d)));
+const cliDirs = (home: string, clis: string[]) => clis.flatMap((c) => AGENT_CLIS[c]!.dirs.map((d) => join(home, d)));
 const pathDirs = (path = process.env.PATH ?? "") => path.split(":").filter(isAbsolute);
 
 /** A dispatcher can run the next CLI on PATH. Never follow one planted in a session-writable directory. */
-export function agentExeGrant(cfg: Config, home: string, commands: string[], path?: string): [string, string][] {
+export function agentExeGrant(cfg: Config, home: string, commands: string[], path?: string) {
+  const first = new Map<string, string>();
   const writable = [intakeRoot(cfg)];
   for (const r of Object.values(cfg.repos)) {
     writable.push(repoDir(cfg, r.key));
-    if (r.sandbox === "nono") writable.push(...cliDirs(home, r), ...r.mcp.flatMap((n) => cfg.mcpServers[n]!.allow ?? []));
+    if (r.sandbox === "nono") writable.push(...cliDirs(home, r.agentClis), ...r.mcp.flatMap((n) => cfg.mcpServers[n]!.allow ?? []));
   }
   const files = new Set<string>();
   const dirs = new Set(pathDirs(path));
@@ -179,11 +189,12 @@ export function agentExeGrant(cfg: Config, home: string, commands: string[], pat
       if (!exe) continue;
       const target = realpathSync(exe);
       if (writableBy([resolve(exe), realpathSync(dir), target], writable)) continue;
+      if (!first.has(cmd)) first.set(cmd, exe);
       files.add(exe);
       files.add(target);
     }
   }
-  return [...files].map((f) => ["--read-file", f]);
+  return { first, grants: [...files].map((f): [string, string] => ["--read-file", f]) };
 }
 
 /** A claim's hub session token for its session's `tender` command, written by the runner: `{hub, task, token}`, empty once refused. */
@@ -203,7 +214,7 @@ const hubRule = (url: string) => {
 const exitWrite = (wt: string) => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > ${quote(`${wt}.exit`)}) 2>/dev/null`;
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "mcp">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string }, exeGrant: [string, string][] = []) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "mcp">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }, exeGrant: [string, string][] = []) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
@@ -219,7 +230,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
-  const shim = hub || auth?.sources?.some((s) => s.bin) ? ["env", ...(hub ? [quote(`TENDER_SESSION=${hub.file}`)] : []), `${quote(`PATH=${join(tmp, "bin")}:`)}"$PATH"`] : [];
+  const shim = hub || auth?.bin ? ["env", ...(hub ? [quote(`TENDER_SESSION=${hub.file}`)] : []), `${quote(`PATH=${join(tmp, "bin")}:`)}"$PATH"`] : [];
   const name = quote(`Tender ${agentLabel(l.agent, l.model)}`);
   // The host's identity is read from `/` outside the sandbox so the clone's own config cannot set it; a host with none commits as tender.
   const hostIdentity = (role: "AUTHOR" | "COMMITTER") => `GIT_${role}_NAME="\${GIT_${role}_NAME:-$(cd / && git config user.name || echo ${name})}" GIT_${role}_EMAIL="\${GIT_${role}_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"`;
@@ -467,7 +478,15 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const kib = Buffer.byteLength(told) / 1024;
   if (kib > MAX_PROMPT_KIB) throw new Error(`${id}: prompt is ${Math.ceil(kib)} KiB, over ${MAX_PROMPT_KIB} KiB`);
   const auth: Partial<Record<AgentName, AuthResolution>> = {};
-  for (const n of AGENT_NAMES) auth[n] = await authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono, purpose: n === r.agent ? "primary" : "helper", clis: r.agentClis });
+  const helpers = new Map<string, Record<string, string>>();
+  for (const n of AGENT_NAMES) {
+    const source = authSource(cfg, n);
+    const { binary, home } = AGENTS[n];
+    const dir = home(wt);
+    const listed = r.agentClis.includes(binary);
+    auth[n] = await source.resolve(io, { dir, nono, purpose: n === r.agent ? "primary" : "helper", listed });
+    if (nono && listed && source.helperEnv) helpers.set(binary, source.helperEnv(dir));
+  }
   // apiKey reads its file under home; a relative path reaches any absolute one.
   const secrets = nono ? await Promise.all(Object.entries(r.secrets).map(([env, s]) => apiKey(env.toLowerCase(), relative(io.home, s.file), { upstream: s.url, env_var: env, ...(s.header && { inject_header: s.header }), ...(s.format && { credential_format: s.format }), endpoint_rules: [{ method: "*", path: "/**" }] }).resolve(io, { dir: wt, nono, purpose: "primary" }))) : [];
   const needsFile = join(dir, `${id}.needs`);
@@ -485,12 +504,9 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const mcp = Object.fromEntries(r.mcp.map((n) => [n, cfg.mcpServers[n]!]));
   const servers = Object.values(mcp);
   const mcpFile = `${wt}.mcp.json`;
-  const grants: [string, string][] = [];
+  const { grants, first } = nono ? agentExeGrant(cfg, io.home, [...AGENT_NAMES.map((a) => AGENTS[a].binary), ...r.agentClis]) : { grants: [], first: new Map<string, string>() };
   if (nono) {
-    grants.push(...agentExeGrant(cfg, io.home, [...AGENT_NAMES.map((a) => AGENTS[a].binary), ...r.agentClis]));
-    // A CLI an auth source puts on PATH runs on its own HOME, so gets no host dir.
-    const wrapped = Object.values(auth).flatMap((a) => Object.keys(a!.bin ?? {}));
-    for (const path of new Set(cliDirs(io.home, { ...r, agentClis: r.agentClis.filter((c) => !wrapped.includes(c)) }))) {
+    for (const path of new Set(cliDirs(io.home, r.agentClis.filter((c) => !helpers.has(c))))) {
       if (existsSync(path) && statSync(path).isDirectory()) grants.push(["--allow", path]);
     }
     if (servers.length) grants.push(["--read-file", mcpFile]);
@@ -500,7 +516,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
       for (const p of s.read ?? []) grants.push(["--read", p]);
       for (const p of s.allow ?? []) grants.push(["--allow", p]);
     }
-    refuseLoginGrants(io.home, [...grants, ...sessionGrants(wt, r.path, ports)]);
+    if (privateClis(cfg).length) refuseGrants(grants.filter(([, path]) => path !== mcpFile), Object.keys(cfg.repos).map((key) => repoDir(cfg, key)), "which holds private sessions");
+    refuseLoginGrants(io.home, [...grants, ...sessionGrants(wt, r.path, ports)], cfg);
   }
   let bun = needs?.compose ? findBun([cfg.workspaceRoot]) : "";
   // No window means any scope left under this name is a stale session, still writing the clone it is about to share.
@@ -512,7 +529,16 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     rmSync(tmpHome(wt), { recursive: true, force: true });
     mkdirSync(join(tmpHome(wt), "cache"), { recursive: true, mode: 0o700 });
   }
-  for (const [name, text] of Object.values(auth).flatMap((a) => Object.entries(a!.bin ?? {}))) put(io, join(tmpHome(wt), "bin", name), text, 0o755);
+  helpers.delete(AGENTS[r.agent].binary);
+  for (const [name, env] of helpers) {
+    const bin = join(tmpHome(wt), "bin");
+    if (bin.includes(":")) throw new Error(`${bin}: a PATH directory cannot contain ':'`);
+    if (!io.dry) mkdirSync(bin, { recursive: true, mode: 0o700 });
+    const exe = first.get(name);
+    const vars = Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)).join(" ");
+    const run = exe ? `export ${vars}\nexec ${quote(exe)} "$@"` : `echo '${name}: not found on PATH' >&2\nexit 127`;
+    put(io, join(bin, name), `#!/bin/sh\n${run}\n`, 0o700);
+  }
   let hub: { file: string; url: string } | undefined;
   const hubFile = hubTokenFile(dir, id);
   if (cfg.node && !cfg.node.local)
@@ -600,7 +626,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     put(io, profile, JSON.stringify(p), 0o600);
   }
   remove(io, `${wt}.exit`);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources, secrets: secretNames(cfg), source: authName(cfg, r.agent) }, grants), 0o755);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: auth[r.agent]?.shellEnv, sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, grants), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (source !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
   const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);

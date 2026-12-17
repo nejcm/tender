@@ -120,7 +120,7 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     const env = { ...base, ...AGENTS[agent].judge.env(home, dir, spec) };
     const off = (await AGENTS[agent].judge.off?.(io, exe, env)) ?? [];
     const grants: [string, string][] = [["--allow", home], ["--allow", join(dir, "tmp")], ["--allow", join(dir, "cwd")], ["--read", dirname(exe)]];
-    refuseLoginGrants(io.home, grants);
+    refuseLoginGrants(io.home, grants, cfg);
     writeAuthFiles(auth);
     const held = auth.tokens?.() ?? [];
     writeFileSync(join(dir, "nono", "tender-judge.json"), JSON.stringify(profile));

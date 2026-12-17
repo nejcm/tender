@@ -41,8 +41,8 @@ test("launcher: nono reads every agent CLI on PATH and its link target, so a dis
   writeFileSync(join(dispatch!, "codex"), "#!/bin/sh\n", { mode: 0o755 });
   writeFileSync(join(pkg!, "codex"), "#!/bin/sh\n", { mode: 0o755 });
   symlinkSync(join(pkg!, "codex"), join(bin!, "codex"));
-  expect(agentExeGrant(config(), root, ["codex"], `${dispatch}:relative:${bin}:${dispatch}`)).toEqual([dispatch, bin, pkg].map((d) => ["--read-file", join(d!, "codex")]));
-  expect(agentExeGrant(config(), root, ["claude"], `${dispatch}:${bin}`)).toEqual([]);
+  expect(agentExeGrant(config(), root, ["codex"], `${dispatch}:relative:${bin}:${dispatch}`).grants).toEqual([dispatch, bin, pkg].map((d) => ["--read-file", join(d!, "codex")]));
+  expect(agentExeGrant(config(), root, ["claude"], `${dispatch}:${bin}`).grants).toEqual([]);
   const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", [], undefined, SYSTEMD, undefined, undefined, [["--read-file", wrapper]]);
   expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
 });
@@ -59,7 +59,7 @@ test("CLI grants skip broken links, directories, non-executables and paths a dif
   writeFileSync(join(clone, "codex"), "#!/bin/sh\n", { mode: 0o755 });
   symlinkSync(join(clone, "codex"), join(bin, "codex"));
   symlinkSync("/bin/sh", join(clone, "claude"));
-  expect(agentExeGrant(config(), root, ["claude", "codex", "agy", "opencode"], `${bin}:${clone}:${alias}:${root}/missing`)).toEqual([]);
+  expect(agentExeGrant(config(), root, ["claude", "codex", "agy", "opencode"], `${bin}:${clone}:${alias}:${root}/missing`).grants).toEqual([]);
 });
 
 test("only nono repos make helper and MCP write directories ineligible for CLI grants", () => {
@@ -68,7 +68,7 @@ test("only nono repos make helper and MCP write directories ineligible for CLI g
   writeFileSync(join(bin, "codex"), "#!/bin/sh\n", { mode: 0o755 });
   const grants = (sandbox: string, settings: object) => {
     const c = config({ ...BARE, mcpServers: { tool: { command: "tool", allow: [bin] } }, repos: ["acme/web", { name: "acme/api", sandbox, ...settings }] });
-    return agentExeGrant(c, root, ["codex"], bin);
+    return agentExeGrant(c, root, ["codex"], bin).grants;
   };
   for (const settings of [{ agentClis: ["agy"] }, { mcp: ["tool"] }]) {
     expect(grants("nono", settings)).toEqual([]);

@@ -10,9 +10,9 @@ import { SPECS } from "../src/intake-protocol";
 import { serviceJob } from "../src/service";
 import { agentLogins } from "../src/ui/status";
 import { runJudge } from "../src/session/intake";
-import { dropLogins, isolated, launcher, nonoAuthProfile, refuseLoginGrants, scopeUnit, start } from "../src/session/launcher";
+import { dropLogins, isolated, launcher, nonoAuthProfile, refuseLoginGrants, resume, scopeUnit, start } from "../src/session/launcher";
 import { TENDER_DIR } from "../src/util";
-import { config, FAKE_API_KEY, fakeApiKey, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -351,7 +351,7 @@ test("the login store and its parent must be this user's mode 700 dirs, not link
   expect(execs).toEqual([]);
 });
 
-test("only the login source copies agy's token file and its empty session marker, and nothing else, into the sidecar, mode 600, for the session and the judge; a helper gets none, and the hosts are Google's login ones", async () => {
+test("only the login source copies agy's token file and its empty session marker, and nothing else, into the sidecar, mode 600, for the session and the judge; an unlisted helper gets none, and the hosts are Google's login ones", async () => {
   const { io } = fakeIo();
   const wt = join(root, "w");
   const dir = antigravityHome(wt);
@@ -527,13 +527,13 @@ test("a judge whose agy lives in the login store, or reaches it through a link, 
       which.mockRestore();
     }
   }
-  const refused = (path: string) => () => refuseLoginGrants(root, [["--read", path]]);
+  const refused = (path: string) => () => refuseLoginGrants(root, [["--read", path]], cfg);
   for (const path of [loginStore(), `${loginStore()}/`, join(loginStore(), ".gemini"), dirname(loginStore()), root, "/", alias, join(alias, "x/y"), join(root, ".antigravity-tender/./login/../login")]) expect(refused(path)).toThrow(`reaches ${loginStore()}`);
   for (const path of [join(root, ".antigravity-tender/api-key"), join(root, ".antigravity-tender/login-old"), join(root, "ws")]) expect(refused(path)).not.toThrow();
-  expect(() => refuseLoginGrants(root, [["--open-port", "20000"], ["--allow-domain", "https://hub.example.com/v1/**"]])).not.toThrow();
+  expect(() => refuseLoginGrants(root, [["--open-port", "20000"], ["--allow-domain", "https://hub.example.com/v1/**"]], cfg)).not.toThrow();
   const linkedHome = join(root, "home-link");
   symlinkSync(root, linkedHome);
-  expect(() => refuseLoginGrants(linkedHome, [["--read", join(realpathSync(root), ".antigravity-tender/login/.gemini")]])).toThrow(`reaches ${join(linkedHome, ".antigravity-tender/login")}`);
+  expect(() => refuseLoginGrants(linkedHome, [["--read", join(realpathSync(root), ".antigravity-tender/login/.gemini")]], cfg)).toThrow(`reaches ${join(linkedHome, ".antigravity-tender/login")}`);
 });
 
 test("antigravity sessions and judges and sessions with an agy helper get an isolated loopback", () => {
@@ -671,53 +671,33 @@ test("a claude session of a repo whose agentClis list agy gets the same network 
   expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
 });
 
-test("on login, a helper gets the token copy, Google's login hosts and its own agy on PATH only when sandboxed and its repo lists agy; a broken login gives it the agy and no copy; api-key helpers are unchanged", async () => {
+test("only a listed, sandboxed helper with a healthy login gets the copy and login hosts", async () => {
   const { io } = fakeIo();
   const dir = antigravityHome(join(root, "w"));
-  const helper = (clis?: string[], nono = true) => login.resolve(io, { dir, nono, purpose: "helper", clis });
-  const broken = await helper(["agy"]);
-  expect(Object.keys(broken)).toEqual(["bin"]);
+  const helper = (listed: boolean, nono = true) => login.resolve(io, { dir, nono, purpose: "helper", listed });
+  expect(await helper(true)).toEqual({});
   fakeAgyLogin();
-  for (const r of [await helper(), await helper(["opencode"]), await helper(["agy"], false)]) expect(r).toEqual({});
-  const r = await helper(["agy"]);
+  expect(await helper(false)).toEqual({});
+  expect(await helper(true, false)).toEqual({});
+  const r = await helper(true);
   expect(r.domains).toEqual(LOGIN_HOSTS);
   expect(Object.keys(r.files!())).toEqual([join(dir, TOKEN_FILE), join(dir, `${TOKEN_FILE}-session`)]);
-  expect(r.bin!.agy).toBe(broken.bin!.agy);
-  for (const v of [`'HOME=${dir}'`, `'XDG_CONFIG_HOME=${dir}/.config'`, `'XDG_DATA_HOME=${dir}/.local/share'`, ...FILE_TOKENS.map((t) => `'${t}'`)]) expect(r.bin!.agy).toContain(` ${v} `);
-  expect(r.bin!.agy).not.toContain("fixture");
   fakeApiKey("antigravity");
-  const key = await agy.auth["api-key"]!.resolve(io, { dir, nono: true, purpose: "helper", clis: ["agy"] });
-  expect([key.bin, key.files, Object.keys(key.routes!)]).toEqual([undefined, undefined, ["google_gemini"]]);
+  const key = await agy.auth["api-key"]!.resolve(io, { dir, nono: true, purpose: "helper", listed: true });
+  expect([key.files, Object.keys(key.routes!)]).toEqual([undefined, ["google_gemini"]]);
 });
 
-test("the helper's agy runs the next agy on PATH, never itself, on the sidecar's HOME with file tokens", async () => {
-  const { io } = fakeIo();
-  fakeAgyLogin();
-  const dir = antigravityHome(join(root, "w"));
-  const wrapper = join(root, "w.tmpdir/bin/agy");
-  mkdirSync(dirname(wrapper), { recursive: true });
-  writeFileSync(wrapper, (await login.resolve(io, { dir, nono: true, purpose: "helper", clis: ["agy"] })).bin!.agy, { mode: 0o755 });
-  const real = join(root, "real-bin/agy");
-  mkdirSync(dirname(real), { recursive: true });
-  writeFileSync(real, '#!/bin/sh\necho "$HOME $XDG_CONFIG_HOME $AGY_CLI_FORCE_FILE_TOKEN_STORAGE $DBUS_SESSION_BUS_ADDRESS $*"\n', { mode: 0o755 });
-  const run = (path: string) => Bun.spawnSync(["agy", "-p", "a b"], { env: { PATH: path } });
-  const out = run(`${dirname(wrapper)}:${dirname(wrapper)}:${dirname(real)}:/bin`);
-  expect(out.stdout.toString()).toBe(`${dir} ${dir}/.config 1 unix:path=/nonexistent -p a b\n`);
-  const none = run(`${dirname(wrapper)}:${dirname(wrapper)}`);
-  expect([none.exitCode, none.stderr.toString()]).toEqual([127, "agy: not found on PATH\n"]);
-});
-
-const helperStart = async (agent: string, agentClis: string[], auth: object = { antigravity: "login" }) => {
-  onPath("agy", "codex");
+const helperStart = async (agent: string, agentClis: string[], auth: object = { antigravity: "login" }, path = onlyOnPath("agy", "codex")) => {
+  process.env.PATH = path;
   mkdirSync(join(root, ".gemini"), { recursive: true });
   repoFiles["config.yaml"] = `agent: ${agent}\n`;
   const { tr } = fakeTracker({ ready: [ticket(1)] });
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  const { io, logs, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ defaults: { sandbox: "nono", agentClis }, runner: { auth: { codex: "api-key", ...auth } } }), io, () => tr, tenderFixture());
   const wt = join(root, "acme/web/gh-1");
   const wrapper = join(`${wt}.tmpdir`, "bin/agy");
   const settings = [join(`${wt}.claude`, "settings.json"), join(`${wt}.codex`, "config.toml")].filter((f) => existsSync(f));
-  return { wt, io, script: readFileSync(`${wt}.sh`, "utf8"), profile: readFileSync(`${wt}.nono.json`, "utf8"), wrapper: existsSync(wrapper) ? readFileSync(wrapper, "utf8") : undefined, mode: existsSync(wrapper) ? statSync(wrapper).mode & 0o777 : 0, settings: settings.map((f) => readFileSync(f, "utf8")) };
+  return { wt, io, logs, cmds, script: readFileSync(`${wt}.sh`, "utf8"), profile: readFileSync(`${wt}.nono.json`, "utf8"), wrapper: existsSync(wrapper) ? readFileSync(wrapper, "utf8") : undefined, mode: existsSync(wrapper) ? statSync(wrapper).mode & 0o777 : 0, settings: settings.map((f) => readFileSync(f, "utf8")) };
 };
 
 test("a claude or codex session whose repo lists agy runs the helper on a copy of tender's Antigravity login: its own agy first on PATH, no ~/.gemini grant, no token in its script, profile or settings, and the copy goes with the session", async () => {
@@ -725,13 +705,15 @@ test("a claude or codex session whose repo lists agy runs the helper on a copy o
   const token = fakeAgyLogin();
   for (const agent of ["claude", "codex"]) {
     const s = await helperStart(agent, ["agy"]);
-    expect(s.mode).toBe(0o755);
+    expect(s.mode).toBe(0o700);
+    expect(statSync(sidecarToken()).mode & 0o777).toBe(0o600);
+    for (const d of [antigravityHome(s.wt), dirname(sidecarToken()), `${s.wt}.tmpdir/bin`]) expect(statSync(d).mode & 0o777).toBe(0o700);
     expect(s.wrapper).toContain(`'HOME=${antigravityHome(s.wt)}'`);
     expect(s.script).toContain(` -- env 'PATH=${s.wt}.tmpdir/bin:'"$PATH" `);
     expect(s.script).not.toContain(`'${join(root, ".gemini")}'`);
     expect(JSON.parse(s.profile).network.allow_domain).toEqual(expect.arrayContaining(LOGIN_HOSTS));
     expect(readFileSync(sidecarToken(), "utf8")).toBe(readFileSync(token, "utf8"));
-    for (const text of [s.script, s.profile, s.wrapper!, ...s.settings]) for (const secret of ["ya29.fixture", "1//fixture-refresh"]) expect(text).not.toContain(secret);
+    for (const text of [s.script, s.profile, s.wrapper!, ...s.settings, ...s.logs, ...s.cmds]) for (const secret of ["ya29.fixture", "1//fixture-refresh"]) expect(text).not.toContain(secret);
     dropLogins(s.io, s.wt);
     expect(existsSync(sidecarToken())).toBe(false);
     rmSync(join(root, "acme"), { recursive: true });
@@ -751,7 +733,74 @@ test("no helper login copy for a repo without agy in agentClis, under the api-ke
   }
   rmSync(join(loginStore(), TOKEN_FILE));
   const s = await helperStart("claude", ["agy"]);
-  expect([s.mode, existsSync(sidecarToken())]).toEqual([0o755, false]);
+  expect([s.mode, existsSync(sidecarToken())]).toEqual([0o700, false]);
   expect(s.script).not.toContain(`'${join(root, ".gemini")}'`);
   expect(JSON.parse(s.profile).network.allow_domain).not.toContain("www.googleapis.com");
+});
+
+test("a primary login session listing agy keeps its own launch and never grants the host's .gemini", async () => {
+  fakeAgyLogin();
+  const s = await helperStart("antigravity", ["agy"]);
+  expect(s.script).not.toContain(`--allow '${join(root, ".gemini")}'`);
+  expect(s.script).toContain(` ${FILE_TOKENS.join(" ")} agy --dangerously-skip-permissions `);
+  expect(s.wrapper).toBeUndefined();
+  expect(existsSync(sidecarToken())).toBe(true);
+});
+
+test("the wrapper ignores a clone's agy and env even if the shell prepends them to PATH", async () => {
+  fakeAgyLogin();
+  const bin = join(root, "cli's $bin");
+  const other = join(root, "acme/web/gh-2");
+  for (const d of [bin, other]) mkdirSync(d, { recursive: true });
+  const fake = `#!/bin/sh\nprintf '%s\\n' "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" "$DBUS_SESSION_BUS_ADDRESS" "$@"\n`;
+  writeFileSync(join(bin, "agy"), fake, { mode: 0o700 });
+  writeFileSync(join(other, "agy"), "#!/bin/sh\nexit 43\n", { mode: 0o700 });
+  const { wt, script } = await helperStart("claude", ["agy"], undefined, `relative:${other}:${bin}`);
+  expect(script).not.toContain(other);
+  for (const cmd of ["env", "agy"]) writeFileSync(join(wt, cmd), "#!/bin/sh\nexit 42\n", { mode: 0o700 });
+  const wrapper = `${wt}.tmpdir/bin/agy`;
+  const out = Bun.spawnSync([wrapper, "-p", "a b", "$(false)"], { cwd: wt, env: { PATH: `${dirname(wrapper)}:${dirname(wrapper)}:${wt}:${bin}` } });
+  const dir = antigravityHome(wt);
+  expect(out.exitCode).toBe(0);
+  expect(out.stdout.toString().trim().split("\n")).toEqual([dir, `${dir}/.config`, `${dir}/.local/share`, "1", "unix:path=/nonexistent", "-p", "a b", "$(false)"]);
+});
+
+test("without a trusted agy the wrapper exits 127 instead of searching the session PATH", async () => {
+  const { wt } = await helperStart("claude", ["agy"], undefined, onlyOnPath("codex"));
+  const wrapper = `${wt}.tmpdir/bin/agy`;
+  const out = Bun.spawnSync([wrapper], { env: { PATH: dirname(wrapper) } });
+  expect([out.exitCode, out.stderr.toString()]).toEqual([127, "agy: not found on PATH\n"]);
+});
+
+test("another CLI or MCP grant cannot reopen the owner's login or another ticket's sidecar through a link", async () => {
+  fakeAgyLogin();
+  const alias = join(root, ".cursor");
+  for (const [target, denied] of [[join(root, ".gemini"), join(root, ".gemini")], [join(root, "acme/web/gh-2.antigravity"), join(root, "acme/web")]] as const) {
+    mkdirSync(target, { recursive: true });
+    symlinkSync(target, alias);
+    for (const mcp of [false, true]) {
+      const c = config({
+        runner: { auth: { antigravity: "login" } },
+        defaults: { sandbox: "nono", agentClis: mcp ? [] : ["agy", "cursor-agent"], mcp: mcp ? ["docs"] : [] },
+        mcpServers: { docs: { url: "https://mcp.example.com/mcp", read: [alias] } },
+      });
+      await expect(start(c, gh(c), web(c), ticket(1), fakeTracker({ ready: [ticket(1)] }).tr, fakeIo(noPr).io, tenderFixture(), undefined, fakeHeld)).rejects.toThrow(`${mcp ? "--read" : "--allow"} ${alias} reaches ${denied}`);
+    }
+    rmSync(alias);
+  }
+});
+
+test("resuming after a broken login discards a stale copy and replaces the session-written wrapper", async () => {
+  const token = fakeAgyLogin();
+  const { wt, io, wrapper } = await helperStart("claude", ["agy"]);
+  const file = `${wt}.tmpdir/bin/agy`;
+  writeFileSync(file, "stale");
+  writeFileSync(`${wt}.handoff`, "editor\n");
+  rmSync(token);
+  onPath("agy");
+  const c = config({ runner: { auth: { antigravity: "login" } }, defaults: { sandbox: "nono", agentClis: ["agy"] } });
+  await resume(c, io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
+  expect(readFileSync(file, "utf8")).toBe(wrapper!);
+  expect(existsSync(sidecarToken())).toBe(false);
+  expect(existsSync(`${sidecarToken()}-session`)).toBe(false);
 });
