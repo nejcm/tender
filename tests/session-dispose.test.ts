@@ -54,7 +54,9 @@ test("every git read of the session's clone runs with lazy fetch and transports 
   for (const e of envs) noSessionSecrets(e);
 });
 
-const unpushed = (wt: string) => `${wt} has uncommitted, untracked or unpushed work; left in place`;
+const kept = (wt: string, reason: string) => `${wt}: keeping clone, ${reason}`;
+const changes = (wt: string) => kept(wt, "uncommitted or untracked changes");
+const unpushed = (wt: string) => kept(wt, "1 local commit not on any remote branch");
 
 test("keeps work the session's own config or refs would hide: untracked files, forged remote refs, a detached HEAD, replace refs, grafts, a moved core.worktree, a tree replace ref, a broken ref name, a linked worktree; fetched published branches and a merged PR's head counts as pushed, and a commit only another tool's ref holds is not the session's", async () => {
   const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -96,8 +98,8 @@ test("keeps work the session's own config or refs would hide: untracked files, f
   git(wt12, "worktree", "add", "-q", "-b", "lw", join(wt12, "lw"));
   writeFileSync(join(wt12, ".git/info/exclude"), "lw\n");
   writeFileSync(join(wt12, "lw/new"), "x");
-  const graft = (wt: string) => `${wt} has a graft file, commondir, linked worktree or submodule; left in place`;
-  expect(await outcomes()).toEqual([unpushed(wt1), unpushed(wt2), unpushed(wt3), "removed", "removed", "removed", unpushed(wt7), unpushed(wt8), graft(wt9), "git failed", "git failed", graft(wt12)]);
+  const graft = (wt: string) => kept(wt, "a graft file, commondir, linked worktree or submodule");
+  expect(await outcomes()).toEqual([changes(wt1), unpushed(wt2), unpushed(wt3), "removed", "removed", "removed", kept(wt7, "local tags, stash, notes or replace refs"), changes(wt8), graft(wt9), "git failed", "git failed", graft(wt12)]);
   expect(wts.map(existsSync)).toEqual([true, true, true, false, false, false, true, true, true, true, true, true]);
 });
 
@@ -126,10 +128,10 @@ test("keeps a clone holding a nested repository, node_modules included, or a .gi
   git(wt7, "commit", "-q", "--allow-empty", "-m", "local only");
   git(wt7, "-c", "protocol.file.allow=always", "push", "-q", join(wt7, "cache/remote.git"), "HEAD:refs/heads/x");
   git(wt7, "reset", "-q", "--hard", "origin/main");
-  const nested = (wt: string, p: string) => `${wt} may hold a nested repository: ${p}; left in place`;
-  const kept = [nested(wt1, join(wt1, "sub/.git")), "removed", nested(wt3, join(wt3, "node_modules/vendor/.git")), "removed", nested(wt5, join(wt5, "project/.git")), nested(wt6, join(wt6, "late/.git")), nested(wt7, join(wt7, "cache/remote.git"))];
-  expect(await outcomes()).toEqual(kept);
-  expect((await outcomes()).filter((_, i) => kept[i] !== "removed")).toEqual(kept.filter((o) => o !== "removed"));
+  const nested = (wt: string, p: string) => kept(wt, `may hold a nested repository: ${p}`);
+  const held = [nested(wt1, join(wt1, "sub/.git")), "removed", nested(wt3, join(wt3, "node_modules/vendor/.git")), "removed", nested(wt5, join(wt5, "project/.git")), nested(wt6, join(wt6, "late/.git")), nested(wt7, join(wt7, "cache/remote.git"))];
+  expect(await outcomes()).toEqual(held);
+  expect((await outcomes()).filter((_, i) => held[i] !== "removed")).toEqual(held.filter((o) => o !== "removed"));
   expect(wts.map(existsSync)).toEqual([true, false, true, false, true, true, true]);
   expect(existsSync(join(base, "elsewhere/.git"))).toBe(true);
 });

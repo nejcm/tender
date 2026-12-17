@@ -1323,14 +1323,14 @@ test("a sandbox none session's <ID>.mcp.json keeps the ${VAR} reference while it
 test("reuses an existing session dir", async () => {
   const c = config();
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
-  for (const f of ["gh-1.question", "gh-1/.tender/run/question.md", "gh-1/.tender/run/answer.md"]) writeFileSync(join(root, "acme/web", f), "{}");
+  for (const f of ["gh-1.question", "gh-1.kept", "gh-1/.tender/run/question.md", "gh-1/.tender/run/answer.md"]) writeFileSync(join(root, "acme/web", f), "{}");
   const { tr } = fakeTracker({ ready: [ticket(1), ticket(2)] });
   const { io, cmds, logs } = fakeIo(noPr);
   await pass(c, io, () => tr, tenderFixture());
   expect(logs.some((l) => l.includes(`reuse ${root}/acme/web/gh-1`))).toBe(true);
   expect(cmds.filter((x) => x.includes(`${root}/acme/web/gh-1 `) || x.endsWith(`${root}/acme/web/gh-1`)).filter((x) => x.startsWith("git"))).toEqual([]);
   expect(cmds).toContain(`git -C ${root}/acme/web/gh-2.tmp switch -q -c agent/gh-2`);
-  for (const f of ["gh-1.question", "gh-1/.tender/run/question.md", "gh-1/.tender/run/answer.md"]) expect(existsSync(join(root, "acme/web", f))).toBe(false);
+  for (const f of ["gh-1.question", "gh-1.kept", "gh-1/.tender/run/question.md", "gh-1/.tender/run/answer.md"]) expect(existsSync(join(root, "acme/web", f))).toBe(false);
 });
 
 test("in-progress: PR moves to review; a missing window is reported to the hub, which comments once and requeues it for one more start", async () => {
@@ -1500,11 +1500,49 @@ test("deleted: stops the session and removes the clone through the done checks, 
   expect(cmds.filter((x) => x.startsWith("rm "))).toEqual([`rm -rf --one-file-system -- ${join(root, "acme/web/gh-1")}`]);
   for (const f of ["gh-1.sh", "gh-1.source"]) expect(existsSync(join(root, "acme/web", f))).toBe(false);
   for (const f of ["gh-2", "gh-2.sh", "gh-2.source"]) expect(existsSync(join(root, "acme/web", f))).toBe(true);
-  expect(logs.some((l) => l.includes("acme/web/gh-2 has uncommitted, untracked or unpushed work; left in place"))).toBe(true);
+  expect(logs.some((l) => l.includes("acme/web/gh-2: keeping clone, 1 local commit not on any remote branch"))).toBe(true);
   expect(calls).toEqual([]);
   const db = openDb(join(root, "tender.db"));
   expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'done'").get()).toEqual({ n: 0 });
   db.close();
+});
+
+test("a done clone kept for unpushed commits logs why once and is not stopped or checked again until an hour passed or its .kept goes", async () => {
+  worktree("gh-2");
+  writeFileSync(join(root, "acme/web/gh-2.sh"), "");
+  const { tr } = fakeTracker({ done: ["gh-2"] });
+  const { io, cmds, logs } = fakeIo((a) => (a.includes("rev-list") ? { out: `${"a".repeat(40)}\n${"b".repeat(40)}\n` } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  const touched = () => cmds.filter((x) => x === `systemctl --user kill --signal=KILL ${unit("gh-2")}` || x.includes(" ls-remote ")).length;
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(touched()).toBe(2);
+  expect(logs.filter((l) => l.includes("cleanup acme/web/gh-2"))).toEqual([expect.stringContaining(`${join(root, "acme/web/gh-2")}: keeping clone, 2 local commits not on any remote branch`)]);
+  expect(readFileSync(join(root, "acme/web/gh-2.kept"), "utf8")).toBe("2 local commits not on any remote branch");
+
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(touched()).toBe(2);
+
+  const hourAgo = new Date(Date.now() - 3_601_000);
+  utimesSync(join(root, "acme/web/gh-2.kept"), hourAgo, hourAgo);
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(touched()).toBe(4);
+  rmSync(join(root, "acme/web/gh-2.kept"));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(touched()).toBe(6);
+  expect(logs.filter((l) => l.includes("cleanup acme/web/gh-2"))).toHaveLength(1);
+});
+
+test("a .kept still stops a canceled session, which writes its .ended and drops the .kept, and goes once the ticket is open again", async () => {
+  worktree("gh-2");
+  writeFileSync(join(root, "acme/web/gh-2.sh"), "");
+  writeFileSync(join(root, "acme/web/gh-2.kept"), "2 local commits not on any remote branch");
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config(), io, () => fakeTracker({ canceled: ["gh-2"] }).tr, tenderFixture());
+  expect(cmds).toContain(`systemctl --user kill --signal=KILL ${unit("gh-2")}`);
+  expect(existsSync(join(root, "acme/web/gh-2.ended"))).toBe(true);
+  expect(existsSync(join(root, "acme/web/gh-2.kept"))).toBe(false);
+  writeFileSync(join(root, "acme/web/gh-2.kept"), "2 local commits not on any remote branch");
+  await pass(config(), io, () => fakeTracker({}).tr, tenderFixture());
+  expect(existsSync(join(root, "acme/web/gh-2.kept"))).toBe(false);
 });
 
 test("a failed start releases the task, which starts in its kept clone next poll", async () => {
@@ -2209,8 +2247,9 @@ test("a session gets its own clone sharing the base's objects; cleanup deletes i
   rmSync(join(root, "acme/web/gh-3/.git"), { recursive: true });
   const { logs } = await run(fakeTracker({ done: ["gh-1", "gh-2", "gh-3", "gh-4", "gh-5", "gh-6", "gh-7"] }));
   expect([existsSync(wt1), existsSync(wt2), existsSync(wt4), existsSync(wt5), existsSync(wt6), existsSync(wt7), readFileSync(join(root, "target"), "utf8")]).toEqual([false, true, false, true, true, true, "keep"]);
-  expect(logs.filter((l) => l.includes("left in place")).sort()).toEqual([expect.stringContaining("gh-2 has uncommitted, untracked or unpushed work"), expect.stringContaining("gh-3/.git is not a directory"), expect.stringContaining("gh-5 has uncommitted"), expect.stringContaining("gh-6 has uncommitted"), expect.stringContaining("gh-7 has uncommitted")]);
+  expect(logs.filter((l) => l.includes("keeping clone")).sort()).toEqual([expect.stringContaining("gh-2: keeping clone, 1 local commit not on any remote branch"), expect.stringContaining("gh-3: keeping clone, .git is not a directory"), expect.stringContaining("gh-5: keeping clone, local tags"), expect.stringContaining("gh-6: keeping clone, local tags"), expect.stringContaining("gh-7: keeping clone, local tags")]);
   expect(sh("git", "-C", wt2, "push", "-q", "origin", "agent/gh-2").exitCode).toBe(0);
+  rmSync(join(root, "acme/web/gh-2.kept"));
   await run(fakeTracker({ done: ["gh-2"] }));
   expect(existsSync(wt2)).toBe(false);
   expect(baseRefs()).toBe(refsBefore);
@@ -2313,9 +2352,9 @@ test("cleanup logs a kept session dir once per dir and reason, not every poll", 
   const poll = async () => {
     const { io, logs } = fakeIo();
     await pass(config(), io, () => fakeTracker({ done: ["gh-3"] }).tr, tenderFixture());
-    return logs.filter((l) => l.includes("left in place"));
+    return logs.filter((l) => l.includes("keeping clone"));
   };
-  expect(await poll()).toEqual([expect.stringContaining("gh-3/.git is not a directory")]);
+  expect(await poll()).toEqual([expect.stringContaining("gh-3: keeping clone, .git is not a directory")]);
   expect(await poll()).toEqual([]);
   expect(existsSync(join(root, "acme/web/gh-3/f"))).toBe(true);
 });

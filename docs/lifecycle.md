@@ -27,7 +27,7 @@ feedback rounds used up  ──► `needs-human` label + one comment; feedback, 
 `working`, quiet stallMinutes ──► `needs-human` label + one comment with the last pane lines; the session keeps running and holds its slot; removing the label resumes the rest
 .tender/run/question.md not postable ──► `needs-human` label + one comment; the session keeps running
 provider error ends the transcript ──► session killed, its claim ended with the cause (login rejected, usage or rate limit, network, context, model, refusal); the agent reads paused on that runner until the reset or a default (at most 6 h), or broken for a rejected login, for an hour or until stored again
-ticket done / deleted    ──► kill session, take down its Compose services; nothing uncommitted or unpushed ──► delete the session clone (else keep it; each keep reason is logged once per dir while tender runs, a failed command every poll)
+ticket done / deleted    ──► kill session, take down its Compose services; nothing uncommitted or unpushed ──► delete the session clone (else keep it and write why to <ID>.kept, which pauses its cleanup for an hour; each keep reason is logged once per dir while tender runs, a failed command every poll)
 ticket canceled          ──► kill session, take down its Compose services, keep the session clone and its files until the ticket is done
 reassigned to someone else (open or in progress) ──► the hub blocks the task and ends the claim; the runner's next renew is refused, so it stops the session and keeps the clone
 hub task canceled while its session opens ──► the working report right after the open is refused (one renew first, for a lease that only lapsed): the session is stopped, the ticket not claimed, and a fresh clone removed only once the stop holds

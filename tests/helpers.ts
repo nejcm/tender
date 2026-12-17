@@ -347,6 +347,7 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   pr: "https://github.com/acme/web/pull/4",
   merge: null,
   parked: null,
+  kept: null,
   transcript: null,
   window: "@1",
   ...over,
