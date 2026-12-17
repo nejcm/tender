@@ -57,7 +57,14 @@ test("findings: a configured label the hub would refuse files the finding withou
   writeFileSync(join(dir(), "gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md", labels: { bug: " bug" } }));
   await fileFindings(filing(), io, dir(), worker);
   expect(sent.map((a) => a[3])).toEqual([f(1)]);
-  expect(logs.some((l) => l.includes('label " bug" of type bug is not one trimmed line'))).toBe(true);
+  expect(logs.some((l) => l.includes('label " bug" of type bug is not 1-100 trimmed characters'))).toBe(true);
+  writeFindings("gh-1", [f(2, { type: "esc" }), { title: "Big", body: "\ud800".repeat(2400) + "a".repeat(1560), type: "bug" }]);
+  writeFileSync(join(dir(), "gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md", labels: { esc: "a\x1b[2J", bug: "type:bug" } }));
+  await fileFindings(filing(), io, dir(), worker);
+  const big = sent.at(-1)![3] as object;
+  expect([sent.at(-2)![3], "label" in big, JSON.stringify(big).length > 15_900 && JSON.stringify({ ...big, label: "type:bug" }).length > 16_000]).toEqual([f(2), false, true]);
+  expect(logs.some((l) => l.includes("of type esc is not 1-100 trimmed characters without control characters"))).toBe(true);
+  expect(logs.some((l) => l.includes("of type bug would take the finding over 16000 characters of JSON"))).toBe(true);
 });
 
 test("findings: nothing is sent when the hub does not file for the ticket's tracker", async () => {

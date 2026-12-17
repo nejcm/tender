@@ -11,7 +11,6 @@ export const ARTIFACT_KINDS = ["plan", "finding", "contract", "phases", "result"
 export const HOP_LIMIT = 4;
 export const MESSAGES_PER_HOUR = 30;
 export const MAX_MESSAGE = 8000;
-export const MAX_ARTIFACT = 16_000;
 export const MAX_PHASES_ARTIFACT = 64 * 1024;
 export const MAX_ARTIFACTS = 100;
 /** SQL: the tasks that need task `?1`. */

@@ -172,9 +172,17 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     },
     createPhase: (parent, title, description, go) => create({ summary: title, description, parent: { key: parent.ref } }, true, go),
     async createTicket(_from, title, description, go, label) {
+      const fields = { summary: title, description };
       // Jira refuses a label with a space, which would fail the create after `go`.
       if (label && /\s/.test(label)) io.log(`jira label ${JSON.stringify(label)} has a space; filed without it`);
-      return url(await create({ summary: title, description, ...(label && !/\s/.test(label) && { labels: [label] }) }, false, go));
+      if (!label || /\s/.test(label)) return url(await create(fields, false, go));
+      // A 400 on the labels field created nothing, so the one unlabelled retry cannot duplicate the ticket.
+      const key = await create({ ...fields, labels: [label] }, false, go).catch((e: Error) => {
+        if (!/^jira 400: .*"labels"/s.test(e.message)) throw e;
+        io.log(`jira ${l.project}: labels cannot be set on a create (${e.message}); filed without it`);
+        return create(fields, false, go);
+      });
+      return url(key);
     },
     fileTicket: async (_target, title, description, ls) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) })),
     // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.

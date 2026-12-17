@@ -177,6 +177,23 @@ test("jira files a finding with its type label on the create; a label with a spa
   expect(w.logs).toContain('jira label "needs fix" has a space; filed without it');
 });
 
+test("jira files a finding unlabelled once when the create screen has no Labels field; any other refusal is not retried", async () => {
+  const w = world([{ key: "ENG-1" }]);
+  const fetch = w.io.fetch;
+  let refuse = '{"errorMessages":[],"errors":{"labels":"Field \'labels\' cannot be set. It is not on the appropriate screen, or unknown."}}';
+  w.io.fetch = (async (u: string, init: any) => (u.endsWith("/issue") && JSON.parse(init.body).fields.labels ? (w.reqs.push({ method: init.method, path: "issue", body: JSON.parse(init.body) }), new Response(refuse, { status: 400 })) : fetch(u, init))) as any;
+  const tr = jira(source(), w.io);
+  const parent = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };
+  const gone: string[] = [];
+  expect(await tr.createTicket(parent, "T", "B", () => gone.push("go"), "type:bug")).toBe(`${SITE}/browse/ENG-100`);
+  expect(w.reqs.filter((r) => r.path === "issue").map((r) => r.body.fields.labels)).toEqual([["type:bug"], undefined]);
+  expect(w.logs.some((l) => l.startsWith("jira ENG: labels cannot be set on a create (jira 400:"))).toBe(true);
+  refuse = '{"errorMessages":[],"errors":{"summary":"too long"}}';
+  await expect(tr.createTicket(parent, "T", "B", undefined, "type:bug")).rejects.toThrow("jira 400:");
+  expect(w.reqs.filter((r) => r.path === "issue")).toHaveLength(3);
+  expect(gone).toEqual(["go", "go"]);
+});
+
 test("jira changes at the hub: one task per ready ticket, reconciled, comments with trust by account id, cursor kept on failure", async () => {
   const db = memoryDb();
   linkHuman(db, T0, "nejc", "jira", "acc-nejc", "owner");

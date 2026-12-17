@@ -2,9 +2,9 @@ import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { freeAreas } from "./areas";
 import { HubError } from "./auth";
-import { attach, MAX_ARTIFACT } from "./messages";
+import { attach } from "./messages";
 import { endAttempt, held, type Hold, inSet, propose, REVIEWING } from "./tasks";
-import { PLANNER } from "../protocol";
+import { MAX_ARTIFACT, PLANNER } from "../protocol";
 
 export const MAX_CHILDREN = 50;
 

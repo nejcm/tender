@@ -659,7 +659,7 @@ test("a finding's label from the runner goes to createTicket, never a workflow l
   for (const body of [{ title: "Typed", label: "type:bug" }, { title: "Typed", label: "type:docs" }, { title: "Ready", label: "Agent" }, { title: "Parked", label: "needs-human" }, { title: "Other ready", label: "GO" }, { title: "Other lifecycle", label: "doing" }]) expect((await post("finding", body))[0]).toBe(200);
   await drain(s.db, () => T0, route, () => {});
   expect(labels).toEqual(["type:bug", undefined, undefined, undefined, undefined]);
-  for (const label of ["", " x", "a\nb", "x".repeat(101), 5]) expect((await post("finding", { title: "Bad", label }))[1]).toMatchObject({ error: "bad_request" });
+  for (const label of ["", " x", "a\nb", "a\x1b[2J", "a\u2028b", "x".repeat(101), 5]) expect((await post("finding", { title: "Bad", label }))[1]).toMatchObject({ error: "bad_request" });
 });
 
 const syncFailed = (s: ReturnType<typeof setup>) => s.kinds().filter((e) => e.kind.endsWith("sync_failed")).map((e) => e.kind);
