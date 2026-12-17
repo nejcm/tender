@@ -11,7 +11,7 @@ import { deliverEvent } from "./node/deliver";
 import { notifying } from "./notify";
 import { invalidTracker, makeTracker, refRouter, watches } from "./trackers";
 import { sessionOf } from "./config/repo-config";
-import { allowedRepo, judgeOf } from "./config/config";
+import { attributionOf, judgeOf } from "./config/config";
 import { cloned } from "./session/launcher";
 import type { Config, Io, Session } from "./types";
 import { save } from "./util";
@@ -136,11 +136,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   // Gate bounces and `tender msg` reach a run session's inbox only through the feed, which `tender node` follows on a worker host.
   const start = () => {
     const hio = { ...io, fetch: route(io.fetch), event: notifying(hubEvents(db, cfg.host, log), cfg, log) };
-    const attr = attribution ?? ((slug: string) => {
-      const key = allowedRepo(cfg, slug);
-      return key ? cfg.repos[key]!.attribution : false;
-    });
-    const stop = loops(db, api, log, tickets, ws, (stopped) => gate(db, now, cfg, hio, tickets, stopped), cfg.hub?.gateMs ?? 60_000, cfg.hub?.mention ?? {}, now, hio, undefined, attr);
+    const stop = loops(db, api, log, tickets, ws, (stopped) => gate(db, now, cfg, hio, tickets, stopped), cfg.hub?.gateMs ?? 60_000, cfg.hub?.mention ?? {}, now, hio, undefined, attribution ?? attributionOf(cfg));
     if (!node) return stop;
     const ndb = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
     const ended = new AbortController();

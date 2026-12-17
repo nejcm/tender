@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { allowedRepo, checkTarget, feedbackWarnings, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
+import { attributionOf, checkTarget, feedbackWarnings, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
@@ -83,7 +83,7 @@ const localAuth = async (cfg: Config, io: Io, hub: Promise<HubView | undefined>,
 const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
 
 // The App's key is parsed now, so a bad one stops the start instead of failing every mint.
-const hubPolicy = (cfg: Config, io: Io, mints = true) => {
+export const hubPolicy = (cfg: Config, io: Io, mints = true) => {
   const gh = mints ? cfg.hub?.githubApp : undefined;
   let app: { id: number; key: string; fetch: typeof fetch } | undefined;
   try {
@@ -102,10 +102,7 @@ const hubPolicy = (cfg: Config, io: Io, mints = true) => {
       return ses && (ses.areas ?? {});
     },
     pace: (slug: string) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub?.staggerMs }),
-    attribution: (slug: string) => {
-      const key = allowedRepo(cfg, slug);
-      return key ? cfg.repos[key]!.attribution : false;
-    },
+    attribution: attributionOf(cfg),
   };
 };
 

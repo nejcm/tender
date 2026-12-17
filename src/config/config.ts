@@ -22,6 +22,10 @@ const REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 export const validRepo = (s: unknown) => typeof s === "string" && REPO.test(s) && !s.includes("..") && !s.endsWith("/.") && !/\.git$/i.test(s);
 /** Canonical allowlist key for an untrusted repo string, or undefined. */
 export const allowedRepo = (cfg: Config, raw: unknown) => (validRepo(raw) ? Object.keys(cfg.repos).find((k) => k.toLowerCase() === (raw as string).toLowerCase()) : undefined);
+export const attributionOf = (cfg: Config) => (repo: string) => {
+  const key = allowedRepo(cfg, repo);
+  return key ? cfg.repos[key]!.attribution : false;
+};
 
 /** `owner/name` from the `origin` remote of the clone at `dir`, if it is on the code host or one of `cfg.sshAliases`. */
 export const originRepo = (dir: string, cfg: Pick<Config, "sshAliases"> = {}) => {
