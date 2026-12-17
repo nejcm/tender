@@ -421,6 +421,26 @@ test("dropLogin removes only the sidecar's token file, never through a link, and
   expect(logs).toEqual([`${wt}: login copy not removed: ${join(antigravityHome(wt), ".gemini")} is not a directory`]);
 });
 
+test("dropLogin removes tmp files an agy refresh left beside the copy, but no link named like one nor anything through a linked dir", () => {
+  const wt = join(root, "w");
+  const copy = join(antigravityHome(wt), TOKEN_FILE);
+  const target = join(root, "target");
+  mkdirSync(dirname(copy), { recursive: true });
+  writeFileSync(target, "kept");
+  for (const f of [copy, `${copy}-session`, `${copy}.tmp-123`, `${copy}.tmp-456`]) writeFileSync(f, "{}", { mode: 0o600 });
+  symlinkSync(target, `${copy}.tmp-789`);
+  agy.dropLogin!(wt);
+  expect(readdirSync(dirname(copy))).toEqual(["antigravity-oauth-token-unified.tmp-789"]);
+  expect(readFileSync(target, "utf8")).toBe("kept");
+  const host = join(root, "host-cli");
+  mkdirSync(host);
+  writeFileSync(join(host, "antigravity-oauth-token-unified.tmp-1"), "host's own");
+  rmSync(dirname(copy), { recursive: true });
+  symlinkSync(host, dirname(copy));
+  expect(() => agy.dropLogin!(wt)).toThrow("is not a directory");
+  expect(readdirSync(host)).toEqual(["antigravity-oauth-token-unified.tmp-1"]);
+});
+
 test("tender auth antigravity on the login source runs the agy first on PATH with login --no-browser, then --status, in the store with the keyring unreachable and no Gemini key, and records that agy; --env refuses it with or without agy", async () => {
   const { io } = fakeIo();
   const agyExe = join(onPath("agy"), "agy");

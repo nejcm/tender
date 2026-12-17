@@ -1,5 +1,5 @@
-import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { type Agent, type AuthHealth, type AuthSource, files, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
@@ -223,7 +223,9 @@ export const antigravity: Agent = {
   dropLogin: (wt) => {
     const home = antigravityHome(wt);
     linkFree(home, TOKEN_FILE);
-    for (const f of [TOKEN_FILE, SESSION_FILE]) if (lstatSync(join(home, f), { throwIfNoEntry: false })?.isFile()) rmSync(join(home, f));
+    const dir = join(home, dirname(TOKEN_FILE));
+    const leftTmp = existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith(`${basename(TOKEN_FILE)}.tmp-`)).map((f) => join(dir, f)) : [];
+    for (const f of [join(home, TOKEN_FILE), join(home, SESSION_FILE), ...leftTmp]) if (lstatSync(f, { throwIfNoEntry: false })?.isFile()) rmSync(f);
   },
   auth: {
     "api-key": {

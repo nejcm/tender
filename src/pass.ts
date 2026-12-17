@@ -101,12 +101,14 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
   // Only the base clone's tip counts: the clone's other refs/remotes may be stale, and a missing base means push.
   const base = (await read(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${await baseBranch(io, r)}`])).trim();
   const check = nono ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", objects]]) : [];
-  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) })).trim();
+  // C locale, so git's errors and the pre-push hook read the same whatever locale the runner inherited.
+  const hostEnv = { ...Object.fromEntries(Object.entries(withoutSessionSecrets(secrets)).filter(([k]) => !k.startsWith("LC_"))), LC_ALL: "C" };
+  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(hostEnv) })).trim();
   if (ahead) {
     await worker.fresh(t.repo, t.id);
     // The push runs where the session's own would: its sandbox and credential, its pre-push hook.
     const box = nono ? nonoRun("tender-push", tenderDir, [["--allow", wt], ["--read", objects]]) : [];
-    const env = { ...withoutSessionSecrets(secrets), ...forgeOf(t.repo).sessionEnv(wt, nono) };
+    const env = { ...hostEnv, ...forgeOf(t.repo).sessionEnv(wt, nono) };
     await write(io, [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, ...pinned, "push", "origin", `${ref}:${ref}`], undefined, undefined, { env });
   }
   for (const p of due) pushed.add(p.key);

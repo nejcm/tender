@@ -2764,6 +2764,17 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   expect(envs[1]).not.toHaveProperty("GIT_CONFIG_VALUE_1");
 });
 
+test("wip push: rev-list and push run in the C locale, with no LC_* the runner inherited", async () => {
+  const dir = join(root, "acme/web");
+  const t = { ...ticket(1), repo: "acme/web" };
+  const r = config().repos["acme/web"]!;
+  const { io } = fakeIo(unpushed);
+  writePhases("gh-1", [phase("a", "done")]);
+  const envs = await withEnv({ LC_ALL: "de_DE.UTF-8", LC_MESSAGES: "fr_FR.UTF-8" }, () => envOf((a) => a.includes("rev-list") || a.includes("push"), (io) => pushPhases(r, t, io, dir, "/tender", { fresh: async () => {} }, []), io));
+  expect(envs).toHaveLength(2);
+  for (const env of envs) expect(Object.entries(env).filter(([k]) => k.startsWith("LC_"))).toEqual([["LC_ALL", "C"]]);
+});
+
 test("wip push: a done phase with no commits beyond the base branch pushes nothing and refreshes no token; its key is recorded and not checked again", async () => {
   const dir = join(root, "acme/web");
   const wt = join(dir, "gh-1");
