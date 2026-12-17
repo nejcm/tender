@@ -1,9 +1,9 @@
 import type { HubStatus } from "../protocol";
 import { call, token, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
-import { clean } from "../util";
+import { clean, dur } from "../util";
 import { clip, GLYPH, type Line, type Look, type Palette, s, scroll, type Span, TONE } from "./dash-view";
-import { authWord, dur } from "./status";
+import { authWord } from "./status";
 
 export type HubView = (HubStatus & { local?: true }) | { error: string };
 type Inbox = { items: Wire[]; next: number | null };

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AGENTS } from "../src/agents";
 import { antigravityHome } from "../src/agents/antigravity";
 import type { State } from "../src/session/state";
-import { agentLogins, authLines, authWord, dur, forgeLogin, label, rows, table } from "../src/ui/status";
+import { agentLogins, authLines, authWord, forgeLogin, label, rows, table } from "../src/ui/status";
 import { claudeFile, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
 
 useTempRoot();
@@ -132,10 +132,6 @@ test("the type comes from <ID>.type; a malformed, oversize or symlinked one is i
   writeFileSync(join(dir(), "PER-3.type"), JSON.stringify({ name: "bug", instructions: "x".repeat(128 * 1024) }));
   symlinkSync(join(dir(), "PER-1.type"), join(dir(), "PER-4.type"));
   expect(rows(config(), new Map(), root, T * 1000).map((r) => r.type)).toEqual([{ name: "bug", instructions: "/p/instructions/bug.md" }, null, null, null, null]);
-});
-
-test("dur", () => {
-  expect([null, 5_000, 125_000, 3_725_000, 90_000_000].map(dur)).toEqual(["-", "5s", "2m", "1h02m", "1d1h"]);
 });
 
 test("status skips a FIFO transcript and sanitizes table cells", () => {
@@ -297,4 +293,46 @@ test("parked ended rows stay visible by default instead of being hidden as finis
   const rs = rows(config(), new Map(), root, T * 1000);
   expect(table(rs).split("\n")[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+ended\s+parked: stall\s/);
   expect(table(rs)).not.toContain("ended row");
+});
+
+test("status --json carries each phase's startedAt and endedAt from <ID>.phase-times.json", () => {
+  writePhases("PER-1", [phase("plan", "done"), phase("clarify", "done"), phase("review", "in-progress"), phase("commit", "todo")]);
+  writeFileSync(
+    join(dir(), "PER-1.phase-times.json"),
+    JSON.stringify({
+      plan: { startedAt: null, endedAt: (T - 700) * 1000 },
+      clarify: { startedAt: (T - 600) * 1000, endedAt: (T - 540) * 1000 },
+      review: { startedAt: (T - 420) * 1000 },
+    }),
+  );
+  worktree("PER-2");
+  writeFileSync(join(dir(), "PER-2.phases.json"), JSON.stringify({ clarify: "done", review: "in-progress" }));
+  writeFileSync(
+    join(dir(), "PER-2.phase-times.json"),
+    JSON.stringify({
+      clarify: { startedAt: (T - 300) * 1000, endedAt: (T - 240) * 1000 },
+      review: { startedAt: (T - 120) * 1000 },
+    }),
+  );
+
+  const [r1, r2] = rows(config(), wins("PER-1", "PER-2"), root, T * 1000);
+  expect(r1!.phases).toEqual({
+    done: 2,
+    total: 4,
+    items: [
+      { key: "plan", title: "Do plan", status: "done", startedAt: null, endedAt: (T - 700) * 1000 },
+      { key: "clarify", title: "Do clarify", status: "done", startedAt: (T - 600) * 1000, endedAt: (T - 540) * 1000 },
+      { key: "review", title: "Do review", status: "in-progress", startedAt: (T - 420) * 1000, endedAt: null },
+      { key: "commit", title: "Do commit", status: "todo", startedAt: null, endedAt: null },
+    ],
+  });
+  expect(r2!.phases).toEqual({
+    done: 1,
+    total: 2,
+    items: [
+      { key: "clarify", title: "clarify", status: "done", startedAt: (T - 300) * 1000, endedAt: (T - 240) * 1000 },
+      { key: "review", title: "review", status: "in-progress", startedAt: (T - 120) * 1000, endedAt: null },
+    ],
+  });
+  expect(JSON.parse(JSON.stringify([r1, r2]))).toEqual([r1, r2]);
 });

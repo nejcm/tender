@@ -1,8 +1,8 @@
 import type { State } from "../session/state";
 import type { PhaseStatus } from "../review/phases";
-import { dur, label, sessionLook, type Row } from "./status";
+import { label, sessionLook, type Row } from "./status";
 import { fit, KIND } from "./tail";
-import { agentBranch, clean } from "../util";
+import { agentBranch, clean, dur } from "../util";
 
 export interface Span {
   t: string;

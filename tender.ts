@@ -40,7 +40,7 @@ import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/node/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { hubLines, hubStatus, type HubView, inbox, team, teamLines } from "./src/ui/hub";
-import { agentLogins, authLines, dur, type ForgeLogin, forgeLogin, hostWhy, reviewLimit, snapshot, table } from "./src/ui/status";
+import { agentLogins, authLines, type ForgeLogin, forgeLogin, hostWhy, reviewLimit, snapshot, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
 import { pluginLines, said } from "./src/trackers/plugins";
@@ -48,7 +48,7 @@ import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
 import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
 import type { HubJudge } from "./src/protocol";
-import { COMPILED, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
+import { COMPILED, dur, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [

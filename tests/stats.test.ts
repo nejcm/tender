@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { openDb, SCHEMA } from "../src/db";
+import { openDb, openHubDb, SCHEMA } from "../src/db";
+import { hub } from "../src/hub/api";
+import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { LIMIT, MIN_MERGED, MIN_SHADOW, recommend, stats, statsTable } from "../src/stats";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
 
@@ -163,20 +165,142 @@ test("stats --by type: each ticket under its latest start's type, (unknown) with
   });
   const r = await s.go(undefined, true);
   expect(r.repos[0]!.byType).toEqual([
-    { type: "bug", started: 2, parked: 1, merged: 1, reverted: 1, rounds: 0, medianHoursToMerge: 4 },
-    { type: "feature", started: 1, parked: 0, merged: 1, reverted: 0, rounds: 2, medianHoursToMerge: 4 },
-    { type: "(unknown)", started: 1, parked: 1, merged: 1, reverted: 0, rounds: 0, medianHoursToMerge: 4 },
+    { type: "bug", started: 2, parked: 1, merged: 1, reverted: 1, rounds: 0, medianHoursToMerge: 4, phases: {} },
+    { type: "feature", started: 1, parked: 0, merged: 1, reverted: 0, rounds: 2, medianHoursToMerge: 4, phases: {} },
+    { type: "(unknown)", started: 1, parked: 1, merged: 1, reverted: 0, rounds: 0, medianHoursToMerge: 4, phases: {} },
   ]);
   expect(statsTable(r)).toContain(
     [
       "by type",
-      "  repo      type       merged  reverted  rounds  parks  hours",
-      "  acme/web  bug        1       1         0       1/2    4",
-      "  acme/web  feature    1       0         2       0/1    4",
-      "  acme/web  (unknown)  1       0         0       1/1    4",
+      "  repo      type       merged  reverted  rounds  parks  hours  phases",
+      "  acme/web  bug        1       1         0       1/2    4      -",
+      "  acme/web  feature    1       0         2       0/1    4      -",
+      "  acme/web  (unknown)  1       0         0       1/1    4      -",
       "  Note: parks tender did not record (a label a human added) are not counted.",
     ].join("\n"),
   );
+});
+
+test("stats --by type: aggregates median per-phase wall time by type, slowest first, and validates phase events", async () => {
+  const s = setup([pr(1), pr(2), pr(3)], (ev) => {
+    ev("start", "gh-1", { type: "bug" }, ago(3));
+    ev("start", "gh-2", { type: "bug" }, ago(2));
+    ev("start", "gh-3", { type: "docs" }, ago(2));
+    ev("phase", "gh-1", { key: "clarify", startedAt: 1000, endedAt: 31_000, durationMs: 30_000, type: "docs" });
+    ev("phase", "gh-1", { key: "review", startedAt: 31_000, endedAt: 391_000, durationMs: 360_000, type: "bug" });
+    ev("phase", "gh-2", { key: "review", startedAt: 1000, endedAt: 481_000, durationMs: 480_000, type: "bug" });
+    ev("phase", "gh-2", { key: "verify", startedAt: 500_000, endedAt: 620_000, type: "bug" });
+    ev("phase", "gh-2", { key: "alpha", startedAt: 620_000, endedAt: 740_000, durationMs: 120_000, type: "bug" });
+    ev("phase", "gh-99", { key: "verify", durationMs: 90_000, type: "docs" });
+    ev("phase", "gh-100", { key: "fix", durationMs: 60_000 });
+    ev("phase", "gh-100", { key: "fix\n\x1b[31m", durationMs: 60_000 });
+    ev("phase", "gh-1", { key: "Bad_Key", durationMs: 60_000 });
+    ev("phase", "gh-1", { key: "-leading", durationMs: 60_000 });
+    ev("phase", "gh-1", { key: "a".repeat(41), durationMs: 60_000 });
+    ev("phase", "gh-1", { key: "", durationMs: 60_000 });
+    ev("phase", "gh-1", { key: "\x1b[2J", durationMs: 1000 });
+    ev("phase", "gh-1", { key: "bad-neg", durationMs: -10 });
+    ev("phase", "gh-1", { key: "bad-order", startedAt: 500_000, endedAt: 400_000 });
+    ev("phase", "gh-1", { key: "bad-order-dur", startedAt: 500_000, endedAt: 400_000, durationMs: 100_000 });
+    ev("phase", "gh-1", { key: "bad-mismatch", startedAt: 100_000, endedAt: 200_000, durationMs: 50_000 });
+    ev("phase", "gh-1", { key: "bad-null-start", startedAt: null, endedAt: 200_000, durationMs: 0 });
+    ev("phase", "gh-1", { key: "bad-overflow", startedAt: -1e308, endedAt: 1e308 });
+    ev("phase", "gh-1", { key: "over-30d", durationMs: 30 * 86_400_000 + 1 });
+    ev("phase", "gh-1", { key: "over-30d-span", startedAt: 0, endedAt: 30 * 86_400_000 + 1 });
+    ev("phase", "gh-1", { key: "missing-dur" });
+    ev("phase", "gh-1", { key: "review", durationMs: 999_000, type: "bug" }, ago(1), "acme/api");
+  });
+  const r = await s.go(undefined, true);
+  expect(r.repos[0]!.byType).toEqual([
+    {
+      type: "bug",
+      started: 2,
+      parked: 0,
+      merged: 2,
+      reverted: 0,
+      rounds: 0,
+      medianHoursToMerge: 4,
+      phases: {
+        review: { count: 2, medianMs: 420_000 },
+        alpha: { count: 1, medianMs: 120_000 },
+        verify: { count: 1, medianMs: 120_000 },
+        clarify: { count: 1, medianMs: 30_000 },
+      },
+    },
+    {
+      type: "docs",
+      started: 1,
+      parked: 0,
+      merged: 1,
+      reverted: 0,
+      rounds: 0,
+      medianHoursToMerge: 4,
+      phases: { verify: { count: 1, medianMs: 90_000 } },
+    },
+    {
+      type: "(unknown)",
+      started: 0,
+      parked: 0,
+      merged: 0,
+      reverted: 0,
+      rounds: null,
+      medianHoursToMerge: null,
+      phases: { fix: { count: 1, medianMs: 60_000 } },
+    },
+  ]);
+  expect(Object.keys(r.repos[0]!.byType![0]!.phases)).toEqual(["review", "alpha", "verify", "clarify"]);
+  const tbl = statsTable(r);
+  expect(tbl).toContain(
+    [
+      "by type",
+      "  repo      type       merged  reverted  rounds  parks  hours  phases",
+      "  acme/web  bug        2       0         0       0/2    4      review 7m, alpha 2m, verify 2m, clarify 30s",
+      "  acme/web  docs       1       0         0       0/1    4      verify 1m",
+      "  acme/web  (unknown)  0       0         -       -      -      fix 1m",
+      "  Note: parks tender did not record (a label a human added) are not counted.",
+    ].join("\n"),
+  );
+  expect(tbl).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f]/);
+});
+
+test("stats --by type: phases table cell shows slowest 5 with +N more while json keeps all phases", async () => {
+  const s = setup([pr(1)], (ev) => {
+    ev("start", "gh-1", { type: "bug" }, ago(2));
+    ev("phase", "gh-1", { key: "p1", durationMs: 30 * 86_400_000 });
+    ev("phase", "gh-1", { key: "p2", durationMs: 600_000 });
+    ev("phase", "gh-1", { key: "p3", durationMs: 540_000 });
+    ev("phase", "gh-1", { key: "p4", durationMs: 480_000 });
+    ev("phase", "gh-1", { key: "p5", durationMs: 420_000 });
+    ev("phase", "gh-1", { key: "p6", durationMs: 360_000 });
+    ev("phase", "gh-1", { key: "p7", durationMs: 300_000 });
+  });
+  const r = await s.go(undefined, true);
+  expect(Object.keys(r.repos[0]!.byType![0]!.phases)).toEqual(["p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
+  const tbl = statsTable(r);
+  expect(tbl).toContain("p1 30d0h, p2 10m, p3 9m, p4 8m, p5 7m, +2 more");
+  expect(tbl).not.toContain("p6");
+  expect(tbl).not.toContain("p7");
+});
+
+test("POST /v1/events accepts phase events into the hub store for tender stats --by type", async () => {
+  const file = join(root, "hub.db");
+  const db = openHubDb(file);
+  ownerToken(db, NOW, "nejc");
+  const token = redeem(db, NOW, newAgent(db, NOW, "w1")).token;
+  const api = hub(db, () => NOW, [], () => {});
+  const post = (body: object) =>
+    api.fetch(new Request("http://hub/v1/events", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+  expect((await post({ kind: "start", repo: "acme/web", ticket: "gh-1", data: { type: "bug" } })).status).toBe(200);
+  expect((await post({ kind: "phase", repo: "acme/web", ticket: "gh-1", data: { key: "review", startedAt: NOW - 420_000, endedAt: NOW, durationMs: 420_000, type: "bug" }, once: `review:${NOW - 420_000}` })).status).toBe(200);
+  db.close();
+
+  repoFiles["config.yaml"] = "autoMerge: off\n";
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { db: file } });
+  const { io } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: "[]" } : undefined));
+  const r = await stats(cfg, io, { now: NOW, byType: true });
+  expect(r.repos[0]!.byType).toEqual([
+    { type: "bug", started: 1, parked: 0, merged: 0, reverted: 0, rounds: null, medianHoursToMerge: null, phases: { review: { count: 1, medianMs: 420_000 } } },
+  ]);
 });
 
 test("stats --by type: a hub type with control or escape characters prints on one row, and one with nothing left is (unknown)", async () => {
