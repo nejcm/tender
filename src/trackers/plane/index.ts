@@ -90,7 +90,7 @@ const cached = <T>(f: () => Promise<T>) => {
     }));
 };
 
-export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "linkPr"> {
+export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "removeLabels" | "linkPr"> {
   const api = (method: string, path: string, body?: object) => rest(io, l.baseUrl, method, path, body);
   const ws = `workspaces/${l.workspace}/`;
   const url = (key: string) => key && `${l.baseUrl}/${l.workspace}/browse/${key}/`;
@@ -277,6 +277,11 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
       return bs.filter(isOpen).map((i) => `${i.project.identifier}-${i.sequence_id}`);
     },
     addLabels: (t, ls) => addLabels(t, ls),
+    async removeLabels(t, ls) {
+      const [r, known] = await Promise.all([raw(t), labelIds()]);
+      const drop = ls.map((n) => known.get(n.toLowerCase()));
+      await api("PATCH", r.path, { labels: r.labels.filter((x) => !drop.includes(x)) });
+    },
     // Plane refuses a second link with the same URL, so an existing one is left as is.
     async linkPr(t, u) {
       const path = `${await proj()}work-items/${await uuid(t)}/links/`;

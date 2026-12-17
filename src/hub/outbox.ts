@@ -17,7 +17,7 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string };
+export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` and `readyLabel` are the needs-human and ready labels of the source the ref routes to. */
@@ -187,6 +187,12 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     const workflow = [hit.readyLabel ?? "", hit.label ?? "", ...(route.sources ?? []).filter((s) => s.tracker === r.adapter_id).flatMap(ownLabels)];
     const label = p.label && !hasLabel(workflow, p.label) ? p.label : undefined;
     await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\nFiled by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.\n\n${marker}`.trimStart(), go, label));
+  } else if (r.op === "unlabel") {
+    if (!tr.removeLabels) throw new Superseded(skipped(r, `${r.adapter_id} has no removeLabels here`), "unsupported");
+    const fresh = await tr.view(t);
+    if (fresh.open) throw new Superseded(`outbox ${r.id} (T-${r.task_id} unlabel) dropped: ticket reopened`);
+    const stale = fresh.labels.filter((l) => hasLabel(p.labels, l));
+    if (stale.length) await tr.removeLabels(t, stale);
   } else await tr.comment(t, text);
 }
 // `result` is "" once a create may have been sent (the adapter's `go`, after its own reads), then the ref it returned.

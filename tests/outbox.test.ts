@@ -5,7 +5,7 @@ import { join as path } from "node:path";
 import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
-import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, quoted, readyHead, type Route, trackerWrite } from "../src/hub/outbox";
+import { ALERT_AFTER, BACKOFF, drain, enqueue, fromHub, hubMarker, notifyOwners, quoted, readyHead, type Route, trackerWrite } from "../src/hub/outbox";
 import { MAX_ARTIFACTS } from "../src/hub/messages";
 import { serve } from "../src/hub/serve";
 import { alert, claim, exited, LEASE, propose, release, report } from "../src/hub/tasks";
@@ -49,7 +49,7 @@ test("POST /v1/tasks/:id/tracker queues a write for the holder only, once per Id
   expect(await call(s.agent, { ...h, op: "link_pr", url: "https://github.com/acme/web/pull/5" })).toEqual([200, { outbox_id: 4 }]);
   expect((await call(s.agent, { ...h, fence: h.fence + 1, op: "park" }))[1].error).toBe("fence_stale");
   expect((await call(s.owner, { ...h, op: "park" }))[1].error).toBe("forbidden");
-  for (const bad of [{ op: "close" }, { op: "comment", body: " " }, { op: "comment", body: "x".repeat(60_001) }, { op: "to_review" }, { op: "link_pr", url: "http://x/1" }, { op: "link_pr", url: "javascript:alert(1)" }, { op: "to_ready", note: "ok" }, { op: "to_ready", note: "ok", head: " " }, { op: "to_ready", note: "ok", head: 7 }, { op: "to_ready", note: "ok", head: "a".repeat(65) }]) expect(await call(s.agent, { ...h, ...bad })).toEqual([400, expect.objectContaining({ error: "bad_request" })]);
+  for (const bad of [{ op: "close" }, { op: "comment", body: " " }, { op: "comment", body: "x".repeat(60_001) }, { op: "to_review" }, { op: "link_pr", url: "http://x/1" }, { op: "link_pr", url: "javascript:alert(1)" }, { op: "to_ready", note: "ok" }, { op: "to_ready", note: "ok", head: " " }, { op: "to_ready", note: "ok", head: 7 }, { op: "to_ready", note: "ok", head: "a".repeat(65) }, { op: "unlabel", labels: ["in-progress"] }]) expect(await call(s.agent, { ...h, ...bad })).toEqual([400, expect.objectContaining({ error: "bad_request" })]);
   expect(s.rows().length).toBe(4);
   expect(s.kinds().map((e) => e.kind)).toEqual(Array(4).fill("task.tracker_queued"));
   const other = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "No ticket", refs: [{ system: "github", externalId: "acme/web#99" }] }).task;
@@ -385,6 +385,14 @@ test("to_ready on a tracker with no Ready to merge status sends nothing and ends
   report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
   trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "to_ready", note: "ready to merge: x", head: "a" });
   await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual([]);
+  expect(s.rows()[0]).toMatchObject({ done_at: T0, outcome: "unsupported" });
+});
+
+test("an unlabel on a tracker with no removeLabels sends nothing and ends the row unsupported", async () => {
+  const s = setup();
+  tx(s.db, () => enqueue(s.db, T0, null, s.taskId, { op: "unlabel", labels: ["in-progress"] }, "unlabel:1"));
+  await drain(s.db, () => T0, () => ({ tracker: requiredOnly(s.f.tr), ticket: TICKET }), () => {});
   expect(s.f.calls).toEqual([]);
   expect(s.rows()[0]).toMatchObject({ done_at: T0, outcome: "unsupported" });
 });

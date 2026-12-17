@@ -6,7 +6,7 @@ import { hub as hubApi } from "../src/hub/api";
 import { createIdentity, HubError, join as redeem, linkHuman, newAgent, ownerToken } from "../src/hub/auth";
 import { apply, POLL_MS, poll, readBlockers, serial, unlinked, type Watch } from "../src/hub/intake";
 import type { Route } from "../src/hub/outbox";
-import { hubMarker } from "../src/hub/outbox";
+import { drain, hubMarker } from "../src/hub/outbox";
 import { loops, serve } from "../src/hub/serve";
 import { webhook } from "../src/hub/webhook";
 import { cancel, claim, exited, findTask, follow, linkRef, propose, release, renew, reopen, report, UNREAD, unread } from "../src/hub/tasks";
@@ -581,6 +581,28 @@ test("closed cancels, reassigned away releases and blocks, reopened and handed b
   expect((await step({ state: "closed" }, 8)).state).toBe("canceled");
   expect(kinds(db)).toEqual(["task.created", "task.claimed", "task.blocked", "task.reopened", "task.canceled", "task.reopened", "task.canceled", "task.blocked", "task.canceled"]);
   expect(tasks(db)).toHaveLength(1);
+});
+
+test("a claimed ticket closed outside the gate loses only tender's state labels, read fresh; one reopened first, never claimed or only given back, keeps them", async () => {
+  const { db, agent } = hub();
+  const [twelve, thirteen, fourteen, fifteen] = [issue(12), issue(13), issue(14), issue(15)];
+  const { io, cmds } = world([twelve, thirteen, fourteen, fifteen]);
+  const [w] = watches(config(), io);
+  const route = refRouter(config(), io);
+  await tick(db, w!);
+  const id = (n: number) => findTask(db, `github:acme/web#${n}`)!.id;
+  for (const n of [12, 13]) claim(db, T0, agent, id(n));
+  const given = claim(db, T0, agent, id(15));
+  release(db, T0, agent, { taskId: id(15), attemptId: given.attemptId, fence: given.fence, reason: "window open" });
+  for (const i of [twelve, thirteen, fourteen, fifteen]) Object.assign(i, { state: "closed", labels: ["agent", "in-progress", "bug"], updated_at: iso(2) });
+  await tick(db, w!, 3);
+  await tick(db, w!, 4);
+  const all = JSON.stringify(["needs-human", "in-progress", "in-review", "ready-to-merge"]);
+  expect(db.query("SELECT task_id, op, payload ->> '$.labels' AS labels FROM outbox").all()).toEqual([12, 13].map((n) => ({ task_id: id(n), op: "unlabel", labels: all })));
+  thirteen.state = "open";
+  await drain(db, () => T0 + 5 * 60_000, route, () => {});
+  expect(cmds.filter((c) => c.startsWith("gh issue edit"))).toEqual(["gh issue edit 12 --repo acme/web --remove-label in-progress"]);
+  expect(db.query("SELECT task_id, outcome FROM outbox WHERE done_at IS NOT NULL ORDER BY task_id").all()).toEqual([{ task_id: id(12), outcome: null }, { task_id: id(13), outcome: "superseded" }]);
 });
 
 test("the hub never writes a state the tracker did not show", async () => {

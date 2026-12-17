@@ -6,10 +6,11 @@ import { branchTicket, ticketRefs } from "../trackers";
 import type { Changes, Tracker } from "../types";
 import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
-import { fromHub, type Route, safeRouted, ticketRef } from "./outbox";
+import { enqueue, fromHub, type Route, safeRouted, ticketRef } from "./outbox";
 import { STALE_MS } from "./presence";
 import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, sessionAttempt, unmergeable, unread } from "./tasks";
 import { CLOSED } from "../protocol";
+import { hasLabel } from "../util";
 
 export const POLL_MS = 20_000;
 
@@ -22,6 +23,8 @@ export type Watch = {
   forge?: boolean;
   /** A repo's `feedbackAuthors`, whose ticket comments are `allowlisted`; set only for a tracker whose comment `author` is a handle no one else can take. */
   authors?: (repo: string) => string[];
+  /** The needs-human and lifecycle labels tender sets on the source's tickets, never its ready label: what a close outside the gate's merge leaves behind. Set only for a tracker with `removeLabels`. */
+  stateLabels?: string[];
 };
 
 /** A line for each source whose comment authors only `tender hub link` can trust (no `authors`) and with no linked user of its tracker. */
@@ -34,8 +37,8 @@ export const unlinkedSources = (db: Database, ws: Watch[]) =>
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
-/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its labels and priority), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Returns how many changes it made, not counting labels and priority, which append no event. */
-export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors">, seen: Intake, log: (m: string) => void, readAt = at) {
+/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its labels and priority), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Its own ticket seen closed with any of `stateLabels` on it, once its task was ever claimed (a give-back aside), queues the removal of all of them (`unlabel`). Returns how many changes it made, not counting labels, priority and that removal. */
+export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors" | "stateLabels">, seen: Intake, log: (m: string) => void, readAt = at) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
   for (const t of seen.tickets) {
@@ -50,8 +53,11 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
         if (follow(db, at, actor, task.id, to)) changed++;
         if (t.url) db.run("UPDATE external_refs SET url = ?1 WHERE system = ?2 AND external_id = ?3 AND url IS NOT ?1", [t.url, w.system, t.externalId]);
         const own = ticketRef(db, task.id);
-        // A park sent since the read began is newer than this snapshot's labels.
-        if (own?.system === w.system && own.external_id === t.externalId) db.run("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2 WHERE id = ?3", [t.labels ? JSON.stringify(t.labels) : null, t.priority ?? null, task.id, readAt]);
+        if (own?.system === w.system && own.external_id === t.externalId) {
+          // A park sent since the read began is newer than this snapshot's labels.
+          db.run("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2 WHERE id = ?3", [t.labels ? JSON.stringify(t.labels) : null, t.priority ?? null, task.id, readAt]);
+          if (to === "closed") unlabel(db, at, task.id, own, t.labels, w.stateLabels);
+        }
       } else if (to === "ready" && !t.repo) {
         // Intake reads a ticket only when it changes, so one past the cursor window waits for its next update.
         log(`${w.adapter}: ${t.externalId} skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again`);
@@ -84,6 +90,12 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
   }
   if (w.forge) for (const pr of seen.prs ?? []) if (linkPr(db, at, actor, pr, log)) changed++;
   return changed;
+}
+
+// A ticket closed by hand or by a merge the gate did not make keeps the state labels tender set; the outbox reads it fresh before removing them, so a write still queued that adds one is covered too.
+function unlabel(db: Database, at: number, taskId: number, ref: { system: string; external_id: string }, labels: string[] = [], state: string[] = []) {
+  if (!labels.some((l) => hasLabel(state, l)) || !db.query("SELECT 1 FROM attempts WHERE task_id = ? AND end_reason IS NOT 'given_back'").get(taskId) || db.query("SELECT 1 FROM outbox WHERE task_id = ? AND op = 'unlabel' AND done_at IS NULL").get(taskId)) return;
+  enqueue(db, at, null, taskId, { op: "unlabel", labels: state }, `unlabel:T-${taskId}:${crypto.randomUUID()}`, undefined, ref);
 }
 
 const REREAD_MS = 3_600_000;

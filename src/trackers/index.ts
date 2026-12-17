@@ -66,7 +66,7 @@ export function watches(cfg: Config, io: Io, repoTargets?: (system: string) => C
     const why = invalidTracker(tracker);
     if (why) throw new Error(`source ${s.name}: ${why}`);
     if (!tracker.changes && !tracker.webhook) throw new Error(`source ${s.name}: tracker ${s.tracker} has neither changes nor webhook, so the hub would never make a task for its tickets`);
-    return { adapter: s.name, system: s.tracker, tracker, forge: s.tracker === "github", ...(adapter(s.tracker)?.stableAuthor && { authors }) };
+    return { adapter: s.name, system: s.tracker, tracker, forge: s.tracker === "github", ...(tracker.removeLabels && { stateLabels: [s.needsHumanLabel, ...(adapter(s.tracker)?.ownLabels?.(s) ?? [])].filter(Boolean) }), ...(adapter(s.tracker)?.stableAuthor && { authors }) };
   });
   if (ws.some((w) => w.forge) || !repos.length) return ws;
   const f = forgeOf();
