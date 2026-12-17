@@ -327,6 +327,24 @@ test("judge: an ask in flight counts against maxPerRun until a runner answers it
   expect(s.logs).toContain(`intake: T-${id} canceled: the judge is off in tender.json`);
 });
 
+test("judge: an ask queued under another hub.judge.agent is canceled and asked again of the current agent", async () => {
+  const s = setup(() => ({ out: line("a") }), {}, { hub: { judge: { agent: "claude", model: "sonnet", maxPerRun: 1 } } });
+  await s.go();
+  const asks = () => {
+    const db = openHubDb(join(root, "tender.db"));
+    try {
+      return db.query<{ id: number; state: string; body: string }, []>("SELECT id, state, body FROM tasks WHERE dedupe_key LIKE 'intake:judge:%' ORDER BY id").all().map((t) => ({ id: t.id, state: t.state, agent: JSON.parse(t.body).agent }));
+    } finally {
+      db.close();
+    }
+  };
+  const [first] = asks();
+  expect(first).toMatchObject({ state: "open", agent: "claude" });
+  await intake({ ...s.cfg, judge: { ...s.cfg.judge!, agent: "codex", model: "gpt-5.6-luna" } }, s.io, { now: T0 + 15 * 60_000, tracker: () => s.tr });
+  expect(asks()).toEqual([{ id: first!.id, state: "canceled", agent: "claude" }, { id: expect.any(Number), state: "open", agent: "codex" }]);
+  expect(s.logs).toContain(`intake: T-${first!.id} canceled: it asks claude, not hub.judge.agent codex`);
+});
+
 test("judge: an ask whose rule is no longer enabled, or gone from .tender/config.yaml, or whose repo is not served, is canceled and spends none of the pass's budget", async () => {
   const s = setup(() => ({ out: line("a") }), {}, { hub: { judge: { agent: "claude", model: "sonnet", maxPerRun: 1, guardrails: true } } });
   await s.go();

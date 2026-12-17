@@ -10,7 +10,7 @@ import { ASKS, judgeRule } from "../judge";
 import { guardrails } from "../guardrail";
 import { sanitized, unmention } from "../review/findings";
 import { makeTracker } from "../trackers";
-import { CLOSED, type Finding, INTAKE_KIND, type IntakeResult, type IntakeRun, type JudgeResult } from "../protocol";
+import { CLOSED, type Finding, INTAKE_KIND, type IntakeResult, type IntakeRun, type JudgeResult, type JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, Session, Source, Target, Ticket, Tracker, With } from "../types";
 import { agentBranch, clean, defang, hasLabel, hasMarker, SLOW_SECS } from "../util";
 import { HubError } from "./auth";
@@ -67,26 +67,30 @@ export async function intake(cfg: Config, io: Io, { only, now = Date.now(), trac
 }
 
 const openAsks = (db: Database, prefixes: readonly string[]) =>
-  db.query<{ id: number; dedupe_key: string }, [string, string]>("SELECT id, dedupe_key FROM tasks WHERE kind = ? AND state NOT IN ('done', 'failed', 'canceled') AND EXISTS (SELECT 1 FROM json_each(?) WHERE substr(dedupe_key, 1, length(value)) = value)").all(INTAKE_KIND, JSON.stringify(prefixes));
+  db.query<{ id: number; dedupe_key: string; body: string }, [string, string]>("SELECT id, dedupe_key, body FROM tasks WHERE kind = ? AND state NOT IN ('done', 'failed', 'canceled') AND EXISTS (SELECT 1 FROM json_each(?) WHERE substr(dedupe_key, 1, length(value)) = value)").all(INTAKE_KIND, JSON.stringify(prefixes));
 
-// The open judge and guardrail asks; with `retire`, those the judge no longer takes (judge or guardrails off, a rule not enabled, a repo not served) are canceled instead.
+// The open judge and guardrail asks; with `retire`, those the judge no longer takes (judge or guardrails off, a rule not enabled, a repo not served, another agent) are canceled instead.
 function asking(io: Io, db: Database, at: number, cfg: Config, retire: boolean) {
   const enabled = cfg.intake?.enabled ?? [];
-  const why = (key: string) => {
+  const why = ({ dedupe_key: key, body }: { dedupe_key: string; body: string }) => {
     if (!cfg.judge) return "the judge is off in tender.json";
-    if (key.startsWith(ASKS[1])) return !cfg.judge.guardrails ? "guardrails are off in tender.json" : Object.hasOwn(cfg.repos, key.slice(ASKS[1].length, key.lastIndexOf("#"))) ? undefined : "its repo is not in tender.json";
-    return enabled.some((id) => key.startsWith(`${ASKS[0]}${id}:`)) ? undefined : "its rule is not enabled in tender.json";
+    if (key.startsWith(ASKS[1])) {
+      if (!cfg.judge.guardrails) return "guardrails are off in tender.json";
+      if (!Object.hasOwn(cfg.repos, key.slice(ASKS[1].length, key.lastIndexOf("#")))) return "its repo is not in tender.json";
+    } else if (!enabled.some((id) => key.startsWith(`${ASKS[0]}${id}:`))) return "its rule is not enabled in tender.json";
+    const { agent } = JSON.parse(body) as JudgeRun;
+    return agent === cfg.judge.agent ? undefined : `it asks ${agent}, not hub.judge.agent ${cfg.judge.agent}`;
   };
   if (!retire) return openAsks(db, ASKS).length;
   return tx(db, () => {
     const open = openAsks(db, ASKS);
     for (const t of open) {
-      const off = why(t.dedupe_key);
+      const off = why(t);
       if (!off) continue;
       cancel(db, at, adapterIdentity(db, at, "intake"), t.id, true);
       io.log(`intake: T-${t.id} canceled: ${off}`);
     }
-    return open.filter((t) => !why(t.dedupe_key)).length;
+    return open.filter((t) => !why(t)).length;
   });
 }
 
