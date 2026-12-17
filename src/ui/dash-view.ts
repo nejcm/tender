@@ -1,6 +1,10 @@
+import { AGENTS, type AgentName } from "../agents";
+import type { Failure } from "../agents/failure";
+import type { AuthState, FailureCause } from "../protocol";
 import type { State } from "../session/state";
 import type { PhaseStatus } from "../review/phases";
-import { label, sessionLook, type Row } from "./status";
+import type { Action } from "./dash";
+import { authWord, label, sessionLook, type Row } from "./status";
 import { fit, KIND } from "./tail";
 import { hasPhases, renderTree } from "./tree";
 import { agentBranch, clean, dur } from "../util";
@@ -139,17 +143,83 @@ const frac = (r: Row) => (r.phases ? `${r.phases.done}/${r.phases.total}` : "-")
 
 const rowNote = (r: Row) => (r.session === "running" || r.parked ? null : r.reason);
 
+const FAILURE_NOTE: Record<FailureCause, string> = {
+  auth: "auth rejected",
+  quota: "quota limit",
+  rate_limit: "rate limit",
+  context: "context full",
+  model: "model error",
+  network: "network error",
+  refused: "refused",
+};
+
+const FAILURE_DETAIL: Record<FailureCause, string> = {
+  auth: "auth rejected (run tender auth)",
+  quota: "usage limit",
+  rate_limit: "rate limited",
+  context: "context window full",
+  model: "model unavailable",
+  network: "provider unreachable",
+  refused: "safety refusal",
+};
+
+const failureDetail = (f: Failure, now: number) => {
+  const until = f.until !== undefined && Number.isFinite(f.until) && Math.abs(f.until) <= 8.64e15 ? ` (until ${when(f.until, now)})` : "";
+  return `${f.cause}: ${FAILURE_DETAIL[f.cause]}${until}`;
+};
+
+const AUTH_EXPIRY_WARN_MS = 14 * 86_400_000;
+
+function authUnhealthy(x: AuthState, now: number): "bad" | "warn" | undefined {
+  if (x.status === "broken") return "bad";
+  if (x.status === "paused") return "warn";
+  if (x.status === "expiry" && typeof x.expires_at === "number" && Number.isFinite(x.expires_at) && x.expires_at - now <= AUTH_EXPIRY_WARN_MS) return "warn";
+  return undefined;
+}
+
+/** Header chip when any local runner agent login is broken, paused, or expiring within 14 days; empty when all are healthy. */
+export function authChip(auth: Partial<Record<AgentName, AuthState>> | undefined, now: number, P: Palette, short = false): Line {
+  if (!auth) return [];
+  const bad = (Object.entries(auth) as [AgentName, AuthState][])
+    .map(([a, st]) => ({ a, st, tone: authUnhealthy(st, now) }))
+    .filter((x): x is { a: AgentName; st: AuthState; tone: "bad" | "warn" } => !!x.tone);
+  if (!bad.length) return [];
+  const tone: Tone = bad.some((x) => x.tone === "bad") ? "bad" : "warn";
+  const text =
+    bad.length === 1
+      ? short
+        ? ` auth ${bad[0]!.a} ${tone === "bad" ? "✕" : "!"} `
+        : ` auth ${bad[0]!.a} ${bad[0]!.st.status === "broken" ? "broken" : bad[0]!.st.status === "paused" ? "paused" : "expiring"} `
+      : short
+        ? ` auth ${tone === "bad" ? "✕" : "!"}${bad.length} `
+        : ` auth ${bad.map((x) => x.a).join(",")} ${tone === "bad" ? "✕" : "!"} `;
+  return [s(P, tone, text, { bg: P.head, b: true })];
+}
+
 /** A list card (2 lines, or 1 when `two` is false) exactly `n` columns wide; the first column is the selection bar, IDs padded to `idW`. */
 export function card(r: Row, n: number, two: boolean, selected: boolean, P: Palette, idW = 0): Line[] {
   const look = label(r);
+  const noState = look === "unknown" ? AGENTS[r.agent].noLiveState : undefined;
   const gone = ["ended", "orphan"].includes(sessionLook(r));
   const bg = selected ? P.sel : undefined;
   const st = { bg, r: selected && P.mono ? true : undefined };
   const x = (tone: Tone, t: string, o: Omit<Span, "t"> = {}) => s(P, tone, t, { ...st, ...o });
   const inner = n - 2;
   const id = clean(r.id, 40);
-  const note = look === "parked" && r.parked ? clean(r.parked.reason, 24) : clean(rowNote(r) ?? "", 24);
-  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(note ? [x("warn", `${note}  `)] : []), x("dim", clean(r.repo, 80))];
+  const keptNote = r.session !== "running" && !r.parked && r.kept ? rowNote(r) : null;
+  const cardNote: [Tone, string] | undefined =
+    look === "parked" && r.parked
+      ? ["warn", clean(r.parked.reason, 24)]
+      : keptNote
+        ? ["warn", clean(keptNote, 24)]
+        : r.failure
+          ? ["bad", FAILURE_NOTE[r.failure.cause]]
+          : rowNote(r)
+            ? ["warn", clean(rowNote(r)!, 24)]
+            : noState
+              ? ["dim", clean(noState, 24)]
+              : undefined;
+  const left = [x(noState ? "idle" : TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(cardNote ? [x(cardNote[0], `${cardNote[1]}  `)] : []), x("dim", clean(r.repo, 80))];
   const count = x(gone ? "dim" : "fg", ` ${frac(r).padEnd(5)}`);
   const times = x("dim", `${dur(r.idleMs)} · ${dur(r.runtimeMs)}`.padStart(11));
   const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);
@@ -293,34 +363,63 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
   return clip(flat, n);
 }
 
-const HELP: [string, string][] = [
-  ["j k ↓ ↑", "select ticket / scroll transcript"],
-  ["g G", "first / last"],
-  ["tab  ← →", "switch list ↔ transcript"],
-  ["enter", "maximise / restore ticket"],
-  ["t", "show / hide phase tree (maximised)"],
-  ["/", "filter tickets (enter/esc)"],
-  ["a", "attach to the ticket's tmux window"],
-  ["o", "open the PR in a browser"],
-  ["y", "copy ticket ID"],
-  ["u", "copy PR URL"],
-  ["b", "copy branch"],
-  ["p", "copy worktree path"],
-  ["r", "refresh now"],
-  ["i", "intake rules and timer"],
-  ["→ ←", "intake: open error / back"],
-  ["w", "team: sessions and claims"],
-  ["?  esc", "close this help"],
-  ["q", "quit"],
-];
+export type HelpView = "tickets" | "team" | "intake";
+export interface HelpRow {
+  key: string;
+  what: string;
+  actions: readonly Action[];
+}
 
-/** The key help box drawn over the middle of `screen` rows 1..n-2. */
-export function helpOverlay(screen: Line[], n: number, P: Palette): Line[] {
-  const bw = Math.min(n, 50);
-  const lines = HELP.map(([key, what]) => [s(P, "accent", key.padEnd(11), { b: true }), s(P, "fg", what)]);
+export const HELP_ROWS: Record<HelpView, readonly HelpRow[]> = {
+  tickets: [
+    { key: "j k ↓ ↑", what: "select ticket / scroll transcript", actions: ["down", "up"] },
+    { key: "g G", what: "first / last (top / follow in tail)", actions: ["first", "last"] },
+    { key: "tab ⇧tab", what: "switch list ↔ transcript", actions: ["tab", "prev"] },
+    { key: "← →", what: "focus list / transcript (← restores)", actions: ["left", "right"] },
+    { key: "enter", what: "maximise / restore ticket", actions: ["focus"] },
+    { key: "t", what: "show / hide phase tree (maximised)", actions: ["tree"] },
+    { key: "/", what: "filter tickets (enter/esc)", actions: ["filter"] },
+    { key: "a", what: "attach to the ticket's tmux window", actions: ["attach"] },
+    { key: "o", what: "open the PR in a browser", actions: ["open"] },
+    { key: "y", what: "copy ticket ID", actions: ["copyId"] },
+    { key: "u", what: "copy PR URL", actions: ["copyPr"] },
+    { key: "b", what: "copy branch", actions: ["copyBranch"] },
+    { key: "p", what: "copy worktree path", actions: ["copyWorktree"] },
+    { key: "r", what: "refresh now", actions: ["refresh"] },
+    { key: "i", what: "intake rules and timer", actions: ["intake"] },
+    { key: "w", what: "team: sessions and claims", actions: ["team"] },
+    { key: "?  esc", what: "close help / restore / clear filter", actions: ["help", "back"] },
+    { key: "q", what: "quit", actions: ["quit"] },
+  ],
+  team: [
+    { key: "j k ↓ ↑", what: "select row", actions: ["down", "up"] },
+    { key: "g G", what: "first / last row", actions: ["first", "last"] },
+    { key: "r", what: "refresh now", actions: ["refresh"] },
+    { key: "i", what: "switch to intake view", actions: ["intake"] },
+    { key: "w  ←", what: "back to tickets", actions: ["team", "left"] },
+    { key: "?  esc", what: "close help / back to tickets", actions: ["help", "back"] },
+    { key: "q", what: "quit", actions: ["quit"] },
+  ],
+  intake: [
+    { key: "j k ↓ ↑", what: "select rule / scroll error", actions: ["down", "up"] },
+    { key: "g G", what: "first / last rule (or top / end)", actions: ["first", "last"] },
+    { key: "enter  →", what: "open / close selected rule's error", actions: ["focus", "right"] },
+    { key: "i  ←", what: "back to tickets (← closes error)", actions: ["intake", "left"] },
+    { key: "r", what: "refresh now", actions: ["refresh"] },
+    { key: "w", what: "switch to team view", actions: ["team"] },
+    { key: "?  esc", what: "close help / error / intake", actions: ["help", "back"] },
+    { key: "q", what: "quit", actions: ["quit"] },
+  ],
+};
+
+/** The key help box for `view` drawn over the middle of `screen` rows 1..n-2. */
+export function helpOverlay(screen: Line[], n: number, P: Palette, view: HelpView = "tickets"): Line[] {
+  const bw = Math.min(n, 52);
+  const lines = HELP_ROWS[view].map(({ key, what }) => [s(P, "accent", key.padEnd(11), { b: true }), s(P, "fg", what)]);
   const bh = Math.min(lines.length + 2, screen.length - 2);
   if (bh < 3 || bw < 10) return screen;
-  const panel = box({ title: [s(P, "fg", " keys ", { b: true })], focused: true, pad: true }, lines, bw, bh, P).map((l) => l.map((x) => ({ ...x, bg: x.bg ?? P.head })));
+  const title = view === "tickets" ? " keys " : ` keys · ${view} `;
+  const panel = box({ title: [s(P, "fg", title, { b: true })], focused: true, pad: true }, lines, bw, bh, P).map((l) => l.map((x) => ({ ...x, bg: x.bg ?? P.head })));
   const x0 = Math.floor((n - bw) / 2);
   const y0 = 1 + Math.max(0, Math.floor((screen.length - 2 - bh) / 2));
   const out = [...screen];
@@ -332,7 +431,7 @@ const home = (p: string, h: string) => (h && (p === h || p.startsWith(h + "/")) 
 export const when = (ms: number, now: number) => {
   const d = new Date(ms);
   const t = d.toTimeString().slice(0, 5);
-  return now - ms < 20 * 3600_000 ? t : `${d.toISOString().slice(5, 10)} ${t}`;
+  return Math.abs(now - ms) < 20 * 3600_000 ? t : `${d.toISOString().slice(5, 10)} ${t}`;
 };
 const pct = (done: number, total: number) => (total ? Math.round((done / total) * 100) : 0);
 
@@ -359,14 +458,17 @@ export interface DetailCtx {
   now: number;
   wt: string;
   home: string;
+  auth?: Partial<Record<AgentName, AuthState>>;
 }
 
 /** The selected ticket's detail rows for an `n`-column pane, at most `rows` (Infinity: its natural height). */
 export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette, showPhases = true): Line[] {
   if (!r) return [[s(P, "dim", "no ticket selected")]].slice(0, Math.max(0, rows));
   const look = label(r);
+  const noState = look === "unknown" ? AGENTS[r.agent].noLiveState : undefined;
   const badge = (t: string, tone: Tone): Span => (P.mono ? { t: `[${t}]`, b: true } : s(P, tone, ` ${t} `, { bg: P.badge }));
-  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
+  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, noState ? "idle" : TONE[look])];
+  if (noState) title.push(s(P, "dim", ` ${noState}`));
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
   if (look === "working" && r.tool) title.push(s(P, "dim", r.tool.ageMs !== null ? ` tool running ${dur(r.tool.ageMs)}` : " tool running"));
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
@@ -392,14 +494,19 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
         ? [cols([kv(...pairs[0]!), kv(...pairs[1]!)], 2), cols([kv(...pairs[2]!), kv(...pairs[3]!)], 2), branch, tree]
         : [...pairs.map((p) => kv(...p)), branch, tree];
   if (type) meta.push(type);
-  const why = rowNote(r);
-  if (why) meta.push(kv("why", [s(P, "warn", clean(why, 100))]));
+  const agentAuth = ctx.auth?.[r.agent];
+  if (agentAuth) {
+    const tone: Tone = authUnhealthy(agentAuth, ctx.now) ?? (agentAuth.status === "ok" ? "ok" : "dim");
+    meta.push(kv("auth", [s(P, "dim", `${clean(agentAuth.source, 32)}  `), s(P, tone, clean(authWord(agentAuth), 160))]));
+  }
+  const whyParts = [r.failure ? failureDetail(r.failure, ctx.now) : null, rowNote(r)].filter((x): x is string => !!x);
+  if (whyParts.length) meta.push(kv("why", [s(P, r.failure ? "bad" : "warn", clean(whyParts.join(" · "), 100))]));
   if (!showPhases) return [title, ...meta].slice(0, Math.max(0, rows));
   const p = r.phases;
   const items = p?.items ?? [];
   const phHead: Line = p
     ? [s(P, "dim", "PHASES", { b: true }), s(P, "fg", `  ${p.done}/${p.total}`, { b: true }), s(P, "dim", `  ${pct(p.done, p.total)}%`)]
-    : [s(P, "dim", "PHASES", { b: true }), s(P, "dim", "  none reported")];
+    : [s(P, "dim", "PHASES", { b: true }), s(P, "dim", "  none reported — agent writes .tender/run/phases.json")];
   const strip = p ? [segments(items, n, P)] : [];
   const check = (x: { title: string; status: PhaseStatus }): Line =>
     x.status === "done"
@@ -420,6 +527,8 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
       const below = items.length - start - vis;
       list = [...items.slice(start, start + vis).map(check), [s(P, "dim", `+${items.length - vis} more${start ? ` (${start} above${below ? `, ${below} below` : ""})` : ""}`)]];
     }
+  } else if (p && !items.length && room > 0) {
+    list = [[s(P, "dim", "no phases listed — agent writes .tender/run/phases.json")]];
   }
   const spare = room - list.length;
   const gap = (k: number): Line[] => (spare >= k ? [[]] : []);
@@ -554,6 +663,13 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   let tailW = 1;
   let tailH = 0;
 
+  const emptyTail = () => {
+    if (!sel) return m.filter?.text ? "no transcript — press esc to clear the filter" : "no transcript — select a ticket or start tender runner run";
+    const noState = AGENTS[sel.agent].noLiveState;
+    if (noState) return sel.window ? `no readable transcript (${noState}) — press a to attach` : `no readable transcript (${noState}) — session is not running`;
+    return sel.window ? `${m.empty} — press a to attach` : `${m.empty} — session is not running; press r to refresh`;
+  };
+
   const tailBox = (bw: number, bh: number, borderless = false): Line[] => {
     const inner = Math.max(1, borderless ? bw : bw - 4);
     const innerH = Math.max(0, borderless ? bh : bh - 2);
@@ -562,7 +678,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     tailBack = t.back;
     tailW = inner;
     tailH = innerH;
-    const content = m.events.length ? t.lines : [[bar(m.empty)]];
+    const content = m.events.length ? t.lines : wrap(emptyTail(), inner).map((l) => [bar(l)]);
     if (borderless) return Array.from({ length: bh }, (_, i) => clip(content[i] ?? [], bw));
     const title: Line = [s(P, m.pane === "tail" ? "fg" : "dim", ` ${m.max ? name : "transcript"} `, { b: m.pane === "tail" })];
     const foot = tailStatus(t.back, m.unseen ?? 0, m.events.length > 0, Math.max(0, bw - 6), P);
@@ -576,10 +692,14 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const shownRows = m.rs.slice(start, start + vis);
     const idW = Math.min(12, Math.max(0, ...shownRows.map((r) => Bun.stringWidth(clean(r.id, 40)))));
     const emptyList = (): Line[] => {
-      if (!m.filter?.text) return [[bar("  no worktrees")]];
+      const rows = borderless ? bh : bh - 2;
+      if (!m.filter?.text) {
+        const hint = "start tender runner run or press r to refresh";
+        const one = `  no worktrees — ${hint}`;
+        return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar("  no worktrees")], ...wrap(hint, Math.max(1, inner - 2)).map((l) => [bar(`  ${l}`)])];
+      }
       const q = clean(m.filter.text, 40);
       const one = `  no tickets match "${q}"  esc clears`;
-      const rows = borderless ? bh : bh - 2;
       return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar(`  no tickets match "${q}"`)], [bar("  esc clears")]];
     };
     const content = m.rs.length ? shownRows.flatMap((r, i) => card(r, inner, cardH === 2, start + i === m.sel, P, idW)) : emptyList();

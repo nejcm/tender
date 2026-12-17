@@ -159,6 +159,12 @@ test("phases read Todo / Active / Done and an unknown ticket's bar is not red", 
   expect(capture).toContain("◐ Active");
   expect(capture).not.toContain("Working");
   expect(spans.find((s) => s.t.startsWith("███████"))?.fg).toBe(P.idle);
+
+  const agy = renderTree(row({ agent: "antigravity", state: "unknown", idleMs: null }), 120, 16, P).flat();
+  const agyText = agy.map((s) => s.t).join("");
+  expect(agyText).toContain("? No state");
+  expect(agyText).toContain("Do b");
+  expect(agy.find((s) => s.t === " ? No state ")?.fg).toBe(P.idle);
 });
 
 test("working tickets spin their pill, active phase and edge dot only while a frame is given", () => {

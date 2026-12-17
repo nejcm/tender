@@ -2,12 +2,14 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { KeyEvent, Selection } from "@opentui/core";
+import { type AgentName, hearHub } from "../agents";
 import { repoDir } from "../config/config";
-import { helpOverlay, type Line, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
+import { authChip, helpOverlay, type HelpView, type Line, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
 import { hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "./intake";
 import { forgeOf } from "../forges";
-import { type Row, reviewLimit, snapshot } from "./status";
+import type { AuthState } from "../protocol";
+import { agentLogins, type Row, reviewLimit, snapshot } from "./status";
 import { follower } from "./tail";
 import { agentBranch, clean } from "../util";
 import { hasPhases, treeLive } from "./tree";
@@ -444,6 +446,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let note: string | undefined;
   let info: IntakeInfo | undefined;
   let hub: HubView | undefined;
+  let auth: Partial<Record<AgentName, AuthState>> | undefined;
   let crew: TeamView | undefined;
   const runners = () => (crew && !("error" in crew) && hub && !("error" in hub) ? { ...crew, instances: hub.nodes } : crew);
   let tail: TailState = { path: null, lines: [] };
@@ -522,15 +525,16 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     const { width, height } = r;
     const rows = listed();
     const sel = rows[view.sel];
-    const model = { ...view, rs: rows, total: view.filter ? rs.length : undefined, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], short: hubChip(hub, P, true), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: wtOf(sel) }, frame: motion ? frame : undefined };
-    const overlay = (lines: Line[]) => (view.help ? helpOverlay(lines, width, P) : lines);
+    const now = Date.now();
+    const model = { ...view, rs: rows, total: view.filter ? rs.length : undefined, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P), ...authChip(auth, now, P)], short: [...hubChip(hub, P, true), ...authChip(auth, now, P, true)], msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now, home, wt: wtOf(sel), auth }, frame: motion ? frame : undefined };
+    const overlay = (lines: Line[], which: HelpView) => (view.help ? helpOverlay(lines, width, P, which) : lines);
     let lines: Line[];
     if (view.team) {
-      lines = overlay(teamScreen(runners(), view.team.sel, msg, Date.now(), width, height, P));
+      lines = overlay(teamScreen(runners(), view.team.sel, msg, now, width, height, P), "team");
       maxBack = 0;
     } else if (view.intake) {
-      const o = intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail);
-      lines = overlay(o.lines);
+      const o = intakeScreen(info, view.intake.sel, msg, now, width, height, P, view.intake.detail);
+      lines = overlay(o.lines, "intake");
       maxBack = o.maxBack;
     } else {
       const o = screen(model, width, height, P, memo);
@@ -556,6 +560,13 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
       note = reviewLimit(cfg);
       info = await intakeInfo(cfg, io);
       if (node) hub = await hubStatus(io, node, inProc);
+      const heard = !!hub && !("error" in hub);
+      if (hub && !("error" in hub)) hearHub(hub.logins);
+      try {
+        auth = cfg.runner ? agentLogins(cfg, io.home, undefined, heard) : undefined;
+      } catch {
+        auth = undefined;
+      }
       view = settled(view, errorOf(info, view.intake?.sel ?? 0));
     } catch (e) {
       say(`refresh failed: ${(e as Error).message}`);

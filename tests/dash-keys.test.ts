@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
-import { action, appendTail, filtered, filterKey, inert, KEYS, reduce, refreshed, reselectFilter, type TailState, type View } from "../src/ui/dash";
-import { helpOverlay, palette, tailView } from "../src/ui/dash-view";
+import { type Action, action, appendTail, filtered, filterKey, inert, KEYS, reduce, refreshed, reselectFilter, type TailState, type View } from "../src/ui/dash";
+import { HELP_ROWS, helpOverlay, type HelpView, palette, tailView } from "../src/ui/dash-view";
+import { teamScreen } from "../src/ui/hub";
+import { intakeScreen } from "../src/ui/intake";
 import type { Row } from "../src/ui/status";
 import { statusRow } from "./helpers";
 
@@ -273,4 +275,72 @@ test("appendTail anchors scrolled-back view across wrapped events and MAX_TAIL t
   expect(clamped.view.back).toBe(6);
   expect(clamped.view.unseen).toBe(2);
   expect(text(tailView(clamped.tail.lines, tailW, tailH, clamped.view.back, P).lines)).toEqual(["12:00:02 say    msg 2", "12:00:03 say    msg 3", "12:00:04 say    msg 4", "12:00:05 say    msg 5"]);
+});
+
+test("D6: help rows match action() over KEYS plus g/G/Shift-Tab and / filter, are view-aware, and fit 80x24", () => {
+  const produced = new Set<Action>();
+  for (const name of KEYS.keys()) {
+    const a = action({ name });
+    expect(a).toBeDefined();
+    produced.add(a!);
+  }
+  for (const k of [{ name: "g" }, { name: "g", shift: true }, { name: "tab", shift: true }, { name: "/" }]) {
+    const a = action(k);
+    expect(a).toBeDefined();
+    produced.add(a!);
+  }
+
+  for (const view of ["tickets", "team", "intake"] as HelpView[]) {
+    const flat = HELP_ROWS[view].flatMap((r) => r.actions);
+    expect(new Set(flat).size).toBe(flat.length);
+  }
+
+  expect(new Set(HELP_ROWS.tickets.flatMap((r) => r.actions))).toEqual(produced);
+  const filterRow = HELP_ROWS.tickets.find((r) => r.actions.includes("filter"));
+  expect(filterRow?.key).toContain("/");
+  expect(filterRow?.what).toContain("enter");
+  expect(filterRow?.what).toContain("esc");
+
+  // Confirm filterKey covers the `/` typing path (printable, backspace, enter, esc).
+  const rs = [statusRow({ id: "PER-1" })];
+  const open = reduce(v, "filter", 1);
+  expect(filterKey(open, { name: "a" }, rs).filter).toEqual({ text: "a", editing: true });
+  expect(filterKey(filterKey(open, { name: "a" }, rs), { name: "backspace" }, rs).filter).toEqual({ text: "", editing: true });
+  expect(filterKey(filterKey(open, { name: "a" }, rs), { name: "return" }, rs).filter).toEqual({ text: "a", editing: false });
+  expect(filterKey(filterKey(open, { name: "a" }, rs), { name: "escape" }, rs).filter).toBeUndefined();
+
+  const worksIn = (states: View[], errored?: string) =>
+    new Set(
+      [...produced].filter(
+        (a) =>
+          !inert(states[0]!, a) &&
+          (a === "quit" || a === "refresh" || states.some((st) => JSON.stringify(reduce(st, a, 3, 5, 3, errored)) !== JSON.stringify(st))),
+      ),
+    );
+
+  const teamStates: View[] = [{ ...v, team: { sel: 0 } }, { ...v, team: { sel: 1 } }, { ...v, team: { sel: 0 }, help: true }];
+  expect(new Set(HELP_ROWS.team.flatMap((r) => r.actions))).toEqual(worksIn(teamStates));
+
+  const intakeStates: View[] = [{ ...v, intake: { sel: 0 } }, { ...v, intake: { sel: 1 } }, { ...v, intake: { sel: 0 }, help: true }];
+  expect(new Set(HELP_ROWS.intake.flatMap((r) => r.actions))).toEqual(worksIn(intakeStates, "acme/web:errs"));
+
+  // Every view's help fits inside 80x24 without clipping any row or exceeding 80 cols.
+  const P = palette({ NO_COLOR: "1" });
+  const bases: Record<HelpView, ReturnType<typeof teamScreen>> = {
+    tickets: Array.from({ length: 24 }, () => [{ t: " ".repeat(80) }]),
+    team: teamScreen({ sessions: [], claims: [], more: false }, 0, "", 0, 80, 24, P),
+    intake: intakeScreen(undefined, 0, "", 0, 80, 24, P).lines,
+  };
+  for (const view of ["tickets", "team", "intake"] as HelpView[]) {
+    const rendered = helpOverlay(bases[view], 80, P, view);
+    expect(rendered).toHaveLength(24);
+    for (const line of rendered) expect(Bun.stringWidth(line.map((x) => x.t).join(""))).toBe(80);
+    const body = rendered.map((l) => l.map((x) => x.t).join("")).join("\n");
+    for (const row of HELP_ROWS[view]) expect(body).toContain(row.what);
+    if (view !== "tickets") {
+      expect(body).not.toContain("copy ticket ID");
+      expect(body).not.toContain("filter tickets");
+      expect(body).not.toContain("phase tree");
+    }
+  }
 });

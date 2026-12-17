@@ -2,7 +2,7 @@ import type { HubStatus } from "../protocol";
 import { call, token, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
-import { clip, GLYPH, type Line, type Look, type Palette, s, scroll, type Span, TONE } from "./dash-view";
+import { clip, GLYPH, type Line, type Look, type Palette, s, scroll, type Span, TONE, wrap } from "./dash-view";
 import { authWord } from "./status";
 
 export type HubView = (HubStatus & { local?: true }) | { error: string };
@@ -69,9 +69,13 @@ export function teamScreen(t: Team | { error: string } | undefined, sel: number,
   const mark: Span = P.mono ? { t: " team ", b: true, r: true } : { t: " team ", fg: P.ink, bg: P.accent, b: true };
   const bodyH = Math.max(0, h - 2);
   let body: Line[];
-  if (!t) body = [[s(P, "dim", " loading")]];
-  else if ("error" in t) body = [[s(P, "bad", ` ${teamLines(t)[0]}`)]];
-  else {
+  if (!t) body = [[s(P, "dim", " loading team from hub… (w/esc to go back)")]];
+  else if ("error" in t) {
+    const hint = t.error.includes("tender.json")
+      ? "set dev.hub or runner.hub in tender.json (or run tender join), then press w/esc to go back"
+      : "check the hub URL and token or run tender hub serve; press r to retry or w/esc to go back";
+    body = [[s(P, "bad", ` ${teamLines(t)[0]}`)], ...wrap(hint, Math.max(1, n - 1)).map((l) => [s(P, "dim", ` ${l}`)])];
+  } else {
     const looks: (Look | undefined)[] = [...t.sessions.map((p) => LOOK[p.state] ?? "unknown"), ...(t.instances ?? []).map((): Look => "idle"), ...t.claims.map((): Look => "working")];
     const rows = teamLines(t, now);
     sel = Math.max(0, Math.min(sel, rows.length - 1));
@@ -82,9 +86,10 @@ export function teamScreen(t: Team | { error: string } | undefined, sel: number,
           const st = start + i === sel ? { bg: P.sel, r: P.mono ? true : undefined } : {};
           return clip([s(P, look ? TONE[look] : "dim", ` ${look ? GLYPH[look] : " "} `, st), s(P, look ? "fg" : "dim", l, st)], n, st);
         })
-      : [[s(P, "dim", " no sessions or claims")]];
+      : [[s(P, "dim", " no sessions or claims")], ...wrap("start tender node or tender runner run, or press r to refresh", Math.max(1, n - 1)).map((l) => [s(P, "dim", ` ${l}`)])];
   }
-  const top: Line = [mark, s(P, "dim", t && !("error" in t) ? ` ${plural(t.sessions.length, "session")} · ${plural(t.claims.length, "claim")} ` : " ", bg)];
+  const nodes = t && !("error" in t) && t.instances?.length ? ` · ${plural(t.instances.length, "node")}` : "";
+  const top: Line = [mark, s(P, "dim", t && !("error" in t) ? ` ${plural(t.sessions.length, "session")} · ${plural(t.claims.length, "claim")}${nodes} ` : " ", bg)];
   const footer = msg ? [s(P, "warn", ` ${clean(msg, 300)} `, { b: true })] : [s(P, "dim", " j/k select  w/esc back  r refresh  ? help  q quit")];
   const lines = [clip(top, n, bg), ...body.slice(0, bodyH).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
@@ -129,7 +134,7 @@ export async function inbox(io: Pick<Io, "fetch">, node: NonNullable<Config["nod
 export function hubChip(h: HubView | undefined, P: Palette, short = false): Line {
   if (!h) return [];
   const bg = { bg: P.head };
-  if ("error" in h) return [s(P, "warn", " hub ✕ ", { ...bg, b: true })];
+  if ("error" in h) return [s(P, "warn", short ? " hub ✕ (r retry) " : " hub ✕ (check hub; r retry) ", { ...bg, b: true })];
   const f = following(h);
   return [
     s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")} · ${plural(h.areas.length, "area")} · outbox ${h.outbox} `, bg),

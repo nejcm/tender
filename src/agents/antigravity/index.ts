@@ -203,6 +203,7 @@ export const antigravity: Agent = {
   transcripts,
   cwd: () => undefined,
   live: async () => () => undefined,
+  noLiveState: "agy reports no state",
   efforts: ["low", "medium", "high", "xhigh"],
   home: antigravityHome,
   envPrefixes: ["GEMINI", "GOOGLE_GEMINI", "ANTIGRAVITY", "AGY"],

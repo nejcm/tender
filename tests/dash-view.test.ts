@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { bar, card, chips, clip, counts, cut, detail, event, layout, type Line, type Model, palette, screen, scroll, segments, sortRows, tailView, wrap } from "../src/ui/dash-view";
+import { authChip, bar, card, chips, clip, counts, cut, detail, event, layout, type Line, type Model, palette, screen, scroll, segments, sortRows, tailView, wrap } from "../src/ui/dash-view";
+import { hubChip } from "../src/ui/hub";
 import { statusRow as row } from "./helpers";
 import { label, type PhaseItem } from "../src/ui/status";
 
@@ -132,7 +133,7 @@ test("detail shows title, meta, phase strip and checklist, and degrades to fit",
   expect(small).toEqual([full[0], "PHASES  1/3  33%", expect.stringMatching(/^━/), "+3 more"]);
   expect(detail(r, 80, 0, ctx, C)).toEqual([]);
   expect(detail(undefined, 80, 5, ctx, C).map(text)).toEqual(["no ticket selected"]);
-  expect(detail(row({ phases: null }), 80, Infinity, ctx, C).map(text).at(-1)).toBe("PHASES  none reported");
+  expect(detail(row({ phases: null }), 80, Infinity, ctx, C).map(text).at(-1)).toBe("PHASES  none reported — agent writes .tender/run/phases.json");
   const one = detail(row({ phases: { done: 0, total: 1, items: items(1, 0) } }), 80, Infinity, ctx, C).map(text);
   expect(one.slice(-3)).toEqual(["PHASES  0/1  0%", "━".repeat(80), "◐ Phase 0"]);
   const orphan = detail(row({ session: "orphan", state: "ended" }), 80, 1, ctx, C).map(text);
@@ -384,4 +385,132 @@ test("transcript follow indicator shows following or paused with event count acr
   const mono = screen(model({ max: true, pane: "tail", back: 2, unseen: 3, events: evs }), 80, 24, M).lines;
   for (const l of mono) expect(W(l)).toBe(80);
   expect(mono.map(text).join("\n")).toContain(" paused · 3 new · G to follow ");
+});
+
+test("antigravity sessions explain why state and transcript are unavailable instead of a bare red ?", () => {
+  const agy = row({ id: "PER-3", repo: "acme/api", agent: "antigravity", state: "unknown", idleMs: null, transcript: null, phases: null });
+  const c1 = card(agy, 80, false, false, C)[0]!;
+  expect(text(c1)).toContain("? PER-3");
+  expect(text(c1)).toContain("agy reports no state");
+  expect(c1.find((s) => s.t === "?")?.fg).toBe(C.idle);
+
+  const det = detail(agy, 100, Infinity, ctx, C);
+  expect(text(det[0]!)).toContain("antigravity");
+  expect(text(det[0]!)).toContain("? unknown");
+  expect(text(det[0]!)).toContain("agy reports no state");
+  expect(det[0]!.find((s) => s.t.includes("? unknown"))?.fg).toBe(C.idle);
+
+  for (const [w, h] of [[80, 24], [120, 40], [200, 50]] as const) {
+    for (const P of [C, M]) {
+      const ls = screen(model({ rs: [agy], events: [] }), w, h, P).lines;
+      expect(ls).toHaveLength(h);
+      for (const l of ls) expect(W(l)).toBe(w);
+      const out = ls.map(text).join("\n");
+      expect(out).toContain("agy reports no state");
+      expect(out).toContain("press a to attach");
+    }
+  }
+});
+
+test("failure class renders as a short list-card note and detail why row only when present", () => {
+  const until = ctx.now + 2 * 3600_000;
+  const f = row({ id: "PER-2", failure: { cause: "quota", until } });
+  expect(text(card(f, 80, false, false, C)[0]!)).toContain("quota limit");
+  expect(card(f, 80, false, false, C)[0]!.find((s) => s.t.includes("quota limit"))?.fg).toBe(C.bad);
+  const det = detail(f, 120, Infinity, ctx, C).map(text);
+  const why = det.find((l) => l.startsWith("why "));
+  expect(why).toContain("quota: usage limit");
+  expect(why).toContain("until ");
+
+  const combo = row({ session: "orphan", state: "ended", reason: "process gone", failure: { cause: "rate_limit" } });
+  expect(text(card(combo, 80, false, false, C)[0]!)).toContain("rate limit");
+  expect(detail(combo, 120, Infinity, ctx, C).map(text).find((l) => l.startsWith("why "))).toBe("why      rate_limit: rate limited · process gone");
+
+  const hostile = row({ failure: { cause: "auth", until: 1e20 } });
+  expect(detail(hostile, 120, Infinity, ctx, C).map(text).find((l) => l.startsWith("why "))).toBe("why      auth: auth rejected (run tender auth)");
+
+  const cleanRow = row({ failure: null, reason: null });
+  expect(detail(cleanRow, 120, Infinity, ctx, C).map(text).join("\n")).not.toContain("why ");
+});
+
+test("agent login health shows a header chip when unhealthy and a detail row for the ticket's agent", () => {
+  const DAY = 86_400_000;
+  const okAuth = {
+    claude: { source: "token", status: "ok" as const },
+    codex: { source: "login", status: "expiry" as const, expires_at: ctx.now + 60 * DAY },
+  };
+  expect(authChip(okAuth, ctx.now, C)).toEqual([]);
+  expect(authChip(undefined, ctx.now, C)).toEqual([]);
+
+  const broken = { ...okAuth, claude: { source: "token", status: "broken" as const, reason: "expired: run tender auth claude" } };
+  expect(text(authChip(broken, ctx.now, C))).toBe(" auth claude broken ");
+  expect(authChip(broken, ctx.now, C)[0]?.fg).toBe(C.bad);
+  expect(text(authChip(broken, ctx.now, C, true))).toBe(" auth claude ✕ ");
+
+  const paused = { claude: { source: "token", status: "paused" as const, reason: "usage limit", until: ctx.now + 3600_000 } };
+  expect(text(authChip(paused, ctx.now, C))).toBe(" auth claude paused ");
+  expect(authChip(paused, ctx.now, C)[0]?.fg).toBe(C.warn);
+
+  const expiring = { claude: { source: "token", status: "expiry" as const, expires_at: ctx.now + 5 * DAY } };
+  expect(text(authChip(expiring, ctx.now, C))).toBe(" auth claude expiring ");
+  expect(authChip(expiring, ctx.now, C)[0]?.fg).toBe(C.warn);
+
+  const both = { claude: broken.claude, codex: paused.claude };
+  expect(text(authChip(both, ctx.now, C))).toBe(" auth claude,codex ✕ ");
+  expect(text(authChip(both, ctx.now, C, true))).toBe(" auth ✕2 ");
+
+  const detOk = detail(row({ agent: "claude" }), 120, Infinity, { ...ctx, auth: okAuth }, C).map(text);
+  expect(detOk).toContain("auth     token  ok");
+  const detBroken = detail(row({ agent: "claude" }), 120, Infinity, { ...ctx, auth: broken }, C).map(text);
+  expect(detBroken.find((l) => l.startsWith("auth "))).toContain("broken (expired: run tender auth claude)");
+  const detOther = detail(row({ agent: "antigravity" }), 120, Infinity, { ...ctx, auth: broken }, C).map(text);
+  expect(detOther.join("\n")).not.toContain("auth ");
+
+  const withHeader = screen(model({ chip: authChip(broken, ctx.now, C), short: authChip(broken, ctx.now, C, true), ctx: { ...ctx, auth: broken } }), 120, 40, C).lines;
+  for (const l of withHeader) expect(W(l)).toBe(120);
+  expect(text(withHeader[0]!)).toContain("auth claude broken");
+  expect(withHeader.map(text).join("\n")).toContain("auth     token  broken");
+});
+
+test("empty and error states in list, detail, max and header say what is missing and what to do at 80 and 200 cols", () => {
+  for (const [w, h] of [[80, 24], [200, 50]] as const) {
+    const noWorktrees = screen(model({ rs: [], events: [] }), w, h, C).lines;
+    for (const l of noWorktrees) expect(W(l)).toBe(w);
+    const nwText = noWorktrees.map(text).join("\n");
+    expect(nwText).toContain("no worktrees");
+    expect(nwText).toContain("tender runner run");
+
+    const noTranscript = screen(model({ rs: [row()], max: true, pane: "tail", events: [] }), w, h, C).lines;
+    for (const l of noTranscript) expect(W(l)).toBe(w);
+    const ntText = noTranscript.map(text).join("\n");
+    expect(ntText).toContain("no transcript yet");
+    expect(ntText).toContain("press a to attach");
+
+    const stoppedNoTranscript = screen(model({ rs: [row({ session: "ended", state: "ended", window: null })], max: true, pane: "tail", events: [] }), w, h, C).lines;
+    for (const l of stoppedNoTranscript) expect(W(l)).toBe(w);
+    expect(stoppedNoTranscript.map(text).join("\n")).toContain("press r to refresh");
+
+    const noPhases = screen(model({ rs: [row({ phases: null })], max: true, pane: "tail", events: [] }), w, h, C).lines;
+    for (const l of noPhases) expect(W(l)).toBe(w);
+    const npText = noPhases.map(text).join("\n");
+    expect(npText).toContain("PHASES  none reported");
+    expect(npText).toContain(".tender/run/phases.json");
+
+    const emptyPhases = screen(model({ rs: [row({ phases: { done: 0, total: 0, items: [] } })], max: true, pane: "tail", events: [] }), w, h, C).lines;
+    for (const l of emptyPhases) expect(W(l)).toBe(w);
+    expect(emptyPhases.map(text).join("\n")).toContain("no phases listed");
+    expect(emptyPhases.map(text).join("\n")).toContain(".tender/run/phases.json");
+
+    const down = { error: "connection refused" };
+    const hubDown = screen(model({ chip: hubChip(down, C), short: hubChip(down, C, true) }), w, h, C).lines;
+    for (const l of hubDown) expect(W(l)).toBe(w);
+    expect(text(hubDown[0]!)).toContain("hub ✕");
+    expect(text(hubDown[0]!)).toContain("r retry");
+
+    const noMatch = screen(model({ rs: [], total: 3, filter: { text: "zzz", editing: false }, events: [] }), w, h, C).lines;
+    for (const l of noMatch) expect(W(l)).toBe(w);
+    const nmText = noMatch.map(text).join("\n");
+    expect(nmText).toContain('no tickets match "zzz"');
+    expect(nmText).toContain("esc clears");
+  }
 });

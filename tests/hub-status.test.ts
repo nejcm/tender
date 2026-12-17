@@ -130,7 +130,8 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   const down = await hubStatus({ fetch: (async () => Promise.reject(new Error("connection refused"))) as unknown as typeof fetch }, node);
   expect(down).toEqual({ error: "connection refused" });
   expect(hubLines(node.hub, down)).toEqual(["hub http://hub.test  connection refused"]);
-  expect(hubChip(down, palette({ NO_COLOR: "1" })).map((x) => x.t)).toEqual([" hub ✕ "]);
+  expect(hubChip(down, palette({ NO_COLOR: "1" })).map((x) => x.t)).toEqual([" hub ✕ (check hub; r retry) "]);
+  expect(hubChip(down, palette({ NO_COLOR: "1" }), true).map((x) => x.t)).toEqual([" hub ✕ (r retry) "]);
   expect(hubChip(undefined, palette({}))).toEqual([]);
 });
 
@@ -294,6 +295,26 @@ test("teamScreen fills the terminal exactly, with a glyph per row, at every size
   expect(ls[5]).toContain("claim T-1  awaiting human");
   expect(ls.at(-1)).toMatch(/^ j\/k select  w\/esc back/);
   expect(teamScreen({ error: "hub: down" }, 0, "", T0, 40, 3, palette({})).map(text)[1]).toMatch(/^ hub: down/);
+
+  const withNodes = teamScreen({ ...t, instances: [{ name: "box", owner: "nejc", pool: null, last_seen_at: T0 }] }, 0, "", T0, 120, 10, palette({})).map(text);
+  expect(withNodes[0]).toMatch(/^ team  4 sessions · 1 claim · 1 node /);
+
+  for (const w of [80, 200]) {
+    const empty = teamScreen({ sessions: [], claims: [], more: false }, 0, "", T0, w, 12, palette({})).map(text);
+    for (const l of empty) expect(Bun.stringWidth(l)).toBe(w);
+    expect(empty.join("\n")).toContain("no sessions or claims");
+    expect(empty.join("\n")).toContain("tender runner run");
+
+    const noHub = teamScreen({ error: "no dev.hub or runner.hub in tender.json" }, 0, "", T0, w, 12, palette({})).map(text);
+    for (const l of noHub) expect(Bun.stringWidth(l)).toBe(w);
+    expect(noHub.join("\n")).toContain("no dev.hub or runner.hub in tender.json");
+    expect(noHub.join("\n")).toContain("tender join");
+
+    const err = teamScreen({ error: "connection refused" }, 0, "", T0, w, 12, palette({})).map(text);
+    for (const l of err) expect(Bun.stringWidth(l)).toBe(w);
+    expect(err.join("\n")).toContain("connection refused");
+    expect(err.join("\n")).toContain("press r to retry");
+  }
 });
 
 test("closing the team view stops paging claims", async () => {

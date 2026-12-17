@@ -250,7 +250,11 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
   let top: Line = [mark];
   let maxBack = 0;
   let hint = " j/k select  i/esc back  r refresh  ? help  q quit";
-  if (!info) body.push([sp(P, "dim", " no intake in tender.json")]);
+  if (!info)
+    body.push(
+      [sp(P, "dim", " no intake in tender.json")],
+      ...wrap("add hub.intake.enabled in tender.json and run tender service intake (or tender intake); press i/esc to go back", Math.max(1, n - 1)).map((l) => [sp(P, "dim", ` ${l}`)]),
+    );
   else {
     const timer: Line = info.timer === "ok" ? [sp(P, "ok", `timer ok · ${ago(info.beat, now)} `, bg)] : [sp(P, "warn", info.timer === "late" ? `timer late · last ${ago(info.beat, now)} ` : "timer not running ", { ...bg, b: true })];
     const width = (l: Line) => Bun.stringWidth(l.map((x) => x.t).join(""));
@@ -259,7 +263,8 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
     const pre: Line[] = [
       [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
       [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
-      ...(info.problem ? [[sp(P, "bad", ` ${info.problem}`)]] : []),
+      ...(info.timer !== "ok" ? [[sp(P, "warn", " timer: run tender service intake (or tender intake) to run rules on schedule")]] : []),
+      ...(info.problem ? wrap(`${info.problem} — check store permissions or run tender check`, Math.max(1, n - 1)).map((l) => [sp(P, "bad", ` ${l}`)]) : []),
       [],
     ];
     const cols = columns(info, n, now);
@@ -288,7 +293,8 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
         const st = start + i === sel ? { bg: P.sel, r: P.mono ? true : undefined } : {};
         return cells(cols.map((c) => c.cell(x)), st, (k) => (!x.enabled ? "dim" : cols[k]!.head === "✕" ? "bad" : "fg"));
       });
-      body = [...lead, cells(cols.map((c) => c.head), {}, () => "dim"), ...(rows.length ? rows : [[sp(P, "dim", " no rules")]])];
+      const empty = [[sp(P, "dim", " no rules")], ...wrap("add intake rules in .tender/config.yaml and list them in hub.intake.enabled; press r to refresh", Math.max(1, n - 1)).map((l) => [sp(P, "dim", ` ${l}`)])];
+      body = [...lead, cells(cols.map((c) => c.head), {}, () => "dim"), ...(rows.length ? rows : empty)];
       if (shown.length) body.push(...Array.from({ length: Math.max(1, bodyH - body.length - shown.length) }, () => []), ...shown);
     }
   }

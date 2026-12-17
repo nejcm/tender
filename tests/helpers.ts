@@ -351,6 +351,7 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   parked: null,
   kept: null,
   reason: null,
+  failure: null,
   transcript: null,
   window: "@1",
   ...over,

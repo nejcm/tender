@@ -268,3 +268,27 @@ test("review 4: rule labels are pairwise distinct at every width, lines stay n c
     }
   }
 });
+
+test("intake empty and error states say what is missing and what to do at 80 and 200 columns", () => {
+  for (const w of [80, 200]) {
+    const absent = scr(undefined, 0, "", NOW, w, 14, C).map(text);
+    for (const l of absent) expect(Bun.stringWidth(l)).toBe(w);
+    expect(absent.join("\n")).toContain("no intake in tender.json");
+    expect(absent.join("\n")).toContain("hub.intake.enabled");
+
+    const empty = scr({ ...INFO, rules: [], errors: 0 }, 0, "", NOW, w, 14, C).map(text);
+    for (const l of empty) expect(Bun.stringWidth(l)).toBe(w);
+    expect(empty.join("\n")).toContain("no rules");
+    expect(empty.join("\n")).toContain(".tender/config.yaml");
+
+    const noTimer = scr({ ...INFO, timer: "none" }, 0, "", NOW, w, 14, C).map(text);
+    for (const l of noTimer) expect(Bun.stringWidth(l)).toBe(w);
+    expect(noTimer.join("\n")).toContain("timer not running");
+    expect(noTimer.join("\n")).toContain("tender service intake");
+
+    const badDb = scr({ ...INFO, problem: "tender.db unreadable: locked" }, 0, "", NOW, w, 14, C).map(text);
+    for (const l of badDb) expect(Bun.stringWidth(l)).toBe(w);
+    expect(badDb.join("\n")).toContain("tender.db unreadable: locked");
+    expect(badDb.join("\n")).toContain("tender check");
+  }
+});
