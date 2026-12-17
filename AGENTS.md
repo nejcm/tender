@@ -3,6 +3,7 @@
 tender starts sandboxed Claude Code, Codex or Antigravity sessions for ready tracker tickets and coordinates agents through a hub. Bun + TypeScript, no build step. Docs index: [README.md](README.md#docs).
 
 - Alpha: until the first deployed hub, changes need no backwards compatibility (stores, hub API, node protocol, config); break and simplify freely.
+- Fresh clone: run `bun install --frozen-lockfile` before the first `bun run typecheck` or `bun test` (a session clone starts without `node_modules`).
 - Never start `tender runner run`, `node` or `hub serve` against a real tracker or hub to try a change; tests fake both.
 - Open design or product questions: if `.plans/research/` exists (local only), check how board, cookout and multica handle it first.
 - Live checks for a change: [.agents/skills/verify-tender](.agents/skills/verify-tender/SKILL.md).
