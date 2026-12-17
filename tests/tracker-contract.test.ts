@@ -235,16 +235,16 @@ trackerContract("jira", () => {
 test("refRouter maps allowlisted GitHub refs, configured Linear teams and configured Jira projects only", () => {
   const route = refRouter(two(), fakeIo().io);
   const at = (system: string, id: string) => route(system, id)?.ticket;
-  expect(at("github", "acme/api#7")).toEqual({ id: "gh-7", ref: "7", repo: "acme/api", externalId: "acme/api#7", title: "", body: "", url: "" });
+  expect(at("github", "acme/api#7")).toEqual({ id: "gh-7", ref: "7", repo: "acme/api", externalId: "acme/api#7", title: "", body: "", url: "https://github.com/acme/api/issues/7" });
   expect(at("linear", "ENG-3")).toEqual({ id: "ENG-3", ref: "ENG-3", repo: undefined, externalId: "ENG-3", title: "", body: "", url: "" });
   expect(route("github", "acme/web#7")?.tracker).toBe(route("github", "acme/web#8")!.tracker);
   const jiraAt = refRouter(jiraConfig(), fakeIo().io);
-  expect(jiraAt("jira", "ENG-3")?.ticket).toEqual({ id: "ENG-3", ref: "ENG-3", repo: undefined, externalId: "ENG-3", title: "", body: "", url: "" });
+  expect(jiraAt("jira", "ENG-3")?.ticket).toEqual({ id: "ENG-3", ref: "ENG-3", repo: undefined, externalId: "ENG-3", title: "", body: "", url: "https://acme.atlassian.net/browse/ENG-3" });
   for (const id of ["OPS-3", "eng-3", "ENG_X-3", "ENG"]) expect(jiraAt("jira", id)).toBeUndefined();
   for (const [system, id] of [["github", "evil/repo#1"], ["github", "acme/web#x"], ["github", "acme/web"], ["linear", "OPS-1"], ["linear", "eng-1"], ["jira", "ENG-1"], ["github", "ENG-1"]]) expect(route(system!, id!)).toBeUndefined();
 });
 
-type Half = { system: string; s: Source; externalId: string; id: string; url: string; repo: string; label: string; foreign: string };
+type Half = { system: string; s: Source; externalId: string; id: string; url: string; repo: string; label: string; foreign: string; derivesUrl?: true };
 
 const planeConfig = () => config({ hub: { sources: [src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "ENG" })] } });
 trackerContract("plane", () => {
@@ -266,6 +266,7 @@ function adapterContract(name: string, make: () => Half) {
     const a = adapter(h.system)!;
     const t = a.ticket(h.s, h.externalId)!;
     expect(t.id).toBe(h.id);
+    expect(t.url).toBe(h.derivesUrl ? h.url : "");
     expect(a.ownsId(t.id, h.s)).toBe(true);
     expect(a.ownsId(t.id)).toBe(true);
     expect(a.ticket(h.s, h.foreign)).toBeUndefined();
@@ -283,16 +284,16 @@ function adapterContract(name: string, make: () => Half) {
   });
 }
 
-adapterContract("github", () => ({ system: "github", s: gh(), externalId: "acme/web#12", id: "gh-12", url: "https://github.com/acme/web/issues/12", repo: "acme/web", label: "#12", foreign: "ENG-12" }));
+adapterContract("github", () => ({ system: "github", s: gh(), externalId: "acme/web#12", id: "gh-12", url: "https://github.com/acme/web/issues/12", repo: "acme/web", label: "#12", foreign: "ENG-12", derivesUrl: true }));
 adapterContract("linear", () => ({ system: "linear", s: lin(two(), 1), externalId: "ENG-12", id: "ENG-12", url: "https://linear.app/acme/issue/ENG-12/fix-login", repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
-adapterContract("jira", () => ({ system: "jira", s: jiraConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: "https://acme.atlassian.net/browse/ENG-12", repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
-adapterContract("plane", () => ({ system: "plane", s: planeConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: `${PLANE}/acme/browse/ENG-12/`, repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
-adapterContract("clickup", () => ({ system: "clickup", s: clickupConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: `https://app.clickup.com/t/${CU_TEAM}/ENG-12`, repo: "acme/web", label: "ENG-12", foreign: "OPS-12" }));
+adapterContract("jira", () => ({ system: "jira", s: jiraConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: "https://acme.atlassian.net/browse/ENG-12", repo: "acme/web", label: "ENG-12", foreign: "OPS-12", derivesUrl: true }));
+adapterContract("plane", () => ({ system: "plane", s: planeConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: `${PLANE}/acme/browse/ENG-12/`, repo: "acme/web", label: "ENG-12", foreign: "OPS-12", derivesUrl: true }));
+adapterContract("clickup", () => ({ system: "clickup", s: clickupConfig().sources[0]!, externalId: "ENG-12", id: "ENG-12", url: `https://app.clickup.com/t/${CU_TEAM}/ENG-12`, repo: "acme/web", label: "ENG-12", foreign: "OPS-12", derivesUrl: true }));
 describe("odd", () => {
   let off = () => {};
   beforeEach(() => void (off = register(oddAdapter())));
   afterEach(() => off());
-  adapterContract("odd", () => ({ system: "odd", s: { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" }, externalId: "ODD-7", id: "odd-7", url: "https://odd.example/t?key=ODD-7", repo: "acme/web", label: "ODD-7", foreign: "acme/web#7" }));
+  adapterContract("odd", () => ({ system: "odd", s: { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" }, externalId: "ODD-7", id: "odd-7", url: "https://odd.example/t?key=ODD-7", repo: "acme/web", label: "ODD-7", foreign: "acme/web#7", derivesUrl: true }));
 });
 
 test("a made tracker redacts the title, body and note of every write; an optional write it lacks stays absent", async () => {

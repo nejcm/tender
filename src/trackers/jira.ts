@@ -66,7 +66,7 @@ const refusesLabels = (e: { response?: { status: number; text: string } }) => {
 export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
   const api = (method: string, path: string, body?: object, mutate?: boolean) => rest(io, l.site, method, path, body, mutate);
   const issue = (key: string) => `issue/${encodeURIComponent(key)}`;
-  const url = (key: string) => key && `${l.site}/browse/${key}`;
+  const url = (key: string) => browse(l, key);
   let me: Promise<string> | undefined;
   // A failed lookup is dropped, so the next call asks again.
   const viewer = () =>
@@ -247,6 +247,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
   };
 }
 
+const browse = (s: JiraSource, key: string) => key && `${s.site}/browse/${key}`;
 const keyTicket = (key: string, url = "", repo?: string): Ticket => ({ id: key, ref: key, externalId: key, title: "", body: "", url, repo });
 const projectOf = (key: string) => (KEY.test(key) ? key.slice(0, key.lastIndexOf("-")) : undefined);
 
@@ -255,7 +256,7 @@ export const jiraAdapter: Adapter<JiraSource> = {
   system: "jira",
   parse: parseJira,
   make: (s, c) => jira(s, c.io, c.repos),
-  ticket: (s, externalId) => (jiraAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
+  ticket: (s, externalId) => (jiraAdapter.ownsId(externalId, s) ? keyTicket(externalId, browse(s, externalId)) : undefined),
   ownsId: (id, s) => projectOf(id) !== undefined && (!s || projectOf(id) === s.project),
   issuePath: /^\/(?:[\w.-]+\/)*browse\/[A-Z][A-Z0-9_]*-\d+$/,
   fromUrl(s, url, repo) {

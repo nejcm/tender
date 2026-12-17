@@ -349,7 +349,7 @@ export const clickupAdapter: Adapter<ClickUpSource> = {
   system: "clickup",
   parse: parseClickUp,
   make: (s, c) => clickup(s, c.io, c.repos),
-  ticket: (s, externalId) => (clickupAdapter.ownsId(externalId, s) ? idTicket(externalId) : undefined),
+  ticket: (s, externalId) => (clickupAdapter.ownsId(externalId, s) ? idTicket(externalId, urlOf(s, externalId)) : undefined),
   ownsId: (id, s) => (!s ? isKey(id) || TASK_ID.test(id) : s.prefix ? isKey(id) && id.startsWith(`${s.prefix}-`) : TASK_ID.test(id)),
   issuePath: /^\/t\/(?:\d+\/)?[\w-]+\/?$/,
   fromUrl(s, url, repo) {

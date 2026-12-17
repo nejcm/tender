@@ -93,7 +93,7 @@ const cached = <T>(f: () => Promise<T>) => {
 export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "removeLabels" | "linkPr"> {
   const api = (method: string, path: string, body?: object) => rest(io, l.baseUrl, method, path, body);
   const ws = `workspaces/${l.workspace}/`;
-  const url = (key: string) => key && `${l.baseUrl}/${l.workspace}/browse/${key}/`;
+  const url = (key: string) => browse(l, key);
   const key = (i: any) => `${l.project}-${i.sequence_id}`;
   const projectId = cached(async () => {
     const p = ((await api("GET", `${ws}projects/?per_page=1000`)).results ?? []).find((x: any) => x?.identifier === l.project);
@@ -337,6 +337,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
   return tr;
 }
 
+const browse = (s: PlaneSource, key: string) => key && `${s.baseUrl}/${s.workspace}/browse/${key}/`;
 const keyTicket = (key: string, url = "", repo?: string): Ticket => ({ id: key, ref: key, externalId: key, title: "", body: "", url, repo });
 const projectOf = (key: string) => (KEY.test(key) ? key.slice(0, key.lastIndexOf("-")) : undefined);
 
@@ -345,7 +346,7 @@ export const planeAdapter: Adapter<PlaneSource> = {
   system: "plane",
   parse: parsePlane,
   make: (s, c) => plane(s, c.io, c.repos),
-  ticket: (s, externalId) => (planeAdapter.ownsId(externalId, s) ? keyTicket(externalId) : undefined),
+  ticket: (s, externalId) => (planeAdapter.ownsId(externalId, s) ? keyTicket(externalId, browse(s, externalId)) : undefined),
   ownsId: (id, s) => projectOf(id) !== undefined && (!s || projectOf(id) === s.project),
   issuePath: /^\/[\w-]+\/browse\/[A-Z][A-Z0-9]*-\d+\/?$/,
   fromUrl(s, url, repo) {
