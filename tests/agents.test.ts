@@ -129,6 +129,30 @@ test("inbox hook: exits 2 with the inbox line and consumes it; exits 0 outside a
   expect(await new Response(old.stderr).text()).toBe("");
 });
 
+test("only sandboxed Claude restores a nested shell's phantom by reference, for either auth source", () => {
+  const file = join(root, "session env");
+  const proxy = "a".repeat(64);
+  const env = { PATH: process.env.PATH!, CLAUDE_ENV_FILE: file, NONO_PROXY_TOKEN: proxy };
+  const hook = (nono: boolean, source: string) => {
+    const argv = AGENTS.claude.launch("/w", "p", nono, { source })[1];
+    const settings = Bun.spawnSync(["sh", "-c", `printf %s ${argv[argv.indexOf("--settings") + 1]}`], { env }).stdout.toString();
+    expect(settings).not.toContain(proxy);
+    return JSON.parse(settings).hooks.SessionStart?.[0].hooks[0].command;
+  };
+  for (const [source, name] of [["token", "CLAUDE_CODE_OAUTH_TOKEN"], ["api-key", "ANTHROPIC_API_KEY"]] as const) {
+    expect(hook(false, source)).toBeUndefined();
+    const command = hook(true, source);
+    rmSync(file, { force: true });
+    expect(Bun.spawnSync(["sh", "-c", command], { env: { ...env, NONO_PROXY_TOKEN: "" } }).exitCode).toBe(0);
+    expect(existsSync(file)).toBe(false);
+    expect(Bun.spawnSync(["sh", "-c", command], { env }).exitCode).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(`if [ -n "\${NONO_PROXY_TOKEN:-}" ]; then export ${name}="$NONO_PROXY_TOKEN"; fi\n`);
+    const sourceFile = `. "$CLAUDE_ENV_FILE"; sh -c 'test "$${name}" = "$expected"'`;
+    expect(Bun.spawnSync(["bash", "-uc", sourceFile], { env: { ...env, expected: proxy } }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["bash", "-uc", sourceFile], { env: { PATH: env.PATH, CLAUDE_ENV_FILE: file, [name]: "existing", expected: "existing" } }).exitCode).toBe(0);
+  }
+});
+
 test("inbox waiter pattern matches the hook's shell, not Claude's own argv that carries the hook text", () => {
   const re = new RegExp(INBOX_WAITER);
   expect(re.test(`/bin/sh -c ${INBOX_HOOK}`)).toBe(true);

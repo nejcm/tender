@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { checkProfile, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
+import { checkTarget, feedbackWarnings, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
@@ -32,7 +32,7 @@ import { toolNamed, toolNames } from "./src/handoff/registry";
 import { installService, serviceJob } from "./src/service";
 import { nativeEnds, prs } from "./src/prs";
 import { DEFAULT_DAYS, stats, statsTable } from "./src/stats";
-import { cloned, cloneAll, resume, secretNames, windows } from "./src/session/launcher";
+import { cloned, cloneAll, isolationReason, resume, secretNames, windows } from "./src/session/launcher";
 import { landlockAbi, landlockProblem } from "./src/session/needs";
 import { CRITICAL_PATHS, TEST_PATHS } from "./src/review/merge";
 import { idle, pass } from "./src/pass";
@@ -46,7 +46,7 @@ import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from
 import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
-import type { Config, Io, Profile, RepoConfig, Run } from "./src/types";
+import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
 import { COMPILED, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
@@ -331,7 +331,7 @@ const hasCompose = () => {
 };
 
 /** Validates `<dir>/.tender/` from the working tree against `profile` and prints the repo's settings with defaults filled in; false if invalid or its `needs` cannot run on this host. */
-export function check(dir: string, print = console.log, fail = console.error, profile: Profile = defaultProfile(), host = { abi: landlockAbi, compose: hasCompose }) {
+export function check(dir: string, print = console.log, fail = console.error, { profile, repo }: { profile: Profile; repo?: Repo } = { profile: defaultProfile() }, host = { abi: landlockAbi, compose: hasCompose }) {
   let c: RepoConfig;
   try {
     if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${dir}: not a directory`);
@@ -345,6 +345,11 @@ export function check(dir: string, print = console.log, fail = console.error, pr
   const needs = c.types.flatMap((x) => x.needs ?? []);
   const files = [...new Set(needs.flatMap((n) => n.compose ?? []))];
   const problems = [
+    ...c.types.map((t) => {
+      if (!t.needs || repo?.sandbox !== "nono") return;
+      const reason = isolationReason(t.agent?.name ?? c.agent, repo.agentClis);
+      if (reason) return `${t.name}: ${reason} runs in a network namespace of its own, so nono cannot grant needs.ports`;
+    }),
     ...(needs.length ? [landlockProblem(host.abi())] : []),
     ...(files.length && !host.compose() ? ["`docker compose` is not installed, and a compose file is declared"] : []),
     ...files.map((f) => (statSync(join(dir, f), { throwIfNoEntry: false })?.isFile() ? undefined : `${f}: no such compose file in ${dir}`)),
@@ -502,7 +507,7 @@ async function main(argv: string[]) {
   }
   if (cmd === "check") {
     for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
-    process.exit(check(resolve(id ?? "."), console.log, console.error, checkProfile(cfg, resolve(id ?? "."))) ? 0 : 1);
+    process.exit(check(resolve(id ?? "."), console.log, console.error, checkTarget(cfg, resolve(id ?? "."))) ? 0 : 1);
   }
   if (cmd === "auth") {
     const fromEnv = opts["--env"] !== undefined;

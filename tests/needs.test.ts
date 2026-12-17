@@ -119,6 +119,20 @@ test("done: a session's services are taken down before its clone goes; a failed 
   expect(existsSync(join(dir, "gh-5.compose"))).toBe(false);
 });
 
+test("check: configured nono repos cannot grant ports to an isolated type or a repo with an agy helper", () => {
+  mkdirSync(join(root, ".tender"));
+  const probe = (agentClis: string[], agent: AgentName, type: AgentName) => {
+    const repo = web(config({ defaults: { sandbox: "nono", agentClis } }));
+    writeFileSync(join(root, ".tender/config.yaml"), `agent: ${agent}\ntypes:\n  - { name: web, match: { labels: [web] }, instructions: instructions/default.md, agent: ${type}, needs: { ports: 1 } }\n`);
+    const errors: string[] = [];
+    const ok = check(root, () => {}, (s) => errors.push(s), { profile: repo.profile, repo }, { abi: () => 4, compose: () => true });
+    return ok ? "" : errors.join("\n");
+  };
+  expect(probe(["agy"], "claude", "codex")).toContain("web: its agentClis helper agy");
+  expect(probe([], "claude", "antigravity")).toContain("web: antigravity");
+  expect(probe([], "antigravity", "codex")).toBe("");
+});
+
 test("check: needs fail on a kernel without Landlock TCP rules, without docker compose, or with a missing compose file", () => {
   mkdirSync(join(root, ".tender"));
   writeFileSync(join(root, ".tender/config.yaml"), TYPES);

@@ -149,6 +149,21 @@ test("doctor: names the MCP servers the Codex session template loads whatever a 
   }
 });
 
+test("doctor: the same network mode with and without an inherited agy helper needs both profiles", async () => {
+  const cfg = config({ defaults: { sandbox: "nono", agentClis: ["agy"] }, repos: ["acme/web", { name: "acme/api", agentClis: [] }] });
+  const profiles: boolean[] = [];
+  const { io } = fakeIo((a) => {
+    if (a[0] !== "nono") return;
+    profiles.push(!!JSON.parse(readFileSync(a[4]!, "utf8")).linux.isolate);
+    const dir = join(root, scratch()[0]!, "wt.tmpdir");
+    return { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!, dir)].join("\t")).join("\n") };
+  });
+  const lines: string[] = [];
+  expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(profiles).toEqual([true, false]);
+  expect(lines.filter((l) => l.startsWith("tender-"))).toEqual(["tender-claude (network curated, isolated):", "tender-claude (network curated):"]);
+});
+
 test("doctor: probes each network mode the agent's repos use, labelled with it, curated by default; an open repo with intake rules or outside feedback authors notes the skipped private-repo warning", async () => {
   repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
   for (const d of ["src-web", "src-api", "src-docs"]) mkdirSync(join(root, d));
@@ -462,7 +477,7 @@ test("doctor: an antigravity repo is probed under tender-antigravity.json with t
   const probes = runs[0]!.at(-1)!;
   expect([...probes.matchAll(/curl .* https:\/\/([\w.]+)\//g)].map((m) => m[1])).toEqual(["generativelanguage.googleapis.com", "bun.sh", "example.com"]);
   expect(probes).toMatch(/\no=\$\(env HOME='[^']+\/wt'\.antigravity XDG_CONFIG_HOME='[^']+\/wt'\.antigravity\/\.config XDG_DATA_HOME='[^']+\/wt'\.antigravity\/\.local\/share agy --version /);
-  expect(lines).toContain("tender-antigravity (network curated):");
+  expect(lines).toContain("tender-antigravity (network curated, isolated):");
   expect(lines.some((l) => l.startsWith("  PASS  reads of the Antigravity API-key file and login store are denied"))).toBe(true);
   expect(lines).toContain("  PASS  Antigravity reaches generativelanguage.googleapis.com");
 });

@@ -28,8 +28,12 @@ export const originRepo = (dir: string, cfg: Pick<Config, "sshAliases"> = {}) =>
     return forgeOf().remoteRepo(Bun.spawnSync(["git", "-C", dir, "remote", "get-url", "origin"], { stderr: "ignore" }).stdout.toString().trim(), cfg);
   } catch {}
 };
-/** The profile a check of the clone at `dir` validates against: its repo entry's, found by `origin`, else the top-level one. */
-export const checkProfile = (cfg: Config, dir: string) => ((key) => (key ? cfg.repos[key]!.profile : cfg.profile.types.length ? cfg.profile : defaultProfile()))(allowedRepo(cfg, originRepo(dir, cfg)));
+/** A working tree's matching host entry and effective profile for `check`. */
+export function checkTarget(cfg: Config, dir: string) {
+  const key = allowedRepo(cfg, originRepo(dir, cfg));
+  const repo = key ? cfg.repos[key] : undefined;
+  return { repo, profile: repo?.profile ?? (cfg.profile.types.length ? cfg.profile : defaultProfile()) };
+}
 export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)

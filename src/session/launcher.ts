@@ -71,8 +71,13 @@ export const nonoAuthProfile = (tenderDir: string, profile: string, auth: AuthRe
   return authProfile(p, auth);
 };
 
-/** `p` in a network namespace of its own with a usable loopback when `agent` listens on one; nono then takes no port grant. */
-export const isolated = <T extends { linux?: object }>(p: T, agent: AgentName): T => (AGENTS[agent].isolate ? { ...p, linux: { ...p.linux, isolate: { network: true, loopback: true } } } : p);
+/** `p` in a network namespace of its own with a usable loopback when `agent`, or a helper CLI in `clis`, listens on one; nono then takes no port grant. */
+export const isolated = <T extends { linux?: object }>(p: T, agent: AgentName, clis: string[] = []): T => (isolationReason(agent, clis) ? { ...p, linux: { ...p.linux, isolate: { network: true, loopback: true } } } : p);
+export function isolationReason(agent: AgentName, clis: string[]) {
+  if (AGENTS[agent].isolate) return agent;
+  const helper = clis.find((c) => AGENT_CLIS[c]?.isolate);
+  return helper && `its agentClis helper ${helper}`;
+}
 
 const realPath = (p: string): string => {
   try {
@@ -471,8 +476,11 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const want = type?.needs;
   const needs: { ports: number[]; compose?: string } | undefined = source === undefined ? (existsSync(needsFile) ? JSON.parse(readFileSync(needsFile, "utf8")) : undefined) : want && { ports: allocatePorts(cfg, want.ports), ...(want.compose && { compose: want.compose }) };
   const ports = needs?.ports ?? [];
-  if (ports.length && nono && AGENTS[r.agent].isolate) throw new Error(`${id}: ${r.agent} runs in a network namespace of its own, where nono grants no ports, so its task type cannot take needs.ports`);
-  if (ports.length && nono) requireLandlock();
+  if (ports.length && nono) {
+    const reason = isolationReason(r.agent, r.agentClis);
+    if (reason) throw new Error(`${id}: ${reason} runs in a network namespace of its own, where nono grants no ports, so its task type cannot take needs.ports`);
+    requireLandlock();
+  }
   if (needs?.compose && !r.baseSha) throw new Error(`${id}: no base commit to read ${needs.compose} from`);
   const mcp = Object.fromEntries(r.mcp.map((n) => [n, cfg.mcpServers[n]!]));
   const servers = Object.values(mcp);
@@ -583,7 +591,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   else remove(io, mcpFile);
   if (profile) {
     const writeHosts = [...servers.flatMap((s) => [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]), ...r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)];
-    const p = isolated(netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources, sessionHosts(forgeOf(r.key))), r.network, forgeOf(r.key).contentHosts, writeHosts), r.agent);
+    const p = isolated(netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources, sessionHosts(forgeOf(r.key))), r.network, forgeOf(r.key).contentHosts, writeHosts), r.agent, r.agentClis);
     // nono refuses to start when a grant covers a denied file, so a key under a readable dir fails closed.
     p.filesystem.deny = [...new Set([...(p.filesystem.deny ?? []), ...Object.values(cfg.repos).flatMap((x) => Object.values(x.secrets).map((s) => s.file))])];
     put(io, profile, JSON.stringify(p), 0o600);
