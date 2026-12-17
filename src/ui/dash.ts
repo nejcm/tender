@@ -99,7 +99,9 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
     if (a === "up") return to(d - 1);
     if (a === "first") return to(0);
     if (a === "last") return to(maxBack);
-    if (a === "focus" || a === "back" || a === "left") return { ...v, intake: { sel: v.intake.sel } };
+    if (a === "back" || a === "left") return v.help ? { ...v, help: false } : { ...v, intake: { sel: v.intake.sel } };
+    if (a === "focus") return { ...v, help: false, intake: { sel: v.intake.sel } };
+    if (a === "help") return { ...v, help: !v.help };
     return v;
   }
   if (v.intake) {
@@ -405,6 +407,14 @@ export function installed(from = import.meta.dir) {
   }
 }
 
+/** Full and narrow-header chip sets for the dashboard's hub, intake and local auth state. */
+export function headerChips(hub: HubView | undefined, info: IntakeInfo | undefined, auth: Partial<Record<AgentName, AuthState>> | undefined, now: number, P: Palette) {
+  return {
+    chip: [...hubChip(hub, P), ...intakeChip(info, P), ...authChip(auth, now, P)],
+    short: [...hubChip(hub, P, true), ...intakeChip(info, P, true), ...authChip(auth, now, P, true)],
+  };
+}
+
 /** Runs the OpenTUI dashboard until quit; resolves once it is on screen, rejects if OpenTUI cannot start. */
 export async function dashboard(cfg: Config, io: Io, interval: number, node = cfg.node, inProc = false) {
   let exiting = false;
@@ -526,8 +536,9 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     const rows = listed();
     const sel = rows[view.sel];
     const now = Date.now();
-    const model = { ...view, rs: rows, total: view.filter ? rs.length : undefined, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P), ...authChip(auth, now, P)], short: [...hubChip(hub, P, true), ...authChip(auth, now, P, true)], msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now, home, wt: wtOf(sel), auth }, frame: motion ? frame : undefined };
-    const overlay = (lines: Line[], which: HelpView) => (view.help ? helpOverlay(lines, width, P, which) : lines);
+    const { chip, short } = headerChips(hub, info, auth, now, P);
+    const model = { ...view, rs: rows, total: view.filter ? rs.length : undefined, host: cfg.host, at, every: interval, note, chip, short, msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now, home, wt: wtOf(sel), auth }, frame: motion ? frame : undefined };
+    const overlay = (lines: Line[], which: HelpView) => (view.help ? helpOverlay(lines, width, P, which, msg) : lines);
     let lines: Line[];
     if (view.team) {
       lines = overlay(teamScreen(runners(), view.team.sel, msg, now, width, height, P), "team");

@@ -7,7 +7,7 @@ import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
-import { clip, cut, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
+import { clip, cut, hintBar, hintKey, type HintItem, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
 
 const TICK = 15 * 60_000;
 const STALE = 20 * 60_000;
@@ -147,12 +147,13 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
 const hhmm = (t: number) => new Date(t).toTimeString().slice(0, 5);
 const ago = (t: number | undefined, now: number) => (t === undefined ? "never" : `${when(t, now)} (${dur(Math.max(0, now - t))} ago)`);
 
-/** The header chip: next run, or the error count or a stalled timer in the warn tone; empty without intake. */
-export function intakeChip(info: IntakeInfo | undefined, P: Palette): Line {
+/** The header chip: next run, or the error count or a stalled timer in the warn tone; `short` keeps only errors and stalled timers. */
+export function intakeChip(info: IntakeInfo | undefined, P: Palette, short = false): Line {
   if (!info) return [];
   const bg = { bg: P.head };
   if (info.errors) return [sp(P, "warn", ` intake ✕${info.errors} `, { ...bg, b: true })];
   if (info.timer !== "ok") return [sp(P, "warn", " intake timer? ", { ...bg, b: true })];
+  if (short) return [];
   const next = Math.min(...info.rules.flatMap((r) => (r.next === undefined ? [] : [r.next])));
   return [sp(P, "dim", ` ⏲ intake${Number.isFinite(next) ? ` ~${hhmm(next)}` : ""} `, bg)];
 }
@@ -225,7 +226,8 @@ function columns(info: IntakeInfo, n: number, now: number): Col[] {
   const widest = () => Math.max(4, ...info.rules.map((r) => Bun.stringWidth(nextText(r, info, now, short))));
   next.w = widest();
   if (avail - next.w < RULE_MIN) (short = true), (next.w = widest());
-  rule.w = Math.max(1, avail - next.w);
+  const widestRule = Math.max(RULE_MIN, ...info.rules.map((r) => Bun.stringWidth(r.id)));
+  rule.w = Math.max(1, Math.min(avail - next.w, Math.max(48, widestRule + 2)));
   const labels = distinct(info.rules.map((r) => ruleText(r, rule.w, info.rules)), rule.w);
   rule.cell = (r) => labels[info.rules.indexOf(r)] ?? shown(r.id, rule.w);
   return cols;
@@ -249,7 +251,9 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
   let body: Line[] = [];
   let top: Line = [mark];
   let maxBack = 0;
-  let hint = " j/k select  i/esc back  r refresh  ? help  q quit";
+  const k = (key: string, what: string, prio = 2): HintItem => ({ line: hintKey(P, key, what), prio });
+  let hints: HintItem[] = [k("j/k", "select", 2), k("i/esc", "back", 2), k("r", "refresh", 3), k("?", "help", 1), k("q", "quit", 1)];
+  let prefix: Line = [];
   if (!info)
     body.push(
       [sp(P, "dim", " no intake in tender.json")],
@@ -268,7 +272,7 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
       [],
     ];
     const cols = columns(info, n, now);
-    const cells = (texts: string[], st: Omit<Span, "t">, tone: (i: number) => Parameters<typeof sp>[1]) => [sp(P, "fg", " ", st), ...texts.flatMap((t, i) => [...clip([sp(P, tone(i), clean(t, 300), st)], cols[i]!.w, st), sp(P, "fg", " ", st)])];
+    const cells = (texts: string[], st: Omit<Span, "t">, tone: (i: number) => Parameters<typeof sp>[1], lead: Span = sp(P, "fg", " ", st)) => [lead, ...texts.flatMap((t, i) => [...clip([sp(P, tone(i), clean(t, 300), st)], cols[i]!.w, st), sp(P, "fg", " ", st)])];
     sel = Math.max(0, Math.min(sel, info.rules.length - 1));
     const r = info.rules[sel];
     const why = ruleError(info, sel);
@@ -277,7 +281,7 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
       maxBack = Math.max(0, full.length - bodyH);
       const at = Math.min(detail, maxBack);
       body = full.slice(at, at + bodyH);
-      hint = ` j/k scroll ${at + 1}-${Math.min(full.length, at + bodyH)}/${full.length}  ⏎/esc close`;
+      hints = [k("j/k", `scroll ${at + 1}-${Math.min(full.length, at + bodyH)}/${full.length}`, 1), k("⏎/esc", "close", 1), k("?", "help", 1), k("q", "quit", 1)];
     } else {
       // The globals give way first, then the rows, to the selected rule's error.
       const fitsWith = (lead: number) => bodyH - lead - 1 - 1 - 1 >= full.length;
@@ -285,22 +289,31 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
       if (!lead.length && info.problem && !msg) msg = info.problem;
       const room = bodyH - lead.length - 1;
       const shown = full.slice(0, Math.max(0, room - 2));
-      if (full.length) hint = " ⏎ full error  j/k select  i/esc back";
+      if (full.length) hints = [k("⏎", "full error", 1), k("j/k", "select", 2), k("i/esc", "back", 2), k("r", "refresh", 3), k("?", "help", 1), k("q", "quit", 1)];
       const vis = Math.max(1, room - (shown.length ? shown.length + 1 : 0));
-      if (r && cols[0]!.cell(r) !== r.id) hint = ` (${clean(r.id, 120)})${hint}`;
+      if (r && cols[0]!.cell(r).trimEnd() !== r.id) {
+        const coreW = hints.filter((x) => x.prio === 1).reduce((a, x) => a + x.line.reduce((b, s) => b + Bun.stringWidth(s.t), 0), 0);
+        const room = n - coreW;
+        if (room >= 6) {
+          const fullId = ` (${clean(r.id, 120)})`;
+          prefix = Bun.stringWidth(fullId) <= room ? [sp(P, "dim", fullId)] : clip([sp(P, "dim", fullId)], room);
+        }
+      }
       const start = scroll(sel, info.rules.length, vis);
       const rows = info.rules.slice(start, start + vis).map((x, i) => {
-        const st = start + i === sel ? { bg: P.sel, r: P.mono ? true : undefined } : {};
-        return cells(cols.map((c) => c.cell(x)), st, (k) => (!x.enabled ? "dim" : cols[k]!.head === "✕" ? "bad" : "fg"));
+        const isSel = start + i === sel;
+        const st = isSel ? { bg: P.sel, r: P.mono ? true : undefined } : {};
+        const bar = isSel ? sp(P, "accent", "▌", { ...st, b: true }) : sp(P, "fg", " ", st);
+        return cells(cols.map((c) => c.cell(x)), st, (k) => (!x.enabled ? "dim" : cols[k]!.head === "✕" ? "bad" : "fg"), bar);
       });
       const empty = [[sp(P, "dim", " no rules")], ...wrap("add intake rules in .tender/config.yaml and list them in hub.intake.enabled; press r to refresh", Math.max(1, n - 1)).map((l) => [sp(P, "dim", ` ${l}`)])];
       body = [...lead, cells(cols.map((c) => c.head), {}, () => "dim"), ...(rows.length ? rows : empty)];
       if (shown.length) body.push(...Array.from({ length: Math.max(1, bodyH - body.length - shown.length) }, () => []), ...shown);
     }
   }
-  const footer = msg ? [sp(P, "warn", ` ${clean(msg, 300)} `, { b: true })] : [sp(P, "dim", hint)];
+  const footer = msg ? clip([sp(P, "warn", ` ${clean(msg, 300)} `, { b: true })], n) : hintBar(hints, n, prefix);
   const lines = [clip(top, n, bg), ...body.slice(0, bodyH).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
-  if (h >= 2) lines.push(clip(footer, n));
+  if (h >= 2) lines.push(footer);
   return { lines: lines.slice(0, h), maxBack };
 }

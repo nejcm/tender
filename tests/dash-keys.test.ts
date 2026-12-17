@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Action, action, appendTail, filtered, filterKey, inert, KEYS, reduce, refreshed, reselectFilter, type TailState, type View } from "../src/ui/dash";
+import { type Action, action, appendTail, filtered, filterKey, headerChips, inert, KEYS, reduce, refreshed, reselectFilter, type TailState, type View } from "../src/ui/dash";
 import { HELP_ROWS, helpOverlay, type HelpView, palette, tailView } from "../src/ui/dash-view";
 import { teamScreen } from "../src/ui/hub";
 import { intakeScreen } from "../src/ui/intake";
@@ -24,7 +24,12 @@ test("in intake, left closes it and right opens an errored rule", () => {
   const i = { ...v, intake: { sel: 0 } };
   expect(reduce(i, "left", 3, 0, 2).intake).toBeUndefined();
   expect(reduce(i, "right", 3, 0, 2, "acme/web:x").intake?.detail).toBe(0);
-  expect(reduce({ ...v, intake: { sel: 0, detail: 0, of: "acme/web:x" } }, "left", 3, 0, 2, "acme/web:x").intake).toEqual({ sel: 0 });
+  const inDetail = { ...v, intake: { sel: 0, detail: 0, of: "acme/web:x" } };
+  expect(reduce(inDetail, "left", 3, 0, 2, "acme/web:x").intake).toEqual({ sel: 0 });
+  const detailHelp = reduce(inDetail, "help", 3, 0, 2, "acme/web:x");
+  expect(detailHelp.help).toBe(true);
+  expect(reduce(detailHelp, "back", 3, 0, 2, "acme/web:x")).toEqual(inDetail);
+  expect(reduce(detailHelp, "left", 3, 0, 2, "acme/web:x")).toEqual(inDetail);
 });
 
 test("t toggles the embedded tree only in the maximised view and never closes intake or team", () => {
@@ -336,11 +341,21 @@ test("D6: help rows match action() over KEYS plus g/G/Shift-Tab and / filter, ar
     expect(rendered).toHaveLength(24);
     for (const line of rendered) expect(Bun.stringWidth(line.map((x) => x.t).join(""))).toBe(80);
     const body = rendered.map((l) => l.map((x) => x.t).join("")).join("\n");
+    expect(rendered.at(-1)!.map((x) => x.t).join("")).toContain("?/esc close help");
+    expect(rendered.at(-1)!.map((x) => x.t).join("")).toContain("q quit");
     for (const row of HELP_ROWS[view]) expect(body).toContain(row.what);
     if (view !== "tickets") {
       expect(body).not.toContain("copy ticket ID");
       expect(body).not.toContain("filter tickets");
       expect(body).not.toContain("phase tree");
     }
+    const withFlash = helpOverlay(bases[view], 80, P, view, "copied PER-1");
+    expect(withFlash.at(-1)!.map((x) => x.t).join("")).toContain("copied PER-1");
+    expect(withFlash.at(-1)!.map((x) => x.t).join("")).toContain("?/esc close help");
+    expect(withFlash.at(-1)!.map((x) => x.t).join("")).toContain("q quit");
   }
+  const errIntake = { timer: "ok" as const, rules: [], errors: 1 };
+  const okIntake = { timer: "ok" as const, rules: [], errors: 0 };
+  expect(headerChips(undefined, errIntake, undefined, 0, P).short.map((x) => x.t).join("")).toContain("intake ✕1");
+  expect(headerChips(undefined, okIntake, undefined, 0, P).short).toEqual([]);
 });
