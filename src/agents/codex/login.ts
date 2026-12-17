@@ -175,7 +175,7 @@ const tomlTable = (o: [string, string][]) => (o.length ? `{ ${o.map(([k, v]) => 
 const ref = (v: string) => /^\$\{(.+)\}$/.exec(v)?.[1];
 const BEARER = /^Bearer \$\{(.+)\}$/;
 
-// A `${NAME}` reference becomes a variable Codex reads from the session env, which holds the phantom.
+// A `${NAME}` reference becomes a variable Codex reads from the session env, which holds the phantom under nono and the key under none.
 function codexMcp(servers: Record<string, McpServer>) {
   return Object.entries(servers).map(([name, s]) => {
     const lines = [`[mcp_servers.${name}]`];
@@ -320,6 +320,17 @@ export async function refreshCodexCopies(io: Io, sessions: () => { win: string; 
   }
 }
 
+function loginTokens(dir: string): string[] {
+  const text = readIn(dir, "auth.json", MAX_AUTH) ?? "{}";
+  let t: any;
+  try {
+    t = JSON.parse(text)?.tokens ?? {};
+  } catch {
+    throw new Error("auth.json is not valid JSON");
+  }
+  return ["access_token", "refresh_token", "id_token"].map((k) => t[k]).filter((v): v is string => typeof v === "string" && v.length > 0);
+}
+
 export function codexSource(home: (wt: string) => string): AuthSource {
   const health: AuthSource["health"] = (io) => {
     try {
@@ -356,6 +367,7 @@ export function codexSource(home: (wt: string) => string): AuthSource {
       return {
         ...(purpose === "judge" && { domains: ["chatgpt.com"] }),
         files: () => ({ [join(dir, "auth.json")]: login, ...(id && { [codexAccount(dir)]: accountRecord(id, copy.tokens.access_token) }) }),
+        ...(purpose === "judge" && { tokens: () => loginTokens(dir) }),
       };
     },
     passRefresh: (io, live, windows) => refreshCodexCopies(io, () => live().map((s) => ({ ...s, dir: home(s.wt) })), windows),

@@ -19,14 +19,6 @@ for a in "$@"; do
   esac
 done
 
-if [ "$sandbox" = none ] && [ ! -e tender.json ]; then
-  list=; for r in ${repos[@]+"${repos[@]}"}; do list+="${list:+, }\"$r\""; done
-  echo "REFUSED: --sandbox=none runs as a runner of a hub served elsewhere, one session at a time; this script writes no such tender.json. Write one, then run setup again:"
-  echo "  { \"host\": \"$host\", \"defaults\": { \"sandbox\": \"none\" }, \"repos\": [${list:-\"owner/repo\"}], \"runner\": { \"hub\": \"https://<hub>\", \"token\": \"file:node.token\", \"maxConcurrent\": 1 } }"
-  echo "then tender join <code> from the hub's tender agent new (docs/deploying.md)."
-  exit 1
-fi
-
 link() {
   if [ -L "$2" ]; then echo "ok   $2"; return; fi
   if [ -e "$2" ]; then echo "skip $2 (exists, not a symlink)"; return; fi
@@ -44,7 +36,7 @@ link ~/.claude/skills ~/.codex-tender/skills
 
 if [ ! -e ~/.codex-tender/config.toml ]; then
   cat > ~/.codex-tender/config.toml <<TOML
-# tender: the sandbox is nono (or the VM); Codex's own sandbox and approvals are off.
+# tender: nono is the sandbox, or none with sandbox "none"; Codex's own sandbox and approvals are off.
 sandbox_mode = "danger-full-access"
 approval_policy = "never"
 
@@ -80,7 +72,7 @@ fi
 clis=$(bun -e 'import { loadConfig } from "./src/config/config"; import { AGENT_NAMES, AGENTS, optedIn } from "./src/agents"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(AGENT_NAMES.filter((a) => optedIn(c, a)).map((a) => AGENTS[a].binary).join(" "))' 2>/dev/null || echo claude codex)
 for c in $clis; do command -v "$c" >/dev/null && echo "ok   $c" || echo "WARN: $c not on PATH; sessions that use it cannot start"; done
 
-sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(Object.values(c.repos).map((r) => r.sandbox).join(" "))' 2>/dev/null || echo nono none) "
+sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; try { const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(Object.values(c.repos).map((r) => r.sandbox).join(" ")); } catch (e) { console.error(`FAILED: tender.json: ${(e as Error).message}`); process.exit(1); }') " || { echo "fix tender.json, then run setup again"; exit 1; }
 case $sandboxes in
   *" nono "*)
     if ! command -v nono >/dev/null; then
@@ -111,7 +103,7 @@ todos=$(bun -e '
 grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent and needs-human in the team, and set LINEAR_API_KEY in .env."
 grep -Eq '"tracker": *"plane"' tender.json && echo "Plane sources: set baseUrl, workspace and project in tender.json, PLANE_API_KEY in .env, and see docs/trackers/plane.md."
 grep -Eq '"tracker": *"clickup"' tender.json && echo "ClickUp sources: set team and space (and prefix, with Custom Task IDs) in tender.json, CLICKUP_API_KEY in .env, and see docs/trackers/clickup.md."
-case $sandboxes in *" nono "*) bun tender.ts runner doctor || { echo "WARN: tender runner doctor reported failures (exit $?)"; todo=1; } ;; esac
+bun tender.ts runner doctor || { echo "WARN: tender runner doctor reported failures (exit $?)"; todo=1; }
 [ "$todo" = 0 ] && echo "Setup done. Next: scripts/run.sh"
 grep -Eq '"sources": *\[\]' tender.json && echo "No tracker: add work with \`bun tender.ts task new <owner/repo> <title>\`; scripts/run.sh runs it on a local hub."
 exit 0

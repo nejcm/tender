@@ -23,7 +23,7 @@ Never the real config, repos, trackers or logins.
 ## Environment
 
 - **Sandboxed lanes:** one Linux VM with Landlock (ABI 4 or later) and nono, set up with `scripts/setup.sh` ([Requirements](setup.md#1-requirements)); repos use `sandbox: "nono"`. `tender runner doctor` passes before any scenario.
-- **`none` lane:** a host where nono cannot run, with a kernel or container runtime without Landlock (or a seccomp profile that blocks it), running a runner with `sandbox: "none"`; a rootless container on a Landlock kernel still runs nono, so a container alone is not this lane. Config load allows `none` only on a runner of a served hub with `runner.maxConcurrent: 1` and no `hub` section ([On a VM](setup.md#on-a-vm)), so this lane joins the VM's `hub serve`.
+- **`none` lane:** a host where nono cannot run, with a kernel or container runtime without Landlock (or a seccomp profile that blocks it), running a runner with `sandbox: "none"`; a rootless container on a Landlock kernel still runs nono, so a container alone is not this lane. This lane joins the VM's `hub serve` ([On a VM](setup.md#on-a-vm)) or runs its own [local hub](config.md#local-hub).
 
 ## Reset
 
@@ -108,7 +108,7 @@ Spend cap for agent runs: ____
 | Trust per path | Repo `autoMerge: "off"`, a `trust` rule lifting `docs/**` to `all`, host `all` | Two tickets, one under `docs/`, one outside | Only the `docs/` one merges ([Auto-merge](auto-merge.md)) | | |
 | Critical paths | `criticalPaths` set | Ticket touching one | Never auto-merged | | |
 | Escape hatches | Repo `autoMerge: "all"` | A sample of the hatches in [Auto-merge](auto-merge.md) (a comment directive, a skipped test, a bidi character, a repo `escapeHatches` regex), one hand push each to one open PR | Each not merged, with `tender: not auto-merged: adds escape hatch` | | |
-| Intake script | Repo intake rule enabled | `tender intake`, a sandboxed runner runs the scheduled task, `tender intake` again | First run schedules an `intake` task; the second files the deduped tickets, not ready until `autoLabel` ([Intake](intake.md)) | | |
+| Intake script | Repo intake rule enabled | `tender intake`, a runner runs the scheduled task, `tender intake` again | First run schedules an `intake` task; the second files the deduped tickets, not ready until `autoLabel` ([Intake](intake.md)) | | |
 | Intake rules | Rule with `autoLabel` | Signal that meets it | Ticket filed ready | | |
 | Judge | `hub.judge` set, open intake tickets | `tender intake`, a runner answers the ask, `tender intake` again | Verdicts filed as ticket comments on the second run ([Judge](intake.md#judge)) | | |
 | Tracker: GitHub | GitHub repo | Phase 1 pickup row | Passes | | |
@@ -147,6 +147,7 @@ Shape as in [Deploying a hub](deploying.md). A served hub grants a runner no ses
 | Remote hub | `hub serve` on its own host | [Verify a deployment](deploying.md#verify-a-deployment) | Every step passes | | |
 | Two runner hosts | Two VMs joined to the hub, `runner.maxConcurrent: 1` on each | Two ready tickets, both live at once | One per host, no double claim | | |
 | Two pods, one image | Two containers from one image, secrets only from env | Two ready tickets | Both work; no secret on disk in the image | | |
+| `none` host, local hub | The `none` lane on its own [local hub](config.md#local-hub), `runner.maxConcurrent: 2`, `hub.judge` set, a `sandbox: "none"` repo with one `secrets` entry and an intake rule | `tender runner doctor`; two ready tickets; `tender intake` twice | Doctor prints the `WARN sandbox "none"` lines and fails none for them; both sessions live at once, each in its own clone with the secret's real value in its env; the intake script and the judge run without nono and the deduped tickets are filed ([Without a sandbox](sandbox.md#without-a-sandbox)) | | |
 | Runner identity | Hosts joined with their own tokens | `tender status` | Each node listed under its own name | | |
 | Leases across hosts | One host's network cut mid-session | Keep it cut past the 5-minute lease, 10 more minutes of grace after its token's last use, and a sweep | Claim orphaned, then requeued and taken by the other ([Availability](deploying.md#availability)) | | |
 | One setup-token, two hosts | Same Claude token on both | A session on each | Both authenticate | | |

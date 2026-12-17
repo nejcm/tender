@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { feedbackWarnings, parseConfig } from "../src/config/config";
+import { feedbackWarnings, noneWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
@@ -47,17 +47,40 @@ test("config: defaults applied and errors listed", () => {
   expect(err(raw({ defaultHost: true }))).toContain("defaultHost: unknown top-level key");
 });
 
-test("sandbox none only on a runner of a remote hub with no hub section, one session at a time", () => {
-  const needs = 'repos[0] (acme/web).sandbox: "none" needs runner.hub and no "hub" section';
-  expect(() => config({ defaults: { sandbox: "none" }, runner: { maxConcurrent: 1 } })).toThrow(needs);
-  expect(() => config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }], runner: { maxConcurrent: 1 } })).toThrow(needs);
-  expect(() => config({ defaults: { sandbox: "none" }, runner: { ...NODE, maxConcurrent: 1 } })).toThrow(needs);
-  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: undefined, dev: NODE })).toThrow(needs);
-  expect(web(config({ defaults: { sandbox: "none" }, ...BARE })).sandbox).toBe("none");
-  const one = 'runner.maxConcurrent: must be 1 with sandbox "none" (acme/web)';
-  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: NODE })).toThrow(one);
-  expect(() => config({ defaults: { sandbox: "none" }, hub: undefined, runner: { ...NODE, maxConcurrent: 2 } })).toThrow(one);
-  expect(() => config({ repos: [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b", sandbox: "none" }], hub: undefined, runner: { ...NODE, maxConcurrent: 3 } })).toThrow('must be 1 with sandbox "none" (acme/api)');
+test("sandbox none loads on any host shape and any runner.maxConcurrent; other sandbox values are refused", () => {
+  const two = [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b", sandbox: "none" }];
+  for (const [over, max] of [
+    [{ defaults: { sandbox: "none" }, runner: { maxConcurrent: 3 } }, 3],
+    [{ defaults: { sandbox: "none" }, runner: { ...NODE, maxConcurrent: 2 } }, 2],
+    [{ defaults: { sandbox: "none" }, hub: undefined, runner: { ...NODE, maxConcurrent: 4 } }, 4],
+    [{ repos: two, runner: { maxConcurrent: 3 } }, 3],
+  ] as const) {
+    const c = config(over);
+    expect(c.maxConcurrent).toBe(max);
+    expect(Object.values(c.repos).some((r) => r.sandbox === "none")).toBe(true);
+  }
+  expect(config({ repos: two, runner: { maxConcurrent: 3 } }).repos["acme/web"]!.sandbox).toBe("nono");
+  for (const sandbox of ["vm", "None", ""]) expect(() => config({ defaults: { sandbox }, runner: { maxConcurrent: 2 } })).toThrow('defaults.sandbox: "nono" | "none" (here or in defaults)');
+});
+
+test("noneWarnings: empty without a none repo; names the none repos and what this host holds, adds the gh-login line on a local hub without an App and the nono repos on a mixed host", () => {
+  expect(noneWarnings(config())).toEqual([]);
+  const reach = (held: string) => `WARN sandbox "none" (acme/web): sessions, intake scripts and the judge run as you with no sandbox: they can read and write what your user can, ${held}every .env key (intake rule secrets included), other sessions' <ID>.ghtoken, your gh login included`;
+  const store = "the hub store with owner.token and node.token, ";
+  const trust = 'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust';
+  const ignored = 'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there';
+  const gh = `WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs with this host's own git and gh credentials (git's credential helper or SSH keys, which may be another account than your gh login, or none), not a token tender scopes to the repo`;
+  const hubStore = "the hub store, ";
+  const token = "this runner's hub token file (runner.token), ";
+  expect(noneWarnings(config({ defaults: { sandbox: "none" } }))).toEqual([reach(store), trust, gh, ignored]);
+  expect(noneWarnings(config({ defaults: { sandbox: "none" }, ...BARE }))).toEqual([reach(token), trust, ignored]);
+  expect(noneWarnings(config({ defaults: { sandbox: "none" }, runner: NODE }))).toEqual([reach(hubStore + token), trust, ignored]);
+  const key = join(root, "app.pem");
+  writeFileSync(key, "k", { mode: 0o600 });
+  expect(noneWarnings(config({ defaults: { sandbox: "none" }, hub: { githubApp: { id: 1, key: `file:${key}` } } }))).toEqual([reach(`${store}the GitHub App key, `), trust, ignored]);
+  const mixed = noneWarnings(config({ repos: [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b", sandbox: "none" }, { name: "acme/cli", path: "/c" }] }));
+  expect(mixed[0]).toStartWith('WARN sandbox "none" (acme/api): ');
+  expect(mixed.at(-1)).toBe('WARN sandbox "none": its sessions can read the clones and secrets files of this host\'s nono repos (acme/web, acme/cli)');
 });
 
 test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
@@ -153,7 +176,11 @@ test.skipIf(process.getuid?.() === 0)("a repo path that cannot be resolved for a
 
 test("example config validates", () => {
   const raw = JSON.parse(readFileSync(join(TENDER_DIR, "tender.example.json"), "utf8"));
-  expect(parseConfig(raw, TENDER_DIR).sources.length).toBeGreaterThan(0);
+  const parsed = parseConfig(raw, TENDER_DIR);
+  expect(parsed.sources.length).toBeGreaterThan(0);
+  expect(Object.values(parsed.repos).map((r) => r.sandbox)).toEqual(Object.values(parsed.repos).map(() => "nono"));
+  const none = { ...raw, defaults: { ...raw.defaults, sandbox: "none" }, repos: [{ name: "acme/web", feedbackAuthors: [] }], hub: { ...raw.hub, sources: [] } };
+  expect(web(parseConfig(none, TENDER_DIR)).sandbox).toBe("none");
 });
 
 test("config: repo overrides of the wrong type are rejected, not replaced by defaults", () => {
@@ -209,11 +236,16 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
   bad({ mcpServers: { s: { command: "x", domains: ["*.*"] } } }, "mcpServers.s.domains: ");
   bad({ mcpServers: { "a b": { command: "x" } } }, "mcpServers.a b: name of 1-64");
   for (const k of ["ANTHROPIC_API_KEY", "GITHUB", "PATH", "lower", "NONO_X", "LC", "LC_FOO"]) bad({ repos: [{ name: "acme/web", secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
+  for (const k of ["UID", "EUID", "PPID", "SHELLOPTS", "BASHOPTS", "BASH_ENV", "RANDOM", "SECONDS", "IFS", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "GIT_TRACE", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE", "GIT_SSH_COMMAND", "GIT_TOKEN", "GH_DEBUG", "TMUX", "TMUX_PANE", "NODE_OPTIONS", "ENV", "PYTHONSTARTUP", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "PROMPT_COMMAND", "PS4", "XDG_STATE_HOME", "ALL_PROXY"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
+  expect(web(config({ repos: [{ name: "acme/web", sandbox: "none", secrets: { UIDS: fc, MY_UID: fc } }] })).secrets).toEqual({ UIDS: fc, MY_UID: fc });
+  for (const k of ["PWD", "OLDPWD", "PIPESTATUS", "COMP_WORDBREAKS"]) for (const sandbox of ["nono", "none"]) bad({ repos: [{ name: "acme/web", sandbox, secrets: { [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   for (const k of ["GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "HTTPS_PROXY", "SSL_CERT_FILE", "BROWSER"]) bad({ repos: [{ name: "acme/web", secrets: { FC: fc, [k]: fc } }] }, `repos[0] (acme/web).secrets.${k}: an env var name`);
   bad({ repos: [{ name: "acme/web", secrets: { FC: fc, FC_BASE_URL: fc } }] }, "repos[0] (acme/web).secrets.FC_BASE_URL: nono sets it to the local proxy URL of the FC secret's route");
   bad({ defaults: { sandbox: "nono", secrets: { FC: fc, FC_BASE_URL: fc } }, repos: ["acme/web"] }, "repos[0] (acme/web).secrets.FC_BASE_URL: nono sets it");
   expect(web(config({ defaults: { sandbox: "nono", secrets: { FC: fc, FC_BASE_URL: fc } }, repos: [{ name: "acme/web", secrets: { FC_BASE_URL: fc } }] })).secrets).toEqual({ FC_BASE_URL: fc });
   expect(web(config({ repos: [{ name: "acme/web", secrets: { FC_BASE_URL: fc, GC: fc } }] })).secrets).toEqual({ FC_BASE_URL: fc, GC: fc });
+  expect(web(config({ repos: [{ name: "acme/web", sandbox: "none", secrets: { FC: fc, FC_BASE_URL: fc } }] })).secrets).toEqual({ FC: fc, FC_BASE_URL: fc });
+  expect(web(config({ defaults: { sandbox: "none", secrets: { FC: fc, FC_BASE_URL: fc } } })).secrets).toEqual({ FC: fc, FC_BASE_URL: fc });
   for (const v of [{ file: key }, { ...fc, url: "http://api.firecrawl.dev" }, { ...fc, format: "Bearer" }, { ...fc, header: "a b" }, { ...fc, extra: 1 }]) bad({ repos: [{ name: "acme/web", secrets: { FC: v } }] }, "repos[0] (acme/web).secrets.FC: { file, url");
   bad({ repos: [{ name: "acme/web", secrets: { FC: { ...fc, file: join(root, "none") } } }] }, `repos[0] (acme/web).secrets.FC.file: ${join(root, "none")} does not exist`);
   chmodSync(key, 0o640);
@@ -221,7 +253,12 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
   chmodSync(key, 0o600);
   symlinkSync(key, join(root, "fc-link"));
   bad({ repos: [{ name: "acme/web", secrets: { FC: { ...fc, file: join(root, "fc-link") } } }] }, "of mode 600 (chmod 600), not a link");
-  bad({ ...BARE, repos: [{ name: "acme/web", sandbox: "none", secrets: { FC: fc } }] }, 'repos[0] (acme/web).secrets: needs sandbox "nono"');
+  const formatted = { ...fc, header: "X-Api-Key", format: "Token {}" };
+  for (const over of [{}, BARE]) expect(web(config({ ...over, repos: [{ name: "acme/web", sandbox: "none", secrets: { FC: formatted } }] })).secrets).toEqual({ FC: formatted });
+  for (const v of [{ ...fc, url: "http://api.firecrawl.dev" }, { file: key }, { ...fc, format: "Bearer" }]) bad({ repos: [{ name: "acme/web", sandbox: "none", secrets: { FC: v } }] }, "repos[0] (acme/web).secrets.FC: { file, url");
+  chmodSync(key, 0o640);
+  bad({ repos: [{ name: "acme/web", sandbox: "none", secrets: { FC: fc } }] }, `repos[0] (acme/web).secrets.FC.file: ${key} must be a regular file of mode 600`);
+  chmodSync(key, 0o600);
   for (const url of ["https://*/mcp", "https://%2a/mcp", "https://*.example.com/mcp"]) {
     bad({ mcpServers: { s: { url } } }, "mcpServers.s: { command, args?, env? } or { url: ");
     bad({ repos: [{ name: "acme/web", secrets: { FC: { ...fc, url } } }] }, "repos[0] (acme/web).secrets.FC: { file, url");
@@ -232,9 +269,12 @@ test("config: mcpServers on the host, secrets and mcp per repo; files private, u
     bad({ repos: [{ name: "acme/web", secrets: { FC: fc } }] }, "must be a regular file of mode 600");
   }
   chmodSync(key, 0o600);
-  const mixed = { ...BARE, repos: [{ name: "acme/web", secrets: { FC: fc } }, { name: "acme/api", path: "/b", sandbox: "none" }] };
-  bad(mixed, 'repos: secrets (acme/web) need every repo on this host under nono: a sandbox "none" session (acme/api)');
-  bad({ ...mixed, defaults: { sandbox: "none" }, repos: [{ name: "acme/web", sandbox: "nono", secrets: { FC: fc } }, { name: "acme/api", path: "/b" }] }, "repos: secrets (acme/web) need every repo");
+  for (const over of [{}, BARE]) {
+    const mixed = config({ ...over, repos: [{ name: "acme/web", secrets: { FC: fc } }, { name: "acme/api", path: "/b", sandbox: "none", secrets: { FC: fc } }] });
+    expect([mixed.repos["acme/web"]!.sandbox, mixed.repos["acme/api"]!.sandbox]).toEqual(["nono", "none"]);
+    expect(mixed.repos["acme/api"]!.secrets).toEqual({ FC: fc });
+  }
+  expect(config({ defaults: { sandbox: "none" }, repos: [{ name: "acme/web", sandbox: "nono", secrets: { FC: fc } }, { name: "acme/api", path: "/b" }] }).repos["acme/web"]!.secrets).toEqual({ FC: fc });
   expect(web(config({ mcpServers, defaults: { sandbox: "nono", mcp: ["firecrawl"] }, repos: [{ name: "acme/web", secrets: { FIRECRAWL_API_KEY: fc } }] })).mcp).toEqual(["firecrawl"]);
   bad({ mcpServers, defaults: { sandbox: "nono", mcp: ["firecrawl"] } }, "repos[0] (acme/web).mcp: firecrawl uses ${FIRECRAWL_API_KEY}");
 });

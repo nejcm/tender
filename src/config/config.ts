@@ -44,6 +44,29 @@ export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>) =>
     const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none" && uses.get(r.key)?.has(a)).map((r) => r.key);
     return bare.length ? [`WARN ${a} api-key: sandbox "none" sessions (${bare.join(", ")}) see the real key`] : [];
   });
+/** What `runner doctor` says once when any repo runs with `sandbox: "none"`; empty otherwise. */
+export const noneWarnings = (cfg: Config) => {
+  const repos = Object.values(cfg.repos);
+  const bare = repos.filter((r) => r.sandbox === "none").map((r) => r.key);
+  if (!bare.length) return [];
+  const boxed = repos.filter((r) => r.sandbox === "nono").map((r) => r.key);
+  const remote = cfg.node && !cfg.node.local;
+  const held = [
+    ...(cfg.hub ? [remote ? "the hub store" : "the hub store with owner.token and node.token"] : []),
+    ...(cfg.hub?.githubApp ? ["the GitHub App key"] : []),
+    ...(remote ? ["this runner's hub token file (runner.token)"] : []),
+    "every .env key (intake rule secrets included)",
+    "other sessions' <ID>.ghtoken",
+    "your gh login",
+  ];
+  return [
+    `WARN sandbox "none" (${bare.join(", ")}): sessions, intake scripts and the judge run as you with no sandbox: they can read and write what your user can, ${held.join(", ")} included`,
+    'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust',
+    ...(cfg.hub && !remote && !cfg.hub.githubApp ? [`WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs with this host's own git and gh credentials (git's credential helper or SSH keys, which may be another account than your gh login, or none), not a token tender scopes to the repo`] : []),
+    'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there',
+    ...(boxed.length ? [`WARN sandbox "none": its sessions can read the clones and secrets files of this host's nono repos (${boxed.join(", ")})`] : []),
+  ];
+};
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
@@ -51,6 +74,8 @@ export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
+// Bash would not set these from a none session's launch script, or exporting them changes how that script runs.
+const CONTROL_NAME = /^(BASHOPTS|SHELLOPTS|UID|EUID|PPID|BASHPID|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|EPOCHSECONDS|EPOCHREALTIME|GROUPS|FUNCNAME|DIRSTACK|OPTIND|SHLVL|IFS|PWD|OLDPWD|PIPESTATUS|COMP_WORDBREAKS)$/;
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -213,7 +238,6 @@ export function parseConfig(raw: any, base: string): Config {
     };
     check(r.baseBranch === undefined || validBranch(r.baseBranch), `${at}.baseBranch: invalid`);
     check(["nono", "none"].includes(r.sandbox), `${at}.sandbox: "nono" | "none" (here or in defaults)`);
-    check(r.sandbox !== "none" || (run?.hub !== undefined && !hub), `${at}.sandbox: "none" needs runner.hub and no "hub" section: with none, a session could read a hub's store and tokens on this host`);
     check(r.maxConcurrent === undefined || posInt(r.maxConcurrent), `${at}.maxConcurrent: positive integer`);
     check(r.maxInReview === undefined || posInt(r.maxInReview), `${at}.maxInReview: positive integer`);
     check(AUTO_MERGE.includes(r.autoMerge), `${at}.autoMerge: ${AUTO_MERGE.map((m) => `"${m}"`).join(" | ")}`);
@@ -224,15 +248,14 @@ export function parseConfig(raw: any, base: string): Config {
     check(["curated", "open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "curated" | "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
     check(obj(r.secrets), `${at}.secrets: object of env var name to { file, url, header?, format? }`);
     for (const [k, x] of Object.entries(obj(r.secrets) ? r.secrets : {})) {
-      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_ or GIT_CONFIG_ names, those prefixes bare, or a name a session gets: PATH, HOME, USER, TERM, XDG_CONFIG_HOME, GIT_AUTHOR_NAME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …)`);
+      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`) && !CONTROL_NAME.test(k), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_, GIT_, LD_, DYLD_ or BASH_ names, those prefixes bare, a name a session gets: PATH, HOME, USER, TERM, TMUX_PANE, XDG_CONFIG_HOME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …, a runtime one: NODE_OPTIONS, PYTHONPATH, ENV, PS4, …, or a bash special variable: UID, SHELLOPTS, RANDOM, …)`);
       const route = k.replace(/_BASE_URL$/, "");
-      check(!key || route === k || !Object.hasOwn(r.secrets, route), `${at}.secrets.${k}: nono sets it to the local proxy URL of the ${route} secret's route: rename it`);
+      check(!key || r.sandbox !== "nono" || route === k || !Object.hasOwn(r.secrets, route), `${at}.secrets.${k}: nono sets it to the local proxy URL of the ${route} secret's route: rename it`);
       check(obj(x) && Object.keys(x).every((y) => SECRET_KEYS.includes(y)) && str(x.file) && https(x.url) && (x.header === undefined || (typeof x.header === "string" && HEADER.test(x.header))) && (x.format === undefined || (typeof x.format === "string" && x.format.includes("{}"))), `${at}.secrets.${k}: { file, url: "https://…", header?: a header name, format?: a template with "{}" }`);
       const st = obj(x) && str(x.file) ? lstatSync(x.file, { throwIfNoEntry: false }) : undefined;
       check(!st || (st.isFile() && (st.mode & 0o7777) === 0o600), `${at}.secrets.${k}.file: ${x?.file} must be a regular file of mode 600 (chmod 600), not a link`);
       check(!obj(x) || !str(x.file) || st, `${at}.secrets.${k}.file: ${x?.file} does not exist`);
     }
-    check(r.sandbox !== "none" || !obj(r.secrets) || !Object.keys(r.secrets).length, `${at}.secrets: needs sandbox "nono": a key reaches a session only as a nono phantom`);
     check(Array.isArray(r.mcp) && r.mcp.every((n: unknown) => typeof n === "string" && Object.hasOwn(mcpServers, n)), `${at}.mcp: array of names in mcpServers`);
     check(Array.isArray(r.agentClis) && r.agentClis.every((n: unknown) => typeof n === "string" && Object.hasOwn(AGENT_CLIS, n)), `${at}.agentClis: array of ${Object.keys(AGENT_CLIS).map((n) => `"${n}"`).join(", ")}`);
     // Checked on each merged repo entry only: defaults may pick a server whose keys each repo sets.
@@ -264,10 +287,6 @@ export function parseConfig(raw: any, base: string): Config {
     keys.push(key);
     ats[key] = at;
   }
-  const bare = keys.filter((k) => repos[k]!.sandbox === "none");
-  const keyed = keys.filter((k) => obj(repos[k]!.secrets) && Object.keys(repos[k]!.secrets).length);
-  check(!bare.length || !keyed.length, `repos: secrets (${keyed.join(", ")}) need every repo on this host under nono: a sandbox "none" session (${bare.join(", ")}) runs as the same user and could read their key files`);
-  check(!bare.length || maxConcurrent === 1, `runner.maxConcurrent: must be 1 with sandbox "none" (${bare.join(", ")}): the container bounds one session only`);
   check(new Set(keys.map((k) => k.toLowerCase())).size === keys.length, "repos: names must be unique ignoring case");
   check(new Set(Object.values(repos).map((r) => r.path)).size === keys.length, "repos: paths must be unique");
   // Cleanup deletes `<ID>.*` in a repo's workspace dir, and intake attempt dirs under `.intake`, so no base clone may sit there.

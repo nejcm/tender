@@ -107,7 +107,7 @@ test("a repo at its own maxConcurrent gets no session from the pull, only its in
   expect([state(judge), state(web)]).toEqual(["done", "open"]);
 });
 
-test("under the review cap a pass pulls only intake work and feedback rounds, the same for an unsandboxed repo without intake", async () => {
+test("under the review cap a pass pulls only intake work and feedback rounds, the same for an unsandboxed repo", async () => {
   const h = nodeSetup();
   const a = h.node("a");
   a.cfg.maxInReview = 0;
@@ -117,11 +117,11 @@ test("under the review cap a pass pulls only intake work and feedback rounds, th
   expect([a.starts(), h.state()]).toEqual([0, "open"]);
   a.cfg.repos["acme/web"]!.sandbox = "none";
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent.at(-1)).toEqual({ max: 2, repos: ["acme/web"], review_full: ["acme/web"], skip: [] });
+  expect(sent.at(-1)).toEqual({ max: 2, repos: ["acme/web"], review_full: ["acme/web"], intake: true, skip: [] });
   expect([a.starts(), h.state()]).toEqual([0, "open"]);
   a.cfg.maxInReview = undefined;
   await a.run(fakeTracker({ ready: [t1()] }).tr);
-  expect(sent.at(-1)).toEqual({ max: 2, repos: ["acme/web"], skip: [] });
+  expect(sent.at(-1)).toEqual({ max: 2, repos: ["acme/web"], intake: true, skip: [] });
 });
 
 test("between passes the runner waits on claim-next and starts a task within a second of it opening", async () => {

@@ -41,7 +41,7 @@ On the hub host:
 2. `bun scripts/service.ts hub` installs `tender-hub.service`.
 3. `tender hub owner-token <you>` prints your owner token; keep it in a password manager.
 4. `tender hub link <you> github <login> owner` so your ticket comments carry owner trust.
-5. If this host also runs agents, point its runner at the served hub: set `runner.hub` to the URL `hub.listen` serves (`http://127.0.0.1:7420` by default) and `runner.token` to `file:node.token`, run `tender agent new <host>` and `tender join <code>`, then install `node` and `run` (`bun scripts/service.ts node`, `scripts/run.sh service`). Without `runner.hub`, `node` has no hub URL to follow and `tender runner run` refuses the store lock `hub serve` holds. The runner must keep `sandbox: "nono"`.
+5. If this host also runs agents, point its runner at the served hub: set `runner.hub` to the URL `hub.listen` serves (`http://127.0.0.1:7420` by default) and `runner.token` to `file:node.token`, run `tender agent new <host>` and `tender join <code>`, then install `node` and `run` (`bun scripts/service.ts node`, `scripts/run.sh service`). Without `runner.hub`, `node` has no hub URL to follow and `tender runner run` refuses the store lock `hub serve` holds. A `sandbox: "none"` session on this host can read the hub's store and keys.
 
 The hub's service `gh` login posts the owner alerts of tasks with no ticket as PR comments, also with `githubApp` set, whose tokens cover only worker pushes and PR creation: give that login PR comment permission on the hub's repos.
 

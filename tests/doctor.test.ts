@@ -7,6 +7,7 @@ import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
 import { BARE, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot } from "./helpers";
 import { TENDER_DIR } from "../src/util";
+import { noneWarnings } from "../src/config/config";
 
 useTempRoot();
 
@@ -75,16 +76,36 @@ test("doctor: the probe script's lines parse back through real bash; unsandboxed
   ]);
 });
 
-test("doctor: every repo on sandbox none, or macOS, prints no sandbox and the manual checks that still apply, and passes", async () => {
-  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" }, ...BARE }), "linux"], [config(), "darwin"]] as const) {
+test("doctor: any repo on sandbox none prints the none warning once, on macOS a host with a nono repo prints no sandbox; each prints the manual checks that still apply, probes nothing and passes", async () => {
+  const mixed = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }] });
+  for (const [cfg, platform] of [[config({ defaults: { sandbox: "none" } }), "linux"], [config({ defaults: { sandbox: "none" }, ...BARE }), "linux"], [config({ defaults: { sandbox: "none" } }), "darwin"], [config(), "darwin"], [mixed, "darwin"]] as const) {
     const { io, cmds } = fakeIo();
     const lines: string[] = [];
     expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), platform)).toBe(true);
-    expect(lines[0]).toBe("no sandbox: the VM is the boundary");
+    const warned = noneWarnings(cfg);
+    const repos = Object.values(cfg.repos);
+    expect(warned.length > 0).toBe(repos.some((r) => r.sandbox === "none"));
+    for (const w of warned) expect(lines.filter((l) => l === w).length).toBe(1);
+    expect(lines.includes("no sandbox: the VM is the boundary")).toBe(repos.some((r) => r.sandbox === "nono"));
     expect(lines.join("\n")).toContain("git push -u origin");
     expect(lines.join("\n")).not.toContain("skills load");
     expect(cmds).toEqual([]);
   }
+});
+
+test("doctor: a mixed host prints the none warning once beside the nono probes, and passes", async () => {
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }] });
+  const { io } = fakeIo((a) => {
+    if (a[0] !== "nono") return;
+    const [dir] = scratch();
+    return { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!, join(root, dir!, "wt.tmpdir"))].join("\t")).join("\n") };
+  });
+  const lines: string[] = [];
+  expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(noneWarnings(cfg).at(-1)).toBe('WARN sandbox "none": its sessions can read the clones and secrets files of this host\'s nono repos (acme/web)');
+  for (const w of noneWarnings(cfg)) expect(lines.filter((l) => l === w).length).toBe(1);
+  expect(lines).toContain("tender-claude (network curated):");
+  expect(lines).not.toContain("no sandbox: the VM is the boundary");
 });
 
 test("doctor: each existing base clone ls-remotes its origin with tender's git auth; a failure names the repo and fails, a missing clone is skipped", async () => {

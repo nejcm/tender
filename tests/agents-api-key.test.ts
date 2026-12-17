@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENTS } from "../src/agents";
@@ -83,6 +84,68 @@ test("a shared API-key source stores its env var or a pasted key as a private fi
   expect([readFileSync(path, "utf8"), readFileSync(join(root, "elsewhere"), "utf8")]).toEqual(["pasted-key", "old"]);
   expect(source.health(io, true)).toEqual({ status: "ok" });
   await expect(source.store(io, flow({}, ""))).rejects.toThrow("one line of printable characters");
+});
+
+test("unsandboxed, an API-key source gives the primary and the judge the key's export, the judge only its own setup, never the session's, and a helper or probe nothing; the judge reports the key for its output check", async () => {
+  const io = fakeIo().io;
+  const target = { dir: join(root, "j"), nono: false, purpose: "judge" } as const;
+  const generic = (setup?: { session: string; judge?: string }) => apiKey("example", "provider-key", { upstream: "https://api.example.com", env_var: "EXAMPLE_API_KEY" }, setup);
+  writeFileSync(join(root, "provider-key"), "example-key", { mode: 0o600 });
+  for (const agent of ["claude", "codex", "antigravity"] as const) fakeApiKey(agent);
+  const sources = [
+    [generic({ session: "S", judge: "J" }), "S", "J"],
+    [generic({ session: "S" }), "S", undefined],
+    [generic(), undefined, undefined],
+    [AGENTS.claude.auth["api-key"]!, expect.stringContaining(".claude.json"), undefined],
+    [AGENTS.claude.auth.token!, undefined, undefined],
+    [AGENTS.codex.auth["api-key"]!, expect.stringContaining("auth.json"), expect.stringContaining("auth.json")],
+    [AGENTS.antigravity.auth["api-key"]!, ":", ":"],
+  ] as const;
+  for (const [source, session, judge] of sources) {
+    const primary = await source.resolve(io, { ...target, purpose: "primary" });
+    const judged = await source.resolve(io, target);
+    expect([primary.sandboxSetup, primary.tokens, judged]).toEqual([session, undefined, { shellEnv: primary.shellEnv, ...(judge && { sandboxSetup: judge }), tokens: expect.any(Function) }]);
+    expect(judged.tokens!()).toEqual([readFileSync(join(root, source.file!), "utf8").replace(/[\r\n]+$/, "")]);
+    expect(primary.shellEnv).toStartWith("{ set +x; } 2>/dev/null\n");
+    for (const purpose of ["helper", "probe"] as const) expect(await source.resolve(io, { ...target, purpose })).toEqual({});
+  }
+});
+
+test("an unsandboxed judge's key is read once, so a file gone after that read still leaves its output check; a file grown past 4 KiB after its stat is refused", async () => {
+  const io = fakeIo().io;
+  const path = fakeApiKey("claude");
+  const source = AGENTS.claude.auth["api-key"]!;
+  const real = fs.openSync;
+  let opens = 0;
+  const open = spyOn(fs, "openSync").mockImplementation(((p: fs.PathLike, ...rest: never[]) => {
+    if (p === path && opens++) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+    return (real as (...a: unknown[]) => number)(p, ...rest);
+  }) as typeof fs.openSync);
+  try {
+    const judged = await source.resolve(io, { dir: join(root, "j"), nono: false, purpose: "judge" });
+    expect([opens, judged.tokens!()]).toEqual([1, [FAKE_API_KEY]]);
+  } finally {
+    open.mockRestore();
+  }
+  writeFileSync(path, "a".repeat(64 * 1024), { mode: 0o600 });
+  const realStat = fs.fstatSync;
+  const stat = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => Object.assign(realStat(fd), { size: 10 })) as typeof fs.fstatSync);
+  const read = spyOn(fs, "readSync");
+  try {
+    expect(source.health(io, false).status).toBe("broken");
+    expect(read.mock.calls.map((c) => (c as unknown[])[3])).toEqual([4097]);
+  } finally {
+    stat.mockRestore();
+    read.mockRestore();
+  }
+});
+
+test("authCommand runs a source's shellEnv only when asked, before its setup; a resolution without one gets the same command either way", () => {
+  const argv = ["claude", "-p", "x"];
+  expect(authCommand([{ shellEnv: "export A=1\n" }], argv)).toEqual(argv);
+  expect(authCommand([{ shellEnv: "export A=1\n", sandboxSetup: "setup" }], argv, undefined, true)).toEqual(["/bin/bash", "-c", 'set +x\nexport A=1\nsetup\nexec "$@"', "tender-auth", ...argv]);
+  expect(authCommand([{ shellEnv: "export A=1\n" }], argv, undefined, true)).toEqual(["/bin/bash", "-c", 'set +x\nexport A=1\n\nexec "$@"', "tender-auth", ...argv]);
+  for (const auth of [[{ sandboxSetup: "setup" }], [{ domains: ["x"] }]]) expect(authCommand(auth, argv, quote, true)).toEqual(authCommand(auth, argv, quote));
 });
 
 test("an unsandboxed primary session's script exports the key from its private file; Codex also gets its auth.json", async () => {

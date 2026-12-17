@@ -142,7 +142,7 @@ export const lin = (c: Config, i = 0) => c.sources[i] as LinearSource;
 export const src = (over: object = {}) => ({ name: "web", tracker: "github", ...over });
 /** `runner.hub` and `runner.token`: a runner of a remote hub. */
 export const NODE = { hub: "http://hub", token: "file:node.token" };
-/** What `sandbox: "none"` needs: a remote hub, no `hub` section and one session at a time. */
+/** A runner of a remote hub with no `hub` section, one session at a time. */
 export const BARE = { hub: undefined, runner: { ...NODE, maxConcurrent: 1 } };
 /** A solo host; a `hub` or `runner` in `over` merges into its section, `undefined` drops it. */
 export const raw = (over: Record<string, any> = {}) => {
@@ -716,7 +716,8 @@ export async function runIntakeTasks(cfg: Config, io: Io, at: number) {
 export async function runAsks(cfg: Config, io: Io, db: Database, at: number, call?: Parameters<typeof runTask>[5]) {
   const node = db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'node' AND name = 'intake-runner'").get()?.id ?? createIdentity(db, at, "node", "intake-runner");
   for (let c; (c = claimNext(db, at, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) {
-    const out = await runTask(cfg, io, TENDER_DIR, { id: `T-${c.task.id}`, body: c.task.body }, intakeState(db, c.task.id), call);
+    const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(c.task.repo_id)!.slug;
+    const out = await runTask(cfg, io, TENDER_DIR, { id: `T-${c.task.id}`, body: c.task.body, repo }, intakeState(db, c.task.id), call);
     const h = { taskId: c.task.id, attemptId: c.attemptId, fence: c.fence };
     reportResult(db, at, node, "verdict" in out ? { ...h, verdict: parseJudgeResult(out.verdict) } : { ...h, result: parseResult(out.result) });
   }

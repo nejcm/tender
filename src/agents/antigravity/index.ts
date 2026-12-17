@@ -142,7 +142,7 @@ export const antigravity: Agent = {
   optIn: true,
   isolate: true,
   // HOME goes in argv, inside the sandbox: exported before `nono run`, it would move the host's git identity and nono's own $HOME expansion. XDG dirs too, as agy reads them and the profiles pass the host's.
-  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)}${nono ? ` CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}` : ""}`, ["env", ...envArgs(agyDirs(antigravityHome(wt))), ...(a.source === "login" ? [...envArgs(FILE_TOKENS), "agy"] : ["agy", "--settings", quote(GEMINI_MODE)]), "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
+  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)} CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["env", ...envArgs(agyDirs(antigravityHome(wt))), ...(a.source === "login" ? [...envArgs(FILE_TOKENS), "agy"] : ["agy", "--settings", quote(GEMINI_MODE)]), "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
   store: (wt) => [geminiDir(wt), CONVERSATIONS],
   // SQLite with opaque blobs and no recorded cwd: tail, status and hand-off never pick one, so all read as unknown.
   transcripts,

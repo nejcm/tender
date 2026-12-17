@@ -499,6 +499,13 @@ test("repo config: no env var nono sets for its proxy, CA bundles or browser hel
   for (const n of nono) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [TOOL_KEY, ${n}]\n`)])).toContain(`intake[0] (errs).secrets: env var names (no GH_, GITHUB_, LINEAR_, JIRA_, PLANE_, CLICKUP_ or other reserved names); reserved: ${n}`);
 });
 
+test("repo config: no loader, git, shell, runtime or tmux control name can be an intake secret, as none can be a repo secret", () => {
+  const control = ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "GIT_TRACE", "GIT_ASKPASS", "GIT_SSH_COMMAND", "GIT_TOKEN", "BASH_ENV", "NODE_OPTIONS", "NODE_PATH", "ENV", "PYTHONSTARTUP", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "PROMPT_COMMAND", "PS4", "XDG_STATE_HOME", "ALL_PROXY", "TMUX", "TMUX_PANE"];
+  expect(control.filter((n) => !reserved(n))).toEqual([]);
+  for (const n of control) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [TOOL_KEY, ${n}]\n`)])).toContain(`reserved: ${n}`);
+  for (const n of ["NODE_KEY", "PYTHON_KEY", "ENVIRONMENT", "PS5"]) expect(reserved(n)).toBe(false);
+});
+
 test("repo config: a registered adapter's tracker block parses through its parseRepo, and its secrets are reserved", async () => {
   const odd = "tracker:\n  odd:\n    space: web\n";
   const secret = (s: string) => errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${s}]\n`)]);

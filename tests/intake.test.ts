@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { autoLabels, changed, intakeSource, marker, ticketAt } from "../src/intake";
 import { parseCollect, parseRecheck } from "../src/intake-protocol";
 import { intake } from "../src/hub/intake-rules";
@@ -598,11 +598,15 @@ test("sandbox: loopback gives the script its own network namespace, egress still
   expect(plain.runs[0]!.profile.linux.isolate).toBeUndefined();
 });
 
-test("sandbox: nono even for a repo whose sessions run without it", async () => {
+test("sandbox: none for a repo whose sessions run without it, on the same scratch clone, state file and env", async () => {
   const s = setup(() => ({ out: "" }));
   s.cfg.repos["acme/web"]!.sandbox = "none";
   await s.go();
-  expect(s.runs[0]!.argv.slice(0, 2)).toEqual(["nono", "run"]);
+  const [r] = s.runs;
+  const dir = dirname(r!.env!.TENDER_STATE!);
+  expect(dir).toMatch(new RegExp(`^${join(root, ".intake/errs-")}[^/]+$`));
+  expect([r!.argv, r!.profile]).toEqual([[join(dir, "clone", ".tender/intake/errs.sh")], undefined]);
+  expect(Object.keys(r!.env!).sort()).toEqual(["HOME", "LANG", "PATH", "TENDER_RULE", "TENDER_STATE", "TMPDIR"]);
 });
 
 test("filing: the whole body stays within 4000 characters, and a marker in script text cannot pose as another key's", async () => {
