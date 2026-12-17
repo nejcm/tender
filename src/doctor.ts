@@ -1,12 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { which } from "@nejcm/oncue";
 import { feedbackWarnings, keyWarnings, noneWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
-import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { agentExeGrant, cloned, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, plantedExe, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
@@ -150,6 +151,66 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   return agents;
 }
 
+async function usedAgents(cfg: Config, io: Io) {
+  const used = await agentsOf(io, Object.values(cfg.repos), () => {});
+  if (cfg.judge) used.add(cfg.judge.agent);
+  return used;
+}
+
+const semver = (s: string) => s.match(/\b(\d+)\.(\d+)\.(\d+)\b/)?.slice(1).map(Number);
+const older = (a: number[], b: number[]) => (a.map((n, i) => n - b[i]!).find((d) => d !== 0) ?? 0) < 0;
+type Copy = { path: string; real: string; version?: number[]; shown: string };
+const newestOf = (cs: Copy[]) => cs.reduce<Copy | undefined>((n, c) => (!n || older(n.version!, c.version!) ? c : n), undefined);
+const named = (c: Copy) => `${c.path} (${c.shown})`;
+
+/** Each agent CLI the config uses (repo, type and judge agents, `runner.auth`, `agentClis`): every copy on `path` in PATH order, one per real file, with its `--version`, run with `path`, except one sessions can write; warns when their versions differ or the first, the one sessions run, is older than its `MIN_VERSIONS`. */
+export async function cliVersions(cfg: Config, io: Io, path: string, say: (m: string) => void) {
+  const agents = await usedAgents(cfg, io);
+  for (const a of Object.keys(cfg.agentAuth ?? {})) agents.add(a as AgentName);
+  const repos = Object.values(cfg.repos);
+  const bins = AGENT_NAMES.filter((a) => agents.has(a) || repos.some((r) => r.agentClis.includes(AGENTS[a].binary))).map((a) => AGENTS[a].binary);
+  const env = { ...process.env, PATH: path } as Record<string, string>;
+  const planted = plantedExe(cfg, io.home);
+  for (const bin of bins) {
+    const copies: Copy[] = [];
+    for (const dir of path.split(":")) {
+      const exe = dir ? which(bin, dir) : undefined;
+      const real = exe && realpathSync(exe);
+      if (!exe || !real || copies.some((c) => c.real === real)) continue;
+      if (planted(dir, exe, real)) {
+        say(`WARN ${bin}: ${exe} not run: sessions can write it`);
+        continue;
+      }
+      const r = await io.run([exe, "--version"], undefined, 30, { env });
+      const out = r.out.trim().split("\n")[0] ?? "";
+      const version = r.code === 0 ? semver(r.out) : undefined;
+      const shown = r.code !== 0 ? `--version failed: ${r.err.trim().split("\n").at(-1) || `exit ${r.code}`}` : version ? version.join(".") : `version unknown: ${out || "no output"}`;
+      copies.push({ path: exe, real, version, shown });
+    }
+    const [first, ...later] = copies;
+    if (!first) {
+      say(`WARN ${bin}: not on the runner's PATH (${path})`);
+      continue;
+    }
+    say(`${bin}: sessions run ${first.path}${first.real !== first.path ? ` -> ${first.real}` : ""} (${first.shown})`);
+    for (const c of later) say(`${bin}: also on the runner's PATH, later: ${c.path}${c.real !== c.path ? ` -> ${c.real}` : ""} (${c.shown})`);
+    if (!first.version) {
+      const known = later.filter((c) => c.version);
+      const newest = newestOf(known);
+      const behind = newest ? known.filter((c) => older(c.version!, newest.version!)) : [];
+      if (behind.length) say(`WARN ${bin}: copies on the runner's PATH differ: sessions run ${named(first)}, whose version is unknown; the newest is ${named(newest!)}; older: ${behind.map(named).join(", ")}`);
+      continue;
+    }
+    const newer = later.filter((c) => c.version && older(first.version!, c.version));
+    const behind = later.filter((c) => c.version && older(c.version, first.version!));
+    const newest = newestOf(newer);
+    if (newest) say(`WARN ${bin}: sessions run ${named(first)}, older than ${named(newest)} later on the runner's PATH`);
+    else if (behind.length) say(`WARN ${bin}: copies on the runner's PATH differ: sessions run ${named(first)}, the newest; older: ${behind.map(named).join(", ")}`);
+    const min = MIN_VERSIONS[bin];
+    if (min && older(first.version, semver(min.version)!)) say(`WARN ${bin}: sessions run ${named(first)}, older than ${min.version}, which tender needs for ${min.for}`);
+  }
+}
+
 // The warning is for private remotes only; no forge visibility is cached, and doctor adds no API call for it.
 function openWarningSkipped(r: Repo, c: RepoConfig | undefined) {
   const owner = r.key.split("/")[0]!.toLowerCase();
@@ -176,8 +237,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
     if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
   }
   for (const w of await bareKeyWarnings(cfg, quiet, hub && !("error" in hub) ? hub.judge : undefined)) say(w);
-  const used = await agentsOf(quiet, Object.values(cfg.repos), () => {});
-  if (cfg.judge) used.add(cfg.judge.agent);
+  const used = await usedAgents(cfg, quiet);
   for (const name of AGENT_NAMES) {
     const auth = authSource(cfg, name);
     const selected = cfg.agentAuth?.[name];
@@ -272,6 +332,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  await cliVersions(cfg, { ...io, dry: true, event: undefined, log: () => {} }, path, say);
   say(platform === "linux" && SYSTEMD ? "sessions: each in its own systemd user scope" : "sessions: no systemd user manager, so no scopes: a stop kills only the session's tmux window");
   say(`manual checks (docs/setup.md, First-run checklist):\n${MANUAL.filter(([, box]) => boxed || !box).map(([m]) => `  - ${m}`).join("\n")}`);
   return ok;
