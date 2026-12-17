@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Worker } from "../node/worker";
 import { findingLabels } from "../config/profile";
 import type { Io, TaskType, Ticket } from "../types";
-import { withFile } from "../ui/tail";
+import { withFile } from "../agents/agent";
 import { put, readRun } from "../util";
 
 export type PhaseStatus = "todo" | "in-progress" | "done";

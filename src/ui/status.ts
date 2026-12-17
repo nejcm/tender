@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, optedIn, recordedAgent } from "../agents";
-import type { Lookup } from "../agents/agent";
+import { type Lookup, withFile } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
 import { forgeOf } from "../forges";
 import { handedOff, running, windows, winName } from "../session/launcher";
@@ -13,7 +13,7 @@ import { phaseProgress, type PhaseStatus, savedType } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
 import type { AuthState } from "../protocol";
-import { stamp, transcript, withFile } from "./tail";
+import { stamp, transcript } from "./tail";
 import type { Config, Io } from "../types";
 import { clean, mtime } from "../util";
 

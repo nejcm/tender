@@ -279,8 +279,8 @@ export const ownedTranscript = (a: Agent, wt: string, home: string, since: numbe
     .sort((a, b) => b.m - a.m)
     .find((x) => withFile(x.p, (fd) => fdCwd(fd, a.cwd)) === wt)?.p;
 
-export function readTail(a: Agent, wt: string, since: number, home = ""): { records: any[]; mtimeMs: number } | undefined {
-  const p = ownedTranscript(a, wt, home, since);
+export function readTail(a: Agent, wt: string, since: number): { records: any[]; mtimeMs: number } | undefined {
+  const p = ownedTranscript(a, wt, "", since);
   if (!p) return undefined;
   let own: string;
   try {

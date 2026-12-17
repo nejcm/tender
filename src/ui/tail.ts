@@ -8,8 +8,6 @@ import { repoDir, validRepo } from "../config/config";
 import type { Config } from "../types";
 import { clean, diskRepos, mtime, SAFE_ID } from "../util";
 
-export { withFile };
-
 const CHUNK = 256 * 1024;
 
 const seg = new Intl.Segmenter();
