@@ -37,10 +37,17 @@ async function configError(dir: string, parser: string, host: string | undefined
   }
 }
 
+function git(dir: string, ...args: string[]) {
+  const r = Bun.spawnSync(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe" });
+  if (r.exitCode !== 0) throw new Error(`git ${args[0]} exited ${r.exitCode}: ${r.stderr.toString().slice(0, 300)}`);
+  return r.stdout.toString();
+}
+
+// git walks up to an enclosing repo (a version-controlled $HOME), where ls-files lists only the subtree, relative to it.
 function trackedFiles(dir: string) {
-  const r = Bun.spawnSync(["git", "-C", dir, "ls-files", "-z"], { stdout: "pipe", stderr: "pipe" });
-  if (r.exitCode !== 0) throw new Error(`git ls-files exited ${r.exitCode}: ${r.stderr.toString().slice(0, 300)}`);
-  return r.stdout.toString().split("\0").filter(Boolean);
+  const prefix = git(dir, "rev-parse", "--show-prefix").trim();
+  if (prefix) throw new Error(`${dir} is not the top of a git work tree (it is ${prefix} in one); run from the repo root`);
+  return git(dir, "ls-files", "-z").split("\0").filter(Boolean);
 }
 
 function configGlobs(dir: string) {

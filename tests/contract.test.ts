@@ -65,6 +65,14 @@ test("without tender's parser beside it, the config check is skipped and an unpa
   await expect(main([], dir, NO_PARSER)).rejects.toThrow();
 });
 
+test("a dir below the top of an enclosing work tree fails the run instead of checking a subtree", async () => {
+  put("pkg/.tender/config.yaml", "criticalPaths: [src/db/**]\n");
+  put("pkg/src/db/a.ts");
+  await expect(main([], join(dir, "pkg"), NO_PARSER)).rejects.toThrow("not the top of a git work tree");
+  Bun.spawnSync(["git", "-C", dir, "rm", "-rq", "--cached", "pkg"]);
+  await expect(main([], join(dir, "pkg"), NO_PARSER)).rejects.toThrow("not the top of a git work tree");
+});
+
 test("recheck: still while a glob matches nothing, gone once it matches or leaves the config", async () => {
   config(YAML);
   const key = globKey("criticalPaths", "src/db/**");

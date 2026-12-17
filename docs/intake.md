@@ -233,7 +233,7 @@ Checks the repo's own tender setup in the clone, one ticket per broken item, in 
 The repo config has no verify skill or smoke command, so the plan's "verify skill still exists and its smoke command runs" has nothing to check.
 
 - **Recheck:** runs the same check: `still` while the item is reported, `gone` once it passes or its glob has left the config. The config key without tender's parser, or a glob while `config.yaml` does not parse, cannot be decided: non-zero exit, retried next run.
-- **Errors:** a failed `git ls-files`, an unparseable `config.yaml` (when the config check cannot report it), or arguments other than `--recheck` with a key of a check above exit non-zero and print nothing.
+- **Errors:** a failed `git rev-parse` or `git ls-files` (outside any git repo), a working directory below the top of a git work tree (such as a subdir, or a dir without its own `.git` inside a version-controlled `$HOME`), an unparseable `config.yaml` (when the config check cannot report it), or arguments other than `--recheck` with a key of a check above exit non-zero and print nothing.
 - **Cap:** at most 100 items, tender's collect limit, config first; the rest wait for a later run.
 
 ```yaml
