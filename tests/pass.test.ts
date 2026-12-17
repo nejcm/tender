@@ -11,7 +11,7 @@ import { netProfile, writeAuthFiles } from "../src/agents/agent";
 import { CURATED } from "../src/config/network";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, codexRepoMcp, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
-import { AGENTS, type AgentName, authState, pauseAgent, recordedAgentConfig } from "../src/agents";
+import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAgentConfig } from "../src/agents";
 import { MAX_PAUSE } from "../src/protocol";
 import { lastFailure } from "../src/ui/tail";
 import { pushPhases, RESUME } from "../src/pass";
@@ -2057,6 +2057,31 @@ test("a provider error with assistant text or a tool call after it is not the se
   }
   expect(authState(cfg, { home: root }, "codex").until).toBe(first.until);
   expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "agent_quota" }]);
+});
+
+test("a stop retried after tender auth's clear exits with no pause end and leaves the agent ok", async () => {
+  failingSession("claude", [E.claudeQuota]);
+  const cfg = config();
+  const { tr, db, wire } = fakeTracker({ inProgress: [ticket(1)] });
+  const exits: Record<string, unknown>[] = [];
+  wire.cut = async (r, go) => {
+    if (new URL(r.url).pathname.endsWith("/exited")) exits.push(await r.clone().json());
+    return go();
+  };
+  let killFails = true;
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[1] === "kill-window" && killFails ? { code: 1, err: "server busy" } : noPr(a)));
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(logs).toContain("[tender] stop gh-1: claude quota");
+  expect(authState(cfg, { home: root }, "claude").status).toBe("paused");
+  expect(exits).toEqual([]);
+  clearPauses(cfg, { home: root }, "claude");
+  killFails = false;
+  await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
+  expect(exits).toHaveLength(1);
+  expect(exits[0]).toMatchObject({ cause: "quota", agent: "claude" });
+  expect(exits[0]).not.toHaveProperty("until");
+  expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "agent_quota" }]);
+  expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
 });
 
 function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean; pane?: string } = {}) {

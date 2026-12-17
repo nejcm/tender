@@ -271,7 +271,8 @@ const agent = (p: Alert) => (typeof p.agent === "string" ? p.agent : "the agent"
 const utc = (ms: unknown) => (typeof ms === "number" && ms >= 0 && ms < MAX_DATE ? `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC` : undefined);
 const CAUSES: Record<string, (p: Alert) => string> = {
   auth: (p) => `${agent(p)}'s login was rejected; run \`tender auth ${p.agent ?? "<agent>"}\` on ${p.runner ?? "its runner"}`,
-  quota: (p) => `${agent(p)} hit its usage limit, so ${p.runner ?? "its runner"} starts no ${p.agent ? `${p.agent} ` : ""}session until ${utc(p.until) ?? "it resets"}`,
+  // No `until`: the runner paused nothing (`tender auth` lifted it) or the pause already ended.
+  quota: (p) => `${agent(p)} hit its usage limit${p.until === undefined ? "" : `, so ${p.runner ?? "its runner"} starts no ${p.agent ? `${p.agent} ` : ""}session until ${utc(p.until) ?? "it resets"}`}`,
   rate_limit: (p) => `the provider rate limited ${agent(p)} or was overloaded`,
   network: (p) => `${agent(p)} could not reach its provider`,
   context: () => "the conversation overflowed the model's context",

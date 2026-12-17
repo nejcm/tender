@@ -680,7 +680,7 @@ test("auth ends that agent's pause on this home once it stores a credential, cle
     const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "auth", "--env", "claude", "--config", cfg], { env: { ...process.env, HOME: root, CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN_MINTED: "", ...env }, stdout: "pipe", stderr: "pipe" });
     return { code: await p.exited, err: await new Response(p.stderr).text() };
   };
-  const rows = () => db.query("SELECT home, agent FROM pauses ORDER BY home, agent").all();
+  const rows = () => db.query("SELECT home, agent FROM pauses WHERE until > 0 ORDER BY home, agent").all();
   try {
     expect((await auth({})).code).toBe(1);
     expect(rows()).toHaveLength(3);

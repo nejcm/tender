@@ -364,6 +364,18 @@ test("an alert's until past Date's range or before 1970 prints no time and stall
   ]);
 });
 
+test("a usage-limit exit with no until, as after tender auth lifted its pause, claims no paused runner", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const { agentId } = join(db, T0, newAgent(db, T0, "r1"));
+  const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "t", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
+  const c = claim(db, T0, agentId, task.id);
+  report(db, T0, agentId, { taskId: task.id, ...c, outcome: "working" });
+  exited(db, T0, agentId, { taskId: task.id, ...c }, undefined, false, { cause: "quota", agent: "x" });
+  expect(notifyOwners(db, T0)).toBe(1);
+  expect(db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox").all()).toEqual([{ body: "T-1: its session stopped: x hit its usage limit; it was requeued for another try" }]);
+});
+
 test("an alert whose cause or end_reason names an inherited key gets the plain sentence", () => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
