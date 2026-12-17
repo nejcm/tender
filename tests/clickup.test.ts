@@ -59,6 +59,10 @@ test("clickup config: two sources with one prefix, or two going by task ids, are
   expect(two({ prefix: undefined }, {})).toHaveLength(2);
 });
 
+test("clickup ticket: a source going by task ids derives the task's URL without its team", () => {
+  expect(clickupAdapter.ticket(source({ prefix: undefined }), "86c1a2b3")?.url).toBe("https://app.clickup.com/t/86c1a2b3");
+});
+
 test("plainText keeps fenced code and link URLs and drops emphasis and heading marks, leaving identifiers and hub markers alone", () => {
   const md = "## Done\n**Fixed** the *login* and _logout_ ~~bug~~ in `auth_flow` and my_var_name, 2*3*4.\nSee [the PR](https://github.com/acme/web/pull/5), <https://x.test/a_b_c> and [https://y.test](https://y.test).\n\n```ts\nconst **a** = _b_;\n```\n\ntender-hub: T-1 k_1_x";
   expect(plainText(md)).toBe("Done\nFixed the login and logout bug in `auth_flow` and my_var_name, 2*3*4.\nSee the PR (https://github.com/acme/web/pull/5), https://x.test/a_b_c and https://y.test.\n\n```ts\nconst **a** = _b_;\n```\n\ntender-hub: T-1 k_1_x");

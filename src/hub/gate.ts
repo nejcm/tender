@@ -428,7 +428,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const got = asks ? await feedback(pr) : fb;
       const about = () => ({
         title: v.title || (db.query<{ title: string }, [number]>("SELECT title FROM tasks WHERE id = ?").get(id)?.title ?? ""),
-        url: hit.ticket.url || (ticketRef(db, id)?.url ?? ""),
+        url: ticketRef(db, id)?.url || hit.ticket.url,
         pr: url,
       });
       if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });

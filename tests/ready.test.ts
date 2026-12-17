@@ -149,6 +149,13 @@ test("ready to merge: the gate raises a ready-to-merge event once per head, for 
   expect(d.abouts["ready-to-merge"]).toEqual({ title: "Ticket gh-1", url: "https://x/1", pr: d.url });
 });
 
+test("ready to merge: the event names the ticket URL a poll stored over the one its route derives", async () => {
+  const d = gateRig({ readyToMerge: true });
+  d.db.run("UPDATE external_refs SET url = 'https://github.com/acme/web/issues/1' WHERE kind = 'ticket'");
+  await d.round();
+  expect(d.abouts["ready-to-merge"]).toEqual({ title: "Ticket gh-1", url: "https://github.com/acme/web/issues/1", pr: d.url });
+});
+
 test("ready to merge: the move is fenced to the judged attempt, and a hold that lands just before it queues none", async () => {
   const d = gateRig({ readyToMerge: true });
   await d.round();
