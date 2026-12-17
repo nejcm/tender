@@ -1,6 +1,6 @@
 # Code layout
 
-- `tender.ts`: CLI entry (`runner run`, `runner tail`, `runner open`, `runner resume`, `runner doctor`, `runner notify-test`, `auth`, `status`, `watch`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `agent new`, `pool`, `join` (and the dev-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `private`, `share`).
+- `tender.ts`: CLI entry (`runner run`, `runner tail`, `runner open`, `runner resume`, `runner doctor`, `runner notify-test`, `auth`, `status`, `watch`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub link`, `hub backup`, `hub restore`, `agent new`, `pool`, `join` (and the dev-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `team`, `why`, `private`, `share`).
 - `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun build --compile tender.ts --outfile dist/tender` resolves; `dist/` is ignored.
 
 ## Roles
@@ -24,6 +24,7 @@ The poll, intake and the helpers every folder shares.
 - `src/db.ts`: `tender.db` (bun:sqlite, WAL): the schema, created whole in a new file, and the best-effort event recorder; `node.db`'s schema and open path; for the hub, an open path with a long busy timeout, the `BEGIN IMMEDIATE` transaction helper and the throwing event append.
 - `src/notify.ts`: `notify`: wraps the event recorder to run the configured command, without blocking, on `park`, `question` and `ready-to-merge`, with the event JSON (the ticket's title and URL the call site passes as `about`, cleaned, and a ready `message`, also put in a `{message}` argument) on stdin, its process group killed after 10 s through `processGroup`; a failure is logged with its first stderr line, never retried. `runner notify-test` sends a sample event through it and waits.
 - `src/pass.ts`: one poll: an ended session's stop and sidecar removal, reconcile (the provider-error stop and the agent pause; the stall check: one resume prompt, then the park; In Review listing, hand-off and park marking, then the round), the WIP push of `agent/<ID>` once per phase moved to done while it has commits `origin` lacks (`<ID>.pushed`), the [run notes](lifecycle.md#run-notes) (the agent's `handoff.md`) stored before a PR report or `exited` and read back for a restart, and `openPr`, which reads the agent's `pr.md` and adds the ticket footer (with the tracker's `closes` line, plus `Opened by tender` only when the repo's `attribution` is `true`, omitting `---` when no line remains) before the forge opens the PR; then a `claim-next` for the free slots (less the intake and judge tasks in flight; intake work too unless an agent's `runner.auth` source is `hub`, and only that when the review caps leave no room for a session), each grant started or given back, an intake or judge grant handed to the worker to run in the background, and `idle`, the long poll between passes.
+- `src/service.ts`: `tender service` and `scripts/service.ts`'s jobs (`JOBS`: `run`, `intake`, `prs`, `hub`, `node`, `backup`), `runnerPath` (the `PATH` a job runs with) and `installService`, a job as a systemd or launchd unit through oncue, or its unit files with `--print`.
 - `src/redact.ts`: `redact` (known token shapes to `[redacted]`), `redactEnv` (also `NAME=value` secrets, for machine output), `redactLeaves` (each string of a parsed JSON value), `noteExcerpt` (a session note: stripped, `redactEnv`, then cut) and `exitLines` (a launch's raw `<ID>.exit` as note lines); the hub ingress, `makeTracker`'s tracker, `forgeOf`'s forge and the runner's stall and exit notes apply them ([redaction](sandbox.md#redaction)).
 - `src/util.ts`: logged/dry-run-aware command and file helpers, `save` (a private file written through a temp file and a rename), the pinned `.tender/run` reader, control-char stripping, the per-step error logger, `TENDER_DIR` (the checkout, also for a compiled `dist/tender`), finding the host executables tender runs (`hostExe`, `findExe`, `findBun`).
 
@@ -155,7 +156,7 @@ Agent sessions: launch (a feedback round's fresh clone included), live state, qu
 - `src/handoff/tool.ts`: the hand-off tool contract (`HandoffContext`, `HandoffTool`: `check` runs once before anything is parked, `argv` once after the stop), `findBin` (an absolute path from absolute PATH entries outside the clone) and `checkArgv`.
 - `src/handoff/registry.ts`: the built-in tools in `--tool` order: `builtInTools`, `toolNames`, `toolNamed`.
 - `src/handoff/launch.ts`: `shellLine`, the paste-safe line, and `launchTool`: warns on stderr that the tool opens a clone the sandbox wrote and prints the line, or with `--exec` runs the command in the clone under the env its caller filtered and returns its exit code.
-- `src/handoff/tools/`: the built-ins: `agents.ts` (one per agent, its `resume`), `t3.ts` (a `sh -c` script that adds the clone as a T3 Code project, starts a thread with the continue prompt and raises the app; `t3` and `sh` refused before the park when not on PATH), `cli.ts` (`opencode`, `cursor-agent`, started on the clone with the continue prompt), `editors.ts` (`vscode`, `zed`, opened on the clone, and `editor`, `$VISUAL` or `$EDITOR` through `sh`, refused before the park when unset). Every tool is refused before the park when its binary is not on PATH, and runs it by absolute path.
+- `src/handoff/tools/`: the built-ins: `agents.ts` (one per agent, its `resume`), `t3.ts` (a `sh -c` script that adds the clone as a T3 Code project, starts a thread with the continue prompt and raises the app; `t3` and `sh` refused before the park when not on PATH), `cli.ts` (`opencode`, `cursor-agent`, started on the clone with the continue prompt), `editors.ts` (`vscode` runs `code`, `zed` runs `zeditor`, else `zed`, opened on the clone, and `editor`, `$VISUAL` or `$EDITOR` through `sh`, refused before the park when unset). Every tool is refused before the park when its binary is not on PATH, and runs it by absolute path.
 
 ## `src/review/`
 
@@ -168,7 +169,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 
 ## `src/ui/`
 
-`status`, `watch` and `tail`.
+`status`, `watch`, `tail`, `team` and `inbox`.
 
 - `src/ui/status.ts`: per-worktree status rows, the live-state snapshot and the table.
 - `src/ui/hub.ts`: with a hub URL, the hub's status for `status` (one line per node, area, open ask and overlap, then `team`'s sessions and claims), `inbox` (one line per inbox item), `team` (one line per session, then per live pool instance, then per live claim), the dashboard's hub chip and team view (`w`); for `status` an unreachable hub is one line, not a failure.

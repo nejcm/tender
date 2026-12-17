@@ -40,7 +40,7 @@ Every other PR, human or agent, is only reported, with one or more classes:
 | `failing` | a check failed, errored, timed out or was canceled |
 | `stale` | not a draft, no update in `staleDays` |
 | `draft-stale` | a draft, no update in `staleDays` |
-| `ready` | GitHub's merge state is clean (checks, reviews and branch rules all pass) and the PR is older than `staleDays`: only a human merge is missing |
+| `ready` | not a draft, GitHub's merge state is clean (checks, reviews and branch rules all pass) and the PR is older than `staleDays`: only a human merge is missing |
 
 Agent PRs also show `ticket <ID> state unknown` when the tracker lookup failed, and orphans show what happened to them. PRs with nothing to report are left out. Titles are cut to 120 characters, their Markdown and HTML characters escaped and bare URLs, `www.` names and emails broken with zero-width spaces around `:` and `.` so GitHub does not autolink them, and `@mentions` broken so the digest pings no one.
 

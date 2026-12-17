@@ -36,21 +36,17 @@ Idempotent, never overwrites real files. It creates `~/.claude-tender` and `~/.c
 
 **None:** the default. With no sources, add work with `bun tender.ts task new <owner/repo> <title>` and `tender runner run` works it on a [local hub](config.md#local-hub); skip to [Config](#4-config).
 
-**GitHub:** create the labels in each repo (`scripts/setup.sh` creates these for the repos you pass it):
+**GitHub:** create the labels `agent`, `in-progress`, `in-review`, `ready-to-merge`, `needs-human` and `tender` in each repo (`scripts/setup.sh` creates them for the repos you pass it); tender acts as the hub host's `gh` login. See [GitHub](trackers/github.md).
 
-```bash
-for l in agent in-progress in-review ready-to-merge needs-human tender; do gh label create "$l" --repo owner/repo --force; done
-```
+**Linear:** make a dedicated tender user, put its personal API key in `.env` as `LINEAR_API_KEY` (gitignored, loaded by Bun from the working directory; `scripts/setup.sh` writes it from `.env.example` with the key commented out), create the ungrouped labels `agent` and `needs-human` in the team or workspace, and make sure the team has `Todo`, `In Progress`, `In Review` and `Done` states (or set your names in the config). See [Linear](trackers/linear.md).
 
-**Linear:** create the labels `agent` and `needs-human` in the team (`needs-human` may be a workspace label; `tender` does not create it and parking fails with an error naming it when it is missing), make sure it has `Todo`, `In Progress`, `In Review`, `Done` states (or set your names in the config) and, for [Ready to merge](lifecycle.md#ready-to-merge), a state named in `readyToMerge`, and set `LINEAR_API_KEY` to a personal API key in `.env` (gitignored, loaded by Bun from the working directory; `scripts/setup.sh` writes it from `.env.example` with the key commented out).
-
-**Jira** (Jira Cloud): make a bot user with access to the project, put its email and an API token in `.env` as `JIRA_EMAIL` and `JIRA_API_TOKEN`, and make sure the project's workflow reaches `To Do`, `In Progress`, `In Review` and `Done` (or set your names in the config). Labels need no setup in Jira. Hand a ticket over with the `agent` label or by assigning it to the bot user. For `hub link`, pass a Jira user's accountId (from their profile URL). Several Jira sources must share one site.
+**Jira** (Jira Cloud): make a bot user with access to the project, put its email and an API token in `.env` as `JIRA_EMAIL` and `JIRA_API_TOKEN`, and make sure the project's workflow reaches `To Do`, `In Progress`, `In Review` and `Done` (or set your names in the config). See [Jira](trackers/jira.md).
 
 **Plane** (self-hosted community edition): make a dedicated tender user, add it to the project as a member, put its API token in `.env` as `PLANE_API_KEY`, and add an `In Review` state to the project. See [Plane](trackers/plane.md).
 
-**ClickUp**: make a dedicated tender user in the Workspace, put its personal API token in `.env` as `CLICKUP_API_KEY`, and add an `in review` status to every list the source covers (the Space's statuses unless a folder or list overrides them). Custom Task IDs (ClickUp Business and above) are optional: with them, set `prefix`. See [ClickUp](trackers/clickup.md).
+**ClickUp**: make a dedicated tender user in the Workspace, put its personal API token in `.env` as `CLICKUP_API_KEY`, and add an `in review` status to every list the source covers. See [ClickUp](trackers/clickup.md).
 
-A Linear ticket names its GitHub repo with a label `repo:owner/name` or a line `repo: owner/name` in its description; otherwise its project picks the repo whose `.tender/config.yaml` has `tracker: { linear: { project: "<name>" } }`. With none, the hub logs it and skips it (see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to)).
+A Linear, Jira, Plane or ClickUp ticket names its GitHub repo with a label (tag in ClickUp) `repo:owner/name` or a line `repo: owner/name` in its description; on a local hub a Linear ticket may also go by its project. With none, the hub logs it and skips it (see [Which repo a ticket goes to](lifecycle.md#which-repo-a-ticket-goes-to)).
 
 ## 4. Config
 
