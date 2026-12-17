@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, opendirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Agent, argSummary, jsonl, nodeHooks, textOf, tmpHome, UUID } from "../agent";
+import { type Agent, argSummary, jsonl, nodeHooks, textOf, tmpHome, UUID, withOpenTool } from "../agent";
 import { CLAUDE_TOKEN, claudeConfig, claudeToken, CREDENTIALS } from "./auth";
 import { apiKey } from "../api-key";
 import { type Failure, resetAt, SAFEGUARDS, USAGE_LIMIT } from "../failure";
@@ -88,7 +88,10 @@ export const claude: Agent = {
   cwd: (o) => o?.cwd,
   live: async (_home, wts) => {
     const ms = wts.map((wt) => parseAgents(claudeSessions(claudeHome(wt))));
-    return (wt) => ms[wts.indexOf(wt)]?.get(wt);
+    return (wt, since) => {
+      const i = wts.indexOf(wt);
+      return i < 0 ? undefined : withOpenTool(claude, ms[i]?.get(wt), wt, since);
+    };
   },
   efforts: ["low", "medium", "high", "xhigh", "max"],
   home: claudeHome,
@@ -111,6 +114,29 @@ export const claude: Agent = {
       }
     }
     return out;
+  },
+  toolEvents: (o) => {
+    if (o?.type === "system" && o.subtype === "turn_duration") return [{ kind: "clear" }];
+    if (o?.type === "assistant") {
+      if (o.isApiErrorMessage === true) return [{ kind: "clear" }];
+      const content = o.message?.content;
+      if (!Array.isArray(content)) return [];
+      const at = typeof o.timestamp === "string" ? Date.parse(o.timestamp) : NaN;
+      const msgId = typeof o.message?.id === "string" ? o.message.id : undefined;
+      const uses = content.filter((b: any) => b?.type === "tool_use" && typeof b.name === "string");
+      if (uses.length) return uses.map((b: any) => ({ kind: "open" as const, id: typeof b.id === "string" ? b.id : "", name: b.name, at: Number.isFinite(at) ? at : null, msgId }));
+      if (content.some((b: any) => b?.type === "text" && typeof b.text === "string" && b.text.trim())) return [{ kind: "clear", exceptMsgId: msgId }];
+      return [];
+    }
+    if (o?.type === "user") {
+      const content = o.message?.content;
+      if (typeof content === "string") return [{ kind: "clear" }];
+      if (!Array.isArray(content)) return [];
+      const results = content.filter((b: any) => b?.type === "tool_result");
+      if (results.length) return results.map((b: any) => ({ kind: "close" as const, id: typeof b.tool_use_id === "string" ? b.tool_use_id : undefined }));
+      if (content.some((b: any) => b?.type === "text")) return [{ kind: "clear" }];
+    }
+    return [];
   },
   say: (o) => (o?.type === "assistant" ? textOf(o.message?.content) : ""),
   failure: (o, since) => (o?.isApiErrorMessage === true && Date.parse(o.timestamp) >= since ? apiError(o.error, textOf(o.message?.content).slice(0, 2000), Date.parse(o.timestamp)) : undefined),

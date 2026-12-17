@@ -1,8 +1,8 @@
-import { closeSync, constants as C, existsSync, fstatSync, openSync, readlinkSync, readSync, realpathSync, type Stats } from "node:fs";
+import { existsSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentName, AGENTS, recordedAgent } from "../agents";
-import { type Agent, jsonl } from "../agents/agent";
+import { type Agent, fdCwd, jsonl, ownedTranscript, readTail, withFile } from "../agents/agent";
 import type { Failure } from "../agents/failure";
 import { repoDir, validRepo } from "../config/config";
 import type { Config } from "../types";
@@ -26,24 +26,6 @@ export function fit(s: string, w: number) {
     n += cw;
   }
   return out + "…" + " ".repeat(w - 1 - n);
-}
-
-// Transcript dirs are agent-writable: never follow a symlink or block on a FIFO; undefined if gone, unreadable or not a regular file.
-export function withFile<T>(path: string, fn: (fd: number, st: Stats) => T): T | undefined {
-  let fd: number;
-  try {
-    fd = openSync(path, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
-  } catch {
-    return undefined;
-  }
-  try {
-    const st = fstatSync(fd);
-    return st.isFile() ? fn(fd, st) : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 /** Complete lines in [pos, size) of the open file, capped to the last CHUNK bytes; `next` is where the following read starts. */
@@ -98,61 +80,17 @@ export function lastFailure(wt: string, agent: AgentName, since: number): Failur
   }
 }
 
-function tailRecords(wt: string, agent: AgentName, since: number): any[] | undefined {
-  const p = transcript(wt, agent, "", since);
-  if (!p) return undefined;
-  const [home, sub] = AGENTS[agent].store(wt);
-  const own = join(realpathSync(home), sub) + "/";
-  // One open: where the fd really points and what it records, so a dir swapped in after the lookup is refused.
-  return withFile(p, (fd, st) => {
-    if (!readlinkSync(`/proc/self/fd/${fd}`).startsWith(own) || fdCwd(fd, AGENTS[agent].cwd) !== wt) return undefined;
-    const from = Math.max(0, st.size - CHUNK - 1);
-    const buf = Buffer.alloc(st.size - from);
-    const b = buf.subarray(0, readSync(fd, buf, 0, buf.length, from));
-    const nl = from > 0 ? b.indexOf(10) : -1;
-    if (from > 0 && nl < 0) return undefined;
-    return b
-      .toString("utf8", nl + 1)
-      .split("\n")
-      .reverse()
-      .flatMap((l) => {
-        try {
-          return [JSON.parse(l)];
-        } catch {
-          return [];
-        }
-      });
-  });
-}
+const tailRecords = (wt: string, agent: AgentName, since: number) => readTail(AGENTS[agent], wt, since)?.records;
 
 export function newest(paths: string[]) {
   return paths.map((p) => ({ p, m: mtime(p) ?? -1 })).filter((x) => x.m >= 0).sort((a, b) => b.m - a.m)[0]?.p;
 }
 
-/** The first cwd recorded in an open transcript's head. */
-function fdCwd(fd: number, cwdOf: Agent["cwd"]) {
-  const buf = Buffer.alloc(CHUNK);
-  for (const l of buf.toString("utf8", 0, readSync(fd, buf, 0, CHUNK, 0)).split("\n"))
-    try {
-      const c = cwdOf(JSON.parse(l));
-      if (typeof c === "string") return c;
-    } catch {}
-}
-
 const headCwd = (file: string, cwdOf: Agent["cwd"]) => withFile(file, (fd) => fdCwd(fd, cwdOf));
-
-// A store's dir name can collide (a-b vs a.b) or hold every cwd, so transcripts are matched on the recorded cwd.
-const ownedBy = (a: Agent, wt: string, home: string, since: number) =>
-  a
-    .transcripts(wt, home)
-    .map((p) => ({ p, m: mtime(p) ?? -1 }))
-    .filter((x) => x.m >= since)
-    .sort((a, b) => b.m - a.m)
-    .find((x) => headCwd(x.p, a.cwd) === wt)?.p;
 
 /** Newest transcript written for `wt` since `since` (ms) whose recorded cwd is `wt`. */
 export function transcript(wt: string, agent?: AgentName, home = homedir(), since = 0) {
-  return newest((agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => ownedBy(a, wt, home, since) ?? []));
+  return newest((agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => ownedTranscript(a, wt, home, since) ?? []));
 }
 
 /** Last write (ms) to any transcript `transcript()` could pick, or under its same-named dir, where an agent may keep that session's subagent transcripts. */

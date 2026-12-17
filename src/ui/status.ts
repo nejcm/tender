@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, optedIn, recordedAgent } from "../agents";
-import type { Lookup } from "../agents/agent";
+import { type Lookup, withFile } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
 import { forgeOf } from "../forges";
 import { handedOff, running, windows, winName } from "../session/launcher";
@@ -13,7 +13,7 @@ import { phaseProgress, type PhaseStatus, savedType } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
 import type { AuthState } from "../protocol";
-import { stamp, transcript, withFile } from "./tail";
+import { stamp, transcript } from "./tail";
 import type { Config, Io } from "../types";
 import { clean, mtime } from "../util";
 
@@ -28,6 +28,7 @@ export interface Row {
   state: State;
   stateSince: number | null;
   waitingFor: string | null;
+  tool: { name: string; since: number | null; ageMs: number | null } | null;
   runtimeMs: number | null;
   idleMs: number | null;
   startedAt: number | null;
@@ -90,10 +91,11 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const t = transcript(wt, agent, home, started) ?? null;
       const session = ended !== undefined ? "ended" : wins.has(winName(r.key, id)) ? "running" : handedOff(dir, id) ? "handoff" : "orphan";
       const idleMs = t ? Math.max(0, now - (stamp(wt, agent, home, started) ?? now)) : null;
-      const resolved = resolve(session, agent && feeds[agent]?.(wt, started ?? 0, now), idleMs, now);
+      const resolved = resolve(session, session === "running" && agent ? feeds[agent]?.(wt, started ?? 0, now) : undefined, idleMs, now);
       const pr = savedPr(dir, id);
       // Answers are only delivered before a PR exists, so an open question after it is not news.
       const live = resolved.state === "idle" && !pr && openQuestion(dir, id) ? { ...resolved, state: "question" as const } : resolved;
+      const tool = live.state === "working" && live.tool ? { name: clean(live.tool.name, 40) || "tool", since: live.tool.since, ageMs: live.tool.since === null ? null : Math.max(0, now - live.tool.since) } : null;
       return {
         id,
         repo: r.key,
@@ -103,6 +105,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         state: live.state,
         stateSince: live.since,
         waitingFor: live.waitingFor,
+        tool,
         startedAt: started ?? null,
         runtimeMs: started === undefined ? null : Math.max(0, (ended ?? now) - started),
         idleMs,
@@ -185,6 +188,14 @@ export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, 
   ];
 }
 
+const stateCell = (r: Row) => {
+  if (r.waitingFor) return `${r.state}: ${r.waitingFor}`;
+  const l = label(r);
+  if (l === "parked") return `parked: ${r.parked!.reason}`;
+  if (l === "working" && r.tool) return r.tool.ageMs !== null ? `working (tool running ${dur(r.tool.ageMs)})` : "working (tool running)";
+  return l;
+};
+
 export function table(rs: Row[]) {
   if (!rs.length) return "no worktrees";
   const cells = rs.map((r) => [
@@ -192,7 +203,7 @@ export function table(rs: Row[]) {
     r.repo,
     r.agent,
     r.session !== "running" && r.kept ? `${r.session}: ${r.kept}` : r.session,
-    r.waitingFor ? `${r.state}: ${r.waitingFor}` : label(r) === "parked" ? `parked: ${r.parked!.reason}` : label(r),
+    stateCell(r),
     dur(r.runtimeMs),
     dur(r.idleMs),
     r.phases ? `${r.phases.done}/${r.phases.total}` : "-",

@@ -341,6 +341,7 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   state: "working",
   stateSince: null,
   waitingFor: null,
+  tool: null,
   startedAt: null,
   runtimeMs: 3_600_000,
   idleMs: 5_000,

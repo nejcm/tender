@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Io, RunnerTracker, Ticket } from "../types";
-import { withFile } from "../ui/tail";
+import { withFile } from "../agents/agent";
 import { mtime, put, remove, step } from "../util";
 
 const marker = (dir: string, id: string) => join(dir, `${id}.parked`);

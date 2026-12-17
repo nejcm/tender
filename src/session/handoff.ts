@@ -1,13 +1,14 @@
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
+import { withFile } from "../agents/agent";
 import { repoDir, validRepo } from "../config/config";
 import { toolNamed } from "../handoff/registry";
 import { checkArgv, findBin, type HandoffContext, type HandoffTool } from "../handoff/tool";
 import { stopSession, windows } from "./launcher";
 import type { Worker } from "../node/worker";
 import { NATIVE_ID } from "../protocol";
-import { transcript, withFile } from "../ui/tail";
+import { transcript } from "../ui/tail";
 import type { Config, Io } from "../types";
 import { agentBranch, diskRepos, passLocked, put, SAFE_ID } from "../util";
 
