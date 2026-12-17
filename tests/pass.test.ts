@@ -2073,7 +2073,7 @@ function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped
     a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"])
     // A human's split lists first.
     : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 ${wt}.sh\n` }
-    : a[1] === "capture-pane" ? { out: a[4] === "%5" ? (o.pane ?? "$ bun test\nwaiting for db\n") : "secret" }
+    : a[1] === "capture-pane" ? { out: a[5] === "%5" ? (o.pane ?? "ed above the window\n$ bun test\nwaiting for db\n") : "secret" }
     : a[1] === "pr" && a[2] === "list" ? { out: o.inReview ? JSON.stringify([{ url: "https://github.com/acme/web/pull/7", state: "OPEN" }]) : "[]" } : undefined);
   let state: State = "working";
   return {
@@ -2088,7 +2088,7 @@ test("stall: a quiet working session is parked through the hub, which comments o
   const d = stall();
   await d.run();
   expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
-  expect(d.cmds.filter((c) => c.includes("capture-pane"))).toEqual(["tmux capture-pane -p -t %5 -S -20"]);
+  expect(d.cmds.filter((c) => c.includes("capture-pane"))).toEqual(["tmux capture-pane -J -p -t %5 -S -20"]);
   expect(d.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'stall'").all().map((e) => JSON.parse(e.data))).toEqual([{ quietMinutes: 31 }]);
   expect(d.cmds.filter((c) => /kill|send-keys|paste-buffer|worktree remove/.test(c))).toEqual([]);
   expect(d.cursor()).toBe(String(d.old.getTime()));
@@ -2104,10 +2104,17 @@ test("stall: a quiet working session is parked through the hub, which comments o
 });
 
 test("stall: the pane excerpt is redacted before it is cut, so the cut cannot keep a value whose name it dropped", async () => {
-  const d = stall({ pane: `TOKEN=FAKE_PRIVATE_VALUE\n${"x".repeat(1481)}` });
+  const d = stall({ pane: `row above\nTOKEN=FAKE_PRIVATE_VALUE\n${"x".repeat(1481)}` });
   await d.run();
   expect(d.calls[1]).toContain("TOKEN=[redacted]");
   expect(d.calls[1]).not.toContain("FAKE_PRIVATE_VALUE");
+});
+
+test("stall: a line wrapped across rows is joined, and the first row, which may be the tail of a line above the window, is dropped", async () => {
+  const d = stall({ pane: `PRIVATE_TAIL\nexport API_KEY=${"FAKE_PRIVATE_VALUE".repeat(20)}\nstuck\n` });
+  await d.run();
+  expect(d.calls[1]).toContain("API_KEY=[redacted]\nstuck");
+  expect(d.calls[1]).not.toContain("PRIVATE");
 });
 
 test("stall: a window whose launcher pane was swapped out is parked without capturing any pane", async () => {

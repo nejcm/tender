@@ -246,7 +246,9 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   if (existsSync(file) && readFileSync(file, "utf8").trim() === String(at)) return;
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
-  const note = noteExcerpt(pane ? await read(io, ["tmux", "capture-pane", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "");
+  const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
+  // The first row may be the tail of a line wrapped above the window, cut from its name.
+  const note = noteExcerpt(rows.split("\n").slice(1).join("\n"));
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));

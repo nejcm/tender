@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { exitLines, redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { FAKE_TOKEN } from "./helpers";
 
 const SHORTEST = [
@@ -231,6 +233,28 @@ test("exitLines: rows of spaces or no-break spaces do not count toward the last 
   expect(exitLines(`\n${lines.join("\n")}\nexit status 1\n`)).toBe([...lines.slice(-20), "exit status 1"].join("\n"));
   const long = `error: ${"x".repeat(5000)} tail-of-the-error`;
   expect(exitLines(`\nbefore\n${long}\nexit status 7\n`)).toBe(`before\n${long}\nexit status 7`);
+});
+
+test("exitLines: nono's capability banner is dropped, its failure summary and the agent's error stay", () => {
+  const raw = readFileSync(join(import.meta.dir, "fixtures/nono-0.81.0.exit"), "utf8");
+  expect(exitLines(raw)).toBe("API_KEY=[redacted]\nfakeagent: cause: could not reach provider\nCommand exited with code 3.\nNo path denials were observed during this session.\nThe failure may be unrelated to sandbox restrictions.\nexit status 3");
+  const unfinished = "\n  nono v0.81.0\n  Capabilities:\n    r   /usr/bin (dir)\nnono: failed\nexit status 1\n";
+  expect(exitLines(unfinished)).toBe(unfinished.slice(1).trimEnd());
+  expect(exitLines("\n  nono v0.81.0\nreal cause: disk full\n  Applying sandbox...\nexit status 1\n")).toBe("  nono v0.81.0\nreal cause: disk full\n  Applying sandbox...\nexit status 1");
+  expect(exitLines("\n  nono v0.82.0-rc.1\n  Capabilities:\n   net  proxy\n  Applying sandbox...\nfailed\nexit status 1\n")).toBe("failed\nexit status 1");
+});
+
+test("exitLines: a key opened inside nono's banner is still dropped, not left bare by the banner's removal", () => {
+  const raw = `\n  nono v0.81.0\n  Capabilities:\n${KEY[0]}\n  Applying sandbox...\n${KEY.slice(1, -1).join("\n")}\nexit status 1\n`;
+  expect(exitLines(raw)).toBe("  nono v0.81.0\n  Capabilities:\nexit status 1");
+  expect(exitLines("\n  nono v0.81.0\n-----BEGIN PRIVATE KEY-----\n  Applying sandbox...\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCFAKEKEYBODY1\nexit status 1\n")).toBe("  nono v0.81.0\nexit status 1");
+});
+
+test("exitLines: the banner filter stays linear in the pane's size when its end line is missing", () => {
+  const raw = `\n${"  nono v0.81.0\n  Capabilities:\n".repeat(20_000)}exit status 1\n`;
+  const t = performance.now();
+  exitLines(raw);
+  expect(performance.now() - t).toBeLessThan(500);
 });
 
 test("exitLines: a key with no END is dropped through the end of the pane, header lines and short last row too", () => {

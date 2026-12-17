@@ -134,8 +134,19 @@ export function redactEnv(s: string): string {
 export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
 
 const KEY_MARK = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
+// nono 0.81.0's capability banner, before the agent starts; `--silent` would also hide its failure diagnostics (exit 127's unreadable binary dir).
+const NONO_BANNER_START = /^ {2}nono v\S+ *\n {2}Capabilities: *$/m;
+const NONO_BANNER_END = "\n  Applying sandbox...";
 
-/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: less the first line, which may have begun in history tmux dropped, a key body cut from its BEGIN or END, redacted while blocks are whole, then the last 20 non-blank lines and the status. */
+function dropNonoBanner(s: string) {
+  const start = s.search(NONO_BANNER_START);
+  const end = start < 0 ? -1 : s.indexOf(NONO_BANNER_END, start);
+  if (end < 0) return s;
+  const next = s.indexOf("\n", end + 1);
+  return s.slice(0, start) + (next < 0 ? "" : s.slice(next));
+}
+
+/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: less the first line, which may have begun in history tmux dropped, a key body cut from its BEGIN or END, redacted while blocks are whole, less nono's first banner, then the last 20 non-blank lines and the status. */
 export function exitLines(raw: string) {
   const at = raw.search(/(?:^|\n)exit status \d+\n$/);
   if (at < 0) return "";
@@ -152,7 +163,7 @@ export function exitLines(raw: string) {
     }
     if (m[1] === "END" && m.index >= from && !(marks[i - 1]?.[1] === "BEGIN" && marks[i - 1].index >= from)) from = lineEnd(m.index);
   }
-  return [...redactEnv(pane.slice(from, to)).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
+  return [...dropNonoBanner(redactEnv(pane.slice(from, to))).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
 }
 
 /** A parsed JSON value with `redact` applied to each string, so it stays valid; throws, naming the key's path under `at` but not the key, when an object key holds a token. */
