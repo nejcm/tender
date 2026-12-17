@@ -187,7 +187,7 @@ export TMPDIR='/ws/it'\''s.tmpdir' TMP='/ws/it'\''s.tmpdir' TEMP='/ws/it'\''s.tm
 `;
   const token = `'${root}/.claude-tender/oauth-token'`;
   const claudeEnv = String.raw`{ set +x; } 2>/dev/null
-[[ -f ${token} && $(ls -ln ${token}) == -r[w-][x-]------* ]] && CLAUDE_CODE_OAUTH_TOKEN="$(cat ${token})" && CLAUDE_CODE_OAUTH_TOKEN=${"$"}{CLAUDE_CODE_OAUTH_TOKEN%"${"$"}{CLAUDE_CODE_OAUTH_TOKEN##*[!$'\r\n']}"} && [[ $CLAUDE_CODE_OAUTH_TOKEN =~ ^[A-Za-z0-9._~+/=-]+$ ]] || { echo '${root}/.claude-tender/oauth-token must be a private API key file (chmod 600) of A-Za-z0-9._~+/=-' >&2; exit 1; }
+[[ -f ${token} && $(ls -ln ${token}) == -r[w-][x-]------* ]] && CLAUDE_CODE_OAUTH_TOKEN="$(cat ${token})" && CLAUDE_CODE_OAUTH_TOKEN=${"$"}{CLAUDE_CODE_OAUTH_TOKEN%"${"$"}{CLAUDE_CODE_OAUTH_TOKEN##*[!$'\r\n']}"} && _re='^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0-9._~+/=:@%?&,#;-]+$' && [[ $CLAUDE_CODE_OAUTH_TOKEN =~ $_re ]] && (( ${"$"}{#CLAUDE_CODE_OAUTH_TOKEN} <= 4096 )) && unset _re || { echo '${root}/.claude-tender/oauth-token must be a private API key file (chmod 600) of A-Za-z0-9._~+/=:@%?&,#;-' >&2; exit 1; }
 export CLAUDE_CODE_OAUTH_TOKEN
 export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
@@ -1318,6 +1318,32 @@ test("a sandbox none session's <ID>.mcp.json keeps the ${VAR} reference while it
   expect(mcp + script).not.toContain(value);
   const run = runExport(exportOf(script, "FIRECRAWL_API_KEY", key), "FIRECRAWL_API_KEY");
   expect(run.stdout.toString()).toBe(value);
+});
+
+test("repo secrets accept connection URLs and colon tokens under both nono and sandbox none", async () => {
+  const url = "postgres://user:pass@host:5432/db?sslmode=require";
+  const colon = "acct_123:tok@456";
+  const dbFile = secretFile("db-url", url);
+  const tokFile = secretFile("colon-tok", colon);
+  const secrets = { DB_CONN: { file: dbFile, url: "https://api.example.com" }, API_PAIR: { file: tokFile, url: "https://api.example.com" } };
+  const { tr } = fakeTracker({ ready: [ticket(1), ticket(2, "acme/api")] });
+  const cfg = config({
+    runner: { maxConcurrent: 4 },
+    repos: [
+      { name: "acme/web", path: join(root, "src-web"), sandbox: "nono", secrets },
+      { name: "acme/api", path: join(root, "src-api"), sandbox: "none", secrets },
+    ],
+  });
+  const { io } = fakeIo((a) => (a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(cfg, io, () => tr, tenderFixture());
+  const boxed = JSON.parse(readFileSync(join(root, "acme/web/gh-1.nono.json"), "utf8"));
+  expect(boxed.network.custom_credentials.db_conn.credential_key).toBe(`file://${dbFile}`);
+  expect(boxed.network.custom_credentials.api_pair.credential_key).toBe(`file://${tokFile}`);
+  const bareScript = readFileSync(join(root, "acme/api/gh-2.sh"), "utf8");
+  expect(bareScript).not.toContain(url);
+  expect(bareScript).not.toContain(colon);
+  expect(runExport(exportOf(bareScript, "DB_CONN", dbFile), "DB_CONN").stdout.toString()).toBe(url);
+  expect(runExport(exportOf(bareScript, "API_PAIR", tokFile), "API_PAIR").stdout.toString()).toBe(colon);
 });
 
 test("reuses an existing session dir", async () => {
