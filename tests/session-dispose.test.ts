@@ -314,7 +314,7 @@ test("checkFeedbackClone wraps corrupt-ref git failures as KeptClone", async () 
   for (const n of ids) await cloneSession(io, r as Session, join(dir, `gh-${n}`), agentBranch(`gh-${n}`));
   const [wt1, wt2] = ids.map((n) => join(dir, `gh-${n}`)) as [string, string];
 
-  writeFileSync(join(wt1, ".git/refs/heads/bad"), "not-a-sha\n");
+  writeFileSync(join(wt1, ".git/refs/heads/bad"), "ping @someone see [here](https://x.example)\n");
   writeFileSync(join(wt2, ".git/refs/heads/sym"), "ref: refs/heads/../x\n");
 
   const check = (n: number) =>
@@ -326,9 +326,8 @@ test("checkFeedbackClone wraps corrupt-ref git failures as KeptClone", async () 
   const r1 = await check(1);
   const r2 = await check(2);
   expect(r1.kind).toBe("kept");
-  expect(r1.reason).toContain("refs/heads/bad");
   expect(r2.kind).toBe("kept");
-  expect(r2.reason).toContain("refs/heads/sym");
+  for (const x of [r1, r2]) expect(x.reason).toBe("a git check on the clone failed");
 });
 
 test("checkFeedbackClone passes --no-show-signature on git log -g so hostile gpg.program never runs", async () => {

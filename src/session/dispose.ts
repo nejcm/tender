@@ -40,7 +40,8 @@ export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path
     await git("refs", "verify");
   } catch (e) {
     if (e instanceof KeptClone) throw e;
-    throw new KeptClone(wt, clean(((e as Error).message ?? "").split("\n")[0] ?? "") || "git check failed");
+    io.log(`${wt}: clone check failed: ${clean(((e as Error).message ?? "").split("\n")[0] ?? "")}`);
+    throw new KeptClone(wt, "a git check on the clone failed");
   }
 }
 
