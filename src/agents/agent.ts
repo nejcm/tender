@@ -30,8 +30,11 @@ export type AuthResolution = {
   files?: (root?: string) => Record<string, string>;
   /** The tokens its written files hold now, which a judge's output must not carry. */
   tokens?: () => string[];
+  /** Commands the session runs instead of the host's, by name: each one's script, put first on its PATH. */
+  bin?: Record<string, string>;
 };
-export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe" };
+/** `clis`: the session repo's `agentClis`. */
+export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe"; clis?: string[] };
 /** What `tender auth` hands a source: the host env, whether stdin is a terminal, the end date `--expires` gives, a CLI run on it (its exit code), one pasted secret, and on a hub host the file beside its store that a hub-held login goes to. */
 export type AuthFlow = { env: Record<string, string | undefined>; tty: boolean; deviceAuth?: boolean; expires?: string; exec(argv: string[], env?: Record<string, string>): Promise<number>; paste(prompt: string): Promise<string>; hubStore?: { file: string; commit(login: string): void } };
 export interface AuthSource {
@@ -172,8 +175,8 @@ export interface Agent {
     env(home: string, dir: string, spec: Spec): Record<string, string>;
     reply(out: string): unknown;
   };
-  /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent, `source` its selected auth source. */
-  doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] }; note?: string };
+  /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent, `source` its selected auth source; `helper`, what a nono repo whose `agentClis` are `clis` gives its helper CLI. */
+  doctor(home: string, primary: boolean, source: string, clis?: string[]): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] }; note?: string; helper?: string };
   /** Its first-run checklist lines, [check, applies only with the sandbox]. */
   manual: [string, boolean][];
 }

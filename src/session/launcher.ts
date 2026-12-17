@@ -219,7 +219,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
-  const shim = hub ? ["env", quote(`TENDER_SESSION=${hub.file}`), `${quote(`PATH=${join(tmp, "bin")}:`)}"$PATH"`] : [];
+  const shim = hub || auth?.sources?.some((s) => s.bin) ? ["env", ...(hub ? [quote(`TENDER_SESSION=${hub.file}`)] : []), `${quote(`PATH=${join(tmp, "bin")}:`)}"$PATH"`] : [];
   const name = quote(`Tender ${agentLabel(l.agent, l.model)}`);
   // The host's identity is read from `/` outside the sandbox so the clone's own config cannot set it; a host with none commits as tender.
   const hostIdentity = (role: "AUTHOR" | "COMMITTER") => `GIT_${role}_NAME="\${GIT_${role}_NAME:-$(cd / && git config user.name || echo ${name})}" GIT_${role}_EMAIL="\${GIT_${role}_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"`;
@@ -467,7 +467,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const kib = Buffer.byteLength(told) / 1024;
   if (kib > MAX_PROMPT_KIB) throw new Error(`${id}: prompt is ${Math.ceil(kib)} KiB, over ${MAX_PROMPT_KIB} KiB`);
   const auth: Partial<Record<AgentName, AuthResolution>> = {};
-  for (const n of AGENT_NAMES) auth[n] = await authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono, purpose: n === r.agent ? "primary" : "helper" });
+  for (const n of AGENT_NAMES) auth[n] = await authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono, purpose: n === r.agent ? "primary" : "helper", clis: r.agentClis });
   // apiKey reads its file under home; a relative path reaches any absolute one.
   const secrets = nono ? await Promise.all(Object.entries(r.secrets).map(([env, s]) => apiKey(env.toLowerCase(), relative(io.home, s.file), { upstream: s.url, env_var: env, ...(s.header && { inject_header: s.header }), ...(s.format && { credential_format: s.format }), endpoint_rules: [{ method: "*", path: "/**" }] }).resolve(io, { dir: wt, nono, purpose: "primary" }))) : [];
   const needsFile = join(dir, `${id}.needs`);
@@ -488,7 +488,9 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const grants: [string, string][] = [];
   if (nono) {
     grants.push(...agentExeGrant(cfg, io.home, [...AGENT_NAMES.map((a) => AGENTS[a].binary), ...r.agentClis]));
-    for (const path of new Set(cliDirs(io.home, r))) {
+    // A CLI an auth source puts on PATH runs on its own HOME, so gets no host dir.
+    const wrapped = Object.values(auth).flatMap((a) => Object.keys(a!.bin ?? {}));
+    for (const path of new Set(cliDirs(io.home, { ...r, agentClis: r.agentClis.filter((c) => !wrapped.includes(c)) }))) {
       if (existsSync(path) && statSync(path).isDirectory()) grants.push(["--allow", path]);
     }
     if (servers.length) grants.push(["--read-file", mcpFile]);
@@ -510,6 +512,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     rmSync(tmpHome(wt), { recursive: true, force: true });
     mkdirSync(join(tmpHome(wt), "cache"), { recursive: true, mode: 0o700 });
   }
+  for (const [name, text] of Object.values(auth).flatMap((a) => Object.entries(a!.bin ?? {}))) put(io, join(tmpHome(wt), "bin", name), text, 0o755);
   let hub: { file: string; url: string } | undefined;
   const hubFile = hubTokenFile(dir, id);
   if (cfg.node && !cfg.node.local)

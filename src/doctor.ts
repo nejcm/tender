@@ -209,6 +209,11 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
     const note = AGENTS[a].doctor(io.home, true, authName(cfg, a)).note;
     if (note) say(note);
   }
+  for (const r of nono)
+    for (const a of AGENT_NAMES) {
+      const helper = AGENTS[a].doctor(io.home, false, authName(cfg, a), r.agentClis).helper;
+      if (helper) say(`${r.key}: ${helper}`);
+    }
   if (!boxed) say("no sandbox: the VM is the boundary");
   else {
     const nets = new Map<string, { agent: AgentName; repo: Repo }>();

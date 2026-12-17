@@ -87,6 +87,10 @@ function copyTokens(dir: string) {
   return [token.access_token, token.refresh_token] as string[];
 }
 
+// The helper's own `agy` on the session's PATH: the next `agy` there, run on the sidecar's HOME and file token, never the host's ~/.gemini or keyring.
+const helperAgy = (home: string) =>
+  `#!/bin/sh\nIFS=:\nfor d in $PATH; do\n  [ -x "$d/agy" ] && ! [ "$d/agy" -ef "$0" ] && exec env ${[...envArgs(agyDirs(home)), ...envArgs(FILE_TOKENS)].map(quote).join(" ")} "$d/agy" "$@"\ndone\necho 'agy: not found on PATH' >&2\nexit 127\n`;
+
 const loginSource: AuthSource = {
   secretEnv: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
   store: async (io, flow) => {
@@ -101,13 +105,17 @@ const loginSource: AuthSource = {
     return dir;
   },
   health: (io) => loginState(io.home).health,
-  resolve: async (io, { dir, purpose }) => {
+  resolve: async (io, { dir, nono, purpose, clis }) => {
     if (purpose === "probe") return { domains: LOGIN_HOSTS };
-    // A helper gets no copy: the copy carries the refresh token.
-    if (purpose === "helper") return {};
+    const helper = purpose === "helper";
+    if (helper && !(nono && clis?.includes("agy"))) return {};
+    const bin = helper ? { bin: { agy: helperAgy(dir) } } : {};
     const { text, health } = loginState(io.home);
-    if (health.status === "broken") throw new Error(health.reason);
-    return { domains: LOGIN_HOSTS, files: () => (linkFree(dir, TOKEN_FILE), { [join(dir, TOKEN_FILE)]: text!, [join(dir, SESSION_FILE)]: "" }), tokens: () => copyTokens(dir) };
+    if (health.status === "broken") {
+      if (helper) return bin;
+      throw new Error(health.reason);
+    }
+    return { domains: LOGIN_HOSTS, files: () => (linkFree(dir, TOKEN_FILE), { [join(dir, TOKEN_FILE)]: text!, [join(dir, SESSION_FILE)]: "" }), tokens: () => copyTokens(dir), ...bin };
   },
 };
 
@@ -206,9 +214,11 @@ export const antigravity: Agent = {
       return jsonAnswer(response);
     },
   },
-  doctor: (home, primary, source) => {
+  doctor: (home, primary, source, clis) => {
     const domains = source === "login" ? LOGIN_HOSTS : [API_HOST];
+    const helper = source === "login" && clis?.includes("agy") && loginState(home).health;
     return {
+      ...(helper && { helper: helper.status === "broken" ? `its agentClis helper agy gets no Antigravity login: ${helper.reason}` : `its agentClis helper agy runs on a copy of tender's Antigravity login in each session's <ID>.antigravity, which the session can read` }),
       deny: { probe: "reads of the Antigravity API-key file and login store are denied", write: [], read: [join(home, API_KEY_FILE), join(home, LOGIN_HOME), join(home, LOGIN_HOME, TOKEN_FILE)] },
       ...(primary && { reach: { probe: `Antigravity reaches ${domains.join(" and ")}`, domains } }),
     };

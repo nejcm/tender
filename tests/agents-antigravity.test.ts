@@ -670,3 +670,88 @@ test("a claude session of a repo whose agentClis list agy gets the same network 
   expect(logs.join("\n")).toContain("gh-1: its agentClis helper agy runs in a network namespace of its own, where nono grants no ports, so its task type cannot take needs.ports");
   expect(existsSync(join(root, "acme/web/gh-1.sh"))).toBe(false);
 });
+
+test("on login, a helper gets the token copy, Google's login hosts and its own agy on PATH only when sandboxed and its repo lists agy; a broken login gives it the agy and no copy; api-key helpers are unchanged", async () => {
+  const { io } = fakeIo();
+  const dir = antigravityHome(join(root, "w"));
+  const helper = (clis?: string[], nono = true) => login.resolve(io, { dir, nono, purpose: "helper", clis });
+  const broken = await helper(["agy"]);
+  expect(Object.keys(broken)).toEqual(["bin"]);
+  fakeAgyLogin();
+  for (const r of [await helper(), await helper(["opencode"]), await helper(["agy"], false)]) expect(r).toEqual({});
+  const r = await helper(["agy"]);
+  expect(r.domains).toEqual(LOGIN_HOSTS);
+  expect(Object.keys(r.files!())).toEqual([join(dir, TOKEN_FILE), join(dir, `${TOKEN_FILE}-session`)]);
+  expect(r.bin!.agy).toBe(broken.bin!.agy);
+  for (const v of [`'HOME=${dir}'`, `'XDG_CONFIG_HOME=${dir}/.config'`, `'XDG_DATA_HOME=${dir}/.local/share'`, ...FILE_TOKENS.map((t) => `'${t}'`)]) expect(r.bin!.agy).toContain(` ${v} `);
+  expect(r.bin!.agy).not.toContain("fixture");
+  fakeApiKey("antigravity");
+  const key = await agy.auth["api-key"]!.resolve(io, { dir, nono: true, purpose: "helper", clis: ["agy"] });
+  expect([key.bin, key.files, Object.keys(key.routes!)]).toEqual([undefined, undefined, ["google_gemini"]]);
+});
+
+test("the helper's agy runs the next agy on PATH, never itself, on the sidecar's HOME with file tokens", async () => {
+  const { io } = fakeIo();
+  fakeAgyLogin();
+  const dir = antigravityHome(join(root, "w"));
+  const wrapper = join(root, "w.tmpdir/bin/agy");
+  mkdirSync(dirname(wrapper), { recursive: true });
+  writeFileSync(wrapper, (await login.resolve(io, { dir, nono: true, purpose: "helper", clis: ["agy"] })).bin!.agy, { mode: 0o755 });
+  const real = join(root, "real-bin/agy");
+  mkdirSync(dirname(real), { recursive: true });
+  writeFileSync(real, '#!/bin/sh\necho "$HOME $XDG_CONFIG_HOME $AGY_CLI_FORCE_FILE_TOKEN_STORAGE $DBUS_SESSION_BUS_ADDRESS $*"\n', { mode: 0o755 });
+  const run = (path: string) => Bun.spawnSync(["agy", "-p", "a b"], { env: { PATH: path } });
+  const out = run(`${dirname(wrapper)}:${dirname(wrapper)}:${dirname(real)}:/bin`);
+  expect(out.stdout.toString()).toBe(`${dir} ${dir}/.config 1 unix:path=/nonexistent -p a b\n`);
+  const none = run(`${dirname(wrapper)}:${dirname(wrapper)}`);
+  expect([none.exitCode, none.stderr.toString()]).toEqual([127, "agy: not found on PATH\n"]);
+});
+
+const helperStart = async (agent: string, agentClis: string[], auth: object = { antigravity: "login" }) => {
+  onPath("agy", "codex");
+  mkdirSync(join(root, ".gemini"), { recursive: true });
+  repoFiles["config.yaml"] = `agent: ${agent}\n`;
+  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(config({ defaults: { sandbox: "nono", agentClis }, runner: { auth: { codex: "api-key", ...auth } } }), io, () => tr, tenderFixture());
+  const wt = join(root, "acme/web/gh-1");
+  const wrapper = join(`${wt}.tmpdir`, "bin/agy");
+  const settings = [join(`${wt}.claude`, "settings.json"), join(`${wt}.codex`, "config.toml")].filter((f) => existsSync(f));
+  return { wt, io, script: readFileSync(`${wt}.sh`, "utf8"), profile: readFileSync(`${wt}.nono.json`, "utf8"), wrapper: existsSync(wrapper) ? readFileSync(wrapper, "utf8") : undefined, mode: existsSync(wrapper) ? statSync(wrapper).mode & 0o777 : 0, settings: settings.map((f) => readFileSync(f, "utf8")) };
+};
+
+test("a claude or codex session whose repo lists agy runs the helper on a copy of tender's Antigravity login: its own agy first on PATH, no ~/.gemini grant, no token in its script, profile or settings, and the copy goes with the session", async () => {
+  fakeApiKey("codex");
+  const token = fakeAgyLogin();
+  for (const agent of ["claude", "codex"]) {
+    const s = await helperStart(agent, ["agy"]);
+    expect(s.mode).toBe(0o755);
+    expect(s.wrapper).toContain(`'HOME=${antigravityHome(s.wt)}'`);
+    expect(s.script).toContain(` -- env 'PATH=${s.wt}.tmpdir/bin:'"$PATH" `);
+    expect(s.script).not.toContain(`'${join(root, ".gemini")}'`);
+    expect(JSON.parse(s.profile).network.allow_domain).toEqual(expect.arrayContaining(LOGIN_HOSTS));
+    expect(readFileSync(sidecarToken(), "utf8")).toBe(readFileSync(token, "utf8"));
+    for (const text of [s.script, s.profile, s.wrapper!, ...s.settings]) for (const secret of ["ya29.fixture", "1//fixture-refresh"]) expect(text).not.toContain(secret);
+    dropLogins(s.io, s.wt);
+    expect(existsSync(sidecarToken())).toBe(false);
+    rmSync(join(root, "acme"), { recursive: true });
+  }
+});
+
+test("no helper login copy for a repo without agy in agentClis, under the api-key source, or with a broken login, which still keeps the helper off ~/.gemini", async () => {
+  fakeApiKey("codex");
+  fakeApiKey("antigravity");
+  for (const [clis, auth] of [[[], { antigravity: "login" }], [["agy"], { antigravity: "api-key" }]] as const) {
+    fakeAgyLogin();
+    const s = await helperStart("claude", [...clis], auth);
+    expect([s.wrapper, existsSync(sidecarToken())]).toEqual([undefined, false]);
+    expect(s.script).not.toContain(".tmpdir/bin:'");
+    expect(s.script.includes(`--allow '${join(root, ".gemini")}'`)).toBe(clis.length > 0);
+    rmSync(join(root, "acme"), { recursive: true });
+  }
+  rmSync(join(loginStore(), TOKEN_FILE));
+  const s = await helperStart("claude", ["agy"]);
+  expect([s.mode, existsSync(sidecarToken())]).toEqual([0o755, false]);
+  expect(s.script).not.toContain(`'${join(root, ".gemini")}'`);
+  expect(JSON.parse(s.profile).network.allow_domain).not.toContain("www.googleapis.com");
+});
