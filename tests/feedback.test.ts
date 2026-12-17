@@ -116,6 +116,7 @@ test("feedback: a task with no ticket is paused at the round limit", async () =>
   d.gh.pr = prView({ statusCheckRollup: [fail], headRefName: "agent/T-1", headRefOid: "b" });
   await d.round();
   expect(d.db.query<{ paused: number }, []>("SELECT paused FROM tasks WHERE id = 1").get()!.paused).toBe(1);
+  expect(d.abouts.park).toEqual({ title: "Fix thing 1", url: "", pr: d.url });
   unpark(d.db, d.clock.now, 1, 1);
   await d.round();
   expect(d.task().state).toBe("open");

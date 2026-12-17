@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { resolve, type State } from "./state";
-import type { Io, RunnerTracker, Ticket, TicketComment } from "../types";
+import type { Io, NotifyAbout, RunnerTracker, Ticket, TicketComment } from "../types";
 import { attr, INVISIBLE, mtime, strip, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
@@ -61,19 +61,19 @@ export function openQuestion(dir: string, id: string) {
 }
 
 // The hub `ask` goes first, under a key that replays, and the hub comments it on the ticket; the sidecar then marks it sent.
-export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<number | undefined>, answered: (askId: number) => Promise<unknown>) {
+export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<number | undefined>, answered: (askId: number) => Promise<unknown>, about: NotifyAbout = { title: t.title, url: t.url }) {
   let text: string | undefined;
   try {
     text = readQuestion(wt);
   } catch (e) {
     // Unread, so keyed by its mtime: a rewrite is reported again. An errno message names /proc/self/fd/<n> or host paths.
     const why = (e as NodeJS.ErrnoException).code ?? (e as Error).message.replace(/^question\.md: /, "");
-    return unposted(t, tr, io, dir, hashOf(`${why}\n${mtime(join(wt, ".tender/run/question.md"))}`), why);
+    return unposted(t, tr, io, dir, hashOf(`${why}\n${mtime(join(wt, ".tender/run/question.md"))}`), why, about);
   }
   if (!text) return;
   const hash = hashOf(text);
   const bad = text.length > MAX_QUESTION_CHARS ? `over ${MAX_QUESTION_CHARS} chars (${text.length})` : /[^\P{Cc}\n\t]|[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(text) ? "control characters" : undefined;
-  if (bad) return unposted(t, tr, io, dir, hash, bad);
+  if (bad) return unposted(t, tr, io, dir, hash, bad, about);
   remove(io, join(dir, `${t.id}.unposted`));
   const file = join(dir, `${t.id}.question`);
   const prev = readQuestionSidecar(file);
@@ -85,17 +85,17 @@ export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: st
   const askId = await ask(text, `${at}${prev?.mtime === at && prev?.answerId ? `:${prev.answerId}` : ""}`);
   const postedAt = Math.max(Date.now(), prev?.postedAt ?? 0);
   put(io, file, JSON.stringify({ hash, postedAt, ...(at !== undefined && { mtime: at }), ...(askId !== undefined && { askId }) } satisfies QuestionSidecar));
-  io.event?.("question", t.repo!, t.id, { round: postedAt }, String(postedAt));
+  io.event?.("question", t.repo!, t.id, { round: postedAt }, String(postedAt), about);
 }
 
 // Parks once per question content: the session waits on it, so the operator must hear of it. `<ID>.unposted` is written last, so a failed comment is retried.
-async function unposted(t: Ticket, tr: RunnerTracker, io: Io, dir: string, hash: string, why: string) {
+async function unposted(t: Ticket, tr: RunnerTracker, io: Io, dir: string, hash: string, why: string, about: NotifyAbout) {
   const file = join(dir, `${t.id}.unposted`);
   if (existsSync(file) && readFileSync(file, "utf8") === hash) return;
   io.log(`question ${t.id}: question.md: ${why}, not posted`);
   await tr.park(t);
   await tr.comment(t, `question from agent not posted (.tender/run/question.md: ${why}); parked, left running`);
-  io.event?.("park", t.repo!, t.id, { why: "unposted question" }, `unposted:${hash}`);
+  io.event?.("park", t.repo!, t.id, { why: "unposted question" }, `unposted:${hash}`, about);
   put(io, file, hash);
 }
 

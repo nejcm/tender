@@ -174,6 +174,9 @@ export interface Config {
   mcpServers: Record<string, McpServer>;
 }
 
+/** What a notification says about the event's ticket: untrusted tracker text, cleaned by `notify`. */
+export type NotifyAbout = { title?: string; url?: string; pr?: string };
+
 export interface Ticket {
   id: string;
   ref: string;
@@ -297,6 +300,6 @@ export interface Io {
   dry: boolean;
   log: (msg: string) => void;
   home: string;
-  /** Appends to `tender.db`'s events (the hub's, on a host with `node`), once per `once` key when given; unset in dry runs. Never throws. */
-  event?: (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => void;
+  /** Appends to `tender.db`'s events (the hub's, on a host with `node`), once per `once` key when given; unset in dry runs. Never throws. `about` reaches only `runner.notify`, never the store. */
+  event?: (kind: EventKind, repo: string, ticket: string, data?: object, once?: string, about?: NotifyAbout) => void;
 }

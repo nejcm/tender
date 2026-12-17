@@ -112,7 +112,35 @@ A runner runs the checkout it was started from, and its prompts, profile and san
 5. `bun tender.ts runner doctor`.
 6. `systemctl --user start tender-run`.
 
-Never delete `tender.db` or `hub.db`: the store is the only copy of tasks, attempts and tokens. `runner.notify` in `tender.json` runs a command per `park`, `question` and `ready-to-merge` event, for example `["sh", "-c", "notify-send \"tender: $(jq -r '.kind + \" \" + .ticket')\""]`.
+Never delete `tender.db` or `hub.db`: the store is the only copy of tasks, attempts and tokens. `runner.notify` in `tender.json` runs a command per `park`, `question` and `ready-to-merge` event; see [Notifications](#notifications).
+
+### Notifications
+
+`runner.notify` ([config](config.md#runner)) is an argv, never run through a shell. Each `park`, `question` and `ready-to-merge` event starts it once with the event as JSON on stdin, and an element that is exactly `{message}` becomes the event's `message`, one clean line such as `ready to merge: acme/web gh-1 Fix the login`. Put one of these in the `runner` section of `tender.json`, then run `tender runner notify-test`, which sends a sample park through it and prints whether it exited 0 or the first line of its stderr:
+
+```json
+"notify": ["notify-send", "tender", "{message}"]
+```
+
+Linux desktop: the summary `tender` and the message as body. On macOS (`on run argv` hands the message to AppleScript as data, so a quote in a ticket title cannot end the script):
+
+```json
+"notify": ["osascript", "-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"tender\"", "-e", "end run", "{message}"]
+```
+
+ntfy (`--data-raw`, so the body is never read as `@file`; `--fail`, so an HTTP error exits non-zero and is logged; `-sS` keeps curl's stderr to that error; tender discards stdout, where curl writes ntfy's reply):
+
+```json
+"notify": ["curl", "-sS", "--fail", "-H", "Title: tender", "--data-raw", "{message}", "https://ntfy.sh/<topic>"]
+```
+
+For anything else, read the JSON with `jq` through `sh -c`. Three layers of quoting meet there: in `tender.json` each `"` inside the string is written `\"`; `sh` gets `notify-send tender "$(jq -r '.message + " " + (.pr // .url)')"`, where the whole `$(…)` is in double quotes so its output stays one argument; and the `jq` filter is in single quotes, so its own `" "` reaches `jq` untouched. stdin can be read once, so use one `jq` call:
+
+```json
+"notify": ["sh", "-c", "notify-send tender \"$(jq -r '.message + \" \" + (.pr // .url)')\""]
+```
+
+A command that went wrong but exited 0 looks like a notification with only its title and an empty body (or none at all), and tender logs nothing: `notify-send` and `curl` without `--fail` still exit 0 when `jq` failed to compile its filter and printed nothing. A non-zero exit is logged as `notify <kind> <repo>/<ticket> failed: exit <n>: <first stderr line>`. To see what `jq` says, run its filter alone on a sample: `echo '{"message":"test","url":"u"}' | jq -r '.message + " " + (.pr // .url)'`.
 
 ## On a VM
 

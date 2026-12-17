@@ -8,7 +8,7 @@ import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
 import { localHub, probeSources, runsLocal } from "./src/local";
-import { notifying } from "./src/notify";
+import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { newPool, pools, revokePool } from "./src/hub/pools";
@@ -230,6 +230,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   runner open <ID | owner/repo/ID> [--tool ${toolNames().join("|")}] [--exec]
   runner resume <ID | owner/repo/ID>
   runner doctor
+  runner notify-test
   ${AUTH_USAGE}
   auth ${EXPIRES.join(" | ")} --expires <YYYY-MM-DD>
   status [--json]
@@ -303,7 +304,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
 };
 const TASK = ["<task>"];
 export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
-  runner: { run: [], tail: ["<ID>"], open: ["<ID>"], resume: ["<ID>"], doctor: [] },
+  runner: { run: [], tail: ["<ID>"], open: ["<ID>"], resume: ["<ID>"], doctor: [], "notify-test": [] },
   auth: Object.fromEntries(AGENT_NAMES.map((n) => [n, []])),
   hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
   agent: { new: ["<name>"] },
@@ -505,6 +506,7 @@ async function main(argv: string[]) {
     console.error(`${path}: ${cmd === "service" ? `service ${job}` : [cmd, id].join(" ")} needs a "hub" section`);
     process.exit(1);
   }
+  if (cmd === "notify-test") process.exit(await notifyTest(cfg) ? 0 : 1);
   if (cmd === "check") {
     for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
     process.exit(check(resolve(id ?? "."), console.log, console.error, checkTarget(cfg, resolve(id ?? "."))) ? 0 : 1);

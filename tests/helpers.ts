@@ -773,7 +773,8 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     : a[1] === "api" ? { out: "[]" } : undefined);
   const events: string[] = [];
   const rounds: unknown[] = [];
-  io.event = (kind, repo, ticket, data) => void (events.push(`${kind} ${repo} ${ticket}`), kind === "feedback-round" && rounds.push(data));
+  const abouts: Record<string, unknown> = {};
+  io.event = (kind, repo, ticket, data, _once, about) => void (events.push(`${kind} ${repo} ${ticket}`), kind === "feedback-round" && rounds.push(data), about && (abouts[kind] = about));
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: o.autoMerge ?? "off", feedbackAuthors: ["op"], ...(o.maxRounds && { feedback: { maxRounds: o.maxRounds } }) }] });
   const route: Route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: f.tr, ticket: t } : undefined);
   const round = async () => {
@@ -783,7 +784,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     return steps;
   };
   const task = () => db.query<{ state: string; feedback: string | null; attempt_id: number; fence: number; claimed_by: number | null }, []>("SELECT state, feedback, attempt_id, fence, claimed_by FROM tasks WHERE id = 1").get()!;
-  return { db, gh, f, t, views, cmds, logs, events, rounds, clock, runner, round, task, url: GATE_PR };
+  return { db, gh, f, t, views, cmds, logs, events, rounds, abouts, clock, runner, round, task, url: GATE_PR };
 }
 
 const codexDone = (timestamp: string, message: string, codex_error_info: unknown) => ({ timestamp, type: "event_msg", payload: { type: "task_complete", last_agent_message: null, error: { message, codex_error_info } } });

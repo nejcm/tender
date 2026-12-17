@@ -13,7 +13,7 @@ import { put, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
 import { feedbackExtra, prFeedback } from "./feedback";
-import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, type Route } from "./outbox";
+import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
@@ -422,11 +422,16 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or hit the cap already.
       const got = asks ? await feedback(pr) : fb;
+      const about = () => ({
+        title: v.title || (db.query<{ title: string }, [number]>("SELECT title FROM tasks WHERE id = ?").get(id)?.title ?? ""),
+        url: hit.ticket.url || (ticketRef(db, id)?.url ?? ""),
+        pr: url,
+      });
       if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });
-      else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, `feedback-cap:${id}:${rep.attempt}`);
+      else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, `feedback-cap:${id}:${rep.attempt}`, about());
       else if (asks && pr && got && hit.tracker.toReadyToMerge && !(await hit.tracker.parked(t))) {
         const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
-        if (moved) io.event?.(moved[0], slug, hit.ticket.id, moved[1], moved[0] === "ready-to-merge" ? pr.headSha : undefined);
+        if (moved) io.event?.(moved[0], slug, hit.ticket.id, moved[1], moved[0] === "ready-to-merge" ? pr.headSha : undefined, about());
       }
       // Read after the ticket, so a close made by this PR's merge is seen as merged here; a round dropped this pass blocks on its closed PR next pass.
       if (pr && ((!v.open && pr.state !== "merged") || (pr.state === "closed" && REVIEWING.includes(state)))) {

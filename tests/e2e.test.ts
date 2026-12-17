@@ -222,7 +222,7 @@ test("a hub task the pass parks is paused through its holder and counts as parke
   const h = nativeWorld({ sources: false });
   const sent: Promise<unknown>[] = [];
   const send = forward(h.node.io, h.cfg.node!, join(h.cfg.workspaceRoot, NODE_DB), () => {});
-  h.node.io.event = (...a) => void sent.push(send(...a));
+  h.node.io.event = (kind, repo, ticket, data, once) => void sent.push(send(kind, repo, ticket, data, once));
   await task(h.node.io, h.cfg.node!, "new", ["acme/web", "Native work"], {});
   await h.run();
   h.live.wins = ["acme/web/T-1"];

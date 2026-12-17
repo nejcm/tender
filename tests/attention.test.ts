@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { notifying } from "../src/notify";
+import { notifyEvent, notifying, notifyTest } from "../src/notify";
 import { card, detail, palette, sortRows } from "../src/ui/dash-view";
 import { label, rows, table } from "../src/ui/status";
 import { ticketTree, treeLive } from "../src/ui/tree";
@@ -24,7 +24,7 @@ test("notify: park, question and ready-to-merge run the argv once with the event
   await until(() => existsSync(out) && readFileSync(out, "utf8").endsWith("\n"));
   expect(seen).toEqual(["park", "stall"]);
   const got = readFileSync(out, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  expect(got).toEqual([{ kind: "park", host: "box", repo: "acme/web", ticket: "gh-1", at: expect.any(String), data: { why: "stall" } }]);
+  expect(got).toEqual([{ kind: "park", host: "box", repo: "acme/web", ticket: "gh-1", title: "", url: "", message: "parked (stall): acme/web gh-1", at: expect.any(String), data: { why: "stall" } }]);
   expect(Date.parse(got[0].at)).toBeGreaterThan(0);
 
   expect(notifying(undefined, { host: "box", notify: ["true"] }, () => {})).toBeUndefined();
@@ -60,19 +60,64 @@ test("notify: a command that exits 0 but leaves a worker past the deadline logs 
   expect(logs).toEqual(["notify park acme/web/gh-1 failed: timed out after 0.1s"]);
 });
 
+test("notify: the ticket's title, URL and PR reach stdin as one clean line each, with a message that also replaces a {message} argument", async () => {
+  const out = join(root, "about");
+  const args = join(root, "args");
+  const argv = ["sh", "-c", `cat > ${out}; printf '%s' "$1" > ${args}`, "sh", "{message}"];
+  const title = `\x1b[31mFix\u202e it\n\tnow ${"x".repeat(200)}`;
+  notifying(() => {}, { host: "box", notify: argv }, () => {})!("ready-to-merge", "acme/web", "gh-1", { pr: "p", head: "h" }, "h", { title, url: "https://x/1\r\n", pr: "https://x/pull/2" });
+  await until(() => existsSync(args) && readFileSync(args, "utf8").startsWith("ready to merge: ") && readFileSync(args, "utf8").endsWith("x"));
+  const got = JSON.parse(readFileSync(out, "utf8"));
+  const clean = `Fix it now ${"x".repeat(109)}`;
+  expect(got).toEqual({ kind: "ready-to-merge", host: "box", repo: "acme/web", ticket: "gh-1", title: clean, url: "https://x/1", pr: "https://x/pull/2", message: `ready to merge: acme/web gh-1 ${clean}`, at: expect.any(String), data: { pr: "p", head: "h" } });
+  expect(readFileSync(args, "utf8")).toBe(got.message);
+  expect(notifyEvent("question", "box", "acme/web", "gh-1", { round: 1 }).message).toBe("question: acme/web gh-1");
+  expect(notifyEvent("park", "box", "acme/web", "gh-1", {}, { title: `${"a".repeat(119)}😀b` }).title).toBe(`${"a".repeat(119)}😀`);
+  expect(notifyEvent("park", "box", "acme/web", "gh-1", { why: "feedback rounds" }, { title: "T" }).message).toBe("parked (feedback rounds): acme/web gh-1 T");
+});
+
+test("notify: a failing command's log names its first stderr line", async () => {
+  const logs: string[] = [];
+  notifying(() => {}, { host: "box", notify: ["sh", "-c", "printf '\\033[0m\\n\\n  jq: error: syntax\\033[0m\\nmore\\n' >&2; exit 5"] }, (m) => logs.push(m))!("park", "acme/web", "gh-1");
+  await until(() => logs.length > 0);
+  expect(logs).toEqual(["notify park acme/web/gh-1 failed: exit 5: jq: error: syntax"]);
+  // The worker holds stderr open past the deadline, which must not hide the leader's exit.
+  notifying(() => {}, { host: "box", notify: ["sh", "-c", "sleep 5 & exit 4"] }, (m) => logs.push(m), 100)!("park", "acme/web", "gh-2");
+  await until(() => logs.length > 1);
+  await Bun.sleep(600);
+  expect(logs.slice(1)).toEqual(["notify park acme/web/gh-2 failed: exit 4"]);
+});
+
+test("runner notify-test: sends a sample park through runner.notify and reports how it went", async () => {
+  const out = join(root, "sample");
+  const said: string[] = [];
+  const cfg = { host: "box", repos: { "acme/web": {} } } as unknown as Parameters<typeof notifyTest>[0];
+  expect(await notifyTest(cfg, (m) => said.push(m), (m) => said.push(m))).toBe(false);
+  expect(await notifyTest({ ...cfg, notify: ["sh", "-c", `cat > ${out}`] }, (m) => said.push(m), (m) => said.push(m))).toBe(true);
+  expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({ kind: "park", repo: "acme/web", ticket: "notify-test", data: { why: "notify-test" } });
+  expect(await notifyTest({ ...cfg, notify: ["sh", "-c", "echo nope >&2; exit 2"] }, (m) => said.push(m), (m) => said.push(m))).toBe(false);
+  expect(await notifyTest({ ...cfg, notify: [join(root, "missing")] }, (m) => said.push(m), (m) => said.push(m))).toBe(false);
+  expect(said.pop()).toStartWith(`notify-test: ${join(root, "missing")} failed: `);
+  expect(said).toEqual([
+    "notify-test: runner.notify is not set",
+    'notify-test: sh exited 0 with message "parked (notify-test): acme/web notify-test sample event from tender runner notify-test"; a command that exits 0 can still show nothing, so check that it arrived',
+    "notify-test: sh failed: exit 2: nope",
+  ]);
+});
+
 test("question: one event per posted round, carrying the round and never the question text", async () => {
   worktree("gh-1");
   const f = fakeTracker({ inProgress: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
-  const events: { kind: EventKind; data?: object; once?: string }[] = [];
-  io.event = (kind, _r, _t, data, once) => void events.push({ kind, data, once });
+  const events: { kind: EventKind; data?: object; once?: string; about?: object }[] = [];
+  io.event = (kind, _r, _t, data, once, about) => void events.push({ kind, data, once, about });
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1/.tender/run/question.md"), "Secret DB password?");
   await pass(config(), io, () => f.tr, tenderFixture());
   await pass(config(), io, () => f.tr, tenderFixture());
   const q = events.filter((e) => e.kind === "question");
   const { postedAt } = JSON.parse(readFileSync(join(root, "acme/web/gh-1.question"), "utf8"));
-  expect(q).toEqual([{ kind: "question", data: { round: postedAt }, once: String(postedAt) }]);
+  expect(q).toEqual([{ kind: "question", data: { round: postedAt }, once: String(postedAt), about: { title: "Fix thing 1", url: "https://x/1" } }]);
   expect(JSON.stringify(q)).not.toContain("Secret");
 });
 
