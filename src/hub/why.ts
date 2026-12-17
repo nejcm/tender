@@ -87,8 +87,9 @@ function reviewing(db: Database, t: Task) {
   const out: Reason[] = [{ code: t.state, text: waits }];
   const back = lastEvent(db, t.id, ["task.bounced"]);
   if (back) out.push({ code: "gate", text: `the gate last sent it back at ${back.at}: ${(JSON.parse(back.data ?? "{}") as { reason?: string }).reason ?? "no reason"}` });
-  const cur = t.feedback_cursor ? (JSON.parse(t.feedback_cursor) as { rounds?: number; capped?: boolean }) : undefined;
-  if (cur?.capped) out.push({ code: "feedback", text: `PR feedback stopped after ${cur.rounds ?? 0} rounds: a human is needed` });
+  const cur = t.feedback_cursor ? (JSON.parse(t.feedback_cursor) as { rounds?: number; capped?: boolean; foreign?: string }) : undefined;
+  if (cur?.foreign) out.push({ code: "feedback", text: `PR feedback waiting: its branch changed by someone else (now at ${cur.foreign.slice(0, 12)}): a human is needed` });
+  else if (cur?.capped) out.push({ code: "feedback", text: `PR feedback stopped after ${cur.rounds ?? 0} rounds: a human is needed` });
   else if (cur?.rounds) out.push({ code: "feedback", text: `${cur.rounds} PR feedback rounds used; it waits for new feedback` });
   return out;
 }
