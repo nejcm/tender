@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { Agent } from "./agent";
 import { antigravity } from "./antigravity";
 import { claude } from "./claude";
@@ -26,6 +26,16 @@ export const AGENT_CLIS: Record<string, { dirs: string[]; hosts: string[]; isola
   },
   agy: { dirs: [".gemini"], hosts: ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "generativelanguage.googleapis.com"], isolate: true },
 };
+/** Grants for the helpers `cmd` starts beside its resolved `exe`: a Codex release runs its tool host, `rg` and `bwrap` from `<release>/{bin,codex-path,codex-resources}`. */
+export const exeHelperGrants = (cmd: string, exe: string): [string, string][] => {
+  const release = dirname(dirname(exe));
+  const at = (p: string) => lstatSync(join(release, p), { throwIfNoEntry: false });
+  if (cmd !== "codex" || basename(dirname(exe)) !== "bin" || !at("codex-package.json")?.isFile()) return [];
+  return [["--read-file", join(release, "codex-package.json")], ...["bin", "codex-path", "codex-resources"].filter((d) => at(d)?.isDirectory()).map((d): [string, string] => ["--read", join(release, d)])];
+};
+/** The prompt's note for a sandboxed session whose PATH has a `codex`, which cannot start a sandbox of its own inside it. */
+export const nestedSandboxNote = (onPath: Map<string, string>) =>
+  onPath.has("codex") ? "This session's sandbox bounds every process you start, and none can start a sandbox of its own inside it: run a helper\n`codex` with `-s danger-full-access`, as its `read-only` or `workspace-write` sandbox, which a repo's own config can set, fails\nevery command it runs. For a read-only review, tell it in its prompt not to write.\n\n" : "";
 export const DEVICE_AUTH = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.deviceAuth));
 export const EXPIRES = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.expires));
 

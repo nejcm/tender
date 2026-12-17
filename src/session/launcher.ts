@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { AGENT_CLIS, AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authName, authSource, authState, BrokenAuth, type AgentName, recordedAgentConfig } from "../agents";
+import { AGENT_CLIS, AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authName, authSource, authState, BrokenAuth, exeHelperGrants, nestedSandboxNote, type AgentName, recordedAgentConfig } from "../agents";
 import { type AllowDomain, authCommand, authProfile, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
 import { apiKey } from "../agents/api-key";
 import { repoDir, validRepo } from "../config/config";
@@ -182,6 +182,7 @@ export function agentExeGrant(cfg: Config, home: string, commands: string[], pat
     if (r.sandbox === "nono") writable.push(...cliDirs(home, r.agentClis), ...r.mcp.flatMap((n) => cfg.mcpServers[n]!.allow ?? []));
   }
   const files = new Set<string>();
+  const helpers = new Map<string, [string, string]>();
   const dirs = new Set(pathDirs(path));
   for (const cmd of new Set(commands)) {
     for (const dir of dirs) {
@@ -192,9 +193,10 @@ export function agentExeGrant(cfg: Config, home: string, commands: string[], pat
       if (!first.has(cmd)) first.set(cmd, exe);
       files.add(exe);
       files.add(target);
+      for (const g of exeHelperGrants(cmd, target)) helpers.set(g.join("\0"), g);
     }
   }
-  return { first, grants: [...files].map((f): [string, string] => ["--read-file", f]) };
+  return { first, grants: [...[...files].map((f): [string, string] => ["--read-file", f]), ...helpers.values()] };
 }
 
 /** A claim's hub session token for its session's `tender` command, written by the runner: `{hub, task, token}`, empty once refused. */
@@ -396,7 +398,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   // Past every comment read here, so none is re-sent as a message.
   const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
-  await launch(cfg, io, ses, t.id, (vars) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
+  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? FILING : NO_FILING, sandbox }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   // A feedback round's ticket stays In Review.
@@ -474,7 +476,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const promptFile = join(dir, `${id}.prompt.md`);
   const script = join(dir, `${id}.sh`);
   const nono = r.sandbox === "nono";
-  const told = prompt({ id, branch, base: r.baseBranch, verify: "the project's checks (find how they run: README, CI config, package or build files)", repo: r.key, owner: r.key.slice(0, r.key.indexOf("/")) });
+  const { grants, first } = nono ? agentExeGrant(cfg, io.home, [...AGENT_NAMES.map((a) => AGENTS[a].binary), ...r.agentClis]) : { grants: [], first: new Map<string, string>() };
+  const told = prompt({ id, branch, base: r.baseBranch, verify: "the project's checks (find how they run: README, CI config, package or build files)", repo: r.key, owner: r.key.slice(0, r.key.indexOf("/")), sandbox: nestedSandboxNote(first) });
   const kib = Buffer.byteLength(told) / 1024;
   if (kib > MAX_PROMPT_KIB) throw new Error(`${id}: prompt is ${Math.ceil(kib)} KiB, over ${MAX_PROMPT_KIB} KiB`);
   const auth: Partial<Record<AgentName, AuthResolution>> = {};
@@ -504,7 +507,6 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const mcp = Object.fromEntries(r.mcp.map((n) => [n, cfg.mcpServers[n]!]));
   const servers = Object.values(mcp);
   const mcpFile = `${wt}.mcp.json`;
-  const { grants, first } = nono ? agentExeGrant(cfg, io.home, [...AGENT_NAMES.map((a) => AGENTS[a].binary), ...r.agentClis]) : { grants: [], first: new Map<string, string>() };
   if (nono) {
     for (const path of new Set(cliDirs(io.home, r.agentClis.filter((c) => !helpers.has(c))))) {
       if (existsSync(path) && statSync(path).isDirectory()) grants.push(["--allow", path]);
