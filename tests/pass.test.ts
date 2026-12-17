@@ -1177,6 +1177,84 @@ test("an API-key launch on a sandbox none lane reads the key in its script, neve
   expect(existsSync(`${wt}.nono.json`)).toBe(false);
 });
 
+const noneSecrets = async (repos: object[], tickets: Ticket[], mcpServers = {}) => {
+  const { tr } = fakeTracker({ ready: tickets });
+  const { io, logs } = fakeIo((a) => (a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(config({ mcpServers, runner: { maxConcurrent: 4 }, defaults: { sandbox: "none" }, repos }), io, () => tr, tenderFixture());
+  return logs.join("\n");
+};
+const secretFile = (name: string, value: string) => {
+  const path = join(root, "keys", name);
+  mkdirSync(join(root, "keys"), { recursive: true });
+  writeFileSync(path, value, { mode: 0o600 });
+  return path;
+};
+const exportOf = (script: string, name: string, file: string) => {
+  const lines = script.split("\n");
+  const at = lines.findIndex((l) => l.includes(`${name}="$(cat '${file}')"`));
+  expect(lines[at - 1]).toBe("{ set +x; } 2>/dev/null");
+  expect(lines[at + 1]).toBe(`export ${name}`);
+  return lines.slice(at - 1, at + 2).join("\n");
+};
+const runExport = (snippet: string, name: string) => Bun.spawnSync(["bash", "-c", `${snippet}\nprintf %s "$${name}"`], { env: { PATH: process.env.PATH!, [name]: "decoy" } });
+
+test("a sandbox none session's script unsets every repo's secret names, then reads its own from the file at run time, ignoring header and format", async () => {
+  const value = "fc-real-value-1";
+  const key = secretFile("fc", value);
+  const other = secretFile("other", "other-value");
+  const logs = await noneSecrets([{ name: "acme/web", path: join(root, "src-web"), secrets: { FC_KEY: { file: key, url: "https://api.firecrawl.dev", header: "X-Api-Key", format: "Token {}" } } }, { name: "acme/api", path: join(root, "src-api"), secrets: { OTHER_KEY: { file: other, url: "https://api.example.com" } } }], [ticket(1)]);
+  const wt = join(root, "acme/web/gh-1");
+  const script = readFileSync(`${wt}.sh`, "utf8");
+  const lines = script.split("\n");
+  const unset = lines.findIndex((l) => l.startsWith("unset ") && l.includes(" FC_KEY") && l.includes(" OTHER_KEY"));
+  expect(unset).toBeGreaterThan(-1);
+  expect(lines.findIndex((l) => l.includes(`FC_KEY="$(cat`))).toBeGreaterThan(unset);
+  const snippet = exportOf(script, "FC_KEY", key);
+  expect(script).not.toContain(other);
+  expect(script).not.toContain("OTHER_KEY=");
+  expect(script).not.toMatch(/X-Api-Key|Token |_BASE_URL/);
+  expect(script + logs + readFileSync(`${wt}.prompt.md`, "utf8")).not.toContain(value);
+  expect(existsSync(`${wt}.nono.json`)).toBe(false);
+  const run = runExport(snippet, "FC_KEY");
+  expect([run.exitCode, run.stdout.toString(), run.stderr.toString()]).toEqual([0, value, ""]);
+  for (const mode of [0o640, 0o604, 0o4600]) {
+    chmodSync(key, mode);
+    const bad = runExport(snippet, "FC_KEY");
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stdout.toString()).toBe("");
+    expect(bad.stderr.toString()).toContain(`${key} must be a private API key file (chmod 600)`);
+  }
+});
+
+test("two sandbox none repos sharing a secret name each export their own file's value", async () => {
+  const webKey = secretFile("web", "web-value");
+  const apiKeyFile = secretFile("api", "api-value");
+  const shared = (file: string) => ({ SHARED_KEY: { file, url: "https://api.example.com" } });
+  await noneSecrets([{ name: "acme/web", path: join(root, "src-web"), secrets: shared(webKey) }, { name: "acme/api", path: join(root, "src-api"), secrets: shared(apiKeyFile) }], [ticket(1), ticket(2, "acme/api")]);
+  for (const [repo, id, file, value, otherFile] of [["acme/web", "gh-1", webKey, "web-value", apiKeyFile], ["acme/api", "gh-2", apiKeyFile, "api-value", webKey]] as const) {
+    const script = readFileSync(join(root, repo, `${id}.sh`), "utf8");
+    expect(script).not.toContain(otherFile);
+    expect(script).not.toContain(value);
+    const run = runExport(exportOf(script, "SHARED_KEY", file), "SHARED_KEY");
+    expect([run.exitCode, run.stdout.toString()]).toEqual([0, value]);
+  }
+});
+
+test("a sandbox none session's <ID>.mcp.json keeps the ${VAR} reference while its script exports VAR", async () => {
+  const value = "mcp-real-value";
+  const key = secretFile("fc", value);
+  const mcpServers = { firecrawl: { command: "firecrawl-mcp", env: { FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY}" } }, remote: { url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer ${FIRECRAWL_API_KEY}" } } };
+  await noneSecrets([{ name: "acme/web", path: join(root, "src-web"), secrets: { FIRECRAWL_API_KEY: { file: key, url: "https://api.firecrawl.dev" } }, mcp: ["firecrawl", "remote"] }], [ticket(1)], mcpServers);
+  const wt = join(root, "acme/web/gh-1");
+  const mcp = readFileSync(`${wt}.mcp.json`, "utf8");
+  expect(JSON.parse(mcp)).toEqual({ mcpServers: { firecrawl: { command: "firecrawl-mcp", env: { FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY}" } }, remote: { type: "http", url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer ${FIRECRAWL_API_KEY}" } } } });
+  const script = readFileSync(`${wt}.sh`, "utf8");
+  expect(script).toContain(` --mcp-config '${wt}'.mcp.json --strict-mcp-config `);
+  expect(mcp + script).not.toContain(value);
+  const run = runExport(exportOf(script, "FIRECRAWL_API_KEY", key), "FIRECRAWL_API_KEY");
+  expect(run.stdout.toString()).toBe(value);
+});
+
 test("reuses an existing session dir", async () => {
   const c = config();
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });

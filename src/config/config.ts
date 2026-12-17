@@ -51,6 +51,8 @@ export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
+// Bash refuses or rewrites an assignment to these, so a none session's launch script could not export the key under that name.
+const BASH_SPECIAL = /^(BASH_.*|BASHOPTS|SHELLOPTS|UID|EUID|PPID|BASHPID|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|EPOCHSECONDS|EPOCHREALTIME|GROUPS|FUNCNAME|DIRSTACK|OPTIND|SHLVL|IFS)$/;
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -223,15 +225,14 @@ export function parseConfig(raw: any, base: string): Config {
     check(["curated", "open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "curated" | "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
     check(obj(r.secrets), `${at}.secrets: object of env var name to { file, url, header?, format? }`);
     for (const [k, x] of Object.entries(obj(r.secrets) ? r.secrets : {})) {
-      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_ or GIT_CONFIG_ names, those prefixes bare, or a name a session gets: PATH, HOME, USER, TERM, XDG_CONFIG_HOME, GIT_AUTHOR_NAME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …)`);
+      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`) && !BASH_SPECIAL.test(k), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_ or GIT_CONFIG_ names, those prefixes bare, a name a session gets: PATH, HOME, USER, TERM, XDG_CONFIG_HOME, GIT_AUTHOR_NAME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …, or a bash special variable: UID, SHELLOPTS, RANDOM, BASH_*, …)`);
       const route = k.replace(/_BASE_URL$/, "");
-      check(!key || route === k || !Object.hasOwn(r.secrets, route), `${at}.secrets.${k}: nono sets it to the local proxy URL of the ${route} secret's route: rename it`);
+      check(!key || r.sandbox !== "nono" || route === k || !Object.hasOwn(r.secrets, route), `${at}.secrets.${k}: nono sets it to the local proxy URL of the ${route} secret's route: rename it`);
       check(obj(x) && Object.keys(x).every((y) => SECRET_KEYS.includes(y)) && str(x.file) && https(x.url) && (x.header === undefined || (typeof x.header === "string" && HEADER.test(x.header))) && (x.format === undefined || (typeof x.format === "string" && x.format.includes("{}"))), `${at}.secrets.${k}: { file, url: "https://…", header?: a header name, format?: a template with "{}" }`);
       const st = obj(x) && str(x.file) ? lstatSync(x.file, { throwIfNoEntry: false }) : undefined;
       check(!st || (st.isFile() && (st.mode & 0o7777) === 0o600), `${at}.secrets.${k}.file: ${x?.file} must be a regular file of mode 600 (chmod 600), not a link`);
       check(!obj(x) || !str(x.file) || st, `${at}.secrets.${k}.file: ${x?.file} does not exist`);
     }
-    check(r.sandbox !== "none" || !obj(r.secrets) || !Object.keys(r.secrets).length, `${at}.secrets: needs sandbox "nono": a key reaches a session only as a nono phantom`);
     check(Array.isArray(r.mcp) && r.mcp.every((n: unknown) => typeof n === "string" && Object.hasOwn(mcpServers, n)), `${at}.mcp: array of names in mcpServers`);
     check(Array.isArray(r.agentClis) && r.agentClis.every((n: unknown) => typeof n === "string" && Object.hasOwn(AGENT_CLIS, n)), `${at}.agentClis: array of ${Object.keys(AGENT_CLIS).map((n) => `"${n}"`).join(", ")}`);
     // Checked on each merged repo entry only: defaults may pick a server whose keys each repo sets.
@@ -263,9 +264,6 @@ export function parseConfig(raw: any, base: string): Config {
     keys.push(key);
     ats[key] = at;
   }
-  const bare = keys.filter((k) => repos[k]!.sandbox === "none");
-  const keyed = keys.filter((k) => obj(repos[k]!.secrets) && Object.keys(repos[k]!.secrets).length);
-  check(!bare.length || !keyed.length, `repos: secrets (${keyed.join(", ")}) need every repo on this host under nono: a sandbox "none" session (${bare.join(", ")}) runs as the same user and could read their key files`);
   check(new Set(keys.map((k) => k.toLowerCase())).size === keys.length, "repos: names must be unique ignoring case");
   check(new Set(Object.values(repos).map((r) => r.path)).size === keys.length, "repos: paths must be unique");
   // Cleanup deletes `<ID>.*` in a repo's workspace dir, and intake attempt dirs under `.intake`, so no base clone may sit there.

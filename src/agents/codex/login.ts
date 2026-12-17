@@ -175,7 +175,7 @@ const tomlTable = (o: [string, string][]) => (o.length ? `{ ${o.map(([k, v]) => 
 const ref = (v: string) => /^\$\{(.+)\}$/.exec(v)?.[1];
 const BEARER = /^Bearer \$\{(.+)\}$/;
 
-// A `${NAME}` reference becomes a variable Codex reads from the session env, which holds the phantom.
+// A `${NAME}` reference becomes a variable Codex reads from the session env, which holds the phantom under nono and the key under none.
 function codexMcp(servers: Record<string, McpServer>) {
   return Object.entries(servers).map(([name, s]) => {
     const lines = [`[mcp_servers.${name}]`];

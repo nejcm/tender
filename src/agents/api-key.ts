@@ -21,7 +21,7 @@ export function storeSecret(io: Io, file: string, value: string) {
   return path;
 }
 
-// nono derives the CLI's base URL env var from the route name; unsandboxed, the session's launch script or the judge's wrapper exports the real key and `setup` runs on it.
+// nono derives the CLI's base URL env var from the route name; unsandboxed, the session's launch script (for a repo secret too) or the judge's wrapper exports the real key and `setup` runs on it.
 export function apiKey(name: string, file: string, route: Omit<CredentialRoute, "credential_key">, setup?: { session: string; judge?: string }): AuthSource {
   const health: AuthSource["health"] = (io) => {
     const path = join(io.home, file);

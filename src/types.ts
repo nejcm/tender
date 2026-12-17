@@ -28,7 +28,7 @@ export interface Repo {
   commitAuthor: "host" | "agent";
   /** Session egress: `closed` the forge's and agent CLIs' `sessionHosts` plus provider, hub and credential routes; `curated` those plus `CURATED` and the forge's `contentHosts`, read-only; a list, curated plus these hosts, read-only; `open` any host but `DENY`. */
   network: "curated" | "open" | "closed" | string[];
-  /** API keys by env var, each reaching sessions only as a nono phantom that the proxy swaps for the file's value on requests to `url`. */
+  /** API keys by env var: under nono a phantom that the proxy swaps for the file's value on requests to `url`; under none the launch script exports the file's value. */
   secrets: Record<string, Secret>;
   /** Names in `Config.mcpServers` that the repo's sessions get. */
   mcp: string[];
@@ -37,7 +37,7 @@ export interface Repo {
   profile: Profile;
 }
 
-/** `file` is absolute; `header` and `format` unset take nono's defaults. */
+/** `file` is absolute; `header` and `format` unset take nono's defaults, and only nono reads them. */
 export interface Secret {
   file: string;
   url: string;
