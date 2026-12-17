@@ -97,7 +97,8 @@ export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: stri
   const want = (p: Phase) => (!final && p.status === "done" ? "in-progress" : p.status);
   const ahead = phases.filter((p) => !Object.hasOwn(synced, p.key) || RANK[want(p)] > RANK[synced[p.key]!]);
   if (!ahead.length) return;
-  await worker.attach(t.repo, t.id, "phases", { phases, final }).catch((e) => refused(io, `phases ${t.id}`, e));
+  const answer = await worker.attach(t.repo, t.id, "phases", { phases, final }).catch((e) => refused(io, `phases ${t.id}`, e));
+  if (answer?.dropped?.length) io.log(`phases ${t.id}: the hub mirrors at most ${MAX_PHASES} phase keys a task, dropped: ${answer.dropped.join(", ")}`);
   for (const p of ahead) synced[p.key] = want(p);
   put(io, sidecar, JSON.stringify(synced, null, 2));
 }

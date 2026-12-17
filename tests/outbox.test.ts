@@ -6,6 +6,7 @@ import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { ALERT_AFTER, BACKOFF, drain, fromHub, hubMarker, notifyOwners, quoted, readyHead, type Route, trackerWrite } from "../src/hub/outbox";
+import { MAX_ARTIFACTS } from "../src/hub/messages";
 import { serve } from "../src/hub/serve";
 import { alert, claim, exited, LEASE, propose, release, report } from "../src/hub/tasks";
 import type { FailureCause } from "../src/protocol";
@@ -548,7 +549,7 @@ test("a phases artifact is validated and its task gets at most 20 phase keys", a
   for (const bad of [{ phases: [{ key: "Bad Key", title: "x", status: "todo" }] }, { phases: [] , extra: 1 }, { phases: "x" }, { phases: [], final: "yes" }]) expect((await post("phases", bad))[1]).toMatchObject({ error: "bad_request" });
   const keys = (from: number, n: number) => ({ phases: Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status: "todo" })) });
   expect((await post("phases", keys(0, 20)))[0]).toBe(200);
-  expect((await post("phases", keys(20, 1)))[1]).toMatchObject({ error: "bad_request", message: "T-1 mirrors at most 20 phases" });
+  expect(await post("phases", keys(20, 1))).toEqual([200, expect.objectContaining({ dropped: ["k20"] })]);
   expect(s.rows().length).toBe(20);
 });
 
@@ -562,8 +563,50 @@ test("a feedback round's keys never count toward the task's 20 other phase keys,
   expect(await post("phases", { phases: round })).toEqual([200, expect.anything()]);
   expect((await post("phases", { phases: keys(18, 2) }))[0]).toBe(200);
   expect(await post("phases", { phases: round })).toEqual([200, expect.anything()]);
-  expect((await post("phases", { phases: keys(20, 1) }))[1]).toMatchObject({ error: "bad_request", message: "T-1 mirrors at most 20 phases" });
+  expect(await post("phases", { phases: keys(20, 1) })).toEqual([200, expect.objectContaining({ dropped: ["k20"] })]);
   expect(s.rows().length).toBe(22);
+});
+
+test("a retry whose fresh keys pass the 20-key cap has its known keys and new ones up to the cap mirrored, the rest dropped and named", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const keys = (from: number, n: number, status = "todo") => Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status }));
+  expect((await post("phases", { phases: keys(0, 18) }))[0]).toBe(200);
+  const feedback = (status: string) => ({ key: "feedback", title: "Feedback", status });
+  const retry = [...keys(18, 4, "in-progress"), ...keys(0, 1, "in-progress"), feedback("in-progress")];
+  expect(await post("phases", { phases: retry })).toEqual([200, expect.objectContaining({ dropped: ["k20", "k21"] })]);
+  expect(await post("phases", { phases: [...keys(18, 4, "done"), ...keys(0, 1, "done"), feedback("done")], final: true })).toEqual([200, expect.objectContaining({ dropped: ["k20", "k21"] })]);
+  const queued = s.db.query<{ key: string; status: string }, []>("SELECT json_extract(payload, '$.key') AS key, json_extract(payload, '$.status') AS status FROM outbox WHERE id > 18 ORDER BY id").all();
+  expect(queued).toEqual([
+    { key: "k18", status: "in-progress" }, { key: "k19", status: "in-progress" }, { key: "k0", status: "in-progress" }, { key: "feedback", status: "in-progress" },
+    { key: "k18", status: "done" }, { key: "k19", status: "done" }, { key: "k0", status: "done" }, { key: "feedback", status: "done" },
+  ]);
+});
+
+test("a phases batch whose only new keys are dropped stores no artifact, so a final near the artifact quota still lands", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const keys = (from: number, n: number, status = "todo") => Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status }));
+  expect((await post("phases", { phases: keys(0, 20) }))[0]).toBe(200);
+  const stored = () => s.db.query<{ n: number }, []>("SELECT count(*) AS n FROM artifacts WHERE task_id = 1").get()!.n;
+  for (let i = stored(); i < MAX_ARTIFACTS - 1; i++) s.db.run("INSERT INTO artifacts (task_id, kind, body, author_id, created_at) VALUES (1, 'plan', '{}', 1, ?)", [T0]);
+  for (let n = 1; n <= 3; n++) expect(await post("phases", { phases: [...keys(0, 17), ...keys(20, n)] })).toEqual([200, expect.objectContaining({ dropped: keys(20, n).map((p) => p.key) })]);
+  expect(stored()).toBe(MAX_ARTIFACTS - 1);
+  expect((await post("phases", { phases: [...keys(0, 1, "done"), ...keys(20, 3)], final: true }))[0]).toBe(200);
+  expect(s.db.query("SELECT 1 FROM outbox WHERE json_extract(payload, '$.key') = 'k0' AND json_extract(payload, '$.status') = 'done'").get()).not.toBeNull();
+});
+
+test("at the artifact quota a dropped-only phases batch is still answered, and one that moves a known key is refused with nothing queued", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const keys = (from: number, n: number, status = "todo") => Array.from({ length: n }, (_, i) => ({ key: `k${from + i}`, title: `P${from + i}`, status }));
+  expect((await post("phases", { phases: keys(0, 20) }))[0]).toBe(200);
+  for (let i = 1; i < MAX_ARTIFACTS; i++) expect((await post("plan", { n: i }))[0]).toBe(200);
+  const counts = () => ["artifacts", "outbox", "events"].map((t) => s.db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${t}`).get()!.n);
+  const before = counts();
+  expect(await post("phases", { phases: keys(20, 1) })).toEqual([200, { artifact_id: 1, dropped: ["k20"] }]);
+  expect(await post("phases", { phases: [...keys(0, 1, "done"), ...keys(20, 1)], final: true })).toEqual([400, expect.objectContaining({ message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts` })]);
+  expect(counts()).toEqual(before);
 });
 
 test("a tracker without phases or createTicket skips the row once, with no error and no alert", async () => {
