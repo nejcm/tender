@@ -174,14 +174,20 @@ export const withoutSessionSecrets = (secrets: string[], env: Record<string, str
 const cliDirs = (home: string, clis: string[]) => clis.flatMap((c) => AGENT_CLIS[c]!.dirs.map((d) => join(home, d)));
 const pathDirs = (path = process.env.PATH ?? "") => path.split(":").filter(isAbsolute);
 
-/** A dispatcher can run the next CLI on PATH. Never follow one planted in a session-writable directory. */
-export function agentExeGrant(cfg: Config, home: string, commands: string[], path?: string) {
-  const first = new Map<string, string>();
+/** Whether the copy `exe` in PATH dir `dir`, resolving to `target`, sits where a session can write: no session is granted it. */
+export function plantedExe(cfg: Config, home: string) {
   const writable = [intakeRoot(cfg)];
   for (const r of Object.values(cfg.repos)) {
     writable.push(repoDir(cfg, r.key));
     if (r.sandbox === "nono") writable.push(...cliDirs(home, r.agentClis), ...r.mcp.flatMap((n) => cfg.mcpServers[n]!.allow ?? []));
   }
+  return (dir: string, exe: string, target: string) => writableBy([resolve(exe), realpathSync(dir), target], writable);
+}
+
+/** A dispatcher can run the next CLI on PATH. Never follow one planted in a session-writable directory. */
+export function agentExeGrant(cfg: Config, home: string, commands: string[], path?: string) {
+  const first = new Map<string, string>();
+  const planted = plantedExe(cfg, home);
   const files = new Set<string>();
   const helpers = new Map<string, [string, string]>();
   const dirs = new Set(pathDirs(path));
@@ -190,7 +196,7 @@ export function agentExeGrant(cfg: Config, home: string, commands: string[], pat
       const exe = Bun.which(cmd, { PATH: dir });
       if (!exe) continue;
       const target = realpathSync(exe);
-      if (writableBy([resolve(exe), realpathSync(dir), target], writable)) continue;
+      if (planted(dir, exe, target)) continue;
       if (!first.has(cmd)) first.set(cmd, exe);
       files.add(exe);
       files.add(target);

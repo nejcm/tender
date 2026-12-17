@@ -180,7 +180,7 @@ export interface Agent {
     reply(out: string): unknown;
   };
   /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent, `source` its selected auth source; `helper`, what a nono repo listing this CLI gives its helper; `login`, whether `exe`, the CLI on the runner's PATH, reads the stored login. */
-  doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] }; note?: string; helper?: () => string; login?: (io: Io, exe: string) => Promise<{ fail?: string; warn?: string; ok?: string }> };
+  doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] }; note?: string; helper?: () => string; login?: (io: Io, exe: string, path: string) => Promise<{ fail?: string; warn?: string; ok?: string }> };
   /** Its first-run checklist lines, [check, applies only with the sandbox]. */
   manual: [string, boolean][];
 }

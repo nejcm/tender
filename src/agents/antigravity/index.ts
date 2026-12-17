@@ -145,7 +145,7 @@ const refreshed = (dir: string) => {
 };
 
 // The token as a session gets it, in a scratch HOME beside the store, so agy writes nothing into the store or the host's login.
-async function loginCheck(io: Io, exe: string) {
+async function loginCheck(io: Io, exe: string, path: string) {
   const { text, health } = loginState(io.home);
   if (health.status === "broken") return {};
   const { token } = JSON.parse(text!);
@@ -158,7 +158,7 @@ async function loginCheck(io: Io, exe: string) {
       writeFileSync(join(scratch, f), t, { mode: 0o600 });
     }
     const { GEMINI_API_KEY: _g, GOOGLE_API_KEY: _k, ...host } = process.env as Record<string, string>;
-    const env = { ...host, ...agyDirs(scratch), ...FILE_TOKENS };
+    const env = { ...host, PATH: path, ...agyDirs(scratch), ...FILE_TOKENS };
     const version = await io.run([exe, "--version"], scratch, 30, { env });
     const named = `the runner's agy ${exe} (${version.code === 0 ? clean(lines(version)[0] ?? "") || "no version" : "--version failed"})`;
     const warn = recorded && realOr(recorded) !== realOr(exe) ? `${named} is not the agy \`tender auth antigravity\` ran, ${recorded}` : undefined;

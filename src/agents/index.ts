@@ -26,6 +26,10 @@ export const AGENT_CLIS: Record<string, { dirs: string[]; hosts: string[]; isola
   },
   agy: { dirs: [".gemini"], hosts: ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "generativelanguage.googleapis.com"], isolate: true },
 };
+/** The oldest release of an agent CLI that tender relies on, and what for; `tender runner doctor` warns when sessions run an older one. */
+export const MIN_VERSIONS: Record<string, { version: string; for: string }> = {
+  claude: { version: "2.1.319", for: "permissions.denyInsteadOfPrompting" },
+};
 /** Grants for the helpers `cmd` starts beside its resolved `exe`: a Codex release runs its tool host, `rg` and `bwrap` from `<release>/{bin,codex-path,codex-resources}`. */
 export const exeHelperGrants = (cmd: string, exe: string): [string, string][] => {
   const release = dirname(dirname(exe));

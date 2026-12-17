@@ -1,17 +1,18 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { which } from "@nejcm/oncue";
 import { feedbackWarnings, keyWarnings, noneWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
-import { AGENTS, AGENT_NAMES, agentSecrets, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { agentExeGrant, cloned, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
 import { secretEnv } from "./trackers/registry";
-import { GIT, quote, read, SYSTEMD } from "./util";
+import { clean, GIT, quote, read, strip, SYSTEMD } from "./util";
 
 export interface Check {
   probe: string;
@@ -150,6 +151,106 @@ async function agentsOf(io: Io, repos: Repo[], say: (m: string) => void) {
   return agents;
 }
 
+async function usedAgents(cfg: Config, io: Io) {
+  const used = await agentsOf(io, Object.values(cfg.repos), () => {});
+  if (cfg.judge) used.add(cfg.judge.agent);
+  return used;
+}
+
+const realOf = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return undefined;
+  }
+};
+// It deletes itself when it finds no other copy on its PATH.
+const OMARCHY_DISPATCHER = /\/omarchy\/agent-accounts\/bin\/[^/]+$/;
+
+/** The copies of `bin` on `path` in PATH order, each with why doctor must not run it, and the PATH to run the rest with: absolute dirs that exist, minus those sessions can write or that hold a copy they can write, so no dispatcher reaches one. */
+export function cliCopies(cfg: Config, home: string, path: string, bin: string) {
+  const isPlanted = plantedExe(cfg, home);
+  const planted = (dir: string, exe: string, real: string) => {
+    try {
+      return isPlanted(dir, exe, real);
+    } catch {
+      return true;
+    }
+  };
+  const dirs = path.split(":").filter(isAbsolute);
+  const found = dirs.flatMap((dir) => {
+    const exe = which(bin, dir);
+    const real = exe && realOf(exe);
+    return exe && real ? [{ dir, exe, real, planted: planted(dir, exe, real) }] : [];
+  });
+  const unsafe = new Set(found.filter((f) => f.planted).map((f) => f.dir));
+  const runPath = dirs.filter((d) => {
+    const real = realOf(d);
+    return real && !unsafe.has(d) && !planted(d, d, real);
+  });
+  const dispatcher = (f: { exe: string; real: string }) => OMARCHY_DISPATCHER.test(f.exe) || OMARCHY_DISPATCHER.test(f.real);
+  const target = found.some((f) => !f.planted && !dispatcher(f));
+  const copies = found.map((f) => ({ ...f, skip: f.planted ? "sessions can write it" : !target && dispatcher(f) ? `an Omarchy dispatcher with no other ${bin} to run, which it would delete` : undefined }));
+  return { copies, path: runPath.join(":") };
+}
+
+const VERSION = /(?<![\d.])(\d+)\.(\d+)\.(\d+)(?!\.?\d)/;
+const semver = (s: string) => s.split("\n").map(strip).findLast((l) => VERSION.test(l))?.match(VERSION)!.slice(1).map(Number);
+const older = (a: number[], b: number[]) => (a.map((n, i) => n - b[i]!).find((d) => d !== 0) ?? 0) < 0;
+type Copy = { path: string; real: string; version?: number[]; shown: string; failed: boolean };
+const newestOf = (cs: Copy[]) => cs.reduce<Copy | undefined>((n, c) => (!n || older(n.version!, c.version!) ? c : n), undefined);
+const named = (c: Copy) => `${c.path} (${c.shown})`;
+const lastLine = (s: string) => clean(s.trim().split("\n").at(-1) ?? "");
+
+/** Each agent CLI the config uses (repo, type and judge agents, a remote hub's judge, `runner.auth`, `agentClis`): every copy on `path` in PATH order, one per real file, with its `--version` run with `cliCopies`' PATH; a copy it must not run is listed without a version. Warns when the first's `--version` fails, when their versions differ, or when the first, the one nono sessions run, is older than its `MIN_VERSIONS`. */
+export async function cliVersions(cfg: Config, io: Io, path: string, say: (m: string) => void, hubJudge?: HubJudge) {
+  const agents = await usedAgents(cfg, io);
+  const keys = Object.keys(cfg.repos).map((k) => k.toLowerCase());
+  const judged = Array.isArray(hubJudge?.repos) && hubJudge.repos.some((r) => typeof r === "string" && keys.includes(r.toLowerCase()));
+  if (!cfg.judge && takesIntake(cfg) && judged) agents.add(hubJudge!.agent as AgentName);
+  for (const a of Object.keys(cfg.agentAuth ?? {})) agents.add(a as AgentName);
+  const repos = Object.values(cfg.repos);
+  const bins = AGENT_NAMES.filter((a) => agents.has(a) || repos.some((r) => r.agentClis.includes(AGENTS[a].binary))).map((a) => AGENTS[a].binary);
+  for (const bin of bins) {
+    const found = cliCopies(cfg, io.home, path, bin);
+    const env = { ...process.env, PATH: found.path } as Record<string, string>;
+    const listed: (Copy | { path: string; real: string; skip: string })[] = [];
+    for (const { exe, real, skip } of found.copies) {
+      if (listed.some((c) => c.real === real)) continue;
+      if (skip) {
+        listed.push({ path: exe, real, skip });
+        continue;
+      }
+      const r = await io.run([exe, "--version"], undefined, 30, { env, max: 64 * 1024 }).catch((e: Error) => ({ code: -1, out: "", err: e.message }));
+      const version = r.code === 0 ? semver(r.out) : undefined;
+      const shown = r.code !== 0 ? `--version failed: ${lastLine(r.err) || `exit ${r.code}`}` : version ? version.join(".") : `version unknown: ${clean(r.out.trim().split("\n")[0] ?? "") || "no output"}`;
+      listed.push({ path: exe, real, version, shown, failed: r.code !== 0 });
+    }
+    const copies = listed.filter((c): c is Copy => !("skip" in c));
+    const [first, ...later] = copies;
+    const at = (c: Copy) => `${c.path}${c.real !== c.path ? ` -> ${c.real}` : ""} (${c.shown})`;
+    for (const c of listed) say("skip" in c ? `WARN ${bin}: ${c.path} not run: ${c.skip}` : c === first ? `${c.failed ? "WARN " : ""}${bin}: ${listed[0] !== c ? "nono " : ""}sessions run ${at(c)}` : `${bin}: also on the runner's PATH, later: ${at(c)}`);
+    if (!first) {
+      say(`WARN ${bin}: ${listed.length ? "no copy doctor can run" : "not"} on the runner's PATH (${path})`);
+      continue;
+    }
+    if (!first.version) {
+      const known = later.filter((c) => c.version);
+      const newest = newestOf(known);
+      const behind = newest ? known.filter((c) => older(c.version!, newest.version!)) : [];
+      if (behind.length) say(`WARN ${bin}: copies on the runner's PATH differ: sessions run ${named(first)}, whose version is unknown; the newest is ${named(newest!)}; older: ${behind.map(named).join(", ")}`);
+      continue;
+    }
+    const newer = later.filter((c) => c.version && older(first.version!, c.version));
+    const behind = later.filter((c) => c.version && older(c.version, first.version!));
+    const newest = newestOf(newer);
+    if (newest) say(`WARN ${bin}: sessions run ${named(first)}, older than ${named(newest)} later on the runner's PATH`);
+    else if (behind.length) say(`WARN ${bin}: copies on the runner's PATH differ: sessions run ${named(first)}, the newest; older: ${behind.map(named).join(", ")}`);
+    const min = MIN_VERSIONS[bin];
+    if (min && older(first.version, semver(min.version)!)) say(`WARN ${bin}: sessions run ${named(first)}, older than ${min.version}, which tender needs for ${min.for}`);
+  }
+}
+
 // The warning is for private remotes only; no forge visibility is cached, and doctor adds no API call for it.
 function openWarningSkipped(r: Repo, c: RepoConfig | undefined) {
   const owner = r.key.split("/")[0]!.toLowerCase();
@@ -159,8 +260,8 @@ function openWarningSkipped(r: Repo, c: RepoConfig | undefined) {
   return `${r.key}: network "open" with ${inputs.join(" and ")}: private-repo warning skipped, the remote's visibility is not cached`;
 }
 
-/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does (`probe`), the forge login, each repo's clone or GitHub lookup, and each agent's auth source health; true if none fail. */
-export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log) {
+/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does (`probe`), the forge login, each repo's clone or GitHub lookup, and each agent's auth source health; true if none fail. `heard.judge`: a remote hub's judge, from its status. */
+export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log, heard: { judge?: HubJudge } = {}) {
   let ok = true;
   const fail = (m: string) => void ((ok = false), say(m));
   const ro: Io = { ...io, dry: true, event: undefined };
@@ -175,9 +276,9 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
     const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
     if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
   }
-  for (const w of await bareKeyWarnings(cfg, quiet, hub && !("error" in hub) ? hub.judge : undefined)) say(w);
-  const used = await agentsOf(quiet, Object.values(cfg.repos), () => {});
-  if (cfg.judge) used.add(cfg.judge.agent);
+  heard.judge = hub && !("error" in hub) ? hub.judge : undefined;
+  for (const w of await bareKeyWarnings(cfg, quiet, heard.judge)) say(w);
+  const used = await usedAgents(cfg, quiet);
   for (const name of AGENT_NAMES) {
     const auth = authSource(cfg, name);
     const selected = cfg.agentAuth?.[name];
@@ -194,8 +295,8 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos, then lists the manual ones; true if none fail. */
-export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform) {
+/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), then the manual ones; true if none fail. */
+export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform, hubJudge?: HubJudge) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
   let ok = true;
@@ -220,8 +321,9 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   for (const a of AGENT_NAMES) {
     const { login } = AGENTS[a].doctor(io.home, true, authName(cfg, a));
     if (!login) continue;
-    const exe = Bun.which(AGENTS[a].binary, { PATH: path });
-    const r = exe ? await login(io, exe) : { fail: `no ${AGENTS[a].binary} on the runner's PATH (${path})` };
+    const found = cliCopies(cfg, io.home, path, AGENTS[a].binary);
+    const exe = found.copies.find((c) => !c.skip)?.exe;
+    const r = exe ? await login(io, exe, found.path).catch((e: Error) => ({ fail: `the runner's ${AGENTS[a].binary} ${exe}: ${e.message}`, warn: undefined, ok: undefined })) : { fail: `no ${AGENTS[a].binary} on the runner's PATH (${path}) doctor can run` };
     if (r.warn) say(`WARN ${a} ${authName(cfg, a)}: ${r.warn}`);
     if (r.fail) say(`${a} ${authName(cfg, a)} failed: ${r.fail}`);
     else if (r.ok) say(`${a} ${authName(cfg, a)}: ${r.ok}`);
@@ -272,6 +374,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  await cliVersions(cfg, { ...io, dry: true, event: undefined, log: () => {} }, path, say, hubJudge);
   say(platform === "linux" && SYSTEMD ? "sessions: each in its own systemd user scope" : "sessions: no systemd user manager, so no scopes: a stop kills only the session's tmux window");
   say(`manual checks (docs/setup.md, First-run checklist):\n${MANUAL.filter(([, box]) => boxed || !box).map(([m]) => `  - ${m}`).join("\n")}`);
   return ok;
