@@ -113,13 +113,17 @@ test("help prints usage to stdout and exits 0; bad arguments print a reason and 
   expect(bad.stderr.toString()).toStartWith("unknown flag --bogus\nusage: bun tender.ts");
 }, CLI_TIMEOUT);
 
+// A sleep only this test run starts, so the cleanup of a concurrent run's tests cannot kill it.
+const sleepMark = (secs: number) => `${secs}.${process.pid}`;
+const exactSleep = (mark: string) => `sleep ${mark.replace(".", "\\.")}`;
+
 test("spawnRun kills the whole process group at the deadline and keeps output", async () => {
-  const mark = `${10_000 + (process.pid % 10_000)}.25`;
+  const mark = sleepMark(10_025);
   const t0 = performance.now();
   const r = await spawnRun(["sh", "-c", `sleep ${mark} & echo partial; sleep ${mark}`], undefined, 1);
   expect(performance.now() - t0).toBeLessThan(4000);
   expect(r).toMatchObject({ code: 124, out: "partial\n", err: `sh -c sleep ${mark} & echo partial; sleep ${mark} timed out after 1s` });
-  expect(Bun.spawnSync(["pgrep", "-f", `sleep ${mark}`]).exitCode).toBe(1);
+  expect(Bun.spawnSync(["pgrep", "-fx", exactSleep(mark)]).exitCode).toBe(1);
 });
 
 test("spawnRun leaves normal commands unchanged", async () => {
@@ -127,25 +131,37 @@ test("spawnRun leaves normal commands unchanged", async () => {
 });
 
 test("spawnRun returns at the deadline even when a TERM-ignoring grandchild holds the pipes", async () => {
-  const mark = `${10_000 + (process.pid % 10_000)}.75`;
+  const mark = sleepMark(10_075);
   const t0 = performance.now();
   try {
     const r = await spawnRun(["sh", "-c", `(trap '' TERM; sleep ${mark}) & echo partial; sleep ${mark}`], undefined, 1);
     expect(performance.now() - t0).toBeLessThan(8000);
     expect(r).toMatchObject({ code: 124, err: `sh -c (trap '' TERM; sleep ${mark}) & echo partial; sleep ${mark} timed out after 1s` });
   } finally {
-    Bun.spawnSync(["pkill", "-9", "-fx", `sleep ${mark}`]);
+    Bun.spawnSync(["pkill", "-9", "-fx", exactSleep(mark)]);
   }
 }, 15_000);
 
-const fds = () => readdirSync("/proc/self/fd").length;
+const fds = () => new Set(readdirSync("/proc/self/fd").flatMap((fd) => {
+  try {
+    return [readlinkSync(`/proc/self/fd/${fd}`)];
+  } catch {
+    return [];
+  }
+}));
+// Bun closes a finished pipe's fd a tick or two after its stream ends.
+const leftOpen = async (before: Set<string>) => {
+  for (let tries = 0; ; tries++) {
+    const opened = [...fds()].filter((fd) => !before.has(fd));
+    if (!opened.length || tries === 100) return opened;
+    await Bun.sleep(10);
+  }
+};
 
 test("spawnRun kills a finished command's group, gives up on output a child that left the group holds open, and releases its pipes", async () => {
-  // Bun opens spawnSync's own event loop fds on its first call, which the pgrep below would add to the count.
+  // Bun opens spawnSync's own event loop fds on its first call, which the pgrep below would count as left open.
   Bun.spawnSync(["true"]);
-  for (const [mark, prefix] of [[`${10_000 + (process.pid % 10_000)}.5`, ""], [`${10_000 + (process.pid % 10_000)}.6`, "setsid "]]) {
-    // A Blob stdin from an earlier test file holds an fd until GC, which would shift the count.
-    Bun.gc(true);
+  for (const [mark, prefix] of [[sleepMark(10_005), ""], [sleepMark(10_006), "setsid "]]) {
     const before = fds();
     const t0 = performance.now();
     try {
@@ -155,10 +171,10 @@ test("spawnRun kills a finished command's group, gives up on output a child that
       expect(performance.now() - t0).toBeLessThan(7000);
       if (prefix) expect(r).toMatchObject({ code: 1, err: `sh -c ${prefix}sleep ${mark} & echo partial; ${left}exit 0 exited 0 but left its output open` });
       else expect(r).toEqual({ code: 0, out: "partial\n", err: "" });
-      expect(Bun.spawnSync(["pgrep", "-fx", `sleep ${mark}`]).exitCode).toBe(prefix ? 0 : 1);
-      expect(fds()).toBe(before);
+      expect(Bun.spawnSync(["pgrep", "-fx", exactSleep(mark)]).exitCode).toBe(prefix ? 0 : 1);
+      expect(await leftOpen(before)).toEqual([]);
     } finally {
-      Bun.spawnSync(["pkill", "-fx", `sleep ${mark}`]);
+      Bun.spawnSync(["pkill", "-fx", exactSleep(mark)]);
     }
   }
 }, 20_000);
