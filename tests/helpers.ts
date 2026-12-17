@@ -345,7 +345,7 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   startedAt: null,
   runtimeMs: 3_600_000,
   idleMs: 5_000,
-  phases: { done: 1, total: 3, items: [{ key: "a", title: "Do a", status: "done" }, { key: "b", title: "Do b", status: "in-progress" }, { key: "c", title: "Do c", status: "todo" }] },
+  phases: { done: 1, total: 3, items: [{ key: "a", title: "Do a", status: "done", startedAt: null, endedAt: null }, { key: "b", title: "Do b", status: "in-progress", startedAt: null, endedAt: null }, { key: "c", title: "Do c", status: "todo", startedAt: null, endedAt: null }] },
   pr: "https://github.com/acme/web/pull/4",
   merge: null,
   parked: null,

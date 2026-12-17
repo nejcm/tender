@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import type { Pr } from "../src/forges/forge";
 import { prFeedback } from "../src/hub/feedback";
-import { parsePhases, phaseProgress, savedType, saveType, syncPhases } from "../src/review/phases";
+import { parsePhases, phaseProgress, readPhaseTimes, recordPhaseTimes, savedType, saveType, syncPhases } from "../src/review/phases";
 import type { TaskType } from "../src/types";
 import { config, fakeIo, hubTracker as fakeTracker, fakeTracker as nodeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, web, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
 import { nodeSetup, PR, t1 } from "./lifecycle";
@@ -126,10 +126,12 @@ test("phases: start git-ignores .tender/run; cleanup removes the sidecar", async
   const { tr } = fakeTracker({ ready: [ticket(1)], done: ["gh-2"] });
   worktree("gh-2");
   writeFileSync(join(root, "acme/web/gh-2.phases.json"), "{}");
+  writeFileSync(join(root, "acme/web/gh-2.phase-times.json"), "{}");
   const { io } = fakeIo(noPr);
   await pass(c, io, () => tr, tenderFixture());
   expect(readFileSync(join(root, "acme/web/gh-1/.tender/run/.gitignore"), "utf8")).toBe("*\n");
   expect(existsSync(join(root, "acme/web/gh-2.phases.json"))).toBe(false);
+  expect(existsSync(join(root, "acme/web/gh-2.phase-times.json"))).toBe(false);
 });
 
 test("phases: a feedback round's fresh clone drops the sidecar, so no progress shows until the round writes; its stable keys are sent once, and a later round re-sending them creates nothing", async () => {
@@ -158,6 +160,7 @@ test("phases: a feedback round's fresh clone drops the sidecar, so no progress s
   expect(a.starts()).toBe(2);
   expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).toContain("Record the round as phases `feedback` and, if the instructions before");
   expect(existsSync(join(dir, "gh-1.phases.json"))).toBe(false);
+  expect(existsSync(join(dir, "gh-1.phase-times.json"))).toBe(false);
   expect(phaseProgress(dir, "gh-1")).toBeNull();
   calls.length = 0;
   const sent = a.fetched.length;
@@ -209,10 +212,12 @@ test("phases: a restart in the kept clone keeps the sidecar", async () => {
   await a.run(tr);
   const dir = repoDir(a.cfg, "acme/web");
   writeFileSync(join(dir, "gh-1.phases.json"), '{"plan":"done"}');
+  writeFileSync(join(dir, "gh-1.phase-times.json"), '{"plan":{"startedAt":1000,"endedAt":2000}}');
   await a.run(tr);
   expect(a.starts()).toBe(2);
   expect(a.logs).toContain(`[tender] reuse ${join(dir, "gh-1")}`);
   expect(readFileSync(join(dir, "gh-1.phases.json"), "utf8")).toBe('{"plan":"done"}');
+  expect(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8")).toBe('{"plan":{"startedAt":1000,"endedAt":2000}}');
 });
 
 test("phases: a FIFO phases file is rejected without blocking the poller", async () => {
@@ -232,11 +237,11 @@ test("phaseProgress: agent file, sidecar fallback titled by key, invalid either 
   const side = (id: string, v: unknown) => writeFileSync(join(dir, `${id}.phases.json`), JSON.stringify(v));
   writePhases("gh-1", [phase("a", "done"), phase("b", "todo")]);
   side("gh-1", { z: "done" });
-  expect(phaseProgress(dir, "gh-1")).toEqual({ done: 1, total: 2, items: [{ key: "a", title: "Do a", status: "done" }, { key: "b", title: "Do b", status: "todo" }] });
+  expect(phaseProgress(dir, "gh-1")).toEqual({ done: 1, total: 2, items: [{ key: "a", title: "Do a", status: "done", startedAt: null, endedAt: null }, { key: "b", title: "Do b", status: "todo", startedAt: null, endedAt: null }] });
   worktree("gh-2");
   expect(phaseProgress(dir, "gh-2")).toBeNull();
   side("gh-2", { a: "done", b: "in-progress" });
-  expect(phaseProgress(dir, "gh-2")).toEqual({ done: 1, total: 2, items: [{ key: "a", title: "a", status: "done" }, { key: "b", title: "b", status: "in-progress" }] });
+  expect(phaseProgress(dir, "gh-2")).toEqual({ done: 1, total: 2, items: [{ key: "a", title: "a", status: "done", startedAt: null, endedAt: null }, { key: "b", title: "b", status: "in-progress", startedAt: null, endedAt: null }] });
   for (const bad of [{ a: { ref: "1", status: "done" } }, { a: "blocked" }, { "Bad key": "done" }, [], null]) {
     side("gh-2", bad);
     expect(phaseProgress(dir, "gh-2")).toBeNull();
@@ -336,4 +341,75 @@ test("syncPhases: a hub 400 is final: logged and recorded, so it is not sent eve
   await syncPhases(mirrored(), io, dir, false, worker);
   await syncPhases(mirrored(), io, dir, false, worker);
   expect([calls, logs.filter((l) => l.includes("phases gh-1: the hub refused it")).length]).toEqual([1, 1]);
+});
+
+test("phase timestamps: recorded on status change, emitted once when done, kept on backwards moves and without mirrorPhases", async () => {
+  const dir = join(root, "acme/web");
+  const recorded: unknown[][] = [];
+  const { io } = fakeIo();
+  io.event = (...args) => void recorded.push(args);
+  worktree("gh-1");
+  writeFileSync(join(dir, "gh-1.type"), JSON.stringify({ name: "bug", instructions: "bug.md" }));
+  const { sent, worker } = sink();
+
+  writePhases("gh-1", [phase("clarify", "todo"), phase("fix", "todo"), phase("review", "todo")]);
+  await syncPhases({ ...ticket(1), repo: "acme/web" }, io, dir, false, worker, 1_000);
+  expect(existsSync(join(dir, "gh-1.phase-times.json"))).toBe(false);
+
+  writePhases("gh-1", [phase("clarify", "done"), phase("fix", "in-progress"), phase("review", "todo")]);
+  await syncPhases({ ...ticket(1), repo: "acme/web" }, io, dir, false, worker, 2_000);
+  expect(sent).toEqual([]);
+  expect(existsSync(join(dir, "gh-1.phases.json"))).toBe(false);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8"))).toEqual({
+    clarify: { startedAt: 2_000, endedAt: 2_000 },
+    fix: { startedAt: 2_000 },
+  });
+  expect(recorded).toEqual([["phase", "acme/web", "gh-1", { key: "clarify", startedAt: 2_000, endedAt: 2_000, durationMs: 0, type: "bug" }, "clarify:2000"]]);
+
+  // Moving backwards or polling again without progress does not overwrite timestamps or re-emit.
+  writePhases("gh-1", [phase("clarify", "in-progress"), phase("fix", "todo"), phase("review", "todo")]);
+  await syncPhases({ ...ticket(1), repo: "acme/web" }, io, dir, false, worker, 5_000);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8"))).toEqual({
+    clarify: { startedAt: 2_000, endedAt: 2_000 },
+    fix: { startedAt: 2_000 },
+  });
+  expect(recorded).toHaveLength(1);
+
+  // Finishing fix records its real end time (even while final=false), and starting review records review's start.
+  writePhases("gh-1", [phase("clarify", "done"), phase("fix", "done"), phase("review", "in-progress")]);
+  await syncPhases({ ...ticket(1), repo: "acme/web" }, io, dir, false, worker, 122_000);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8"))).toEqual({
+    clarify: { startedAt: 2_000, endedAt: 2_000 },
+    fix: { startedAt: 2_000, endedAt: 122_000 },
+    review: { startedAt: 122_000 },
+  });
+  expect(recorded).toEqual([
+    ["phase", "acme/web", "gh-1", { key: "clarify", startedAt: 2_000, endedAt: 2_000, durationMs: 0, type: "bug" }, "clarify:2000"],
+    ["phase", "acme/web", "gh-1", { key: "fix", startedAt: 2_000, endedAt: 122_000, durationMs: 120_000, type: "bug" }, "fix:2000"],
+  ]);
+
+  // Clock step-back clamps endedAt to startedAt.
+  writePhases("gh-1", [phase("clarify", "done"), phase("fix", "done"), phase("review", "done")]);
+  recordPhaseTimes({ id: "gh-1", repo: "acme/web" }, io, dir, parsePhases(readFileSync(join(dir, "gh-1/.tender/run/phases.json"), "utf8")), 100_000);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8")).review).toEqual({ startedAt: 122_000, endedAt: 122_000 });
+  expect(recorded[2]).toEqual(["phase", "acme/web", "gh-1", { key: "review", startedAt: 122_000, endedAt: 122_000, durationMs: 0, type: "bug" }, "review:122000"]);
+});
+
+test("readPhaseTimes: invalid, oversize or symlinked phase-times sidecar reads as empty without breaking phaseProgress", () => {
+  const dir = join(root, "acme/web");
+  writePhases("gh-1", [phase("a", "done"), phase("b", "in-progress")]);
+  const f = join(dir, "gh-1.phase-times.json");
+  for (const bad of ["{not json", "[]", JSON.stringify({ a: { startedAt: 100, endedAt: 50 } }), JSON.stringify({ a: { startedAt: "x" } }), JSON.stringify({ "Bad_Key": { startedAt: 100 } }), JSON.stringify({ a: { startedAt: 100, extra: 1 } }), " ".repeat(70 * 1024)]) {
+    writeFileSync(f, bad);
+    expect({ ...readPhaseTimes(dir, "gh-1") }).toEqual({});
+    expect(phaseProgress(dir, "gh-1")?.items).toEqual([
+      { key: "a", title: "Do a", status: "done", startedAt: null, endedAt: null },
+      { key: "b", title: "Do b", status: "in-progress", startedAt: null, endedAt: null },
+    ]);
+  }
+  const outside = join(root, "outside-times.json");
+  writeFileSync(outside, JSON.stringify({ a: { startedAt: 100, endedAt: 200 } }));
+  rmSync(f);
+  symlinkSync(outside, f);
+  expect({ ...readPhaseTimes(dir, "gh-1") }).toEqual({});
 });

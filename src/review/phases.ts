@@ -54,6 +54,13 @@ export function refused(io: Io, what: string, e: unknown) {
 
 // What the hub was last sent per phase key, `done` held as in-progress until final.
 type Sidecar = Record<string, PhaseStatus>;
+export interface PhaseTime {
+  startedAt: number;
+  endedAt?: number;
+}
+type PhaseTimes = Record<string, PhaseTime>;
+
+const timesFile = (dir: string, id: string) => join(dir, `${id}.phase-times.json`);
 
 function readSidecar(file: string): Sidecar | undefined {
   if (!existsSync(file)) return undefined;
@@ -63,14 +70,72 @@ function readSidecar(file: string): Sidecar | undefined {
   return o;
 }
 
-/** Phase progress for `<dir>/<id>`: the agent's file, else the sidecar titled by key; null if none or invalid. */
+/** Observed start and end timestamps (ms epoch) per phase key from `<dir>/<id>.phase-times.json`; missing, unsafe or invalid reads as empty. */
+export function readPhaseTimes(dir: string, id: string): PhaseTimes {
+  return (
+    withFile(timesFile(dir, id), (fd, st) => {
+      try {
+        if (st.size > MAX_PHASES_BYTES) return undefined;
+        const o = JSON.parse(readFileSync(fd, "utf8"));
+        if (!o || typeof o !== "object" || Array.isArray(o)) return undefined;
+        const out: PhaseTimes = Object.create(null);
+        for (const [k, v] of Object.entries(o)) {
+          if (!KEY.test(k) || !v || typeof v !== "object" || Array.isArray(v)) return undefined;
+          const { startedAt, endedAt, ...extra } = v as Record<string, unknown>;
+          if (Object.keys(extra).length || typeof startedAt !== "number" || !Number.isFinite(startedAt)) return undefined;
+          if (endedAt !== undefined && (typeof endedAt !== "number" || !Number.isFinite(endedAt) || endedAt < startedAt)) return undefined;
+          out[k] = endedAt === undefined ? { startedAt } : { startedAt, endedAt };
+        }
+        return out;
+      } catch {}
+    }) ?? Object.create(null)
+  );
+}
+
+/** Records start and end times (ms epoch) in `<dir>/<id>.phase-times.json` when a phase moves to `in-progress` or `done`, and emits a `phase` event once each phase finishes. */
+export function recordPhaseTimes(t: { id: string; repo: string }, io: Io, dir: string, phases: Phase[], now = Date.now()) {
+  const times = readPhaseTimes(dir, t.id);
+  let changed = false;
+  const finished: { key: string; startedAt: number; endedAt: number }[] = [];
+  for (const p of phases) {
+    if (p.status === "todo") continue;
+    const cur = Object.hasOwn(times, p.key) ? times[p.key] : undefined;
+    if (p.status === "in-progress") {
+      if (!cur) {
+        times[p.key] = { startedAt: now };
+        changed = true;
+      }
+    } else if (!cur) {
+      times[p.key] = { startedAt: now, endedAt: now };
+      changed = true;
+      finished.push({ key: p.key, startedAt: now, endedAt: now });
+    } else if (cur.endedAt === undefined) {
+      const endedAt = Math.max(cur.startedAt, now);
+      times[p.key] = { startedAt: cur.startedAt, endedAt };
+      changed = true;
+      finished.push({ key: p.key, startedAt: cur.startedAt, endedAt });
+    }
+  }
+  if (!changed) return;
+  put(io, timesFile(dir, t.id), JSON.stringify(times, null, 2));
+  const type = savedType(dir, t.id)?.name;
+  for (const f of finished) {
+    io.event?.("phase", t.repo, t.id, { key: f.key, startedAt: f.startedAt, endedAt: f.endedAt, durationMs: f.endedAt - f.startedAt, ...(type && { type }) }, `${f.key}:${f.startedAt}`);
+  }
+}
+
+/** Phase progress for `<dir>/<id>`: the agent's file, else the sidecar titled by key, with observed timestamps; null if none or invalid. */
 export function phaseProgress(dir: string, id: string) {
   try {
     const live = readPhases(join(dir, id));
     const synced = live ? undefined : readSidecar(join(dir, `${id}.phases.json`));
     const all = live ?? (synced && Object.entries(synced).map(([key, status]) => ({ key, title: key, status })));
     if (!all) return null;
-    const items = all.slice(0, MAX_PHASES).map(({ key, title, status }) => ({ key, title, status }));
+    const times = readPhaseTimes(dir, id);
+    const items = all.slice(0, MAX_PHASES).map(({ key, title, status }) => {
+      const t = Object.hasOwn(times, key) ? times[key] : undefined;
+      return { key, title, status, startedAt: t?.startedAt ?? null, endedAt: t?.endedAt ?? null };
+    });
     return { done: all.filter((p) => p.status === "done").length, total: all.length, items };
   } catch {
     return null;
@@ -100,11 +165,12 @@ export function savedType(dir: string, id: string) {
 }
 
 // `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.
-/** Sends the agent's phases to the hub, which mirrors them as sub-tickets of a ticket whose tracker has them and whose type mirrors phases, whenever a phase is new or moved forward. */
-export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: string, final: boolean, worker: Pick<Worker, "attach">) {
-  if (!t.hub?.phases || !savedType(dir, t.id)?.mirrorPhases) return;
+/** Records phase timestamps for every session and, for a ticket whose tracker and type mirror phases, sends the agent's phases to the hub whenever a phase is new or moved forward. */
+export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: string, final: boolean, worker: Pick<Worker, "attach">, now = Date.now()) {
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
+  recordPhaseTimes(t, io, dir, phases, now);
+  if (!t.hub?.phases || !savedType(dir, t.id)?.mirrorPhases) return;
   const sidecar = join(dir, `${t.id}.phases.json`);
   const synced = readSidecar(sidecar) ?? {};
   const want = (p: Phase) => (!final && p.status === "done" ? "in-progress" : p.status);

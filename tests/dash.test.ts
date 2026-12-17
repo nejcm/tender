@@ -109,7 +109,7 @@ test("refresh keeps the selected ticket's scroll and tree, and resets both when 
   expect(gone.rs.map((r) => r.id)).toEqual(["A", "C"]);
   expect(gone.view).toEqual(v({ sel: 1, back: 0 }));
   expect(refreshed(v({ sel: 1, back: 3 }), rs, [row({ id: "0" }), ...rs]).view).toEqual(v({ sel: 2, back: 3 }));
-  const fewer = row({ id: "B", phases: { done: 0, total: 1, items: [{ key: "a", title: "Do a", status: "todo" }] } });
+  const fewer = row({ id: "B", phases: { done: 0, total: 1, items: [{ key: "a", title: "Do a", status: "todo", startedAt: null, endedAt: null }] } });
   expect(refreshed(v({ sel: 1, tree: { sel: 3, detail: true } }), rs, [rs[0]!, fewer, rs[2]!]).view.tree).toEqual({ sel: 1, detail: true });
   expect(refreshed(v({ sel: 1, tree: { sel: 2, detail: true } }), rs, [rs[0]!, rs[2]!]).view.tree).toEqual({ sel: 0, detail: false });
 });

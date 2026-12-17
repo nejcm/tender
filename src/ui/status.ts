@@ -50,11 +50,13 @@ export interface PhaseItem {
   key: string;
   title: string;
   status: PhaseStatus;
+  startedAt: number | null;
+  endedAt: number | null;
 }
 
 function progress(dir: string, id: string) {
   const p = phaseProgress(dir, id);
-  return p && { ...p, items: p.items.map((x) => ({ key: clean(x.key, 40), title: clean(x.title, 120), status: x.status })) };
+  return p && { ...p, items: p.items.map((x) => ({ key: clean(x.key, 40), title: clean(x.title, 120), status: x.status, startedAt: x.startedAt, endedAt: x.endedAt })) };
 }
 
 const mergeMark = (f: string) => withFile(f, (fd) => (readFileSync(fd, "utf8").split("\n").at(-1)!.startsWith(WOULD) ? "would" : "held")) ?? null;

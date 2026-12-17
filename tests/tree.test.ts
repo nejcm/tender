@@ -93,7 +93,7 @@ test("tree cards have rounded borders, shared connectors, status colors and phas
 });
 
 test("tree view fits tiny terminals, keeps the selected wrapped card visible and honors NO_COLOR", () => {
-  const hostile = row({ id: "PER-2\x1b[2J", repo: "acme/web‮", waitingFor: "漢字👩‍💻".repeat(40), phases: { done: 0, total: 20, items: Array.from({ length: 20 }, (_, i) => ({ key: `p${i}`, title: `Phase ${i} 漢字👩‍💻`, status: "todo" })) } });
+  const hostile = row({ id: "PER-2\x1b[2J", repo: "acme/web‮", waitingFor: "漢字👩‍💻".repeat(40), phases: { done: 0, total: 20, items: Array.from({ length: 20 }, (_, i) => ({ key: `p${i}`, title: `Phase ${i} 漢字👩‍💻`, status: "todo", startedAt: null, endedAt: null })) } });
   for (const [width, height] of [[120, 24], [80, 20], [40, 12], [20, 8], [5, 4], [1, 1], [0, 4], [80, 0]])
     for (const P of [palette({}), palette({ NO_COLOR: "1" })])
       for (const detail of [false, true]) {
@@ -139,7 +139,7 @@ test("details leave the selected card visible when the panel fits above, below o
   }
   expect(treeScreen(model(), 80, 12, palette({}), { sel: 0, detail: true }).lines.map(text).join("\n")).toContain("[Enter Close]");
   for (const [width, height, total] of [[80, 24, 3], [80, 24, 8], [120, 24, 5], [120, 24, 8], [60, 22, 5], [34, 24, 5]]) {
-    const phases = { done: 0, total: total!, items: Array.from({ length: total! }, (_, i) => ({ key: `p${i}`, title: `Step ${i}`, status: "todo" as const })) };
+    const phases = { done: 0, total: total!, items: Array.from({ length: total! }, (_, i) => ({ key: `p${i}`, title: `Step ${i}`, status: "todo" as const, startedAt: null, endedAt: null })) };
     for (let sel = 0; sel <= total!; sel++) {
       const name = sel ? `Step ${sel - 1}` : "PER-1";
       const opened = treeScreen(model({ rs: [row({ phases })] }), width!, height!, palette({}), { sel, detail: true }).lines.map(text);
@@ -251,7 +251,7 @@ test("live layout: the panel prefers the space below the tree, small screens hin
   const opened = treeScreen(model(), 180, 45, P, { sel: 0, detail: true }).lines.map(text);
   expect(opened.slice(0, 19)).toEqual(closed.slice(0, 19));
   expect(opened.join("\n")).toContain("[Enter Close]");
-  const phases = { done: 0, total: 4, items: Array.from({ length: 4 }, (_, i) => ({ key: `p${i}`, title: `Step ${i}`, status: "todo" as const })) };
+  const phases = { done: 0, total: 4, items: Array.from({ length: 4 }, (_, i) => ({ key: `p${i}`, title: `Step ${i}`, status: "todo" as const, startedAt: null, endedAt: null })) };
   const top = treeScreen(model({ rs: [row({ phases })] }), 60, 20, P, { sel: 0, detail: false }).lines.map(text);
   expect(top.at(-1)).toContain("↓ 3 more");
   const down = treeScreen(model({ rs: [row({ phases })] }), 60, 20, P, { sel: 3, detail: false }).lines.map(text);

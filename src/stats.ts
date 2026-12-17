@@ -7,6 +7,7 @@ import type { SincePr } from "./forges/forge";
 import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
+import { dur } from "./ui/status";
 import type { AutoMerge, Config, Io, Session } from "./types";
 import { clean } from "./util";
 
@@ -35,6 +36,11 @@ export interface PathStats {
   recommend?: AutoMerge;
 }
 
+export interface PhaseStats {
+  count: number;
+  medianMs: number;
+}
+
 export interface TypeStats {
   type: string;
   /** Tickets whose latest `start` in the window ran under this type, and how many of them tender parked. */
@@ -44,6 +50,8 @@ export interface TypeStats {
   reverted: number;
   rounds: number | null;
   medianHoursToMerge: number | null;
+  /** Median observed wall time (ms) and sample count per phase key for this type, slowest first. */
+  phases: Record<string, PhaseStats>;
 }
 
 export interface RepoStats {
@@ -184,17 +192,41 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
   const typeOf = new Map<string, string>();
   for (const e of mine) if (e.kind === "start") typeOf.set(e.ticket, typeof data(e).type === "string" ? clean(data(e).type, 32) || UNKNOWN : UNKNOWN);
   const parked = new Set(mine.filter((e) => e.kind === "park").map((e) => e.ticket));
-  const types = new Map<string, { started: number; parked: number; merged: SincePr[] }>();
-  const group = (t: string) => types.get(t) ?? types.set(t, { started: 0, parked: 0, merged: [] }).get(t)!;
+  const types = new Map<string, { started: number; parked: number; merged: SincePr[]; phases: Map<string, number[]> }>();
+  const group = (t: string) => types.get(t) ?? types.set(t, { started: 0, parked: 0, merged: [], phases: new Map() }).get(t)!;
   for (const [ticket, t] of typeOf) {
     group(t).started++;
     if (parked.has(ticket)) group(t).parked++;
   }
   for (const pr of list) if (pr.state === "merged" && agentTicket(pr)) group(typeOf.get(agentTicket(pr)!) ?? UNKNOWN).merged.push(pr);
+  for (const e of mine) {
+    if (e.kind !== "phase") continue;
+    const d = data(e);
+    if (!d || typeof d !== "object" || Array.isArray(d)) continue;
+    const key = typeof d.key === "string" ? clean(d.key, 40) : "";
+    const ms = phaseDurationMs(d);
+    if (!key || ms === null) continue;
+    const type = typeOf.get(e.ticket) ?? (typeof d.type === "string" ? clean(d.type, 32) || UNKNOWN : UNKNOWN);
+    const ps = group(type).phases;
+    const xs = ps.get(key) ?? ps.set(key, []).get(key)!;
+    xs.push(ms);
+  }
+  const summarizePhases = (ps: Map<string, number[]>): Record<string, PhaseStats> =>
+    Object.fromEntries(
+      [...ps]
+        .map(([k, xs]) => [k, { count: xs.length, medianMs: Math.round(median(xs)!) }] as const)
+        .sort(([ak, a], [bk, b]) => b.medianMs - a.medianMs || ak.localeCompare(bk)),
+    );
   out.byType = [...types]
     .sort(([a], [b]) => Number(a === UNKNOWN) - Number(b === UNKNOWN) || a.localeCompare(b))
-    .map(([type, g]) => ({ type, started: g.started, parked: g.parked, ...fared(g.merged) }));
+    .map(([type, g]) => ({ type, started: g.started, parked: g.parked, ...fared(g.merged), phases: summarizePhases(g.phases) }));
   return out;
+}
+
+function phaseDurationMs(d: Record<string, unknown>): number | null {
+  if (typeof d.durationMs === "number" && Number.isFinite(d.durationMs) && d.durationMs >= 0) return d.durationMs;
+  if (typeof d.startedAt === "number" && typeof d.endedAt === "number" && Number.isFinite(d.startedAt) && Number.isFinite(d.endedAt) && d.endedAt >= d.startedAt) return d.endedAt - d.startedAt;
+  return null;
 }
 
 const UNSEEN = {
@@ -255,8 +287,12 @@ export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
     lines.push(`  judge: ${j.agreed} agreed, ${j.disagreed} disagreed, ${j.ignored} not acted on; recheck: ${repo.recheck.reopened} of ${repo.recheck.rechecked} reopened`);
   }
   if (r.repos.some((x) => x.byType)) {
-    const rows = r.repos.flatMap((x) => (x.byType ?? []).map((t) => [x.repo, t.type, String(t.merged), String(t.reverted), cell(t.rounds), t.started ? `${t.parked}/${t.started}` : "-", cell(t.medianHoursToMerge)]));
-    lines.push("", "by type", ...grid([["repo", "type", "merged", "reverted", "rounds", "parks", "hours"], ...rows]), "  Note: parks tender did not record (a label a human added) are not counted.");
+    const phaseCell = (ps: Record<string, PhaseStats>) => {
+      const entries = Object.entries(ps);
+      return entries.length ? entries.map(([k, v]) => `${k} ${dur(v.medianMs)}`).join(", ") : "-";
+    };
+    const rows = r.repos.flatMap((x) => (x.byType ?? []).map((t) => [x.repo, t.type, String(t.merged), String(t.reverted), cell(t.rounds), t.started ? `${t.parked}/${t.started}` : "-", cell(t.medianHoursToMerge), phaseCell(t.phases)]));
+    lines.push("", "by type", ...grid([["repo", "type", "merged", "reverted", "rounds", "parks", "hours", "phases"], ...rows]), "  Note: parks tender did not record (a label a human added) are not counted.");
   }
   lines.push("", ...(r.recommendations.length ? r.recommendations : ["No recommendations."]), "", `Note: ${r.shadowAssumes}.`);
   return lines.join("\n");

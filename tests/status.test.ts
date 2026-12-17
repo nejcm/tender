@@ -298,3 +298,43 @@ test("parked ended rows stay visible by default instead of being hidden as finis
   expect(table(rs).split("\n")[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+ended\s+parked: stall\s/);
   expect(table(rs)).not.toContain("ended row");
 });
+
+test("status --json carries each phase's startedAt and endedAt from <ID>.phase-times.json", () => {
+  writePhases("PER-1", [phase("clarify", "done"), phase("review", "in-progress"), phase("commit", "todo")]);
+  writeFileSync(
+    join(dir(), "PER-1.phase-times.json"),
+    JSON.stringify({
+      clarify: { startedAt: (T - 600) * 1000, endedAt: (T - 540) * 1000 },
+      review: { startedAt: (T - 420) * 1000 },
+    }),
+  );
+  worktree("PER-2");
+  writeFileSync(join(dir(), "PER-2.phases.json"), JSON.stringify({ clarify: "done", review: "in-progress" }));
+  writeFileSync(
+    join(dir(), "PER-2.phase-times.json"),
+    JSON.stringify({
+      clarify: { startedAt: (T - 300) * 1000, endedAt: (T - 240) * 1000 },
+      review: { startedAt: (T - 120) * 1000 },
+    }),
+  );
+
+  const [r1, r2] = rows(config(), wins("PER-1", "PER-2"), root, T * 1000);
+  expect(r1!.phases).toEqual({
+    done: 1,
+    total: 3,
+    items: [
+      { key: "clarify", title: "Do clarify", status: "done", startedAt: (T - 600) * 1000, endedAt: (T - 540) * 1000 },
+      { key: "review", title: "Do review", status: "in-progress", startedAt: (T - 420) * 1000, endedAt: null },
+      { key: "commit", title: "Do commit", status: "todo", startedAt: null, endedAt: null },
+    ],
+  });
+  expect(r2!.phases).toEqual({
+    done: 1,
+    total: 2,
+    items: [
+      { key: "clarify", title: "clarify", status: "done", startedAt: (T - 300) * 1000, endedAt: (T - 240) * 1000 },
+      { key: "review", title: "review", status: "in-progress", startedAt: (T - 120) * 1000, endedAt: null },
+    ],
+  });
+  expect(JSON.parse(JSON.stringify([r1, r2]))).toEqual([r1, r2]);
+});
