@@ -770,6 +770,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
   const f = fakeTracker({ inReview: [t], readyToMerge: o.readyToMerge, views });
   const { io, cmds, logs } = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.pr) }
+    : a[1] === "pr" && a[2] === "merge" ? void (gh.pr = prView({ ...gh.pr, state: "MERGED", mergedAt: new Date(clock.now).toISOString() }))
     : a[1] === "api" && a[2]?.includes("/comments") ? { out: JSON.stringify(gh.lines) }
     : a[0] === "sh" ? { out: gh.log }
     : a[1] === "api" ? { out: "[]" } : undefined);
@@ -779,9 +780,9 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
   io.event = (kind, repo, ticket, data, _once, about) => void (events.push(`${kind} ${repo} ${ticket}`), kind === "feedback-round" && rounds.push(data), about && (abouts[kind] = about));
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: o.autoMerge ?? "off", feedbackAuthors: ["op"], ...(o.maxRounds && { feedback: { maxRounds: o.maxRounds } }) }] });
   const route: Route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: f.tr, ticket: t } : undefined);
-  const round = async () => {
+  const round = async (send = true) => {
     const steps = await gate(db, () => clock.now, cfg, io, route);
-    await drain(db, () => clock.now, route, () => {});
+    if (send) await drain(db, () => clock.now, route, () => {});
     f.calls.splice(0, f.calls.length, ...f.calls.map((x) => x.replace(/\n\ntender-hub: T-\d+ \S+$/, "")));
     return steps;
   };
