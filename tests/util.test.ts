@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { defang, readRun, removeRun, writeRun } from "../src/util";
+import { defang, dur, readRun, removeRun, writeRun } from "../src/util";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -51,6 +51,10 @@ test("writeRun / removeRun refuse a symlinked .tender, .tender/run or target; a 
 
 test("defang breaks each of tender's marker prefixes in any case, and nothing else", () => {
   expect(defang("tender-hub: T-1 k\nTENDER-Intake-fixes: A-1\ntender-guardrail: x\ntender-phase: p")).toBe("tender_hub: T-1 k\ntender_Intake-fixes: A-1\ntender_guardrail: x\ntender-phase: p");
+});
+
+test("dur", () => {
+  expect([null, 5_000, 125_000, 3_725_000, 90_000_000].map(dur)).toEqual(["-", "5s", "2m", "1h02m", "1d1h"]);
 });
 
 test.skipIf(process.platform !== "linux")("SYSTEMD: on only with a user manager socket under XDG_RUNTIME_DIR, as a container without one runs sessions without scopes", () => {

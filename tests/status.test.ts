@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AGENTS } from "../src/agents";
 import { antigravityHome } from "../src/agents/antigravity";
 import type { State } from "../src/session/state";
-import { agentLogins, authLines, authWord, dur, forgeLogin, label, rows, table } from "../src/ui/status";
+import { agentLogins, authLines, authWord, forgeLogin, label, rows, table } from "../src/ui/status";
 import { claudeFile, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
 
 useTempRoot();
@@ -132,10 +132,6 @@ test("the type comes from <ID>.type; a malformed, oversize or symlinked one is i
   writeFileSync(join(dir(), "PER-3.type"), JSON.stringify({ name: "bug", instructions: "x".repeat(128 * 1024) }));
   symlinkSync(join(dir(), "PER-1.type"), join(dir(), "PER-4.type"));
   expect(rows(config(), new Map(), root, T * 1000).map((r) => r.type)).toEqual([{ name: "bug", instructions: "/p/instructions/bug.md" }, null, null, null, null]);
-});
-
-test("dur", () => {
-  expect([null, 5_000, 125_000, 3_725_000, 90_000_000].map(dur)).toEqual(["-", "5s", "2m", "1h02m", "1d1h"]);
 });
 
 test("status skips a FIFO transcript and sanitizes table cells", () => {

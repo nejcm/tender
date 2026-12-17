@@ -7,9 +7,8 @@ import type { SincePr } from "./forges/forge";
 import { ticketAt } from "./intake";
 import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
-import { dur } from "./ui/status";
 import type { AutoMerge, Config, Io, Session } from "./types";
-import { clean } from "./util";
+import { clean, dur } from "./util";
 
 const DAY = 86_400_000;
 export const DEFAULT_DAYS = 90;

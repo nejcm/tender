@@ -1,6 +1,6 @@
 import { bar, barTone, box, clip, GLYPH, helpOverlay, put, s, spread, tailView, TONE, wrap, type Line, type Look, type Model, type Palette, type Tone } from "./dash-view";
-import { dur, label, prLabel, sessionLook, type Row } from "./status";
-import { clean } from "../util";
+import { label, prLabel, sessionLook, type Row } from "./status";
+import { clean, dur } from "../util";
 
 export interface TreeNode {
   id: string;

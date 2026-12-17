@@ -15,7 +15,7 @@ import { resolve, type State } from "../session/state";
 import type { AuthState } from "../protocol";
 import { stamp, transcript } from "./tail";
 import type { Config, Io } from "../types";
-import { clean, mtime } from "../util";
+import { clean, dur, mtime } from "../util";
 
 export interface Row {
   id: string;
@@ -138,15 +138,6 @@ export async function snapshot(cfg: Config, io: Io, home = homedir(), now = Date
   }
   return rows(cfg, wins, home, now, Object.fromEntries(await Promise.all([...up].map(async ([a, wts]) => [a, await prepare(a, wts)]))));
 }
-
-export const dur = (ms: number | null) => {
-  if (ms === null) return "-";
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
-  return `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600)}h`;
-};
 
 /** The session's own look: `state`, or `handoff` (with `<ID>.handoff`) or `orphan` for a session with neither tmux window nor `.ended` marker. */
 export const sessionLook = (r: Pick<Row, "session" | "state">) => (r.session === "orphan" || r.session === "handoff" ? r.session : r.state);

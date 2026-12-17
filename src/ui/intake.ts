@@ -6,9 +6,8 @@ import { hubFile, isStore, SCHEMA } from "../db";
 import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
-import { clean, GIT, localGit, mtime, read } from "../util";
+import { clean, dur, GIT, localGit, mtime, read } from "../util";
 import { clip, cut, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
-import { dur } from "./status";
 
 const TICK = 15 * 60_000;
 const STALE = 20 * 60_000;
