@@ -468,6 +468,18 @@ export function wrap(t: string, n: number): string[] {
   return out;
 }
 
+/** Total wrapped rows `evs` take in a transcript pane `n` columns wide. */
+export function tailRowCount(evs: string[], n: number, P: Palette, memo = new Map<string, Line[]>()) {
+  let total = 0;
+  for (const ev of evs) {
+    const k = `${n}\0${ev}`;
+    let r = memo.get(k);
+    if (!r) memo.set(k, (r = event(ev, n, P)));
+    total += r.length;
+  }
+  return total;
+}
+
 /** The last `h` transcript rows `back` rows above the end, and how far back it can go. */
 export function tailView(evs: string[], n: number, h: number, back: number, P: Palette, memo = new Map<string, Line[]>()) {
   const rows: Line[] = [];
@@ -482,6 +494,17 @@ export function tailView(evs: string[], n: number, h: number, back: number, P: P
   return { lines: rows.slice(Math.max(0, rows.length - h - b), rows.length - b), maxBack, back: b };
 }
 
+function tailStatus(back: number, unseen: number, hasEvents: boolean, room: number, P: Palette): Line | undefined {
+  if (back > 0) {
+    const full = ` paused · ${unseen} new · G to follow `;
+    const short = ` paused · ${unseen} new · G `;
+    const bare = ` paused · ${unseen} new `;
+    const label = Bun.stringWidth(full) <= room ? full : Bun.stringWidth(short) <= room ? short : bare;
+    return [s(P, "warn", label)];
+  }
+  return hasEvents ? [s(P, "dim", " following ")] : undefined;
+}
+
 export interface Model {
   rs: Row[];
   /** Unfiltered ticket count while a filter is active. */
@@ -493,6 +516,8 @@ export interface Model {
   tree: boolean;
   help: boolean;
   back: number;
+  /** Transcript events appended while scrolled back (`back > 0`). */
+  unseen?: number;
   host: string;
   at: string;
   every: number;
@@ -512,7 +537,7 @@ export interface Model {
 
 /** Every screen row for `m` on a `n`×`h` terminal, each exactly `n` columns. */
 export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<string, Line[]>) {
-  if (h <= 0) return { lines: [] as Line[], maxBack: 0 };
+  if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0 };
   const sel = m.rs[m.sel];
   const bodyH = Math.max(0, h - 2);
   const showTree = m.max && m.tree && hasPhases(sel);
@@ -525,15 +550,22 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   const bar = (t: string, x: Omit<Span, "t"> = {}) => s(P, "dim", t, x);
   const name = sel ? clean(`${sel.id} · ${sel.repo}`, 120) : "transcript";
   let maxBack = 0;
+  let tailBack = 0;
+  let tailW = 1;
+  let tailH = 0;
 
   const tailBox = (bw: number, bh: number, borderless = false): Line[] => {
-    const inner = borderless ? bw : bw - 4;
-    const t = tailView(m.events, Math.max(1, inner), Math.max(0, borderless ? bh : bh - 2), m.back, P, memo);
+    const inner = Math.max(1, borderless ? bw : bw - 4);
+    const innerH = Math.max(0, borderless ? bh : bh - 2);
+    const t = tailView(m.events, inner, innerH, m.back, P, memo);
     maxBack = t.maxBack;
+    tailBack = t.back;
+    tailW = inner;
+    tailH = innerH;
     const content = m.events.length ? t.lines : [[bar(m.empty)]];
     if (borderless) return Array.from({ length: bh }, (_, i) => clip(content[i] ?? [], bw));
     const title: Line = [s(P, m.pane === "tail" ? "fg" : "dim", ` ${m.max ? name : "transcript"} `, { b: m.pane === "tail" })];
-    const foot: Line | undefined = t.back ? [s(P, "warn", ` ↑ ${t.back} · G to follow `)] : m.events.length ? [bar(" following ")] : undefined;
+    const foot = tailStatus(t.back, m.unseen ?? 0, m.events.length > 0, Math.max(0, bw - 6), P);
     return box({ title, foot, focused: m.pane === "tail", pad: true }, content, bw, bh, P);
   };
 
@@ -568,9 +600,22 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
       : [];
     body = [...treeLines.slice(0, L.treeH), ...info, ...tailBox(n, L.tailH)];
   } else if (L.mode === "tiny") {
-    const head = clip([bar(`── ${name} `)], Math.min(n, Bun.stringWidth(`── ${name} `)));
-    const rule: Line[] = L.tailH > 0 ? [[...head, s(P, "faint", "─".repeat(Math.max(0, n - w(head))))]] : [];
-    body = [...listBox(n, L.listH, 1, true), ...rule, ...(L.tailH > 1 ? tailBox(n, L.tailH - 1, true) : [])];
+    const tailLines = L.tailH > 1 ? tailBox(n, L.tailH - 1, true) : [];
+    const rule: Line[] = [];
+    if (L.tailH > 0) {
+      const status = L.tailH > 1 ? tailStatus(tailBack, m.unseen ?? 0, m.events.length > 0, Math.max(0, n - 12), P) : undefined;
+      if (status && n >= 8) {
+        const right = [...clip(status, Math.min(w(status), n - 2)), s(P, "faint", "─")];
+        const leftRoom = n - w(right);
+        const head = leftRoom >= 4 ? clip([bar(`── ${name} `)], Math.min(leftRoom, Bun.stringWidth(`── ${name} `))) : [];
+        const fill = Math.max(0, n - w(head) - w(right));
+        rule.push(clip([...head, ...(fill ? [s(P, "faint", "─".repeat(fill))] : []), ...right], n));
+      } else {
+        const head = clip([bar(`── ${name} `)], Math.min(n, Bun.stringWidth(`── ${name} `)));
+        rule.push([...head, s(P, "faint", "─".repeat(Math.max(0, n - w(head))))]);
+      }
+    }
+    body = [...listBox(n, L.listH, 1, true), ...rule, ...tailLines];
   } else if (L.mode === "narrow") body = [...listBox(n, L.listH, 1), ...detailBox(n, L.detailH), ...tailBox(n, L.tailH)];
   else {
     const left = listBox(L.listW, L.listH, L.cardH);
@@ -582,5 +627,5 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   while (lines.length < h - 1) lines.push(clip([], n));
   if (h >= 2) lines.push(footer(hints, m.msg, n, P));
   lines = lines.slice(0, h);
-  return { lines: m.help ? helpOverlay(lines, n, P) : lines, maxBack };
+  return { lines: m.help ? helpOverlay(lines, n, P) : lines, maxBack, tailW, tailH };
 }

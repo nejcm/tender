@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { action, filtered, filterKey, inert, KEYS, reduce, refreshed, reselectFilter, type View } from "../src/ui/dash";
-import { helpOverlay, palette } from "../src/ui/dash-view";
+import { action, appendTail, filtered, filterKey, inert, KEYS, reduce, refreshed, reselectFilter, type TailState, type View } from "../src/ui/dash";
+import { helpOverlay, palette, tailView } from "../src/ui/dash-view";
 import type { Row } from "../src/ui/status";
 import { statusRow } from "./helpers";
 
@@ -197,4 +197,80 @@ test("filter opens only in list view, swallows action keys while typing, and kee
   expect(afterRefresh.view.sel).toBe(2);
   expect(afterRefresh.view.back).toBe(4);
   expect(afterRefresh.rs).toHaveLength(4);
+});
+
+test("appendTail anchors scrolled-back view across wrapped events and MAX_TAIL trims, and resets on G or ticket change", () => {
+  const P = palette({ NO_COLOR: "1" });
+  const text = (ls: ReturnType<typeof tailView>["lines"]) => ls.map((l) => l.map((x) => x.t).join(""));
+  const ev = (i: number, body = `msg ${i}`) => `12:00:${String(i % 60).padStart(2, "0")} say    ${body}`;
+  const tailW = 50;
+  const tailH = 4;
+
+  const base = Array.from({ length: 12 }, (_, i) => ev(i));
+  const following = appendTail({ path: "/a", lines: base }, v, "/a", false, [ev(12)], tailW, tailH, P);
+  expect(following.view.back).toBe(0);
+  expect(following.view.unseen).toBeUndefined();
+  expect(following.tail.lines).toHaveLength(13);
+
+  let tail: TailState = { path: "/a", lines: base };
+  let view: View = { ...v, pane: "tail", back: 4 };
+  const beforeRows = text(tailView(tail.lines, tailW, tailH, view.back, P).lines);
+  expect(beforeRows).toEqual(["12:00:04 say    msg 4", "12:00:05 say    msg 5", "12:00:06 say    msg 6", "12:00:07 say    msg 7"]);
+
+  const wrapped = ev(12, "word ".repeat(20).trim());
+  ({ tail, view } = appendTail(tail, view, "/a", false, [wrapped, ev(13)], tailW, tailH, P));
+  expect(text(tailView(tail.lines, tailW, tailH, view.back, P).lines)).toEqual(beforeRows);
+  expect(view.unseen).toBe(2);
+  expect(view.back).toBeGreaterThan(6);
+
+  ({ tail, view } = appendTail(tail, view, "/a", false, [ev(14)], tailW, tailH, P));
+  expect(text(tailView(tail.lines, tailW, tailH, view.back, P).lines)).toEqual(beforeRows);
+  expect(view.unseen).toBe(3);
+
+  const downOnce = reduce(view, "down", 3, 100);
+  expect(downOnce.back).toBe(view.back - 1);
+  expect(downOnce.unseen).toBe(3);
+
+  const jumped = reduce(view, "last", 3, 100);
+  expect(jumped.back).toBe(0);
+  expect(jumped.unseen).toBeUndefined();
+
+  const stepToZero = reduce({ ...view, back: 1, unseen: 3 }, "down", 3, 100);
+  expect(stepToZero.back).toBe(0);
+  expect(stepToZero.unseen).toBeUndefined();
+
+  const movedTicket = reduce({ ...v, sel: 0, back: 3, unseen: 5 }, "down", 3, 100);
+  expect(movedTicket.sel).toBe(1);
+  expect(movedTicket.back).toBe(0);
+  expect(movedTicket.unseen).toBeUndefined();
+
+  const rs = [statusRow({ id: "A" }), statusRow({ id: "B" })];
+  const kept = refreshed({ ...v, sel: 0, back: 3, unseen: 5 }, rs, rs);
+  expect(kept.view.back).toBe(3);
+  expect(kept.view.unseen).toBe(5);
+  const dropped = refreshed({ ...v, sel: 0, back: 3, unseen: 5 }, rs, [rs[1]!]);
+  expect(dropped.view.back).toBe(0);
+  expect(dropped.view.unseen).toBeUndefined();
+
+  const switched = appendTail(tail, view, "/b", true, [ev(0)], tailW, tailH, P);
+  expect(switched.tail).toEqual({ path: "/b", lines: [ev(0)] });
+  expect(switched.view.back).toBe(0);
+  expect(switched.view.unseen).toBeUndefined();
+
+  // Trim case: dropping multi-row events above the viewport keeps the visible rows anchored.
+  const trimInit = [ev(0, "long ".repeat(20).trim()), ...Array.from({ length: 9 }, (_, i) => ev(i + 1))];
+  let trimTail: TailState = { path: "/a", lines: trimInit };
+  let trimView: View = { ...v, pane: "tail", back: 3 };
+  const trimBefore = text(tailView(trimTail.lines, tailW, tailH, trimView.back, P).lines);
+  ({ tail: trimTail, view: trimView } = appendTail(trimTail, trimView, "/a", false, [ev(10, "wrap ".repeat(15).trim()), ev(11)], tailW, tailH, P, undefined, 10));
+  expect(trimTail.lines).toHaveLength(10);
+  expect(text(tailView(trimTail.lines, tailW, tailH, trimView.back, P).lines)).toEqual(trimBefore);
+  expect(trimView.unseen).toBe(2);
+
+  // Trim past the viewed rows clamps back to maxBack so the viewport shows the oldest surviving rows.
+  const topView: View = { ...v, pane: "tail", back: 100 };
+  const clamped = appendTail({ path: "/a", lines: Array.from({ length: 10 }, (_, i) => ev(i)) }, topView, "/a", false, [ev(10), ev(11)], tailW, tailH, P, undefined, 10);
+  expect(clamped.view.back).toBe(6);
+  expect(clamped.view.unseen).toBe(2);
+  expect(text(tailView(clamped.tail.lines, tailW, tailH, clamped.view.back, P).lines)).toEqual(["12:00:02 say    msg 2", "12:00:03 say    msg 3", "12:00:04 say    msg 4", "12:00:05 say    msg 5"]);
 });

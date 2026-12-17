@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { KeyEvent, Selection } from "@opentui/core";
 import { repoDir } from "../config/config";
-import { helpOverlay, type Line, type Pane, palette, screen, sortRows } from "./dash-view";
+import { helpOverlay, type Line, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
 import { hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "./intake";
 import { forgeOf } from "../forges";
@@ -27,6 +27,8 @@ export interface View {
   help: boolean;
   /** Transcript rows scrolled up from the end; 0 follows new events. */
   back: number;
+  /** Transcript events appended while scrolled back (`back > 0`). */
+  unseen?: number;
   filter?: Filter;
   /** The selected rule while the intake view is open; `detail` scrolls the full error of rule `of`. */
   intake?: { sel: number; detail?: number; of?: string };
@@ -115,9 +117,12 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
   if (a === "filter") return v.max || v.help ? v : { ...v, pane: "list", filter: { text: v.filter?.text ?? "", editing: true } };
   const move = (i: number) => {
     const sel = Math.max(0, Math.min(last, i));
-    return sel === v.sel ? v : { ...v, sel, back: 0 };
+    return sel === v.sel ? v : { ...v, sel, back: 0, unseen: undefined };
   };
-  const scrollTo = (b: number) => ({ ...v, back: Math.max(0, Math.min(maxBack, b)) });
+  const scrollTo = (b: number) => {
+    const back = Math.max(0, Math.min(maxBack, b));
+    return { ...v, back, unseen: back ? v.unseen : undefined };
+  };
   const tail = v.pane === "tail";
   if (a === "down") return tail ? scrollTo(v.back - 1) : move(v.sel + 1);
   if (a === "up") return tail ? scrollTo(v.back + 1) : move(v.sel - 1);
@@ -205,7 +210,7 @@ export function reselectFilter(v: View, next: View, rs: Row[]): View {
   const prev = key(before[v.sel]);
   const sel = reselect(prev, after, v.sel);
   const same = prev === key(after[sel]);
-  return { ...next, sel, back: same ? next.back : 0 };
+  return { ...next, sel, back: same ? next.back : 0, unseen: same ? next.unseen : undefined };
 }
 
 /** Handles a keypress while the filter input is open; swallows all keys so none trigger actions. */
@@ -229,7 +234,7 @@ export function refreshed(v: View, rs: Row[], next: Row[]): { rs: Row[]; view: V
   const listed = filtered(sorted, v.filter?.text);
   const sel = reselect(prev, listed, v.sel);
   const same = prev === key(listed[sel]);
-  return { rs: sorted, view: { ...v, sel, back: same ? v.back : 0 } };
+  return { rs: sorted, view: { ...v, sel, back: same ? v.back : 0, unseen: same ? v.unseen : undefined } };
 }
 
 /** tmux argv to show window `win` of `session`: a client switch inside tmux, else an attach the dashboard suspends for. */
@@ -351,6 +356,41 @@ export async function watch(o: { plain: boolean; tty: boolean; dash: () => Promi
 
 const MAX_TAIL = 500;
 
+export interface TailState {
+  path: string | null;
+  lines: string[];
+}
+
+/** Appends new transcript events to `tail`, anchoring `view.back` and counting `view.unseen` while scrolled back. */
+export function appendTail(
+  tail: TailState,
+  view: View,
+  path: string | null,
+  switched: boolean,
+  add: string[],
+  tailW: number,
+  tailH: number,
+  P: Palette = palette({ NO_COLOR: "1" }),
+  memo?: Map<string, Line[]>,
+  maxTail = MAX_TAIL,
+): { tail: TailState; view: View } {
+  // events() already clean()s every field; cleaning again would collapse its column padding.
+  if (switched) {
+    return {
+      tail: { path, lines: add.slice(-maxTail) },
+      view: view.back || view.unseen ? { ...view, back: 0, unseen: undefined } : view,
+    };
+  }
+  if (!add.length) return { tail, view };
+  const lines = [...tail.lines, ...add].slice(-maxTail);
+  if (!view.back) return { tail: { path: tail.path, lines }, view };
+  const added = tailRowCount(add, tailW, P, memo);
+  const maxBack = Math.max(0, tailRowCount(lines, tailW, P, memo) - tailH);
+  const back = Math.max(0, Math.min(maxBack, view.back + added));
+  const unseen = back > 0 ? (view.unseen ?? 0) + add.length : undefined;
+  return { tail: { path: tail.path, lines }, view: { ...view, back, unseen } };
+}
+
 const SIGNALS = new Map<NodeJS.Signals, number>([["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129], ["SIGQUIT", 131], ["SIGPIPE", 141]]);
 
 // Bun auto-installs (downloads) a bare import when no node_modules exists, so check for the package first.
@@ -406,7 +446,9 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let hub: HubView | undefined;
   let crew: TeamView | undefined;
   const runners = () => (crew && !("error" in crew) && hub && !("error" in hub) ? { ...crew, instances: hub.nodes } : crew);
-  let tail: { path: string | null; lines: string[] } = { path: null, lines: [] };
+  let tail: TailState = { path: null, lines: [] };
+  let tailW = 80;
+  let tailH = 20;
   const read = follower();
   const P = palette();
   const home = homedir();
@@ -450,9 +492,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   function pump() {
     const p = listed()[view.sel]?.transcript ?? null;
     const { switched, events: add } = read(p);
-    if (switched) tail = { path: p, lines: [] };
-    // events() already clean()s every field; cleaning again would collapse its column padding.
-    if (add.length) tail.lines = [...tail.lines, ...add].slice(-MAX_TAIL);
+    ({ tail, view } = appendTail(tail, view, p, switched, add, tailW, tailH, P, memo));
   }
 
   function paint() {
@@ -484,13 +524,23 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     const sel = rows[view.sel];
     const model = { ...view, rs: rows, total: view.filter ? rs.length : undefined, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], short: hubChip(hub, P, true), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: wtOf(sel) }, frame: motion ? frame : undefined };
     const overlay = (lines: Line[]) => (view.help ? helpOverlay(lines, width, P) : lines);
-    const out = view.team
-      ? { lines: overlay(teamScreen(runners(), view.team.sel, msg, Date.now(), width, height, P)), maxBack: 0 }
-      : view.intake
-        ? ((o) => ({ ...o, lines: overlay(o.lines) }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
-        : screen(model, width, height, P, memo);
-    maxBack = out.maxBack;
-    if (!syncLines(r, pool, shown, out.lines, addLine, styled)) {
+    let lines: Line[];
+    if (view.team) {
+      lines = overlay(teamScreen(runners(), view.team.sel, msg, Date.now(), width, height, P));
+      maxBack = 0;
+    } else if (view.intake) {
+      const o = intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail);
+      lines = overlay(o.lines);
+      maxBack = o.maxBack;
+    } else {
+      const o = screen(model, width, height, P, memo);
+      lines = o.lines;
+      maxBack = o.maxBack;
+      tailW = o.tailW;
+      tailH = o.tailH;
+      if (view.back > o.maxBack) view = { ...view, back: o.maxBack, unseen: o.maxBack ? view.unseen : undefined };
+    }
+    if (!syncLines(r, pool, shown, lines, addLine, styled)) {
       deferred = true;
       return;
     }

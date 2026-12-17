@@ -331,3 +331,57 @@ test("filter renders editing and applied states, listed header counts, and empty
     expect(text(l)).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
   }
 });
+
+test("transcript follow indicator shows following or paused with event count across widths and layouts", () => {
+  const evs = Array.from({ length: 40 }, (_, i) => `12:00:${String(i).padStart(2, "0")} say    event ${i}`);
+  const cases: [number, number, boolean][] = [
+    [80, 24, false],
+    [80, 24, true],
+    [120, 40, false],
+    [120, 40, true],
+    [200, 50, false],
+    [200, 50, true],
+  ];
+  for (const [w, h, max] of cases) {
+    const fol = screen(model({ max, pane: "tail", back: 0, events: evs }), w, h, C).lines;
+    expect(fol).toHaveLength(h);
+    for (const l of fol) expect(W(l)).toBe(w);
+    const folText = fol.map(text).join("\n");
+    expect(folText).toContain(" following ");
+    expect(folText).not.toContain("paused");
+
+    const paused0 = screen(model({ max, pane: "tail", back: 3, unseen: 0, events: evs }), w, h, C).lines;
+    for (const l of paused0) expect(W(l)).toBe(w);
+    expect(paused0.map(text).join("\n")).toContain(" paused · 0 new · G to follow ");
+
+    const paused5 = screen(model({ max, pane: "tail", back: 3, unseen: 5, events: evs }), w, h, C).lines;
+    for (const l of paused5) expect(W(l)).toBe(w);
+    const p5Text = paused5.map(text).join("\n");
+    expect(p5Text).toContain(" paused · 5 new · G to follow ");
+    expect(p5Text).not.toContain(" following ");
+
+    const empty = screen(model({ max, pane: "tail", back: 0, events: [] }), w, h, C).lines;
+    for (const l of empty) expect(W(l)).toBe(w);
+    const emptyText = empty.map(text).join("\n");
+    expect(emptyText).not.toContain(" following ");
+    expect(emptyText).not.toContain("paused");
+  }
+
+  for (const [w, h] of [[40, 10], [20, 10]] as const) {
+    const tinyFol = screen(model({ pane: "tail", back: 0, events: evs }), w, h, C).lines;
+    expect(tinyFol).toHaveLength(h);
+    for (const l of tinyFol) expect(W(l)).toBe(w);
+    expect(tinyFol.map(text).join("\n")).toContain("following");
+
+    const tinyPaused = screen(model({ pane: "tail", back: 3, unseen: 4, events: evs }), w, h, C).lines;
+    expect(tinyPaused).toHaveLength(h);
+    for (const l of tinyPaused) expect(W(l)).toBe(w);
+    const tpText = tinyPaused.map(text).join("\n");
+    expect(tpText).toContain("paused · 4 new");
+    if (w >= 40) expect(tpText).toContain("G");
+  }
+
+  const mono = screen(model({ max: true, pane: "tail", back: 2, unseen: 3, events: evs }), 80, 24, M).lines;
+  for (const l of mono) expect(W(l)).toBe(80);
+  expect(mono.map(text).join("\n")).toContain(" paused · 3 new · G to follow ");
+});
