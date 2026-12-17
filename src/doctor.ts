@@ -216,7 +216,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   }
   for (const w of noneWarnings(cfg)) say(w);
   if (!boxed) {
-    if (nono.length) say("no sandbox: the VM is the boundary");
+    if (nono.length) say("nono repos not probed on macOS: tender's nono profiles are Linux-only (Landlock)");
   } else {
     const nets = new Map<string, { agent: AgentName; repo: Repo }>();
     for (const r of nono) {
