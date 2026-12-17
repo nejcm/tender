@@ -12,6 +12,8 @@ process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "tender-state-"));
 process.env.XDG_RUNTIME_DIR = mkdtempSync(join(tmpdir(), "tender-runtime-"));
 mkdirSync(join(process.env.XDG_RUNTIME_DIR, "systemd"));
 writeFileSync(join(process.env.XDG_RUNTIME_DIR, "systemd/private"), "");
+// Git in a temp dir must not find a repo above it, such as a home dir under version control with TMPDIR inside it.
+process.env.GIT_CEILING_DIRECTORIES = tmpdir();
 // Bun.spawn without `env` hands children the launch-time env, not this one.
 const { spawn, spawnSync } = Bun;
 const withEnv = <T extends object>(o: T) => ({ env: process.env, ...o });
