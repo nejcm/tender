@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENTS } from "../src/agents";
+import { AGENTS, type AgentName } from "../src/agents";
 import { authCommand } from "../src/agents/agent";
 import { apiKey } from "../src/agents/api-key";
 import { keyWarnings } from "../src/config/config";
@@ -67,6 +67,22 @@ test("keyWarnings goes by each agent's selected source, so Antigravity's default
   expect(keyWarnings(bare, new Map([["acme/web", new Set(["claude"] as const)]]))).toEqual([]);
   expect(keyWarnings(config({ runner: { auth: { antigravity: "api-key" } } }), uses)).toEqual([]);
   expect(keyWarnings({ ...bare, agentAuth: { antigravity: "login" } }, uses)).toEqual([]);
+});
+
+test("keyWarnings warns when the judge's api-key reaches a none repo's unboxed judge call that no session there already gets", () => {
+  const repos = ["web", "api", "docs", "box"].map((n) => ({ name: `acme/${n}`, path: join(root, `src-${n}`), sandbox: n === "box" ? "nono" : "none" }));
+  const hub = { intake: { enabled: ["acme/web:scan", "acme/api:scan", "acme/box:scan"] }, judge: { agent: "antigravity" as AgentName, model: "gemini" } };
+  const judged = config({ repos, hub });
+  const line = (repos: string) => `WARN antigravity api-key: the judge's calls for sandbox "none" repos (${repos}) see the real key`;
+  const sessions = 'WARN antigravity api-key: sandbox "none" sessions (acme/web) see the real key';
+  expect(keyWarnings(judged, new Map())).toEqual([line("acme/web, acme/api")]);
+  expect(keyWarnings(judged, new Map<string, Set<AgentName>>([["acme/web", new Set(["antigravity"])], ["acme/api", new Set(["claude"])]]))).toEqual([sessions, line("acme/api")]);
+  expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, guardrails: true } } }), new Map())).toEqual([line("acme/web, acme/api, acme/docs")]);
+  expect(keyWarnings(config({ repos, hub, runner: { auth: { antigravity: "login" } } }), new Map())).toEqual([]);
+  expect(keyWarnings(config({ repos, hub, runner: undefined }), new Map())).toEqual([]);
+  expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, agent: "claude" } } }), new Map())).toEqual([]);
+  expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, agent: "claude" } }, runner: { auth: { claude: "api-key" } } }), new Map())).toEqual(['WARN claude api-key: the judge\'s calls for sandbox "none" repos (acme/web, acme/api) see the real key']);
+  expect(keyWarnings({ ...judged, agentAuth: { codex: "hub" } }, new Map())).toEqual([]);
 });
 
 test("a shared API-key source stores its env var or a pasted key as a private file, replacing a link", async () => {
