@@ -2305,6 +2305,19 @@ test("each pass kills this workspace's scopes that hold none of its panes, whate
   expect(calls).toEqual([]);
 });
 
+test("the sweep takes a scope already gone for stopped and logs any other kill failure", async () => {
+  const units = [unit("gh-7"), unit("gh-4")].map((u) => `${u} loaded active running x`).join("\n");
+  let err = `Failed to kill unit ${unit("gh-7")}: Unit ${unit("gh-7")} not loaded.`;
+  const { tr } = fakeTracker({});
+  const { io, cmds, logs } = fakeIo((a) => (a[2] === "list-units" ? { out: units } : a[2] === "kill" && a[4] === unit("gh-7") ? { code: 1, err } : noPr(a)));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(logs.filter((l) => l.includes("sweep scopes failed"))).toEqual([]);
+  expect(cmds).toContain(`systemctl --user kill --signal=KILL ${unit("gh-4")}`);
+  err = "Failed to connect to user scope bus via local transport";
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(logs.filter((l) => l.includes("sweep scopes failed"))).toEqual([`sweep scopes failed: systemctl --user kill: ${err}`]);
+});
+
 test("socketWarning: warns once a temp dir leaves no room for tsx's socket under the 108-byte sun_path", () => {
   expect(socketWarning(`/${"a".repeat(84)}`)).toBeUndefined();
   expect(socketWarning(`/${"a".repeat(85)}`)).toContain("86 bytes");
