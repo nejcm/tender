@@ -1849,10 +1849,10 @@ test("a session that died at launch: its pane lines and exit status go to the hu
   expect(logs).toContain("[tender] gh-1: session ended before its agent said anything: TOKEN=[redacted] [env]BUILD_[redacted]=[redacted] BUILD_[redacted]=[redacted] /usr/bin/codex: /nope: bad interpreter: No such file or directory exit status 126");
 });
 
-test("a launch death keeps glued-shape, nested-quote, key-block and header secrets out of both the tracker comment and the runner log", async () => {
+test("a launch death keeps glued-shape, nested-quote, cut-quote, key-block, header and invisible-character secrets out of both the tracker comment and the runner log", async () => {
   const v = "FAKEKEY0".repeat(8);
   const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
-  const cases: [string, string][] = [
+  const cases: [line: string, secret: string, kept?: string][] = [
     ["BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE"],
     [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, v],
     [`SECRET=Authorization: Bearer ${v}`, v],
@@ -1864,15 +1864,21 @@ test("a launch death keeps glued-shape, nested-quote, key-block and header secre
     [`[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
     [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, v],
     [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, v],
-    ["API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "abc"],
+    ["API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "abc", "API_KEY=[redacted]"],
     [`OUTER_TOKEN="foo INNER_PASSWORD="two ${v}" bar"`, v],
     [`API_KEY="outer \\"inner ${v}\\" tail"`, v],
     [`BUILD_tdj_20261215_release_TOKEN=prefixghp_1${"a".repeat(35)}suffix`, "a".repeat(20)],
     [`SECRET="unmatched --password="two ${v}"`, v],
     [`BUILD_tdj_20261215_release_TOKEN='${pem}'`, v],
     [`TOKEN=-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n${v}\n-----END PGP PRIVATE KEY BLOCK-----`, v],
+    ['DB_PASSWORD="two FAKE_PRIVATE_VALUE\\"\nnext line', "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]\nnext line"],
+    ['BUILD_tdj_20261215_release_TOKEN="two FAKE_PRIVATE_VALUE\\"\nnext line', "FAKE_PRIVATE_VALUE", "BUILD_[redacted]=[redacted]\nnext line"],
+    ["DB_PASSWORD='two FAKE_PRIVATE_VALUE'\\''\nnext line", "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]\nnext line"],
+    ["BUILD_tdj_20261215_release_TOKEN\u200b=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE", "BUILD_[redacted]=[redacted]"],
+    ['DB_PASSWORD=\u200b"two FAKE_PRIVATE_VALUE"', "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]"],
+    ["SECRET=Authori\u200bzation: Bearer FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE", "SECRET=[redacted]"],
   ];
-  for (const [i, [line, secret]] of cases.entries()) {
+  for (const [line, secret, kept] of cases) {
     worktree("gh-1");
     writeFileSync(join(root, "acme/web/gh-1.exit"), `\n${line}\nexit status 126\n`);
     const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
@@ -1884,9 +1890,9 @@ test("a launch death keeps glued-shape, nested-quote, key-block and header secre
     expect(log).toBeDefined();
     expect(comment).not.toContain(secret);
     expect(log).not.toContain(secret);
-    if (i === 11) {
-      expect(comment).toContain("API_KEY=[redacted]");
-      expect(log).toContain("API_KEY=[redacted]");
+    if (kept) {
+      expect(comment).toContain(kept);
+      expect(log).toContain(kept.replaceAll("\n", " "));
     }
     rmSync(join(root, "acme"), { recursive: true });
   }

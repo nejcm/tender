@@ -75,6 +75,12 @@ test("a key block is redacted whole across lines, and to the end when cut before
   expect(redact("look for -----BEGIN OPENSSH PRIVATE KEY----- in the file\n\nAnd then a lot of important text follows here. More.")).toBe("look for [redacted] in the file\n\nAnd then a lot of important text follows here. More.");
 });
 
+test("redactEnv merges spans that touch into one [redacted], where redact leaves one per shape", () => {
+  const touching = `x ghp_${"a".repeat(36)}-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY----- y`;
+  expect(redact(touching)).toBe("x [redacted][redacted] y");
+  expect(redactEnv(touching)).toBe("x [redacted] y");
+});
+
 test("SHAs, idempotency keys, ordinary words and already-redacted text are left alone", () => {
   const plain = [
     "a".repeat(40),
@@ -157,11 +163,6 @@ test("redactEnv also drops NAME=value secrets in machine output; redact leaves t
   ];
   for (const [raw, want] of nested) expect(redactEnv(raw!)).toBe(want!);
   for (const s of ["TOKEN+=v", "key==1", "PATH=/a:/b"]) expect(redactEnv(s)).toBe(s);
-  expect(redactEnv("BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE")).toBe("BUILD_[redacted]=[redacted]");
-  expect(redactEnv("API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----")).toBe("API_KEY=[redacted]");
-  const v = "FAKEKEY0".repeat(8);
-  const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
-  for (const raw of [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, `SECRET=Authorization: Bearer ${v}`, `BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, `BUILD_tdj_20261215_release_TOKEN=${pem}`, `[env]BUILD_tdj_20261215_release_TOKEN=${v}`, `x=1 [env]BUILD_tdj_20261215_release_TOKEN=${v}`, `BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, `[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`]) expect(redactEnv(raw)).not.toContain(v);
 });
 
 test("a long run of near-matches is redacted in linear time", () => {
@@ -286,7 +287,6 @@ test("redactEnv matches shapes and assignments on the original text, including n
   const v = "FAKEKEY0".repeat(8);
   const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
   const hidden: [string, string][] = [
-    ["BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE"],
     [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, v],
     [`SECRET=Authorization: Bearer ${v}`, v],
     [`BUILD_tdj_20261215_release_TOKEN=-----BEGIN-${v}`, v],
@@ -295,8 +295,6 @@ test("redactEnv matches shapes and assignments on the original text, including n
     [`x=1 [env]BUILD_tdj_20261215_release_TOKEN=${v}`, v],
     [`BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
     [`[env]BUILD_tdj_20261215_release_CREDENTIALS="--password ${v} --api-key=abc"`, v],
-    [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, v],
-    [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, v],
     [`API_KEY="outer 'inner ${v}' tail"`, v],
     [`API_KEY='outer "inner ${v}" tail'`, v],
     [`API_KEY="outer \\"inner ${v}\\" tail"`, v],
@@ -329,6 +327,7 @@ test("redactEnv matches shapes and assignments on the original text, including n
     expect(twice).not.toContain(secret);
   }
   const exact: [string, string][] = [
+    ["BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE", "BUILD_[redacted]=[redacted]"],
     ["API_KEY=-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "API_KEY=[redacted]"],
     [`BUILD_tdj_20261215_release_ARGS=--password="two ${v}"`, "BUILD_[redacted]=--password=[redacted]"],
     [`BUILD_tdj_20261215_release_VARS=DB_PASSWORD="two ${v}"`, "BUILD_[redacted]=DB_PASSWORD=[redacted]"],
@@ -360,10 +359,7 @@ test("redactEnv stays linear on repeated secret assignments and unclosed quotes"
 });
 
 test("a quoted value cut before its closing quote hides the rest of its line, and a pane line's invisible characters cannot hide a name", () => {
-  for (const raw of ['DB_PASSWORD="two FAKE_PRIVATE_VALUE\\"', 'BUILD_tdj_20261215_release_TOKEN="two FAKE_PRIVATE_VALUE\\"', "DB_PASSWORD='two FAKE_PRIVATE_VALUE'\\''"]) {
-    expect(redactEnv(raw)).not.toContain("FAKE_PRIVATE_VALUE");
-    expect(redactEnv(`${raw}\nnext line`)).toEndWith("\nnext line");
-  }
+  for (const raw of ['DB_PASSWORD="two FAKE_PRIVATE_VALUE\\"', 'BUILD_tdj_20261215_release_TOKEN="two FAKE_PRIVATE_VALUE\\"', "DB_PASSWORD='two FAKE_PRIVATE_VALUE'\\''"]) expect(redactEnv(raw)).not.toContain("FAKE_PRIVATE_VALUE");
   for (const line of ["BUILD_tdj_20261215_release_TOKEN\u200b=FAKE_PRIVATE_VALUE", 'DB_PASSWORD=\u200b"two FAKE_PRIVATE_VALUE"', "SECRET=Authori\u200bzation: Bearer FAKE_PRIVATE_VALUE"])
     expect(exitLines(`\n${line}\nexit status 126\n`)).not.toContain("FAKE_PRIVATE_VALUE");
   const start = performance.now();
